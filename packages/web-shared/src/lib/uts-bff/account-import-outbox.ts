@@ -292,11 +292,12 @@ export type UtsImportSettlementOutcome =
   | { status: 'failed'; error: unknown };
 
 /**
- * Settle the rows of one wave.
+ * Settle the rows of one wave inside one transaction, on one checked-out connection.
  *
- * The wave's longest cooldown is written once, fenced on the lease, before any row; a lost lease
- * leaves every row unsettled, exactly as the per-row fence did. Each row then settles in its own
- * statement, so a failed row keeps only its own claim and the rest of the wave still settles.
+ * The lease-fenced drain-state update locks the singleton row until this transaction commits, so
+ * no successor can acquire the lease between the fence and the row writes. Each row settles under
+ * its own savepoint, so a failed row rolls back only itself while its peers still settle. A lease
+ * fence miss updates no row.
  */
 export async function settleUtsImports(
   leaseId: string,
@@ -304,20 +305,25 @@ export async function settleUtsImports(
 ): Promise<UtsImportSettlementOutcome[]> {
   if (entries.length === 0) return [];
   const cooldownMs = Math.max(0, ...entries.map(entry => entry.cooldownMs));
-  const { rowCount } = await db
-    .update(drainState)
-    .set({
-      next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-    })
-    .where(leaseFence(leaseId));
-  if (rowCount !== 1) return entries.map((): UtsImportSettlementOutcome => ({ status: 'skipped' }));
-  return Promise.all(entries.map(entry => settleOneUtsImport(entry)));
+  return db.transaction(async tx => {
+    const { rowCount } = await tx
+      .update(drainState)
+      .set({
+        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+      })
+      .where(leaseFence(leaseId));
+    if (rowCount !== 1)
+      return entries.map((): UtsImportSettlementOutcome => ({ status: 'skipped' }));
+    const outcomes: UtsImportSettlementOutcome[] = [];
+    for (const entry of entries) outcomes.push(await settleOneUtsImport(tx, entry));
+    return outcomes;
+  });
 }
 
-async function settleOneUtsImport({
-  claim,
-  settlement,
-}: UtsImportSettlementEntry): Promise<UtsImportSettlementOutcome> {
+async function settleOneUtsImport(
+  tx: DrizzleTransaction,
+  { claim, settlement }: UtsImportSettlementEntry
+): Promise<UtsImportSettlementOutcome> {
   const claimFence = and(
     eq(outbox.subject_key, claim.subjectKey),
     eq(outbox.claim_id, claim.claimId),
@@ -326,8 +332,9 @@ async function settleOneUtsImport({
   const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
   const readmit =
     settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
+  await tx.execute(sql`savepoint uts_import_settlement`);
   try {
-    const [settled] = await db
+    const [settled] = await tx
       .update(outbox)
       .set({
         status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
@@ -351,10 +358,13 @@ async function settleOneUtsImport({
       })
       .where(claimFence)
       .returning({ status: outbox.status });
+    await tx.execute(sql`release savepoint uts_import_settlement`);
     return settled === undefined
       ? { status: 'skipped' }
       : { status: 'applied', value: settled.status };
   } catch (error) {
+    await tx.execute(sql`rollback to savepoint uts_import_settlement`);
+    await tx.execute(sql`release savepoint uts_import_settlement`);
     return { status: 'failed', error };
   }
 }

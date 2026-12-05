@@ -48,6 +48,8 @@ export type SsoDomainAuthority =
 type SsoAuthorityRow = {
   id: string;
   ssoDomain: string | null;
+  /** `lower(sso_domain)` as PostgreSQL computed it; the key every authority decision buckets by. */
+  matchedDomain: string;
   parentOrganizationId: string | null;
 };
 
@@ -107,6 +109,7 @@ async function loadLiveDomainAuthorities(
     .select({
       id: organizations.id,
       ssoDomain: organizations.sso_domain,
+      matchedDomain: sql<string>`lower(${organizations.sso_domain})`,
       parentOrganizationId: organizations.parent_organization_id,
     })
     .from(organizations)
@@ -152,7 +155,7 @@ export async function resolveSsoAuthorityForDomain(
  */
 export async function resolveSsoAuthoritiesForDomains(
   domains: readonly string[],
-  dbOrTx: DrizzleConnection
+  dbOrTx: DrizzleConnection = db
 ): Promise<Map<string, SsoDomainAuthority>> {
   const authorities = new Map<string, SsoDomainAuthority>();
   const rawByNormalized = new Map<string, string[]>();
@@ -173,14 +176,14 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
+  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
+  // matched with, so a database case mapping that differs from the JavaScript one cannot split
+  // or merge authorities that this read answered for.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
-    if (!row.ssoDomain) continue;
-    const normalized = normalizeSsoDomain(row.ssoDomain);
-    if (!normalized) continue;
-    const matches = matchesByDomain.get(normalized) ?? [];
+    const matches = matchesByDomain.get(row.matchedDomain) ?? [];
     matches.push(row);
-    matchesByDomain.set(normalized, matches);
+    matchesByDomain.set(row.matchedDomain, matches);
   }
   for (const [normalized, raws] of rawByNormalized) {
     const match = decideDomainAuthority(matchesByDomain.get(normalized) ?? []);

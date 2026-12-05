@@ -11,7 +11,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
+import { AccountImportRequestSchema, UTS_WEB_MIRROR_PASSKEY_LIMIT } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -1018,7 +1018,8 @@ function openaiProofFixture(
       sourceEnvironment: 'production',
       basis: 'same_registration',
       legacy: { issuer, clientId, teamId: null },
-      uts: { issuer, clientId: `uts-${clientId}`, teamId: null },
+      // Same registration: UTS attests the one client both sides sign in with.
+      uts: { issuer, clientId, teamId: null },
       evidence: 'fixture',
       utsRegistrationVersion: `sha256:${'e'.repeat(64)}`,
     },
@@ -1099,6 +1100,18 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
       id: ids.deleted,
       blocked_reason: createSoftDeletedBlockedReason(),
     });
+    // Both prefix accounts are otherwise importable, so only the prefix guard refuses them.
+    for (const [id, prefix] of [
+      [ids.native, 'native'],
+      [ids.demo, 'demo'],
+    ] as const) {
+      const user = await insertTestUserAndGoogleAuth({
+        id,
+        google_user_email: `${prefix}-${suffix}@${prefix}-${suffix}.example.test`,
+        hosted_domain: `${prefix}-${suffix}.example.test`,
+      });
+      users.push(user.id);
+    }
 
     const correction = await insertTestUserAndGoogleAuth({
       id: ids.correction,
@@ -1377,5 +1390,173 @@ it('loads ten mirror accounts with a constant number of statements, not one set 
         users.map(user => user.id)
       )
     );
+  }
+});
+
+it('applies a hold committed during the shared readback to only the changed account', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const clientId = `parity-readback-${suffix}`;
+  const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+  const users: string[] = [];
+  try {
+    const changed = await insertTestUserAndGoogleAuth({
+      google_user_email: `changed-${suffix}@changed-${suffix}.example.test`,
+      hosted_domain: `changed-${suffix}.example.test`,
+    });
+    const unchanged = await insertTestUserAndGoogleAuth({
+      google_user_email: `unchanged-${suffix}@unchanged-${suffix}.example.test`,
+      hosted_domain: `unchanged-${suffix}.example.test`,
+    });
+    users.push(changed.id, unchanged.id);
+    const changedFixture = openaiProofFixture(changed.google_user_email, clientId, `${suffix}-a`);
+    const unchangedFixture = openaiProofFixture(
+      unchanged.google_user_email,
+      clientId,
+      `${suffix}-b`
+    );
+    await db.insert(user_auth_provider).values([
+      {
+        kilo_user_id: changed.id,
+        provider: 'openai',
+        provider_account_id: changedFixture.proof.providerAccountId,
+        email: changed.google_user_email,
+        avatar_url: '',
+        uts_import_proof: changedFixture.proof,
+      },
+      {
+        kilo_user_id: unchanged.id,
+        provider: 'openai',
+        provider_account_id: unchangedFixture.proof.providerAccountId,
+        email: unchanged.google_user_email,
+        avatar_url: '',
+        uts_import_proof: unchangedFixture.proof,
+      },
+    ]);
+    const read = jest.fn<
+      ReturnType<UtsImportContinuityReader>,
+      Parameters<UtsImportContinuityReader>
+    >(async () => {
+      // A mailbox correction commits while the one shared readback is in flight.
+      await db.insert(uts_mailbox_proof_corrections).values({
+        user_id: changed.id,
+        provider: 'google',
+        provider_account_id: `google-${changed.id}`,
+        expected_verified_email: changed.google_user_email,
+        observed_at: sql`now()`,
+      });
+      return {
+        status: 'read',
+        registrations: { openai: { status: 'attested', pair: changedFixture.pair } },
+      };
+    });
+    const batch = await loadWebAccountMirrors([changed.id, unchanged.id], read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(batch[0]).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'mailbox_proof_correction_pending',
+    });
+    expect(batch[1]).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        app_user_id: unchanged.id,
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'openai',
+            continuity: unchangedFixture.pair,
+          }),
+        ]),
+      },
+    });
+  } finally {
+    restoreEnvironment();
+    await db
+      .delete(uts_mailbox_proof_corrections)
+      .where(inArray(uts_mailbox_proof_corrections.user_id, users));
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+  }
+});
+
+it('caps provider methods and passkeys per account in one read', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const domain = `bounds-${suffix}.example.test`;
+  const users: string[] = [];
+  try {
+    const methodsAtLimit = await insertTestUserAndGoogleAuth({
+      google_user_email: `methods-at-${suffix}@${domain}`,
+      hosted_domain: domain,
+    });
+    const methodsOverLimit = await insertTestUserAndGoogleAuth({
+      google_user_email: `methods-over-${suffix}@${domain}`,
+      hosted_domain: domain,
+    });
+    const passkeysAtLimit = await insertTestUserAndGoogleAuth({
+      google_user_email: `passkeys-at-${suffix}@${domain}`,
+      hosted_domain: domain,
+    });
+    const passkeysOverLimit = await insertTestUserAndGoogleAuth({
+      google_user_email: `passkeys-over-${suffix}@${domain}`,
+      hosted_domain: domain,
+    });
+    users.push(methodsAtLimit.id, methodsOverLimit.id, passkeysAtLimit.id, passkeysOverLimit.id);
+    const github = (id: string, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        kilo_user_id: id,
+        provider: 'github' as const,
+        provider_account_id: `${id}-github-${index}`,
+        email: `github-${index}-${suffix}@example.test`,
+        avatar_url: '',
+      }));
+    // The Google row counts too: 32 methods sits at the cap, 40 goes over it.
+    await db
+      .insert(user_auth_provider)
+      .values([...github(methodsAtLimit.id, 31), ...github(methodsOverLimit.id, 39)]);
+    const passkey = (id: string, index: number) => ({
+      kilo_user_id: id,
+      credential_id: randomBytes(32).toString('base64url'),
+      public_key: randomBytes(64).toString('base64url'),
+      sign_count: 0,
+      transports: ['internal'],
+      device_type: 'multiDevice' as const,
+      backed_up: true,
+      name: `Bound passkey ${index}`,
+    });
+    await db
+      .insert(passkey_credentials)
+      .values(
+        Array.from({ length: UTS_WEB_MIRROR_PASSKEY_LIMIT }, (_, index) =>
+          passkey(passkeysAtLimit.id, index)
+        )
+      );
+    await db
+      .insert(passkey_credentials)
+      .values(
+        Array.from({ length: UTS_WEB_MIRROR_PASSKEY_LIMIT + 5 }, (_, index) =>
+          passkey(passkeysOverLimit.id, index)
+        )
+      );
+
+    const read: UtsImportContinuityReader = async () => ({ status: 'read', registrations: {} });
+    const inputs = [
+      methodsAtLimit.id,
+      methodsOverLimit.id,
+      passkeysAtLimit.id,
+      passkeysOverLimit.id,
+    ];
+    const batch = await loadWebAccountMirrors(inputs, read);
+    expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
+    expect(batch[1]).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'too_many_identities',
+    });
+    expect(batch[2]).toMatchObject({ outcome: 'snapshot' });
+    expect(batch[3]).toEqual({ outcome: 'unsupported_snapshot', reason: 'too_many_passkeys' });
+    for (const [index, id] of inputs.entries()) {
+      expect(await loadWebAccountMirror(id, read)).toEqual(batch[index]);
+    }
+  } finally {
+    await db.delete(passkey_credentials).where(inArray(passkey_credentials.kilo_user_id, users));
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
   }
 });

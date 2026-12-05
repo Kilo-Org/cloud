@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
@@ -112,6 +112,19 @@ export type WebMirrorSnapshotResult =
   | AccountSnapshotRefusal
   | { outcome: 'budget_exhausted' };
 type MirrorRead = WebMirrorSnapshotResult | { outcome: 'needs_registration' };
+/**
+ * One account of a batched mirror read: its snapshot answer, or the throw that building it raised.
+ * A malformed account then fails alone instead of failing every peer in the wave.
+ */
+export type WebMirrorAccountRead =
+  | WebMirrorSnapshotResult
+  | { outcome: 'read_failed'; error: unknown };
+type MirrorAccountRead = MirrorRead | { outcome: 'read_failed'; error: unknown };
+
+/** The most provider methods one account may keep; one extra row tells the read it exceeded it. */
+const METHOD_ROWS = 33;
+/** The passkey cap of the pre-mirror import, whose passkeys are not capped by the mirror limit. */
+const LEGACY_PASSKEY_CAP = 16;
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
 
@@ -274,26 +287,28 @@ function chunkIds(ids: readonly string[], size: number): string[][] {
  * drain wave costs a constant number of statements instead of one set per account.
  *
  * Each position answers exactly what `loadWebAccountMirror` answers for that id: the same rows are
- * read and the same builder decides. Ids may repeat. The registration readback runs at most once
- * per call and only for the accounts that need it; those are re-read after it, as the single read
- * does, so a new hold or withdrawal still wins.
+ * read and the same builder decides; an account whose build throws answers `read_failed` alone.
+ * Ids may repeat. The registration readback runs at most once per call and only for the accounts
+ * that need it; those are re-read after it, as the single read does, so a new hold or withdrawal
+ * still wins.
  */
 export async function loadWebAccountMirrors(
   userIds: readonly string[],
   readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
-): Promise<WebMirrorSnapshotResult[]> {
+): Promise<WebMirrorAccountRead[]> {
   if (userIds.length === 0) return [];
   const continuity = continuityContextFromEnv(process.env, {
     openai: OPENAI_ISSUER,
     claude: CLAUDE_OIDC_ISSUER,
   });
   const unqualified: string[] = [];
-  const results = new Map<string, WebMirrorSnapshotResult>();
+  const results = new Map<string, WebMirrorAccountRead>();
   for (const chunk of chunkIds([...new Set(userIds)], MIRROR_READ_CHUNK)) {
     const reads = await readMirrorSnapshots(chunk, continuity);
     for (const [index, read] of reads.entries()) {
       const userId = chunk[index];
-      if (read.outcome === 'needs_registration') unqualified.push(userId);
+      if (read.outcome === 'read_failed') results.set(userId, read);
+      else if (read.outcome === 'needs_registration') unqualified.push(userId);
       else results.set(userId, read);
     }
   }
@@ -319,6 +334,10 @@ export async function loadWebAccountMirrors(
       for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
         const reads = await readMirrorSnapshots(chunk, qualified);
         for (const [index, read] of reads.entries()) {
+          if (read.outcome === 'read_failed') {
+            results.set(chunk[index], read);
+            continue;
+          }
           if (read.outcome === 'needs_registration')
             throw new Error('Missing continuity qualification');
           results.set(chunk[index], read);
@@ -378,9 +397,11 @@ function readSnapshot(
   mode: SnapshotMode,
   continuity: ContinuityContext
 ): Promise<SnapshotRead | MirrorRead> {
+  const passkeyRowLimit =
+    (mode === 'mirror' ? UTS_WEB_MIRROR_PASSKEY_LIMIT : LEGACY_PASSKEY_CAP) + 1;
   return db.transaction(
     async (tx): Promise<SnapshotRead | MirrorRead> => {
-      const rows = rowsFor(await readSnapshotRows(tx, [userId]), userId);
+      const rows = rowsFor(await readSnapshotRows(tx, [userId], passkeyRowLimit), userId);
       return mode === 'mirror'
         ? buildSnapshot(userId, 'mirror', continuity, rows)
         : buildSnapshot(userId, mode, continuity, rows);
@@ -392,13 +413,18 @@ function readSnapshot(
 function readMirrorSnapshots(
   userIds: readonly string[],
   continuity: ContinuityContext
-): Promise<MirrorRead[]> {
+): Promise<MirrorAccountRead[]> {
   return db.transaction(
-    async (tx): Promise<MirrorRead[]> => {
-      const rows = await readSnapshotRows(tx, userIds);
-      return userIds.map(userId =>
-        buildSnapshot(userId, 'mirror', continuity, rowsFor(rows, userId))
-      );
+    async (tx): Promise<MirrorAccountRead[]> => {
+      const rows = await readSnapshotRows(tx, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1);
+      return userIds.map(userId => {
+        try {
+          return buildSnapshot(userId, 'mirror', continuity, rowsFor(rows, userId));
+        } catch (error) {
+          // One account's malformed data fails that account alone; its peers still answer.
+          return { outcome: 'read_failed', error } as const;
+        }
+      });
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
@@ -463,7 +489,8 @@ function rowsFor(rows: Map<string, SnapshotRows>, userId: string): SnapshotRows 
 /** Read every account's rows with one query per source table, not one set per account. */
 async function readSnapshotRows(
   tx: DrizzleTransaction,
-  userIds: readonly string[]
+  userIds: readonly string[],
+  passkeyRowLimit: number
 ): Promise<Map<string, SnapshotRows>> {
   const rows = new Map<string, SnapshotRows>(
     userIds.map(userId => [
@@ -538,7 +565,9 @@ async function readSnapshotRows(
         rowsFor(rows, membership.userId).membershipRole = membership.role;
     }
   }
-  const methods = await tx
+  // PostgreSQL ranks and caps each owner's rows, so a single account cannot make the read carry
+  // its whole history: one row over the cap still decides `too_many_identities`.
+  const rankedMethods = tx
     .select({
       kilo_user_id: user_auth_provider.kilo_user_id,
       provider: user_auth_provider.provider,
@@ -547,9 +576,26 @@ async function readSnapshotRows(
       hosted_domain: user_auth_provider.hosted_domain,
       created_at: user_auth_provider.created_at,
       uts_import_proof: user_auth_provider.uts_import_proof,
+      rowNumber: sql<number>`row_number() OVER (
+          PARTITION BY ${user_auth_provider.kilo_user_id}
+          ORDER BY ${user_auth_provider.created_at}, ${user_auth_provider.provider}, ${user_auth_provider.provider_account_id}
+        )`.as('row_number'),
     })
     .from(user_auth_provider)
-    .where(inArray(user_auth_provider.kilo_user_id, ids));
+    .where(inArray(user_auth_provider.kilo_user_id, ids))
+    .as('ranked_methods');
+  const methods = await tx
+    .select({
+      kilo_user_id: rankedMethods.kilo_user_id,
+      provider: rankedMethods.provider,
+      provider_account_id: rankedMethods.provider_account_id,
+      email: rankedMethods.email,
+      hosted_domain: rankedMethods.hosted_domain,
+      created_at: rankedMethods.created_at,
+      uts_import_proof: rankedMethods.uts_import_proof,
+    })
+    .from(rankedMethods)
+    .where(lte(rankedMethods.rowNumber, METHOD_ROWS));
   for (const method of methods) rowsFor(rows, method.kilo_user_id).methods.push(method);
   const holds = await tx
     .select({
@@ -571,7 +617,7 @@ async function readSnapshotRows(
   for (const hold of holds) {
     if (hold.userId !== null) rowsFor(rows, hold.userId).holds.push(hold);
   }
-  const passkeys = await tx
+  const rankedPasskeys = tx
     .select({
       kilo_user_id: passkey_credentials.kilo_user_id,
       credential_id: passkey_credentials.credential_id,
@@ -583,9 +629,29 @@ async function readSnapshotRows(
       aaguid: passkey_credentials.aaguid,
       name: passkey_credentials.name,
       created_at: passkey_credentials.created_at,
+      rowNumber: sql<number>`row_number() OVER (
+          PARTITION BY ${passkey_credentials.kilo_user_id}
+          ORDER BY ${passkey_credentials.created_at}, ${passkey_credentials.credential_id}
+        )`.as('row_number'),
     })
     .from(passkey_credentials)
-    .where(inArray(passkey_credentials.kilo_user_id, ids));
+    .where(inArray(passkey_credentials.kilo_user_id, ids))
+    .as('ranked_passkeys');
+  const passkeys = await tx
+    .select({
+      kilo_user_id: rankedPasskeys.kilo_user_id,
+      credential_id: rankedPasskeys.credential_id,
+      public_key: rankedPasskeys.public_key,
+      sign_count: rankedPasskeys.sign_count,
+      transports: rankedPasskeys.transports,
+      device_type: rankedPasskeys.device_type,
+      backed_up: rankedPasskeys.backed_up,
+      aaguid: rankedPasskeys.aaguid,
+      name: rankedPasskeys.name,
+      created_at: rankedPasskeys.created_at,
+    })
+    .from(rankedPasskeys)
+    .where(lte(rankedPasskeys.rowNumber, passkeyRowLimit));
   for (const passkey of passkeys) rowsFor(rows, passkey.kilo_user_id).passkeys.push(passkey);
   return rows;
 }
@@ -675,7 +741,7 @@ function buildSnapshot(
       return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
   }
   const methods = rows.methods;
-  if (methods.length > 32) {
+  if (methods.length >= METHOD_ROWS) {
     return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
   }
   const holds = rows.holds;
@@ -773,7 +839,7 @@ function buildSnapshot(
       return { outcome: 'unsupported_snapshot', reason: 'mailbox_proof_refresh_required' };
     return { outcome: 'unverified_primary_email', reason: 'unverified_primary_email' };
   }
-  const cap = mirror ? UTS_WEB_MIRROR_PASSKEY_LIMIT : 16;
+  const cap = mirror ? UTS_WEB_MIRROR_PASSKEY_LIMIT : LEGACY_PASSKEY_CAP;
   const credentials = rows.passkeys;
   if (credentials.length > cap) {
     return {

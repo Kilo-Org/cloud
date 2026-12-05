@@ -259,7 +259,11 @@ async function loadSources(
         claims.map(claim => claim.userId),
         readContinuity
       );
-      return sources.map(source => ({ kind: 'source', source }));
+      return sources.map(source =>
+        source.outcome === 'read_failed'
+          ? ({ kind: 'failed', error: source.error } as const)
+          : ({ kind: 'source', source } as const)
+      );
     } catch (error) {
       return claims.map((): SourceRead => ({ kind: 'failed', error }));
     }

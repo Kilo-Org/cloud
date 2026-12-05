@@ -5,6 +5,7 @@ import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measuremen
 import { BenchmarkPaidPlanError, computeEngineIdentity, startPaidRequestRun } from './run';
 import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
 import { SERVING_RECONCILE_INCOMPLETE_REASON, SERVING_REUSE_CASE_MARKER } from './paid-case-store';
+import { insertRun, markProfilesRunningForRun, releaseUncommittedRunClaimsStatement } from './db';
 
 /**
  * A first paid request for a pool the platform has never measured — the R09 case. On real
@@ -1222,5 +1223,189 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     expect(runCount()).toBe(1);
     expect(sent).toEqual([]);
     expect(providerCalls).toBe(0);
+  });
+
+  // --- launch concurrency fences ------------------------------------------------------
+
+  /** The run a paid launch writes, so admission can be exercised directly. */
+  function paidRunInput(runId: string) {
+    return {
+      id: runId,
+      router: 'efficient' as const,
+      kind: 'decider' as const,
+      startedAt: '2026-11-20T00:00:00.000Z',
+      min_accuracy: 0.7,
+      switch_cost_factor: 3,
+      best_accuracy_switch_threshold: 0.05,
+      max_concurrency: 0,
+      benchmark_user_id: 'bot-internal-1',
+      benchmark_org_id: 'bench-org',
+      repetitions: REPETITIONS,
+      classifier_max_p95_latency_ms: null,
+      engine_identity: engineIdentity,
+      measurement_revision: ACTIVE_MEASUREMENT_REVISION,
+      purpose: 'user' as const,
+    };
+  }
+
+  function paidRunModel(runId: string) {
+    return {
+      run_id: runId,
+      model: 'vendor/alpha',
+      variant: '',
+      enqueued: true,
+      reasoning_effort: null,
+    };
+  }
+
+  it('refuses paid run admission when a concurrent release dropped its claims', async () => {
+    // A launcher claims its profiles, then writes the run. If another pass released those
+    // claims in that window, admitting the run would leave a snapshot naming pairs nobody
+    // owns, which initialization fails forever. Admission re-proves the claims itself.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    const runId = `user-paid-${requestId}`;
+    const current = { router: 'efficient' as const, engineIdentity, repetitions: REPETITIONS };
+    const entries = [{ model: 'vendor/alpha', variant: null as string | null }];
+    expect(await markProfilesRunningForRun(env.BENCH_DB, runId, entries, current)).toEqual(entries);
+    await env.BENCH_DB.batch([releaseUncommittedRunClaimsStatement(env.BENCH_DB, runId)]);
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+
+    const refused = await insertRun(env.BENCH_DB, paidRunInput(runId), [paidRunModel(runId)], [], {
+      requireProfileClaims: true,
+    });
+    expect(refused.admitted).toBe(false);
+    expect(runCount()).toBe(0);
+
+    // Positive control: with the pair claimed again, the same admission succeeds.
+    expect(await markProfilesRunningForRun(env.BENCH_DB, runId, entries, current)).toEqual(entries);
+    expect(
+      await insertRun(env.BENCH_DB, paidRunInput(runId), [paidRunModel(runId)], [], {
+        requireProfileClaims: true,
+      })
+    ).toEqual({ admitted: true });
+    expect(runCount()).toBe(1);
+  });
+
+  it('does not claim a queued remeasure when a pair becomes ready during the launch', async () => {
+    // L8: a paid launch never re-measures a serving pair. Here alpha becomes ready with a
+    // queued remeasure between the readiness read and the claim; the claim fallback must not
+    // take it, because the guarded release only returns `benchmark_profiles` rows and the
+    // remeasure would stay orphaned under this run id.
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    const at = '2026-11-20T02:00:00.000Z';
+    const baseDb = sqliteD1(sqlite);
+    let injected = false;
+    const db = {
+      prepare(sqlText: string) {
+        if (
+          !injected &&
+          sqlText.includes(
+            'ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING'
+          )
+        ) {
+          injected = true;
+          sqlite
+            .prepare(
+              `INSERT INTO benchmark_profiles
+                (router, model, variant, engine_identity, repetitions, status, run_id,
+                  requested_at, updated_at, completed_at, platform_requested, user_requested)
+              VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', 'ready-run', ?, ?, ?, 0, 0)`
+            )
+            .run(engineIdentity, at, at, at);
+          sqlite
+            .prepare(
+              `INSERT INTO profile_remeasures
+                (router, model, variant, engine_identity, repetitions, run_id, requested_at,
+                  claimed_at)
+              VALUES ('efficient', 'vendor/alpha', '', ?, 3, NULL, ?, NULL)`
+            )
+            .run(engineIdentity, at);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+
+    expect(injected).toBe(true);
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    // The ready row and its queued remeasure are untouched; beta's claim was handed back.
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'ready',
+      run_id: 'ready-run',
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT run_id, claimed_at FROM profile_remeasures
+          WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+            AND engine_identity = ? AND repetitions = 3`
+        )
+        .get(engineIdentity)
+    ).toEqual({ run_id: null, claimed_at: null });
+    expect(profileRow('vendor/beta')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('does not reopen a failed pair whose owning run is still live', async () => {
+    // A failed row whose `run_id` still names a running run is being retried by that run's
+    // initialization; reopening it would let the paid launch steal the pair mid-retry.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('owner-retry-run', 'efficient', 'decider', 'user', 'running',
+          '2026-11-20T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', 'owner-retry-run',
+          'run_init_failed', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'failed',
+      run_id: 'owner-retry-run',
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(1);
+    expect(sent).toEqual([]);
   });
 });

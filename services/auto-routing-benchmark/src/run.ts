@@ -5107,6 +5107,11 @@ function reopenRetryableFailedPairStatements(
           AND status = 'failed'
           AND variant IN (SELECT value FROM json_each(?6))
           AND NOT EXISTS (
+            SELECT 1 FROM benchmark_runs AS owner_run
+            WHERE owner_run.id = benchmark_profiles.run_id
+              AND owner_run.status = 'running'
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM scheduler_chunks AS live_chunk
             JOIN benchmark_runs AS live_run ON live_run.id = live_chunk.run_id
             WHERE live_run.router = benchmark_profiles.router
@@ -5399,7 +5404,16 @@ export async function startPaidRequestRun(
   // `status = 'running' AND run_id = <this deterministic id>`, so a row a crashed activation
   // left claimed under this id is reclaimed by the same call that claims a fresh slot. The
   // id is only ever ours, so nothing else's claims can be touched.
-  const claimed = await markProfilesRunningForRun(env.BENCH_DB, runId, measured, current);
+  const claimed = await markProfilesRunningForRun(
+    env.BENCH_DB,
+    runId,
+    measured,
+    current,
+    undefined,
+    // A paid launch measures only the fresh slots this request paid for; remeasures are the
+    // platform's path to refresh a serving pair and must never be claimed here.
+    { includeRemeasures: false }
+  );
   if (claimed.length < measured.length) {
     // A run's snapshot must name every pair its plan stages, or initialization fails it
     // deterministically: "Paid benchmark plan names a pair missing from its run." So a partial
@@ -5466,12 +5480,17 @@ export async function startPaidRequestRun(
         purpose: 'user',
       },
       runModelRows,
-      []
+      [],
+      // This launch claimed the rows first: admission must re-prove every pair is still ours,
+      // or a concurrent release between the claim and this insert could commit a run whose
+      // snapshot names pairs nobody owns (initialization would fail it forever).
+      { requireProfileClaims: true }
     );
     if (!admission.admitted) {
-      // Either the queue is at its cap, or a concurrent launcher of this same request already
-      // committed the run row (same deterministic id, so the insert loses). Distinguish them:
-      // a committed row means the claims now belong to that winner, so nothing is released.
+      // Either the queue is at its cap, a concurrent release of this launch's claims preceded
+      // the insert (the claim fence refused it), or a concurrent launcher of this same request
+      // already committed the run row (same deterministic id, so the insert loses). Distinguish
+      // the committed case: its claims now belong to that winner, so nothing is released.
       const committed = await env.BENCH_DB.prepare('SELECT 1 FROM benchmark_runs WHERE id = ?')
         .bind(runId)
         .first();

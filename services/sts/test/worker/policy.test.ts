@@ -1566,7 +1566,10 @@ describe('dual-accept grants of the shipped policies', () => {
     // G5-2F step 1 removed these enrollments first; the policy keeps granting them until the
     // follow-up PR revokes the grants, so it may grant these names beyond the reader's list and
     // nothing else. Revoking one here passes without another test edit.
-    const PENDING_REVOCATIONS: readonly string[] = ['O11Y_KILO_GATEWAY_CLIENT_SECRET'];
+    const PENDING_REVOCATIONS: readonly string[] = [
+      'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+      'MCP_CATALOG_TOKEN_SECRET',
+    ];
     const granted = policyFor('production', 'web')?.secrets ?? [];
     expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => !granted.includes(name))).toEqual([]);
     expect(

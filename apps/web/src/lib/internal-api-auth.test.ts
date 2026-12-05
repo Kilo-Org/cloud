@@ -1,7 +1,7 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createStsSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
-import { authorizeInternalApiRequest } from './internal-api-auth';
+import { authorizeInternalApiRequest, authorizeInternalServiceRequest } from './internal-api-auth';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -114,5 +114,59 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
 
     expect(await statusOf({ 'x-internal-api-key': DELIVERED })).toBeNull();
     expect(observed).not.toHaveBeenCalled();
+  });
+});
+
+describe('authorizeInternalServiceRequest production pinning', () => {
+  const edges = [
+    ['mcp_catalog_token', 'MCP_CATALOG_TOKEN_RECEIVER_AUTH'],
+    ['benchmark_bot_mint', 'BENCHMARK_BOT_MINT_RECEIVER_AUTH'],
+  ] as const;
+
+  beforeEach(() => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    for (const [, selector] of edges) delete process.env[selector];
+  });
+
+  afterEach(() => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    for (const [, selector] of edges) delete process.env[selector];
+  });
+
+  it.each(edges)('pins %s to STS on the production target', async (edge, selector) => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    process.env[selector] = 'dual';
+    const legacy = jest.fn(async () => null);
+
+    const refusal = await authorizeInternalServiceRequest(
+      request({ authorization: 'Bearer legacy-secret' }),
+      edge,
+      edge,
+      legacy
+    );
+
+    // No STS deployment in this fixture, so the pinned edge answers 503 instead of running the
+    // legacy check the switch would still select outside production.
+    expect(refusal).toBeInstanceOf(Response);
+    expect((refusal as Response).status).toBe(503);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it.each(edges)('keeps %s on its switch outside production', async (edge, selector) => {
+    process.env[selector] = 'legacy';
+    const legacy = jest.fn(async () => null);
+
+    expect(
+      await authorizeInternalServiceRequest(
+        request({ authorization: 'Bearer legacy-secret' }),
+        edge,
+        edge,
+        legacy
+      )
+    ).toEqual({ credential: 'legacy' });
+    expect(legacy).toHaveBeenCalledTimes(1);
   });
 });

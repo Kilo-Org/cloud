@@ -9,9 +9,12 @@ import {
 import {
   JWKS_PATH,
   LOCAL_STS_ISSUER,
+  STS_ISSUERS,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
 } from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import type * as WebConstants from '@kilocode/web-shared/lib/constants';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import {
@@ -23,11 +26,32 @@ import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-po
 
 const mockConfig = { modern: true };
 const originalEnv = process.env;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  STS_URL: 'http://localhost:8825',
-  isResourceTokenIssuanceEnabled: jest.fn(() => mockConfig.modern),
-}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/config.server'
+  );
+  const { LOCAL_STS_ISSUER: localIssuer, STS_ISSUERS: issuers } =
+    jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts');
+  return {
+    ...actual,
+    // The loopback `sts-local` issuer outside Vercel; the production issuer on production's own
+    // target, whose canonical origin the constants mock below serves.
+    get STS_URL() {
+      return process.env.VERCEL_ENV === 'production' ? issuers.production : localIssuer;
+    },
+    isResourceTokenIssuanceEnabled: jest.fn(() => mockConfig.modern),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/constants', () => {
+  const actual = jest.requireActual<typeof WebConstants>('@kilocode/web-shared/lib/constants');
+  return {
+    ...actual,
+    get APP_URL() {
+      return process.env.VERCEL_ENV === 'production' ? 'https://app.kilo.ai' : actual.APP_URL;
+    },
+  };
+});
 
 type MockMembership = { kilo_user_id: string; organization_id: string; role: string };
 const mockUserRows: Array<{ id: string }> = [];
@@ -114,11 +138,20 @@ const CUSTOM_BODY = {
 };
 const SERVICE_KID = 'bot-mint-fixture';
 
-async function serviceToken(key: CryptoKey, workload: string, scope: string, audience: string) {
+async function serviceToken(
+  key: CryptoKey,
+  workload: string,
+  scope: string,
+  audience: string,
+  {
+    issuer = LOCAL_STS_ISSUER,
+    environment = 'staging',
+  }: { issuer?: string; environment?: string } = {}
+) {
   const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ client_id: workload, req: workload, env: 'staging', scope })
+  return new SignJWT({ client_id: workload, req: workload, env: environment, scope })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: SERVICE_KID })
-    .setIssuer(LOCAL_STS_ISSUER)
+    .setIssuer(issuer)
     .setSubject(`service:${workload}`)
     .setAudience(audience)
     .setJti(crypto.randomUUID())
@@ -176,7 +209,10 @@ describe('POST /api/internal/bot-token', () => {
     const jwk = { ...(await exportJWK(pair.publicKey)), kid: SERVICE_KID, alg: 'EdDSA' };
     const stub = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = input instanceof Request ? input.url : String(input);
-      if (url !== `${LOCAL_STS_ISSUER}${JWKS_PATH}`)
+      if (
+        url !== `${LOCAL_STS_ISSUER}${JWKS_PATH}` &&
+        url !== `${STS_ISSUERS.production}${JWKS_PATH}`
+      )
         throw new Error(`Unexpected test fetch: ${url}`);
       return Response.json({ keys: [jwk] });
     });
@@ -275,6 +311,32 @@ describe('POST /api/internal/bot-token', () => {
       delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
       expect((await POST(createRequest(BENCHMARK_BODY, valid))).status).toBe(401);
       expect(mockSelectCallCount).toBe(0);
+    });
+
+    it('admits the scoped token on the production target with the switch on legacy', async () => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'legacy';
+      const { userId, organizationId } = BENCHMARK_BODY;
+      mockUserRows.push(eligibleBot({ id: userId }));
+      mockMembershipRows.push(
+        membership('member', { kilo_user_id: userId, organization_id: organizationId })
+      );
+      const token = await serviceToken(
+        signingKey,
+        'auto-routing-benchmark',
+        STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+        STS_WEB_BENCHMARK_BOT_TOKEN_MINT.audience,
+        { issuer: STS_ISSUERS.production, environment: 'production' }
+      );
+
+      const response = await POST(
+        createRequest(BENCHMARK_BODY, { ...BENCHMARK_MARKER, authorization: `Bearer ${token}` })
+      );
+
+      expect(response.status).toBe(200);
+      const { token: minted }: { token: string } = await response.json();
+      expect(jwt.decode(minted)).toMatchObject({ kiloUserId: userId, organizationId });
     });
 
     it('admits an independently enrolled exact pair, but not recombinations or unenrolled bots', async () => {

@@ -984,16 +984,11 @@ describe('member removal', () => {
       try {
         // The keeper passes its bot-key lock and waits on the membership row the remover holds.
         await waitUntilBlocked(keeper.pid);
-        await remover.client.query(
-          `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
-           revoke_reason = 'user_revoke' WHERE id = $1`,
-          [admin.grantId]
-        );
-        await remover.client.query(
-          `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(),
-           event_version = event_version + 1 WHERE org_id = $1 AND account_id = $2`,
-          [orgId, admin.accountId]
-        );
+        await remover.client.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
+          environment,
+          orgId,
+          admin.accountId,
+        ]);
         await remover.client.query('COMMIT');
       } finally {
         await remover.client.query('ROLLBACK');

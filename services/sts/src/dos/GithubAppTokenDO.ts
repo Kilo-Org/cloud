@@ -1,6 +1,9 @@
 import {
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
+  SERVICE_TOKEN_RENEW_FRACTION,
+  STS_GITHUB_RELAY_STS_GITHUB_APP_MINT,
+  STS_INTERNAL_WORKLOAD,
   StsEnvironmentSchema,
   WorkloadNameSchema,
   type GithubAppTokenLimitedReason,
@@ -26,17 +29,24 @@ import {
   MINTING_CREDENTIAL_CACHE_MS,
   RELAY_DELAY_MS,
   RELAY_RETRY_MS,
+  TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
 import * as schema from '../db/github-app-token-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { importAppPrivateKey, signAppJwt } from '../github/app-jwt';
-import { GithubAppTokens } from '../github/app-tokens';
+import {
+  GITHUB_API_BASE,
+  GithubAppTokens,
+  type GithubAppTokenFailureCause,
+} from '../github/app-tokens';
 import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { GithubAppTokenGrantSchema, type GithubAppTokenGrant } from '../policy/schema';
+import { callWithDeadline } from '../rpc';
 import { mintingLogin } from './DeployTokenDO';
+import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -126,6 +136,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   #pendingKey: Promise<PrivateKeyRead> | null = null;
   /** The installation id resolved from the App JWT; memory only. */
   #installation: { name: string; id: number; readAt: number } | null = null;
+  /** Cached STS service token for `services/github-relay`; memory only. */
+  #relayToken: { token: string; renewAt: number } | null = null;
+  #pendingRelayToken: Promise<string | null> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -138,7 +151,18 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     this.#manager = new InfisicalClient(minting.manager, () =>
       signManagerAssertion(env, config, minting.principal)
     );
-    this.#github = new GithubAppTokens();
+    this.#github = new GithubAppTokens(
+      config.githubAppRelayUrl ?? GITHUB_API_BASE,
+      (input, init) => fetch(input, init),
+      config.githubAppRelayUrl === null
+        ? undefined
+        : {
+            token: () => this.#relayTokenForGithub(),
+            invalidate: token => {
+              if (this.#relayToken?.token === token) this.#relayToken = null;
+            },
+          }
+    );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
     });
@@ -252,11 +276,25 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       if (installation.status === 'not_configured') {
         console.error('sts: github app token refused: the app installation is not usable', {
           workload: caller.workload,
+          status: installation.httpStatus,
+          cause: installation.cause,
           problem: installation.problem,
         });
+        await this.#auditFailed(
+          caller,
+          grant,
+          'refused',
+          installation.httpStatus,
+          installation.cause === 'other' ? installation.problem : installation.cause
+        );
         this.#failSlot(slot, deadline);
         return { status: 'refused', reason: 'not_configured' };
       }
+      console.error('sts: github app installation lookup unavailable', {
+        workload: caller.workload,
+        status: installation.httpStatus,
+        cause: installation.cause,
+      });
       this.#failSlot(slot, deadline);
       return installation.retryAfterMs === null
         ? UNAVAILABLE
@@ -277,8 +315,15 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         workload: caller.workload,
         status: created.httpStatus,
         reason: created.reason,
+        cause: created.cause,
       });
-      await this.#auditFailed(caller, grant, 'refused', created.httpStatus, null);
+      await this.#auditFailed(
+        caller,
+        grant,
+        'refused',
+        created.httpStatus,
+        created.cause === 'other' ? null : created.cause
+      );
       this.#failSlot(slot, deadline);
       return created.reason === 'not_configured'
         ? { status: 'refused', reason: 'not_configured' }
@@ -296,6 +341,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     if (created.status === 'unavailable') {
+      console.error('sts: github app installation token creation unavailable', {
+        workload: caller.workload,
+        status: created.httpStatus,
+        cause: created.cause,
+      });
       this.#failSlot(slot, deadline);
       return created.retryAfterMs === null
         ? UNAVAILABLE
@@ -427,6 +477,50 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     return { status: 'ok', key };
   }
 
+  /** Mints and caches STS's own short-lived service token for `services/github-relay`. */
+  async #relayTokenForGithub(): Promise<string | null> {
+    const cached = this.#relayToken;
+    if (cached !== null && Date.now() < cached.renewAt) return cached.token;
+    this.#pendingRelayToken ??= this.#mintRelayToken().finally(() => {
+      this.#pendingRelayToken = null;
+    });
+    return await this.#pendingRelayToken;
+  }
+
+  async #mintRelayToken(): Promise<string | null> {
+    const outcome = await callWithDeadline(
+      async () =>
+        await getTokenSignerStub(this.env, this.#config, pickTokenSignerShard()).mint({
+          environment: this.#config.environment,
+          workload: STS_INTERNAL_WORKLOAD,
+          identity: 'sts-internal',
+          attestationExp: null,
+          request: {
+            tokens: [
+              {
+                audience: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.audience,
+                scope: STS_GITHUB_RELAY_STS_GITHUB_APP_MINT.scope,
+              },
+            ],
+          },
+        }),
+      TOKEN_SIGNER_DEADLINE_MS
+    );
+    if (outcome.status !== 'answered' || outcome.value.status !== 'signed') {
+      console.error('sts: github relay service token mint failed', {
+        outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
+      });
+      return null;
+    }
+    const issued = outcome.value.tokens[0];
+    if (issued === undefined) return null;
+    const nowMs = Date.now();
+    const expiresAtMs = issued.expiresAt * 1000;
+    const renewAt = nowMs + Math.floor((expiresAtMs - nowMs) * SERVICE_TOKEN_RENEW_FRACTION);
+    this.#relayToken = { token: issued.token, renewAt };
+    return issued.token;
+  }
+
   /** The installation id behind a policy's installation name, resolved once per cache period. */
   async #installationFor(
     jwt: string,
@@ -434,8 +528,18 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     installationConfig: GithubAppInstallationConfig
   ): Promise<
     | { status: 'ok'; installationId: number }
-    | { status: 'not_configured'; problem: string }
-    | { status: 'unavailable'; retryAfterMs: number | null }
+    | {
+        status: 'not_configured';
+        problem: string;
+        httpStatus: number | null;
+        cause: GithubAppTokenFailureCause;
+      }
+    | {
+        status: 'unavailable';
+        retryAfterMs: number | null;
+        httpStatus: number | null;
+        cause: GithubAppTokenFailureCause;
+      }
   > {
     const cached = this.#installation;
     if (

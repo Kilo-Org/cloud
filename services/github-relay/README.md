@@ -1,12 +1,14 @@
 # GitHub relay
 
-A small Node service on one VM with a fixed public address. It forwards a short list of read-only
+A small Node service on one VM with a fixed public address. It forwards an allow-listed set of
 GitHub REST calls for Cloudflare Workers whose own egress the Kilo-Org IP allow list refuses.
 
-The migration proxy (`services/migration-proxy`) is the only caller. Repository reads use the
-relay when `MIGRATION_PROXY_GITHUB_RELAY_URL` is set. Staging can also opt in to installation
-minting through the relay; by default the proxy mints directly at GitHub. The contents-only
-proof is separate from both paths.
+Two callers use it:
+
+- The migration proxy (`services/migration-proxy`): repository reads under `/migration-proxy` when
+  `MIGRATION_PROXY_GITHUB_RELAY_URL` is set, plus opt-in staging installation minting.
+- STS (`services/sts`): Kilo Maintainer GitHub App installation lookup, token minting, and token
+  revocation under `/sts-github-app` when `GITHUB_APP_RELAY_URL` is set.
 
 ## Data routes
 
@@ -106,6 +108,40 @@ transport failure is not that refusal. Record outcomes only, not credentials or 
 proof does not activate staging migrations or alter their normal mint permissions; leave the proof
 off outside the separately approved execution.
 
+## STS Kilo Maintainer GitHub App routes
+
+STS (`services/sts`, `GithubAppTokenDO`) mints and revokes short-lived installation tokens for the
+Kilo Maintainer GitHub App (`client_id: Iv23liaoCOSZgYYc58tR`, installation `109297838` on
+`Kilo-Org`) through three exact routes under `/sts-github-app` (`src/sts-github-app.ts`):
+
+| Method | Exact path (no query string) | Upstream GitHub API | Route log name |
+|---|---|---|---|
+| `GET` | `/sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | `sts-installation` |
+| `POST` | `/sts-github-app/app/installations/109297838/access_tokens` | `POST /app/installations/109297838/access_tokens` | `sts-access-tokens` |
+| `DELETE` | `/sts-github-app/installation/token` | `DELETE /installation/token` | `sts-revoke` |
+
+- **Authentication:** `Kilo-Relay-Authorization: Bearer <STS token>` signed by STS's own
+  `TokenSignerDO` (`workload: sts`, `audience: github-relay`,
+  `scope: github-relay:sts.github-app-mint`). No external STS policy grants this scope. The relay
+  verifies it against the staging or production STS JWKS matching its `iss` (controlled by
+  `RELAY_STS_ENVIRONMENTS`), and refuses any other workload or scope before reading a body or
+  calling GitHub. Relay-originated refusals carry `x-kilo-relay-error` so STS never confuses a
+  relay error with a GitHub App error.
+- **Request validation:** `GET` and `POST` require an RS256 App JWT in `Authorization` naming
+  `iss: Iv23liaoCOSZgYYc58tR` (within GitHub's 10-minute lifetime); `DELETE` requires a `Bearer` or
+  `token` installation credential. `GET` and `DELETE` refuse any body; `POST` caps the body at
+  4 KiB and validates exact keys `{ repositories, permissions }` (1–32 bare repository names, no
+  duplicates, and `GithubAppPermissionMapSchema` from `@kilocode/sts-contracts`) before
+  re-serializing the body to GitHub.
+- **Response validation:** `GET` verifies `id === 109297838`, `app_slug === "kilo-maintainer"`, and
+  `account.login === "Kilo-Org"` and returns only those fields. `POST` verifies
+  `repository_selection === "selected"`, exact case-insensitive repository match under `Kilo-Org/`,
+  exact permission match (plus implicit `metadata: read`), and expiry within one hour; if a 201
+  answer fails validation, the relay revokes the token best-effort and returns 502. GitHub 401,
+  403, 404, 422, and 429 errors pass through with at most GitHub's short string `message` and
+  numeric `Retry-After` so STS can classify causes such as `ip_allow_list`. Redirects are never
+  followed. No token, JWT, repository list, permission map, or body is logged.
+
 ## Logs
 
 One JSON line per request on stdout (journald): time, method, route name (`tree`, `compare`, ...),
@@ -123,7 +159,7 @@ Non-secret environment variables (neither mint flag is set by `deploy/github-rel
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_STS_ENVIRONMENTS` | `staging,production` | STS environments whose tokens it accepts (the unit sets `staging`) |
+| `RELAY_STS_ENVIRONMENTS` | `staging,production` | STS environments whose tokens it accepts (the unit sets `staging,production`) |
 | `RELAY_PUBLIC_URL` | `https://github-relay.kiloapps.io` | Its public origin, for the 401 challenge |
 | `RELAY_PORT` | `8080` | The loopback port Caddy proxies to |
 | `RELAY_MIGRATION_PROXY_MINT` | unset (off) | Only `staging` enables the normal route, and only with a staging STS verifier. |
@@ -247,10 +283,73 @@ root. `<relay-ip>` is the reserved address `migration-proxy-github-relay`; read 
 
 ## Production
 
-Only after the staging proof above passes and production rollout is approved: add a `production`
-grant of `github-relay` / `github-relay:migration-proxy.read` to
-`services/sts/policy/migration-proxy.yaml`, set `RELAY_STS_ENVIRONMENTS=staging,production` in the
-unit and redeploy it (step 5), then set the proxy's production `MIGRATION_PROXY_GITHUB_RELAY_URL`.
+`deploy/github-relay.service` enables `RELAY_STS_ENVIRONMENTS=staging,production` so the relay
+accepts production STS tokens for `/sts-github-app/*`. `migration-proxy` retains its staging-only
+STS grant until its own production rollout is approved.
+
+### Deploy order for STS GitHub App minting via relay
+
+Deploy `github-relay` **before** deploying `services/sts` (if STS sets `GITHUB_APP_RELAY_URL`
+first, the old relay rejects `/sts-github-app/*` with `403 not_allowed` and refuses production STS
+tokens).
+
+1. **Redeploy the `github-relay` VM** (from repository root on an authorized workstation):
+
+   ```sh
+   pnpm --filter github-relay build
+   SUMS=$(cd services/github-relay && shasum -a 256 dist/server.mjs deploy/Caddyfile \
+     deploy/github-relay.service | sed 's#  .*/#  #')
+   printf '%s\n' "$SUMS"   # keep with the deploy record
+   gcloud compute ssh github-relay --project=kilocode --zone=us-central1-a --tunnel-through-iap \
+     --command='rm -rf ~/github-relay-deploy && mkdir -m 0700 ~/github-relay-deploy'
+   gcloud compute scp --project=kilocode --zone=us-central1-a --tunnel-through-iap \
+     services/github-relay/dist/server.mjs services/github-relay/deploy/Caddyfile \
+     services/github-relay/deploy/github-relay.service github-relay:github-relay-deploy/
+   gcloud compute ssh github-relay --project=kilocode --zone=us-central1-a --tunnel-through-iap \
+     --command="set -e
+       cd ~/github-relay-deploy
+       printf '%s\n' '$SUMS' | sha256sum --check --strict
+       sudo install -m 0644 Caddyfile /etc/caddy/Caddyfile
+       sudo install -m 0644 github-relay.service /etc/systemd/system/github-relay.service
+       if [ -f /opt/github-relay/server.mjs ]; then sudo cp /opt/github-relay/server.mjs /opt/github-relay/server.mjs.previous; fi
+       sudo install -m 0644 server.mjs /opt/github-relay/server.mjs
+       sudo systemctl daemon-reload
+       sudo systemctl enable github-relay
+       sudo systemctl restart github-relay
+       sudo systemctl reload caddy
+       rm -rf ~/github-relay-deploy"
+   ```
+
+   Verify the VM is healthy and enforcing auth and path allow-lists:
+
+   ```sh
+   curl -fsS https://github-relay.kiloapps.io/healthz                                                       # ok
+   curl -s -o /dev/null -w '%{http_code}\n' https://github-relay.kiloapps.io/sts-github-app/orgs/Kilo-Org/installation   # 401
+   curl -s -o /dev/null -w '%{http_code}\n' https://github-relay.kiloapps.io/sts-github-app/orgs/Other-Org/installation  # 403
+   gcloud compute ssh github-relay --project=kilocode --zone=us-central1-a --tunnel-through-iap \
+     --command='sudo journalctl -u github-relay -n 20 --no-pager'
+   ```
+
+   Confirm the startup log line shows `"environments":["staging","production"]`.
+
+2. **Deploy STS (`services/sts`)** via the normal `main` production deploy (`.github/workflows/deploy-workers.yml`) so `sts` and `sts-staging` pick up `GITHUB_APP_RELAY_URL=https://github-relay.kiloapps.io/sts-github-app`.
+
+3. **Probe end-to-end:** after the kilocode caller switch returns, run:
+
+   ```sh
+   gh workflow run nix-hashes.yml -R Kilo-Org/kilocode --ref main -f sts_check=true
+   ```
+
+   (Or trigger a `Kilo-Org/cloud` workflow on `main` whose STS policy holds a `github-app-token` grant.)
+   Confirm:
+   - The `sts-check` job mints a token with HTTP 200 and exits 0.
+   - `sudo journalctl -u github-relay --since -10m` shows `route: "sts-installation"` (`status: 200`) and `route: "sts-access-tokens"` (`status: 201`) with `caller: "sts"` and `environment: "production"`, and zero tokens or bodies.
+   - `kilo-audit` records `ai.kilo.sts.github_app_token.minted` (and zero `mint_failed` rows).
+
+4. **Migration proxy production rollout (separate):** when approved, add a `production` grant of
+   `github-relay` / `github-relay:migration-proxy.read` to
+   `services/sts/policy/migration-proxy.yaml`, then set the proxy's production
+   `MIGRATION_PROXY_GITHUB_RELAY_URL`.
 
 ## Rotation
 

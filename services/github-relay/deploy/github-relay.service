@@ -8,8 +8,8 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/opt/node/bin/node --max-old-space-size=160 /opt/github-relay/server.mjs
-# Staging only until the production STS grant; then `staging,production` (README, "Production").
-Environment=RELAY_STS_ENVIRONMENTS=staging
+# Accepts staging and production STS tokens (README, "Production").
+Environment=RELAY_STS_ENVIRONMENTS=staging,production
 Environment=RELAY_PUBLIC_URL=https://github-relay.kiloapps.io
 Environment=RELAY_PORT=8080
 Environment=NODE_ENV=production

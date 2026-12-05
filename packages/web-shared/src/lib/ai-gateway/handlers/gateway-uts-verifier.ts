@@ -85,8 +85,8 @@ export async function verifyGatewayUtsBearer(
     inspection ?? undefined
   );
   // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
-  // lifetime claim, so the client allow-list, lifetime bound and CI payer rule describe only a
-  // signed grant. The same rule holds for it: this scope adds no organization, and the account check
+  // lifetime claim, so the client allow-list and lifetime bound describe only a signed grant. The
+  // same rule holds for it: this scope adds no organization, and the account check
   // that follows admits one only through the app's current effective membership.
   if (result.ok && result.credential === 'pat') {
     if (result.caller.kind !== 'pat') {
@@ -118,7 +118,6 @@ export async function verifyGatewayUtsBearer(
       allowCi: chat.allowCi,
       allowCiBot: chat.allowCiBot,
       watch: chat.watch,
-      payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
     },
     chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
       ? {

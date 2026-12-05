@@ -156,7 +156,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { handleLlmProxyRequest } from './llm-proxy';
-import { handleFimCompletionsRequest } from './fim-completions';
 import {
   createEmptyEnkryptOutputDetectors,
   createKiloDefaultEnkryptInputDetectors,
@@ -1628,81 +1627,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       );
     });
 
-    it('bills a signed CI grant to its configured organization and refuses any other', async () => {
-      const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-      const payer = JSON.stringify({
-        organizationId,
-        subjects: { 'ci-kilocode-docs-sync': user.id },
-      });
-      await runWithDualMode(
-        async () => {
-          mockedGetProvider.mockResolvedValue(
-            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-          );
-          const token = await fixture.token({
-            ...target,
-            client_id: 'ci-kilocode-docs-sync',
-            sub: user.id,
-          });
-          const response = await handleLlmProxyRequest(
-            makeRequest(makeBody(), {
-              authorization: `Bearer ${token}`,
-              'x-kilocode-organizationid': organizationId.toUpperCase(),
-            })
-          );
-          expect(response.status).toBe(200);
-          expect(mockedGetProvider).toHaveBeenCalledWith(
-            expect.objectContaining({
-              organizationId,
-              user: expect.objectContaining({ id: user.id }),
-            })
-          );
-          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-            kiloUserId: user.id,
-            organizationId,
-            is_free: false,
-          });
-          expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
-
-          const other = makeRequest(makeBody(), {
-            authorization: `Bearer ${token}`,
-            'x-kilocode-organizationid': randomUUID(),
-          });
-          expect((await handleLlmProxyRequest(other)).status).toBe(403);
-
-          // Chat without the header still bills the configured organization.
-          mockedAccountForMicrodollarUsage.mockClear();
-          const headerless = await handleLlmProxyRequest(
-            makeRequest(makeBody(), { authorization: `Bearer ${token}` })
-          );
-          expect(headerless.status).toBe(200);
-          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-            kiloUserId: user.id,
-            organizationId,
-          });
-
-          // The other inference routes refuse the same grant before any upstream work.
-          const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
-          const providerCalls = mockedGetProvider.mock.calls.length;
-          for (const [path, body] of [
-            ['/responses', { model: 'openai/gpt-4o', input: 'hello' }],
-            [
-              '/messages',
-              { model: 'openai/gpt-4o', messages: [{ role: 'user', content: 'hello' }] },
-            ],
-          ] as const) {
-            const refused = await handleLlmProxyRequest(
-              makeRequest(body, { authorization: `Bearer ${token}` }, path)
-            );
-            expect(refused.status).toBe(403);
-          }
-          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
-          expect(mockedGetProvider).toHaveBeenCalledTimes(providerCalls);
-        },
-        { KILO_GATEWAY_CI_INFERENCE: payer }
-      );
-    });
-
     it('uses the signed per-job CI bot and live membership on every inference route', async () => {
       const organizationId = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       const workload = 'ci-kilocode-landing-review-bot';
@@ -1798,41 +1722,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
-    it('refuses a signed CI grant on chat when the mapping is unset', async () => {
-      await runWithDualMode(async () => {
-        const token = await fixture.token({
-          ...target,
-          client_id: 'ci-kilocode-docs-sync',
-          sub: user.id,
-        });
-        const response = await handleLlmProxyRequest(
-          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
-        );
-        expect(response.status).toBe(403);
-        await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
-        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-        expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
-      });
-    });
-
-    it('refuses a signed CI grant on a non-chat gateway route', async () => {
-      await runWithDualMode(async () => {
-        const token = await fixture.token({
-          ...target,
-          client_id: 'ci-kilocode-docs-sync',
-          sub: user.id,
-        });
-        const response = await handleFimCompletionsRequest(
-          makeRequest(
-            { model: 'codestral-latest', prompt: 'hello' },
-            { authorization: `Bearer ${token}` },
-            '/fim/completions'
-          ) as never
-        );
-        expect(response.status).toBe(403);
-        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-      });
-    });
   });
 
   it('returns the authorization response for a refused account', async () => {

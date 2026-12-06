@@ -153,7 +153,6 @@ afterEach(() => {
 describe('cloudAgentNextRouter.getMessageResult request controls', () => {
   const input = { cloudAgentSessionId: sessionId, expectedWorktreeId: worktreeId, messageId };
 
-
   it('reads through the scoped browser session and never mints a legacy token', async () => {
     await expect(createCaller(scopedContext()).getMessageResult(input)).resolves.toEqual(answer);
     expect(mockQueryScopedMessageResult).toHaveBeenCalledTimes(1);
@@ -222,7 +221,6 @@ describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () =>
     if (originalHistoryFlag === undefined) delete process.env[HISTORY_FLAG];
     else process.env[HISTORY_FLAG] = originalHistoryFlag;
   });
-
 
   it('hydrates only through the scoped browser session and never mints a legacy token', async () => {
     await createCaller(scopedContext()).getSessionMessagesPage(input);

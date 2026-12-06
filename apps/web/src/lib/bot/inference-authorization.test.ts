@@ -279,4 +279,3 @@ it('returns a non-matching 403 untouched so the caller still reads its body', as
   expect(response.headers.get('x-fixture')).toBe('kept');
   await expect(response.json()).resolves.toEqual({ success: false, error: 'Access denied (R0)' });
 });
-

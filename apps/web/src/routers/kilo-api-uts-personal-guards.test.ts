@@ -179,7 +179,6 @@ describe('native UTS runtime reads at the procedure boundary', () => {
     delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
   });
 
-
   it('returns runtime state while forwarding the exact inbound Authorization', async () => {
     process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
     const runtime = baseGetSessionNextOutputSchema.parse({

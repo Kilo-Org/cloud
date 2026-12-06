@@ -211,7 +211,6 @@ afterEach(() => {
 });
 
 describe('cloudAgentNextRouter.getPreviewOptions request controls', () => {
-
   it('reads through the scoped browser session and never mints a legacy token', async () => {
     const result = await createCaller(scopedContext()).getPreviewOptions({
       cloudAgentSessionId: sessionId,
@@ -284,7 +283,6 @@ describe('cloudAgentNextRouter.getPreviewOptions request controls', () => {
 });
 
 describe('cloudAgentNextRouter.getStackedWorkspaceSource request controls', () => {
-
   it('passes the scoped reader as the session source and never mints a legacy token', async () => {
     const result = await createCaller(scopedContext()).getStackedWorkspaceSource({ worktreeId });
     expect(result).toEqual(stackedSource);

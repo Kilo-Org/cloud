@@ -142,7 +142,6 @@ describe('personal runtime control transport', () => {
     else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = original;
   });
 
-
   it.each([
     ['a legacy browser session', ctx],
     ['a device bearer', { ...ctx, credential: 'human_bearer' as const, deviceSessionId: 'device' }],

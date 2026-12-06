@@ -101,7 +101,6 @@ describe('mintTerminalTicket', () => {
     ptyId: 'pty_1',
   };
 
-
   it('turns a UTS refusal into a tRPC error when selected', async () => {
     process.env.CLOUD_AGENT_ENTRY_TICKET_ISSUER = 'uts';
     mintAccountTicket.mockResolvedValue({ kind: 'invalid_session' });

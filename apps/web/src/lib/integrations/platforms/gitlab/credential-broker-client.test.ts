@@ -34,17 +34,15 @@ jest.mock('./forge-grant', () => ({
 // The sender resolution is covered by the wire suites; here it only has to produce the
 // bounded legacy credential the assertions below already mock.
 jest.mock('../git-token-service-auth', () => ({
-  gitTokenServiceAuth: jest.fn(
-    async (_path: string, userId: string, organizationId?: string) => ({
-      headers: {
-        Authorization: `Bearer ${mockGenerateBoundedInternalServiceToken(userId, {
-          expiresIn: 300,
-          audience: 'git-token-service:gitlab-credentials',
-          organizationId,
-        })}`,
-      },
-    })
-  ),
+  gitTokenServiceAuth: jest.fn(async (_path: string, userId: string, organizationId?: string) => ({
+    headers: {
+      Authorization: `Bearer ${mockGenerateBoundedInternalServiceToken(userId, {
+        expiresIn: 300,
+        audience: 'git-token-service:gitlab-credentials',
+        organizationId,
+      })}`,
+    },
+  })),
 }));
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {

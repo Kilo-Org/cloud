@@ -127,4 +127,3 @@ it('reports unknown on a scoped refusal without falling back to the legacy read'
   expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
 });
-

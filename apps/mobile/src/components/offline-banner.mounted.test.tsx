@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one banner suite drives the connectivity probe, the transport gate, and the settings tree's banner over one harness */
 import { useSyncExternalStore } from 'react';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { onlineManager, QueryClient } from '@tanstack/react-query';
@@ -38,6 +39,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
 }));
+
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeIn: { duration: () => ({}) },

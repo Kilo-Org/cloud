@@ -1,7 +1,7 @@
 /* oxlint-disable @typescript-eslint/no-unsafe-call @typescript-eslint/no-unsafe-member-access */
 /* eslint-disable max-lines -- selection persistence and membership recovery share one provider harness */
 import { type QueryClient } from '@tanstack/react-query';
-import { type ComponentType, createElement, type ReactNode, useState } from 'react';
+import { type ComponentType, createElement, type ReactNode } from 'react';
 import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,18 +66,6 @@ type OrganizationContextValue = {
   setOrganizationId: (id: string | null) => void;
 };
 
-/**
- * Hands the provider a new token while the tree stays mounted, the way an
- * access-token rotation does: the same account and no auth-epoch bump.
- */
-const tokenRotation: { set: (token: string) => void } = { set: () => undefined };
-
-function RotatingTokenAuth({ children }: { children: ReactNode }): ReactNode {
-  const [token, setToken] = useState('t');
-  tokenRotation.set = setToken;
-  hoisted.useAuth.mockReturnValue({ token, hasSession: true, utsUserId: 'user-1' });
-  return createElement(OrganizationProvider, null, children);
-}
 
 async function mountProvider(
   wrapper: ComponentType<{ children: ReactNode }> = OrganizationProvider
@@ -265,67 +253,6 @@ describe('OrganizationProvider.setOrganizationId', () => {
 
     unmount();
   });
-
-  /**
-   * Storage double backed by one map whose calls park on demand, so a test can
-   * rotate the token while a save is in flight and then release it.
-   */
-  function installStorageDouble(): {
-    stored: Map<string, string>;
-    park: () => void;
-    releaseAll: () => Promise<void>;
-  } {
-    const stored = new Map<string, string>();
-    const gates: (() => void)[] = [];
-    let parked = false;
-    async function waitWhileParked(): Promise<void> {
-      if (!parked) {
-        return;
-      }
-      const { promise, resolve } = Promise.withResolvers<undefined>();
-      gates.push(() => {
-        resolve(undefined);
-      });
-      await promise;
-    }
-    hoisted.getItemAsync.mockImplementation(async (key: string) => {
-      await Promise.resolve();
-      return stored.get(key) ?? null;
-    });
-    hoisted.setAccountMetadata.mockImplementation(async (key: string, value: string) => {
-      await waitWhileParked();
-      stored.set(key, value);
-    });
-    hoisted.deleteAccountMetadata.mockImplementation(async (key: string) => {
-      await waitWhileParked();
-      stored.delete(key);
-    });
-    return {
-      stored,
-      park: () => {
-        parked = true;
-      },
-      releaseAll: async () => {
-        parked = false;
-        // Every parked call is released at once; callers await the observable
-        // state with `waitFor` rather than a fixed delay.
-        await act(async () => {
-          for (const release of gates.splice(0)) {
-            release();
-          }
-          await Promise.resolve();
-        });
-      },
-    };
-  }
-
-  /** Rotates the access token without a sign-out, as the refresh path does. */
-  async function rotateToken(): Promise<void> {
-    await act(async () => {
-      tokenRotation.set('t2');
-      await Promise.resolve();
-    });
-  }
 
 });
 

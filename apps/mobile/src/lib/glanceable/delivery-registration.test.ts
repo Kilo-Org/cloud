@@ -79,12 +79,11 @@ vi.mock('expo-secure-store', () => ({
 // the signed-in token through `setActiveToken`, so the mock mints exactly that token and refuses
 // once the epoch has moved.
 vi.mock('@/lib/auth/uts-api', () => ({
-  kiloApiAccessToken: async () => {
+  kiloApiAccessToken: () => {
     const active = getActiveToken();
-    if (active === null) {
-      throw new Error('not authenticated');
-    }
-    return active.token;
+    return active === null
+      ? Promise.reject(new Error('not authenticated'))
+      : Promise.resolve(active.token);
   },
 }));
 

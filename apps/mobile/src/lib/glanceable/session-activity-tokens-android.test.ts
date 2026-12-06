@@ -130,7 +130,7 @@ describe('registerAndroidSessionToken', () => {
 
 describe('a release while the registration is in flight', () => {
   it('does not claim the row it deleted, so a re-follow upserts it again', async () => {
-    const { promise: upsert, resolve: answer } = Promise.withResolvers<undefined>();
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
     mocks.register.mockReturnValueOnce(upsert);
 
     const first = registerAndroidSessionToken(FOLLOW);
@@ -141,7 +141,7 @@ describe('a release while the registration is in flight', () => {
     const release = releaseAndroidSessionToken('session-1');
     // Follow again before the first upsert answers.
     const second = registerAndroidSessionToken(FOLLOW);
-    answer(undefined);
+    answer({ success: true });
     await Promise.all([first, release, second]);
 
     // The re-follow is the later call, so the release's delete is superseded
@@ -153,14 +153,14 @@ describe('a release while the registration is in flight', () => {
   });
 
   it('leaves no row claimed when nothing follows the session afterwards', async () => {
-    const { promise: upsert, resolve: answer } = Promise.withResolvers<undefined>();
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
     mocks.register.mockReturnValueOnce(upsert);
     const first = registerAndroidSessionToken(FOLLOW);
     await vi.waitFor(() => {
       expect(mocks.register).toHaveBeenCalledTimes(1);
     });
     const release = releaseAndroidSessionToken('session-1');
-    answer(undefined);
+    answer({ success: true });
     await Promise.all([first, release]);
 
     // A later follow must upsert: the row was deleted after the first upsert.
@@ -286,7 +286,7 @@ describe('the per-session generation map', () => {
     // The release is the later call, so its delete must run. The registration
     // that was on the wire finishes first and prunes what it can; pruning the
     // release's generation then would make its delete look superseded.
-    const { promise: upsert, resolve: answer } = Promise.withResolvers<undefined>();
+    const { promise: upsert, resolve: answer } = Promise.withResolvers<{ success: boolean }>();
     mocks.register.mockReturnValueOnce(upsert);
     const first = registerAndroidSessionToken(FOLLOW);
     await vi.waitFor(() => {
@@ -300,7 +300,7 @@ describe('the per-session generation map', () => {
       return mocks.deviceToken;
     });
     const release = releaseAndroidSessionToken('session-1');
-    answer(undefined);
+    answer({ success: true });
     await first;
     openTokenRead(undefined);
     await release;

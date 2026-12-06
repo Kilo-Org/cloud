@@ -126,27 +126,6 @@ the port at boot.
 5. Create an AMI from the stopped builder, record its ID for `AmiId`, and terminate the builder.
    The image must not contain `/etc/kilo/github-egress.env`: the stack writes it for each instance.
 
-## Verify the denial filter
-
-The stack creates the denial metric filter from a pattern that must match the collector's event
-format. Before the first apply, check the pattern against events from an instance of the baked AMI:
-
-1. Start an instance from the AMI, send one denied request and one normal request, and capture the
-   two events as the CloudWatch agent publishes them. Each event is a JSON object with the journal
-   fields under `body`, and the service line is the string in `body.MESSAGE`.
-2. Run the CloudWatch evaluator with the pattern from `DenialMetricFilter` in
-   `template.egress.json`:
-
-   ```sh
-   aws logs test-metric-filter --region us-east-1 \
-     --filter-pattern '{ $.body.MESSAGE = "*github_egress_denied*" }' \
-     --log-event-messages '<denial event>' '<normal request event>'
-   ```
-
-   Only the denial event must match; the normal request must produce no metric value. If the
-   denial does not match, correct the filter before the first apply.
-3. Terminate the instance.
-
 ## Apply
 
 1. Create and DNS-validate an ACM certificate in `us-east-1` for the public host name, for example
@@ -178,6 +157,42 @@ format. Before the first apply, check the pattern against events from an instanc
    The load balancer addresses are not fixed and are never declared. The stack retains both egress
    addresses, so a stack delete or a replacement does not release them; see
    [Retained addresses](#retained-addresses).
+
+## Verify the denial filter after the first apply
+
+The stack creates the denial metric filter from a pattern that must match the CloudWatch agent's
+journald envelope. The repository test only simulates that JSON filter, so check the real
+evaluator once the stack runs and the public host name points at the load balancer:
+
+1. Send two requests through the public host name:
+   - one to a destination outside the allow list, for example
+     `POST https://egress.example.com/example-caller/not-allowed.example/`. The service refuses it
+     before authentication and writes a `github_egress_denied` line.
+   - one normal request from a configured caller with a valid STS token.
+
+   The service writes both lines to the stack's `/kilo/github-egress` log group; the agent flushes
+   the journal every 5 seconds.
+2. Read the two events as the collector published them:
+
+   ```sh
+   aws logs filter-log-events --region us-east-1 --log-group-name /kilo/github-egress \
+     --filter-pattern 'github_egress' --limit 5 \
+     --query 'events[].message' --output json
+   ```
+
+   `filter-log-events` uses a different pattern syntax from a metric filter; the plain term
+   `github_egress` returns both lines.
+3. Run the CloudWatch evaluator with the pattern from `DenialMetricFilter` in
+   `template.egress.json`:
+
+   ```sh
+   aws logs test-metric-filter --region us-east-1 \
+     --filter-pattern '{ $.body.MESSAGE = "*github_egress_denied*" }' \
+     --log-event-messages '<denial message>' '<normal request message>'
+   ```
+
+   Only the denial message must match. If it does not, correct `DenialMetricFilter` in
+   `template.egress.json` and deploy the stack again before you rely on the denial alarm.
 
 ## Retained addresses
 

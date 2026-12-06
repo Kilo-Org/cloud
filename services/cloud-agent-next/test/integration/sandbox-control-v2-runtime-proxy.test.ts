@@ -1795,7 +1795,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect((await sandboxStub.status({ sessionId })).view.state).toBe('ready');
     });
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin, 'kilo-api'
+      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin, 'kilo-api')
     ).not.toBeNull();
 
     // A new wrapperId is a different wrapper instance: the ready route is lost
@@ -1814,7 +1814,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const secondHandle = second.credentials?.proxy?.handle ?? '';
     expect(secondHandle).not.toBe(firstHandle);
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin, 'kilo-api'
+      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin, 'kilo-api')
     ).not.toBeNull();
     expect(await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin)).toBeNull();
   });
@@ -1844,7 +1844,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     // The route stays preparing (no `session.ready`), so the restart re-sends
     // `session.prepare` for the SAME attempt and grant.
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin, 'kilo-api'
+      await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin, 'kilo-api')
     ).not.toBeNull();
 
     wrapper.close();
@@ -1863,7 +1863,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     // fence and must be replaced by a fresh, resolvable one.
     expect(secondHandle).not.toBe(firstHandle);
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin, 'kilo-api'
+      await sessionStub.resolveRuntimeCredentialProxyGrant(secondHandle, origin, 'kilo-api')
     ).not.toBeNull();
     expect(await sessionStub.resolveRuntimeCredentialProxyGrant(firstHandle, origin)).toBeNull();
   });

@@ -44,17 +44,6 @@ const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
  * `sts`: production mints from production STS for its own origin only, and a local development run
  * from the loopback STS to the loopback Worker. A token never follows a redirect.
  */
-const sessionSyncSender = resolveServiceSenderAuth({
-  auth: 'sts',
-  url: SESSION_SYNC_WORKER_URL,
-  productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
-  runtime: process.env,
-});
-const sessionSyncEraseBaseUrl =
-  sessionSyncSender.kind === 'sts' && sessionSyncSender.environment === 'production'
-    ? SESSION_SYNC_PRODUCTION_ORIGIN
-    : SESSION_SYNC_WORKER_URL;
-
 async function loadLeafSessions(userId: string) {
   return db
     .select({ session_id: cli_sessions_v2.session_id })
@@ -199,6 +188,16 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   if (!SESSION_INGEST_WORKER_URL || !SESSION_SYNC_WORKER_URL) {
     return configurationMissing();
   }
+  const sessionSyncSender = resolveServiceSenderAuth({
+    auth: 'sts',
+    url: SESSION_SYNC_WORKER_URL,
+    productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
+    runtime: process.env,
+  });
+  const sessionSyncEraseBaseUrl =
+    sessionSyncSender.kind === 'sts' && sessionSyncSender.environment === 'production'
+      ? SESSION_SYNC_PRODUCTION_ORIGIN
+      : SESSION_SYNC_WORKER_URL;
   // A refused switch is a configuration fault like a missing secret, not a transient one: the step
   // needs attention rather than retries.
   if (sessionSyncSender.kind === 'refused') {

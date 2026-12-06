@@ -796,8 +796,9 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   });
 
   it('keeps the legacy reading of an unreadable 2xx acknowledgement', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const client = await load(undefined);
-    const sentry = await import('@sentry/nextjs');
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,

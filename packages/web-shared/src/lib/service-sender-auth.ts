@@ -132,15 +132,15 @@ export function resolveServiceSenderAuth(config: {
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
+  if (config.webOnly === true && !isWebStsWorkload()) {
+    return { kind: 'refused', reason: 'not_web_workload' };
+  }
   const origin = environment === 'production' ? config.productionOrigin : undefined;
   const allowed =
     origin === undefined
       ? urlCarriesToken(config.url, environment)
       : isProductionOriginUrl(config.url, origin);
   if (!allowed) return { kind: 'refused', reason: 'insecure_url' };
-  if (config.webOnly === true && !isWebStsWorkload()) {
-    return { kind: 'refused', reason: 'not_web_workload' };
-  }
   return { kind: 'sts', environment };
 }
 

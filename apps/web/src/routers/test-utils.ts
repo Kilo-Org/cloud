@@ -48,7 +48,8 @@ export async function createSessionCallerForUser(
   }
   return createCaller({
     user,
-    credential: 'session',
+    // A UTS browser session authenticates as `uts_session`, not `session`.
+    credential: opts?.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,

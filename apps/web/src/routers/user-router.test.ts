@@ -3471,6 +3471,32 @@ describe('user router - passkeys', () => {
     ]);
   });
 
+  it('renames an owned passkey from a UTS browser session', async () => {
+    const row = await insertPasskey(owner.id, 'Work laptop');
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+
+    await expect(caller.user.renamePasskey({ id: row.id, name: 'Home desktop' })).resolves.toEqual({
+      success: true,
+    });
+    const [stored] = await db
+      .select()
+      .from(passkey_credentials)
+      .where(eq(passkey_credentials.id, row.id));
+    expect(stored?.name).toBe('Home desktop');
+  });
+
+  it('deletes an owned passkey from a UTS browser session', async () => {
+    const row = await insertPasskey(owner.id, 'Work laptop');
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+
+    await expect(caller.user.deletePasskey({ id: row.id })).resolves.toEqual({ success: true });
+    const stored = await db
+      .select()
+      .from(passkey_credentials)
+      .where(eq(passkey_credentials.id, row.id));
+    expect(stored).toHaveLength(0);
+  });
+
   it('refuses to delete another user passkey and leaves it in place', async () => {
     const row = await insertPasskey(other.id, 'Other passkey');
     const caller = await createSessionCallerForUser(owner.id);

@@ -25,6 +25,7 @@ import {
   setNamedOrganizationPolicyLink,
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -160,7 +161,7 @@ function modelOnlyGroup<Group extends { policies: OrganizationGroupPolicies }>({
 // MCP can forward a personal bearer, so human_bearer is not a browser session.
 function isPermissionPolicyAdminSession(ctx: TRPCContext) {
   return (
-    ctx.credential === 'session' &&
+    isBrowserSessionCredential(ctx.credential) &&
     !ctx.authViaToken &&
     !ctx.headersList?.has('authorization') &&
     !ctx.cloudAgentAuthority &&

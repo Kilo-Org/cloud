@@ -899,8 +899,7 @@ describe('getAuthorizedOrgContext', () => {
     test('binds the bearer gate to the path organization for a signed-organization token', async () => {
       const member = await insertTestUser();
       const calls: Parameters<typeof getUserFromAuth>[0][] = [];
-      const segment = (value: unknown) =>
-        Buffer.from(JSON.stringify(value)).toString('base64url');
+      const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
       const token = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({ org: testOrganizationId })}.signature`;
 
       await getAuthorizedOrgContext(testOrganizationId, undefined, {

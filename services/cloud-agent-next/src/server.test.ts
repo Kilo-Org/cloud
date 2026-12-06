@@ -1866,7 +1866,8 @@ describe('server runtime credential proxy', () => {
       const token = jwt.sign({ exp: 4_000_000_000 }, secret);
       const binding = vi.fn(async (request: Request) => {
         expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
-        expect(request.headers.get('X-Internal-Secret')).toBe('internal-secret');
+        // The binding's `props.caller` identifies the facade; no shared secret is forwarded.
+        expect(request.headers.get('X-Internal-Secret')).toBeNull();
         expect(request.headers.get('X-Kilo-Cloud-Agent-Session')).toBe('workspace_proxy');
         expect(request.headers.get('X-Kilo-Root-Session')).toBe(root);
         expect(request.headers.get('X-Kilo-Session-Scope-Protocol')).toBe('1');
@@ -1889,7 +1890,6 @@ describe('server runtime credential proxy', () => {
       });
       const env = Object.assign(createEnv(), {
         WORKER_URL: 'https://worker.test/runtime',
-        INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
         SESSION_INGEST: { fetch: binding },
       });
       env.SANDBOX_SESSION.get.mockReturnValue({

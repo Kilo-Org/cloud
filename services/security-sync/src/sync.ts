@@ -2239,8 +2239,11 @@ export async function syncOwner(params: {
   notificationMaterializationEnabled?: boolean;
   budgetMs?: number;
   chunkIndex?: number;
-  /** Sends the job's installation-token GitHub reads through the shared egress. */
-  githubEgress?: GitHubEgressFetch | null;
+  /**
+   * Resolves the job's installation-token GitHub route. Called only in a repository sync, at the
+   * first GitHub read, so a disabled or stale no-op never needs egress configuration.
+   */
+  githubEgress?: () => GitHubEgressFetch | null;
 }): Promise<SyncResult> {
   const { db: database, gitTokenService, owner, runId, actor, repoFullName } = params;
   const trigger = params.trigger ?? 'scheduled';
@@ -2770,8 +2773,8 @@ async function syncRepo(params: {
   notificationPolicy: SecurityNotificationPolicy | null;
   notificationRecipientUserIds: string[];
   autoAnalysisEnabledAt: string | null;
-  /** Sends this repository's installation-token GitHub reads through the shared egress. */
-  githubEgress?: GitHubEgressFetch | null;
+  /** Resolves this repository's installation-token GitHub route at the first read. */
+  githubEgress?: () => GitHubEgressFetch | null;
 }): Promise<SyncResult> {
   const {
     db: database,
@@ -2797,10 +2800,11 @@ async function syncRepo(params: {
   );
   const result = createEmptySyncResult();
 
+  const githubEgress = params.githubEgress?.() ?? null;
   const fetchResult = await fetchAllDependabotAlerts(
     token,
     repositoryId,
-    params.githubEgress ?? undefined
+    githubEgress ?? undefined
   );
 
   if (fetchResult.status === 'auth_invalid') {

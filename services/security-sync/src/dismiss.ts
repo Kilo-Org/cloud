@@ -216,8 +216,11 @@ export async function processSecurityFindingDismissal(params: {
   db: WorkerDb;
   gitTokenService: DismissTokenService;
   message: SecurityDismissMessage;
-  /** Sends the GitHub writeback through the shared egress for an enrolled organization. */
-  githubEgress?: GitHubEgressFetch | null;
+  /**
+   * Resolves the GitHub writeback route for an enrolled organization. Called only at the
+   * writeback, so a local-only or already-dismissed finding never needs egress configuration.
+   */
+  githubEgress?: () => GitHubEgressFetch | null;
 }): Promise<FindingDismissalResult> {
   const stageContext = {
     commandId: params.message.commandId,
@@ -480,7 +483,8 @@ export async function processSecurityFindingDismissal(params: {
       const alertPath = repositoryId
         ? `repositories/${repositoryId}`
         : `repos/${target.repoOwner}/${target.repoName}`;
-      const response = await (params.githubEgress ?? fetch)(
+      const githubEgress = params.githubEgress?.() ?? null;
+      const response = await (githubEgress ?? fetch)(
         `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
         {
           method: 'PATCH',

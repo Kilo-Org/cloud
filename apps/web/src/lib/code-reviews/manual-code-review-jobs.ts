@@ -27,7 +27,7 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
-import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
@@ -120,6 +120,11 @@ type GitHubPullRequestFetchResult =
   | {
       status: 'error';
       message: string;
+    }
+  | {
+      status: 'egress_refused';
+      message: string;
+      error: GitHubEgressError;
     };
 
 const GitHubPullRequestApiSchema = z.object({
@@ -583,6 +588,8 @@ async function resolveConnectedGitHubSource(
   }
 
   let sawReadOnlyIntegration = false;
+  let sawEgressRefusal = false;
+  let egressError: GitHubEgressError | undefined;
   const errors: string[] = [];
   for (const integration of integrations) {
     if (integration.github_app_type === 'lite') {
@@ -597,13 +604,28 @@ async function resolveConnectedGitHubSource(
       appType,
       integration.id
     );
-    const egress = await gitHubEgressFetchForInstallation(integration.platform_installation_id);
+    let egress: GitHubEgressFetch | null;
+    try {
+      egress = await gitHubEgressFetchForInstallation(integration.platform_installation_id);
+    } catch (error) {
+      if (error instanceof GitHubEgressError) {
+        sawEgressRefusal = true;
+        egressError ??= error;
+        errors.push(error.message);
+        continue;
+      }
+      throw error;
+    }
     const result = await fetchGitHubPullRequest(parsed, tokenData.token, egress);
     if (result.status === 'ok') {
       validateOpenGitHubPullRequest(result.pullRequest);
       return buildGitHubSource(result.pullRequest, integration.id);
     }
-    if (result.status === 'error') {
+    if (result.status === 'egress_refused') {
+      sawEgressRefusal = true;
+      egressError ??= result.error;
+      errors.push(result.message);
+    } else if (result.status === 'error') {
       errors.push(result.message);
     }
   }
@@ -616,6 +638,14 @@ async function resolveConnectedGitHubSource(
       code: 'PRECONDITION_FAILED',
       message:
         'GitHub Lite is read-only. Connect the standard GitHub App to publish manual Code Reviewer findings.',
+    });
+  }
+
+  if (sawEgressRefusal) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'GitHub is temporarily unavailable through the shared egress. Try again shortly.',
+      cause: egressError,
     });
   }
 
@@ -871,6 +901,9 @@ async function fetchGitHubPullRequest(
   } catch (error) {
     if (error instanceof ProviderFetchError && (error.status === 403 || error.status === 404)) {
       return { status: 'inaccessible' };
+    }
+    if (error instanceof GitHubEgressError) {
+      return { status: 'egress_refused', message: error.message, error };
     }
     return { status: 'error', message: error instanceof Error ? error.message : String(error) };
   }

@@ -573,7 +573,8 @@ async function processSecurityDismissMessage(
     db,
     gitTokenService: env.GIT_TOKEN_SERVICE,
     message: parsed.data,
-    githubEgress: gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -679,10 +680,11 @@ async function processSecuritySyncMessage(
       'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
     ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
-    githubEgress: gitHubEgressFetchForOrganization(
-      env,
-      'organizationId' in owner ? owner.organizationId : null
-    ),
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(
+        env,
+        'organizationId' in owner ? owner.organizationId : null
+      ),
   });
 
   if (result.staleChunk) {

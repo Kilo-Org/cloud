@@ -8,6 +8,7 @@ import {
   type GitHubEgressFetch,
   type GitHubEgressTransport,
 } from './client';
+import { GITHUB_EGRESS_CLIENT_FAILED_EVENT } from './contract';
 
 /**
  * The bindings a Worker's egress client needs. `GITHUB_EGRESS_ORIGIN` is the egress HTTPS origin
@@ -66,6 +67,16 @@ export function createWorkerGitHubEgressFetch(
   options: GitHubEgressWorkerOptions = {}
 ): GitHubEgressFetch {
   const ctx = options.ctx;
+  if (options.serviceTokens === undefined && !canMint(env.STS)) {
+    console.log(
+      JSON.stringify({
+        event: GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+        code: 'egress_sts_binding_missing',
+        duration_ms: 0,
+      })
+    );
+    throw new Error('The STS service binding is missing');
+  }
   return createGitHubEgressFetch({
     egressOrigin: env.GITHUB_EGRESS_ORIGIN ?? '',
     caller,

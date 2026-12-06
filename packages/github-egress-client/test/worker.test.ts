@@ -76,7 +76,7 @@ describe('createWorkerGitHubEgressFetch', () => {
     );
   });
 
-  it('fails closed when the STS binding is missing', () => {
+  it('logs a stable failure and fails closed when the STS binding is missing', () => {
     expect(() =>
       createWorkerGitHubEgressFetch(
         { GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
@@ -84,6 +84,14 @@ describe('createWorkerGitHubEgressFetch', () => {
         ORGANIZATION_ID
       )
     ).toThrow('STS');
+    expect(logSpy).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'github_egress_client_failed',
+        code: 'egress_sts_binding_missing',
+        duration_ms: 0,
+      })
+    );
+    expect(logSpy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps one service-token client per STS binding', async () => {

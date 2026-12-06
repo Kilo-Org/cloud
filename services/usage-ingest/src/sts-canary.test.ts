@@ -13,9 +13,13 @@ import { afterEach, beforeAll, describe, expect, it, vi, type MockInstance } fro
 import {
   handleStsCanaryVerify,
   runStsCanary,
+  STS_CANARY_METADATA_PATH,
+  STS_CANARY_RESOURCE_PATH,
+  stsCanaryResourceMetadata,
   WEB_CALL_TIMEOUT_MS,
   type StsCanaryEnv,
 } from './sts-canary';
+import { USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 
 const STS_URL = 'https://sts.kiloapps.io';
@@ -107,7 +111,9 @@ describe('POST /sts-canary/verify', () => {
 
     const missing = await verifyWith(null);
     expect(missing.status).toBe(401);
-    expect(missing.headers.get('www-authenticate')).toContain('resource_metadata=');
+    expect(missing.headers.get('www-authenticate')).toContain(
+      `resource_metadata="${USAGE_INGEST_RESOURCE_ORIGINS.production}${STS_CANARY_METADATA_PATH}"`
+    );
 
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
     expect(logged).toContain('sts_canary_verify_refused');
@@ -182,6 +188,26 @@ describe('POST /sts-canary/verify', () => {
       { STS_URL: loopback, STS_ENVIRONMENT: 'production' }
     );
     expect(refused.status).toBe(503);
+  });
+});
+
+describe('GET /.well-known/oauth-protected-resource/internal/sts-canary', () => {
+  it('serves the canary metadata from its own STS settings', async () => {
+    const response = stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'production' });
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(response?.json()).resolves.toEqual({
+      resource: `${USAGE_INGEST_RESOURCE_ORIGINS.production}${STS_CANARY_RESOURCE_PATH}`,
+      authorization_servers: [STS_URL],
+      scopes_supported: ['usage-ingest:sts.canary'],
+      bearer_methods_supported: ['header'],
+    });
+  });
+
+  it('is absent while the canary STS settings are missing or disagree', () => {
+    expect(stsCanaryResourceMetadata({})).toBeNull();
+    expect(stsCanaryResourceMetadata({ STS_URL })).toBeNull();
+    expect(stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'staging' })).toBeNull();
   });
 });
 

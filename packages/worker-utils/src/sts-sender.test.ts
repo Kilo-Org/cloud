@@ -57,6 +57,15 @@ describe('readStsToken', () => {
     });
   });
 
+  it('forwards read options to the token client, an aborted signal included', async () => {
+    const sts = binding(issue);
+
+    expect(
+      await readStsToken(sts, TARGET, undefined, { signal: AbortSignal.abort() })
+    ).toMatchObject({ kind: 'unavailable', reason: 'token_unavailable' });
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+  });
+
   it('keeps one token client per binding', async () => {
     const first = binding(issue);
     const second = binding(issue);

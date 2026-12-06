@@ -2,6 +2,7 @@ import {
   ServiceTokenError,
   workerServiceTokensFor,
   type MintBinding,
+  type ServiceTokenReadOptions,
   type ServiceTokenRequest,
   type ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
@@ -86,11 +87,15 @@ export type StsTokenRead =
 export async function readStsToken(
   binding: MintBinding | undefined,
   request: ServiceTokenRequest,
-  ctx?: ServiceTokensExecutionContext
+  ctx?: ServiceTokensExecutionContext,
+  options?: ServiceTokenReadOptions
 ): Promise<StsTokenRead> {
   if (binding === undefined) return { kind: 'unavailable', reason: 'sts_binding_missing' };
   try {
-    return { kind: 'token', token: await workerServiceTokensFor(binding).get(request, ctx) };
+    return {
+      kind: 'token',
+      token: await workerServiceTokensFor(binding).get(request, ctx, options),
+    };
   } catch (error) {
     if (error instanceof ServiceTokenError && error.reason === 'denied') {
       return { kind: 'unavailable', reason: 'token_denied', deniedReason: error.deniedReason };

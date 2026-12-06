@@ -1,4 +1,9 @@
-import type { MintBinding, ServiceTokenRequest } from '@kilocode/service-token-client';
+import type {
+  MintBinding,
+  ServiceTokenRequest,
+  ServiceTokensExecutionContext,
+} from '@kilocode/service-token-client';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth } from './sts-sender';
 
 /**
@@ -17,6 +22,11 @@ export type WebInternalAuthEnv = {
   WEB_INTERNAL_AUTH?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding;
+  /**
+   * `STS_URL`: the loopback issuer `sts-local` serves names the local development stack, whose
+   * web app is on `http://localhost:<port>`; a deployed block never names it.
+   */
+  STS_ISSUER?: string;
 };
 
 /**
@@ -28,7 +38,11 @@ export function productionWebInternalAuth(
   env: WebInternalAuthEnv,
   production: boolean
 ): WebInternalAuthEnv {
-  return production ? { ...env, WEB_INTERNAL_AUTH: 'sts' } : env;
+  // Production sends only to `WEB_PRODUCTION_ORIGINS`: dropping the loopback issuer leaves no
+  // path for the local origin allowance below.
+  return production
+    ? { ...env, WEB_INTERNAL_AUTH: 'sts', STS_ISSUER: undefined }
+    : env;
 }
 
 // The web-app sender scopes live in `@kilocode/sts-contracts`; re-exported here for the senders
@@ -85,6 +99,25 @@ export function isWebProductionOrigin(url: string): boolean {
   }
 }
 
+/**
+ * A loopback `http://localhost:<port>` or `http://127.0.0.1:<port>` origin. Only a local
+ * development stack names the loopback STS, so this never widens a deployed sender's pin.
+ */
+export function isLocalWebOrigin(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.protocol === 'http:' &&
+      parsed.port !== '' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The resolved credential: an STS token, the legacy secret, or why there is neither. */
 export type WebInternalServiceCredential =
   | { kind: 'sts'; token: string }
@@ -131,13 +164,16 @@ function unavailable(
  * waits for a renewal it starts rather than handing it to `waitUntil`. `secret` is read only in
  * `legacy` mode; a rejection propagates, as the secret read did before. `url` is the target of the
  * request: when given in `sts` mode, a URL outside `WEB_PRODUCTION_ORIGINS` refuses before any
- * mint, so a token never leaves for another origin. Absent, the caller owns that pin.
+ * mint, so a token never leaves for another origin; a loopback web app is allowed only when the
+ * deployment names the loopback STS (`LOCAL_STS_ISSUER`), which no deployed block does. Absent,
+ * the caller owns that pin. `options` aborts the wait and hands a renewal to the invocation.
  */
 export async function resolveWebInternalCredential(
   env: WebInternalAuthEnv,
   target: ServiceTokenRequest,
   secret: () => Promise<string | null | undefined>,
-  url?: string
+  url?: string,
+  options?: { ctx?: ServiceTokensExecutionContext; signal?: AbortSignal }
 ): Promise<WebInternalServiceCredential> {
   const mode = senderAuth(env.WEB_INTERNAL_AUTH);
   if (mode === null) return unavailable(target, 'auth_misconfigured');
@@ -145,10 +181,13 @@ export async function resolveWebInternalCredential(
     const value = await secret();
     return value ? { kind: 'legacy', secret: value } : unavailable(target, 'secret_missing');
   }
+  // Production is pinned to `WEB_PRODUCTION_ORIGINS`: only a local development stack, which names
+  // the loopback STS issuer, may send its token to its own loopback web app.
   if (url !== undefined && !isWebProductionOrigin(url)) {
-    return unavailable(target, 'origin_mismatch');
+    const local = env.STS_ISSUER === LOCAL_STS_ISSUER && isLocalWebOrigin(url);
+    if (!local) return unavailable(target, 'origin_mismatch');
   }
-  const read = await readStsToken(env.STS, target);
+  const read = await readStsToken(env.STS, target, options?.ctx, { signal: options?.signal });
   if (read.kind === 'token') return { kind: 'sts', token: read.token };
   switch (read.reason) {
     case 'sts_binding_missing':
@@ -173,9 +212,16 @@ export async function webInternalCredential(
   env: WebInternalAuthEnv,
   target: ServiceTokenRequest,
   legacy: LegacyWebInternalCredential,
-  url?: string
+  url?: string,
+  options?: { ctx?: ServiceTokensExecutionContext; signal?: AbortSignal }
 ): Promise<WebInternalCredential> {
-  const credential = await resolveWebInternalCredential(env, target, legacy.secret, url);
+  const credential = await resolveWebInternalCredential(
+    env,
+    target,
+    legacy.secret,
+    url,
+    options
+  );
   switch (credential.kind) {
     case 'sts':
       return { kind: 'ready', header: 'authorization', value: `Bearer ${credential.token}` };

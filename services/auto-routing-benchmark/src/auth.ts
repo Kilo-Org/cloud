@@ -190,17 +190,27 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
  * binding calls name another host). There is no staging deployment, so staging names the local
  * Worker, on loopback.
  */
-function createReceiver() {
+function createReceiver(
+  routes: readonly InternalRouteContract[] = Object.values(RECEIVER_ROUTES)
+) {
   return createInternalServiceReceiver({
     receiver: RECEIVER,
     audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
-    routes: Object.values(RECEIVER_ROUTES),
+    routes,
     resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
     localOrigin: 'http://localhost:8814',
   });
 }
 
 const metadataReceiver = createReceiver();
+
+/**
+ * A non-production deployment refuses caseAdmit with 500, so its metadata must not advertise a
+ * scope no route there can use.
+ */
+const nonProductionMetadataReceiver = createReceiver(
+  Object.values(RECEIVER_ROUTES).filter(route => route.scope !== ROUTE_CONTRACTS.caseAdmit.scope)
+);
 
 /** RFC 9728 protected-resource metadata path; every STS challenge names it. */
 export const RESOURCE_METADATA_PATH = metadataReceiver.metadataPath;
@@ -219,27 +229,11 @@ export type AdminCredentialEnv = {
  * `GET /.well-known/oauth-protected-resource` (RFC 9728): the metadata the STS challenge names,
  * from configuration and code only; null when the STS environment is not configured.
  */
-export async function protectedResourceMetadata(
-  env: Env & AdminCredentialEnv
-): Promise<Response | null> {
-  const response = metadataReceiver.stsProtectedResourceMetadata(env);
-  // A non-production deployment refuses caseAdmit with 500, so it must not advertise a scope no
-  // route here can use.
-  if (response === null || env.STS_ENVIRONMENT === 'production') return response;
-  const document: unknown = await response.json();
-  if (typeof document !== 'object' || document === null || !('scopes_supported' in document)) {
-    return response;
-  }
-  const scopes = document.scopes_supported;
-  if (!Array.isArray(scopes)) return response;
-  const scopesSupported: unknown[] = scopes;
-  return Response.json(
-    {
-      ...document,
-      scopes_supported: scopesSupported.filter(scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope),
-    },
-    { headers: response.headers }
-  );
+export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
+  return (env.STS_ENVIRONMENT === 'production'
+    ? metadataReceiver
+    : nonProductionMetadataReceiver
+  ).stsProtectedResourceMetadata(env);
 }
 
 /**

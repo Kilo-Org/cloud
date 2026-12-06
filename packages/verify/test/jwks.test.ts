@@ -341,6 +341,54 @@ describe('unknown kid', () => {
     expect(h.stsJwks.calls).toBe(2);
   });
 
+  it('joins the background refresh a due set starts for an unknown kid instead of fetching twice', async () => {
+    h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    advance(JWKS_REFRESH_AFTER_MS);
+    const held = gate();
+    h.stsJwks.gate = held;
+    const pending = verifyWith(stranger);
+    await vi.waitFor(() => expect(h.stsJwks.calls).toBe(2));
+    // One due refresh serves the lookup; the unknown kid does not start a second fetch.
+    await Promise.resolve();
+    expect(h.stsJwks.calls).toBe(2);
+    held.release();
+    expect(await pending).toMatchObject({ ok: true });
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
+  it('waits for the due refresh instead of answering 401 for a confirmed unknown kid', async () => {
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'unknown_kid',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+    h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    advance(JWKS_REFRESH_AFTER_MS);
+    expect(await verifyWith(stranger)).toMatchObject({ ok: true });
+    expect(h.stsJwks.calls).toBe(3);
+  });
+
+  it('retries a failed unknown-kid refresh once its backoff passes', async () => {
+    h.stsJwks.mode = 'fail';
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+    // Inside the backoff: no fetch, the retryable failure again.
+    expect(await verifyWith(stranger)).toMatchObject({ ok: false, status: 503 });
+    expect(h.stsJwks.calls).toBe(2);
+
+    // Past the backoff, still inside the unknown-kid interval: retry rather than pin 503.
+    advance(JWKS_RETRY_MS + 1);
+    h.stsJwks.mode = 'ok';
+    h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    expect(await verifyWith(stranger)).toMatchObject({ ok: true });
+    expect(h.stsJwks.calls).toBe(3);
+  });
+
   it('does not refresh twice for an unknown kid at a cold start', async () => {
     const fresh = await harness();
     h = fresh;

@@ -392,7 +392,7 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     let refreshFor: number | null = null;
     for (;;) {
       const now = Date.now();
-      const attempt = refresh.state === 'fetching' ? refresh.attempt : null;
+      let attempt = refresh.state === 'fetching' ? refresh.attempt : null;
       if (
         attempt !== null &&
         (now >= attempt.startedAt + JWKS_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
@@ -430,7 +430,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
         return held ?? unavailable(now);
       }
 
-      if (now >= set.refreshAt && attempt === null && !waiting) start(scope, now);
+      // A due set refreshes in the background; a lookup that needs the new keys joins it instead
+      // of starting a second fetch or answering before it lands.
+      if (now >= set.refreshAt && attempt === null && !waiting) attempt = start(scope, now);
       if (held !== undefined) return held;
 
       // Unknown kid on a fresh set: one refresh, at most once per interval. The key is absent
@@ -447,7 +449,13 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           : { status: 'unknown_kid' };
       }
       if (unknownKid !== null && now - unknownKid.attemptedAt < UNKNOWN_KID_REFRESH_INTERVAL_MS) {
-        return unknownKid.confirmed ? { status: 'unknown_kid' } : unavailable(now);
+        // A confirmed absence stays a refusal until the interval passes. One from a failed
+        // refresh retries as its backoff allows; answering 503 for the whole interval would pin
+        // a single transient failure for five minutes.
+        if (unknownKid.confirmed) return { status: 'unknown_kid' };
+        if (waiting) return unavailable(now);
+        refreshFor = start(scope, now).id;
+        continue;
       }
       if (waiting) return unavailable(now);
       unknownKid = { attemptedAt: now, confirmed: false };

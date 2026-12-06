@@ -50,6 +50,20 @@ async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   throw new Error('Cloud Agent returned an unexpected redirect');
 }
 
+/** The longest pause a `Retry-After` from the session prepare may ask for. */
+const PREPARE_RETRY_AFTER_MAX_SECONDS = 300;
+
+/**
+ * A `Retry-After` delta-seconds header as the queue's delay, clamped to 1..300 s. Anything else,
+ * an HTTP-date or a malformed value included, asks for no particular delay.
+ */
+function prepareRetryDelayFrom(headers: Headers): number | undefined {
+  const value = headers.get('retry-after');
+  if (value === null || !/^\d+$/.test(value.trim())) return undefined;
+  const seconds = Number(value);
+  return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
+}
+
 // Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
 const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
 
@@ -622,13 +636,16 @@ async function processWebhookMessage(
           }
         })();
         if (prepareResponse.status >= 500) {
-          if (
-            prepareResponse.status === 503 &&
-            (errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
+          if (prepareResponse.status === 503) {
+            const retryAfter = prepareRetryDelayFrom(prepareResponse.headers);
+            if (retryAfter !== undefined) prepareRetryDelaySeconds = retryAfter;
+            if (
+              errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
               (errorMessage.startsWith('Repository ') &&
-                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`)))
-          ) {
-            prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`))
+            ) {
+              prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+            }
           }
           throw new Error(`prepareSession failed: ${prepareResponse.status} - ${errorMessage}`);
         }

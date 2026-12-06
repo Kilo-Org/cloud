@@ -362,19 +362,24 @@ app.post('/internal/v1/dispatch', async c => {
         kind: parsed.data.kind,
       })
     );
+    // The token verified for one alert; the route this body needs is the Web contract, so the
+    // challenge names that scope. A Web edge that admits no STS token gets no scope hint.
+    const scope = webStsAdmitted(c.env) ? WEB_ROUTES.dispatch.scope : undefined;
     const resourceMetadata =
       gatewayEnv?.STS_RESOURCE_ORIGIN === undefined
         ? undefined
         : `${gatewayEnv.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
     return c.json(
-      { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
+      scope === undefined
+        ? { error: 'insufficient_scope' }
+        : { error: 'insufficient_scope', scope },
       {
         status: 403,
         headers: {
           'cache-control': 'no-store',
-          'www-authenticate': `Bearer error="insufficient_scope", scope="${LOW_BALANCE_DISPATCH_ROUTE.scope}"${
-            resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`
-          }`,
+          'www-authenticate': `Bearer error="insufficient_scope"${
+            scope === undefined ? '' : `, scope="${scope}"`
+          }${resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`}`,
         },
       }
     );

@@ -102,7 +102,7 @@ function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<fals
       instance: createVerifier({
         audience: USAGE_INGEST_CANARY_TOKEN.audience,
         environment,
-        resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${RESOURCE_METADATA_PATH}`,
+        resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${STS_CANARY_METADATA_PATH}`,
         sts: { issuer: stsUrl, jwks: httpJwksSource(stsUrl) },
       }),
     };
@@ -144,6 +144,34 @@ function verifyEnvironment(
   return hostname === '127.0.0.1' || hostname === 'localhost'
     ? { stsUrl: env.STS_URL, environment: environment.data }
     : null;
+}
+
+/**
+ * The canary's own protected resource: its RFC 9728 metadata sits at the root metadata path plus
+ * this suffix, and the `resource` it names is the deployment origin plus the same suffix.
+ */
+export const STS_CANARY_RESOURCE_PATH = '/internal/sts-canary';
+/** `GET` path of the canary's own metadata; the verify route's 401 challenge names it. */
+export const STS_CANARY_METADATA_PATH = `${RESOURCE_METADATA_PATH}${STS_CANARY_RESOURCE_PATH}`;
+
+/**
+ * The canary's own RFC 9728 document, from `STS_URL`/`STS_ENVIRONMENT` and code only. Unlike the
+ * publish routes' metadata it does not depend on `USAGE_INGEST_PUBLISH_AUTH`; null while the
+ * canary's own STS settings are not configured.
+ */
+export function stsCanaryResourceMetadata(env: StsCanaryEnv): Response | null {
+  const configured = verifyEnvironment(env);
+  if (configured === null) return null;
+  const origin = USAGE_INGEST_RESOURCE_ORIGINS[configured.environment];
+  return Response.json(
+    {
+      resource: `${origin}${STS_CANARY_RESOURCE_PATH}`,
+      authorization_servers: [configured.stsUrl],
+      scopes_supported: [USAGE_INGEST_CANARY_TOKEN.scope],
+      bearer_methods_supported: ['header'],
+    },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
 }
 
 /**

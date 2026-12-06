@@ -1,5 +1,5 @@
 import type { MintBinding } from '@kilocode/service-token-client';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { senderAuth } from './sts-sender';
 import {
@@ -276,6 +276,58 @@ describe('webInternalCredential', () => {
       expect(binding.requests).toHaveLength(1);
     }
   );
+
+  it.each(['http://localhost:3000', 'http://127.0.0.1:3000'])(
+    'sends the sts token to the local web origin %s when the loopback STS is named',
+    async origin => {
+      const binding = issuing();
+
+      const credential = await webInternalCredential(
+        { WEB_INTERNAL_AUTH: 'sts', STS: binding, STS_ISSUER: LOCAL_STS_ISSUER },
+        STS_WEB_SCIM_SYNC,
+        legacySecret('shared-secret'),
+        `${origin}/api/internal/scim/sync`
+      );
+
+      expect(credential).toEqual({
+        kind: 'ready',
+        header: 'authorization',
+        value: 'Bearer token-for-web:scim.sync',
+      });
+      expect(binding.requests).toHaveLength(1);
+    }
+  );
+
+  it('refuses a loopback web origin when the deployment does not name the loopback STS', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const binding = issuing();
+
+    const credential = await webInternalCredential(
+      { WEB_INTERNAL_AUTH: 'sts', STS: binding, STS_ISSUER: 'https://sts.kiloapps.io' },
+      STS_WEB_SCIM_SYNC,
+      legacySecret('shared-secret'),
+      'http://localhost:3000/api/internal/scim/sync'
+    );
+
+    expect(credential).toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    expect(binding.requests).toHaveLength(0);
+  });
+
+  it('forwards an aborted read signal to the token read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const binding = issuing();
+
+    const credential = await webInternalCredential(
+      { WEB_INTERNAL_AUTH: 'sts', STS: binding },
+      STS_WEB_SCIM_SYNC,
+      legacySecret('shared-secret'),
+      undefined,
+      { signal: AbortSignal.abort() }
+    );
+
+    expect(credential).toEqual({ kind: 'unavailable', reason: 'token_unavailable' });
+    expect(binding.requests).toHaveLength(0);
+  });
 
   it('leaves the legacy secret unpinned by the URL', async () => {
     const credential = await webInternalCredential(

@@ -276,22 +276,19 @@ export function createSecrets(
    * A stale bundle is aged from `fetchedAt`, which a `not_modified` confirmation does not reset;
    * a fresh one is aged from when this client received it.
    */
-  function usable(bundle: CachedBundle, at: number): CachedBundle {
+  function pastStaleLimit(bundle: CachedBundle, at: number): boolean {
     const since = bundle.stale ? Date.parse(bundle.fetchedAt) : bundle.receivedAt;
-    if (at - since >= MAX_STALE_MS) {
+    return at - since >= MAX_STALE_MS;
+  }
+
+  /** A bundle past the 24 hour limit never serves; a read must refresh it first. */
+  function usable(bundle: CachedBundle, at: number): CachedBundle {
+    if (pastStaleLimit(bundle, at)) {
       throw new SecretUnavailableError('unavailable', {
         cause: new Error('the held bundle is past the 24 hour stale limit'),
       });
     }
     return bundle;
-  }
-
-  /**
-   * A stale bundle past the 24-hour limit never serves. A read must refresh it instead of
-   * fast-pathing to `usable()`, which would fail until the next revalidation age came round.
-   */
-  function pastStaleLimit(bundle: CachedBundle, at: number): boolean {
-    return bundle.stale && at - Date.parse(bundle.fetchedAt) >= MAX_STALE_MS;
   }
 
   /**
@@ -320,7 +317,6 @@ export function createSecrets(
 
   async function readBundle(owned: Owned[]): Promise<CachedBundle> {
     const arrivedAt = Date.now();
-    let refreshedPastLimit = false;
     for (;;) {
       const at = Date.now();
       switch (cache.phase) {
@@ -370,13 +366,16 @@ export function createSecrets(
         case 'ready': {
           const bundle = cache.bundle;
           const age = at - bundle.receivedAt;
-          // A stale bundle past the 24-hour limit refreshes once now: fast-pathing to `usable()`
-          // would refuse it for up to a revalidation age even after STS recovered, while capping
-          // at one refresh prevents looping when STS still serves an expired stale copy.
+          // A bundle that has just crossed the 24-hour limit refreshes once now: fast-pathing to
+          // `usable()` would refuse it until the next revalidation age came round. Once STS has
+          // answered a still-expired stale copy, its receipt is newer than the limit, so `crossed`
+          // stays false and later reads fail fast until the normal 240 s cadence.
           const pastLimit = pastStaleLimit(bundle, at);
-          if (!pastLimit && age < REVALIDATE_AFTER_MS) return bundle;
+          const crossed =
+            pastLimit &&
+            (!bundle.stale || bundle.receivedAt - Date.parse(bundle.fetchedAt) < MAX_STALE_MS);
+          if (!crossed && age < REVALIDATE_AFTER_MS) return bundle;
           const fetch = cache.fetch;
-          if (pastLimit && refreshedPastLimit && fetch.state !== 'running') return bundle;
           switch (fetch.state) {
             case 'idle':
               cache = {
@@ -397,8 +396,7 @@ export function createSecrets(
                 timeOut(fetch);
                 continue;
               }
-              if (pastLimit || (fetch.failure === null && age >= CACHE_TTL_MS)) {
-                if (pastLimit) refreshedPastLimit = true;
+              if (crossed || (fetch.failure === null && age >= CACHE_TTL_MS)) {
                 await waitFor(owned, timesOutAt);
                 continue;
               }

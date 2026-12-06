@@ -687,6 +687,60 @@ describe('createSecrets', () => {
     expect(transport).toHaveBeenCalledTimes(3);
   });
 
+  it('fails fast without refreshing per read while STS keeps serving an expired stale 304', async () => {
+    const fetchedAt = new Date(Date.now() - (24 * 60 * 60 * 1000 - 5 * 60 * 1000)).toISOString();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce({ ...ok(), stale: true, fetchedAt })
+      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt))
+      .mockResolvedValue(notModified(ETAG_1, true, fetchedAt));
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(241);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(60);
+
+    // Crossing the limit forces exactly one refresh; STS answers with the same expired copy.
+    const first = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(first).toBeInstanceOf(SecretUnavailableError);
+    expect(transport).toHaveBeenCalledTimes(3);
+
+    // That receipt is younger than the limit, so later reads fail fast without a refresh each.
+    for (let read = 0; read < 3; read += 1) {
+      const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(SecretUnavailableError);
+    }
+    await advance(100);
+    const later = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(later).toBeInstanceOf(SecretUnavailableError);
+    expect(transport).toHaveBeenCalledTimes(3);
+
+    // The normal 240 s cadence still revalidates.
+    await advance(140);
+    await secrets.get(SECRET).catch(() => undefined);
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it('waits for the recovery attempt when a non-stale bundle crosses the 24 hour limit', async () => {
+    const recovery = Promise.withResolvers<BundleResult>();
+    const transport = vi.fn<Transport>();
+    transport.mockResolvedValueOnce(ok()).mockReturnValueOnce(recovery.promise);
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(24 * 60 * 60);
+
+    const read = track(secrets.get(SECRET));
+    await advance(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(read.state.settled).toBe(false);
+
+    recovery.resolve(ok(ETAG_2, 'recovered-token'));
+    await advance(0.1);
+    expect(await read.promise).toBe('recovered-token');
+  });
+
   it('refuses a cold-start stale bundle older than the 24 hour limit', async () => {
     const fetchedAt = new Date(Date.now() - 24 * 60 * 60 * 1000 - 1_000).toISOString();
     const transport = vi.fn<Transport>(async () => ({ ...ok(), stale: true, fetchedAt }));

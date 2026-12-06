@@ -288,6 +288,8 @@ async function cacheKey(keyPrefix: string, deployment: string, audience: string)
 export class SharedExchangedToken {
   /** `shared`: the token came from the Runtime Cache, not from this instance's own exchange. */
   private readonly memory = new Map<string, Entry & { untilMs: number; shared: boolean }>();
+  /** A token this instance dropped, until its cache deletion settles; see `invalidate`. */
+  private readonly dropped = new Map<string, { token: string; done: Promise<void> }>();
   private readonly cache: SharedCache;
   private readonly settings: SharedTokenSettings;
   private readonly clock: Clock;
@@ -306,6 +308,7 @@ export class SharedExchangedToken {
     for (const [stored, value] of this.memory) {
       if (value.untilMs <= now) this.memory.delete(stored);
     }
+    this.dropped.delete(key);
     this.memory.set(key, { ...entry, untilMs: now + ttlSeconds * 1000, shared });
   }
 
@@ -328,7 +331,14 @@ export class SharedExchangedToken {
     if (deployment === null || typeof audience !== 'string') return false;
     const key = await cacheKey(this.settings.keyPrefix, deployment, audience);
     const remembered = this.memory.get(key);
-    if (remembered === undefined) return false;
+    if (remembered === undefined) {
+      // Another request already dropped this token and is deleting its cache entry. Its caller
+      // must ask again once that settles, so it never reads the dropped token from the cache.
+      const dropped = this.dropped.get(key);
+      if (dropped?.token !== token) return false;
+      await dropped.done;
+      return !isRefused(await this.cache.get(`${key}:refused`).catch(() => null));
+    }
     if (remembered.token !== token) {
       // A concurrent request dropped the refused token first and this instance holds its
       // replacement: the caller may ask once more for that one, unless STS refuses this
@@ -346,8 +356,16 @@ export class SharedExchangedToken {
     }
     if (isRefused(await this.cache.get(`${key}:refused`).catch(() => null))) return false;
     // Another request may have dropped this token first and installed its replacement while the
-    // refusal lookup ran: never delete a token this call did not refuse.
-    if (this.memory.get(key)?.token !== token) return true;
+    // refusal lookup ran: never delete a token this call did not refuse. When that request is
+    // still deleting the cache entry, answer only once it settles, so the caller's retry cannot
+    // read the dropped token from the cache.
+    if (this.memory.get(key)?.token !== token) {
+      const dropped = this.dropped.get(key);
+      if (dropped?.token === token) await dropped.done;
+      return true;
+    }
+    const deleted = Promise.withResolvers<void>();
+    this.dropped.set(key, { token, done: deleted.promise });
     this.memory.delete(key);
     try {
       if (asEntry(await this.cache.get(key), deployment, audience)?.token === token) {
@@ -355,6 +373,8 @@ export class SharedExchangedToken {
       }
     } catch {
       // A cache that fails keeps the entry until its TTL; this instance no longer serves it.
+    } finally {
+      deleted.resolve();
     }
     return true;
   }

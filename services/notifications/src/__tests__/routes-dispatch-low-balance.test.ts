@@ -450,18 +450,20 @@ describe('POST /internal/v1/dispatch with the gateway switch sts-only', () => {
     async (kind, body) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const counter = { writeDataPoint: vi.fn() };
-      const result = await send(
+      const response = await sendRaw(
         { ...gatewaySts(), INTERNAL_AUTH_COUNTER: counter },
-        {
-          body,
-          credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
-        }
+        JSON.stringify(body),
+        { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` }
       );
 
-      expect(result).toEqual({
-        status: 403,
-        body: { error: 'insufficient_scope', scope: LOW_BALANCE_SCOPE },
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'insufficient_scope',
+        scope: INTERNAL_CALL_SCOPE,
       });
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer error="insufficient_scope", scope="${INTERNAL_CALL_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+      );
       expect(dispatchCore).not.toHaveBeenCalled();
       expect(counter.writeDataPoint).not.toHaveBeenCalled();
       expect(warn.mock.calls.map(call => String(call[0]))).toContain(
@@ -473,6 +475,37 @@ describe('POST /internal/v1/dispatch with the gateway switch sts-only', () => {
       );
     }
   );
+
+  it('omits the scope hint when the Web edge admits no STS token', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) {
+          return Response.json(signer.jwks);
+        }
+        return new Response('unexpected', { status: 599 });
+      })
+    );
+    const staging = stsEnv({
+      ...LOW_BALANCE_STS,
+      STS_ENVIRONMENT: 'staging',
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
+    });
+    const response = await sendRaw(staging, JSON.stringify(OTHER_KIND_BODY), {
+      authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
+        iss: STS_ISSUERS.staging,
+        env: 'staging',
+      })}`,
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'insufficient_scope' });
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+    );
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
 
   it('refuses mixed Gateway STS and shared-secret credentials without reading the secret', async () => {
     const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);

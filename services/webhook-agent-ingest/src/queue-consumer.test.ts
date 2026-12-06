@@ -466,6 +466,31 @@ describe('creator Cloud Agent dispatch', () => {
     }
   );
 
+  it.each([
+    ['120', 120],
+    ['0', 1],
+    ['900', 300],
+    ['soon', undefined],
+  ] as const)(
+    'honours the bounded Retry-After %s of a retryable prepare 503',
+    async (value, delaySeconds) => {
+      const h = harness();
+      h.fetch.mockResolvedValueOnce(
+        Response.json(
+          { error: { message: 'temporarily unavailable' } },
+          { status: 503, headers: { 'retry-after': value } }
+        )
+      );
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.ack).not.toHaveBeenCalled();
+      expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+      if (delaySeconds === undefined) expect(h.retry).toHaveBeenCalledWith();
+      else expect(h.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds });
+    }
+  );
+
   it('starts the same delivery after an incomplete login repair cools down', async () => {
     const h = harness();
     const message = h.batch.messages[0];

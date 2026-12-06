@@ -216,6 +216,44 @@ describe('createStsSecretReader', () => {
     expect(secrets.getMany).toHaveBeenCalledTimes(2);
   });
 
+  it('refuses a requested name missing from the checked bundle even when a rotation completes it', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'rotated-secret'),
+      getMany: jest.fn(async () => bundleValues('"etag-c"', { REQUIRED_NAME: 'required' })),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('INTERNAL_API_SECRET')).rejects.toMatchObject({ reason: 'missing' });
+    expect(secrets.get).toHaveBeenCalledWith('INTERNAL_API_SECRET', {
+      waitUntil: expect.any(Function),
+    });
+  });
+
+  it('serves nothing for a prototype-named secret the bundle lacks', async () => {
+    const secrets: Secrets = {
+      get: jest.fn(async () => 'rotated-secret'),
+      getMany: jest.fn(async () => bundleValues('"etag-d"', { REQUIRED_NAME: 'required' })),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('constructor')).rejects.toMatchObject({ reason: 'missing' });
+    expect(secrets.get).toHaveBeenCalledWith('constructor', {
+      waitUntil: expect.any(Function),
+    });
+  });
+
   it('drops the cause of an invalid STS response before rethrowing', async () => {
     const marker = 'synthetic-credential-marker';
     const secrets = fakeSecrets();

@@ -125,8 +125,11 @@ export function createStsSecretReader(options: {
         }
         checkedEtag = read.etag;
       }
-      const delivered = read.values[name];
-      return delivered !== undefined ? delivered : await secrets.get(name, ctx);
+      if (Object.hasOwn(read.values, name)) return read.values[name];
+      // The checked bundle omits this name. A rotation may complete it before this call, but the
+      // value would come from another bundle version, so it refuses as missing instead.
+      await secrets.get(name, ctx);
+      throw new SecretUnavailableError('missing', { secretName: name });
     } catch (error) {
       if (error instanceof SecretUnavailableError && error.cause !== undefined) {
         throw new SecretUnavailableError(error.reason, { secretName: name });

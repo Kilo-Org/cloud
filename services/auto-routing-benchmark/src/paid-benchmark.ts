@@ -1250,7 +1250,8 @@ async function readUsageReceipts(
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
-    url
+    url,
+    { ctx, signal }
   );
   if (credential.kind === 'unavailable') return null;
   let response: Response;

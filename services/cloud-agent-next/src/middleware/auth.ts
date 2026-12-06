@@ -628,7 +628,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
               : buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
           }
           const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
-          if (!serviceAuthorization || c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
+          // Two credentials stay their own refusal; an absent proof goes to the verifier so it
+          // carries the same RFC 9728 discovery challenge as an invalid one.
+          if (c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
             return buildTrpcErrorResponse(
               401,
               'Web service proof required',
@@ -637,7 +639,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           const service = await verifyServiceToken(
             c.env,
-            serviceAuthorization,
+            serviceAuthorization ?? null,
             ORG_PENDING_INTERACTIONS_FORWARD,
             executionCtx
           );

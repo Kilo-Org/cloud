@@ -119,16 +119,11 @@ function resolveLowBalanceSender(): ServiceSenderAuth {
     if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
       return { kind: 'refused', reason: 'sts_production_only' };
     }
-    if (
-      NOTIFICATIONS_WORKER_URL !== NOTIFICATIONS_PRODUCTION_ORIGIN &&
-      NOTIFICATIONS_WORKER_URL !== `${NOTIFICATIONS_PRODUCTION_ORIGIN}/`
-    ) {
-      return { kind: 'refused', reason: 'insecure_url' };
-    }
   }
   return resolveServiceSenderAuth({
     auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
     url: NOTIFICATIONS_WORKER_URL,
+    productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
 }

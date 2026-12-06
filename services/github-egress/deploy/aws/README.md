@@ -164,23 +164,20 @@ The stack creates the denial metric filter from a pattern that must match the Cl
 journald envelope. The repository test only simulates that JSON filter, so check the real
 evaluator once the stack runs and the public host name points at the load balancer:
 
-1. Record a start time before the probes, and note the request ID of each response:
+1. Record a start time, then send one refused request:
 
    ```sh
    START=$(( $(date +%s) - 60 ))000
    ```
 
-   Send two requests through the public host name:
-   - one to a destination outside the allow list, for example
-     `POST https://egress.example.com/example-caller/not-allowed.example/`. The service refuses it
-     before authentication and writes a `github_egress_denied` line.
-   - one normal request from a configured caller whose STS grant is already deployed, with a valid
-     STS token. Without that grant the request is refused and writes no `github_egress_request`
-     line.
+   Send one request to a destination outside the allow list, for example
+   `POST https://egress.example.com/example-caller/not-allowed.example/`. The service refuses it
+   before authentication and writes two lines with the same request ID: `github_egress_request`
+   and `github_egress_denied`.
 
-   Each response carries the request ID in `kilo-egress-request-id`; the service logs it as
-   `egress_request_id`. Note both values, or send your own UUID in that header. The service writes
-   both lines to the stack's `/kilo/github-egress` log group; the agent flushes the journal every
+   The response carries the request ID in `kilo-egress-request-id`; the service logs it as
+   `egress_request_id`. Note that value, or send your own UUID in that header. The service writes
+   the lines to the stack's `/kilo/github-egress` log group; the agent flushes the journal every
    5 seconds.
 2. Read the events since the start time:
 
@@ -189,18 +186,22 @@ evaluator once the stack runs and the public host name points at the load balanc
      --start-time "$START" --query 'events[].message' --output json
    ```
 
-   Pick the two messages that contain the two noted request IDs.
+   Select the two messages that carry the one request ID, and tell them apart by their event
+   names: `github_egress_request` and `github_egress_denied`.
 3. Run the CloudWatch evaluator with the pattern from `DenialMetricFilter` in
    `template.egress.json`:
 
    ```sh
    aws logs test-metric-filter --region us-east-1 \
      --filter-pattern '{ $.body.MESSAGE = "*github_egress_denied*" }' \
-     --log-event-messages '<denial message>' '<normal request message>'
+     --log-event-messages '<request message>' '<denied message>'
    ```
 
-   Only the denial message must match. If it does not, correct `DenialMetricFilter` in
-   `template.egress.json` and deploy the stack again before you rely on the denial alarm.
+   Only the `github_egress_denied` message must match; the `github_egress_request` message must
+   not. If either message is missing, the check has not passed: wait for the journal flush and
+   read again, or investigate the log shipping. If the denial does not match, correct
+   `DenialMetricFilter` in `template.egress.json` and deploy the stack again before you rely on
+   the denial alarm.
 
 ## Retained addresses
 

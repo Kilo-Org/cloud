@@ -27,6 +27,11 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
+import {
+  GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+  GITHUB_CHECK_RUN_UPDATE_REQUEST,
+  GitHubCheckRunUpdateError,
+} from '@/lib/integrations/platforms/github/check-run-update-error';
 
 // --- Mock functions ---
 
@@ -477,10 +482,12 @@ function mockCreatedInfraRetryFlow(
 import type {
   POST as POSTType,
   isWorkspaceCapacityFailure as isWorkspaceCapacityFailureType,
+  getGitHubFailureStatus as getGitHubFailureStatusType,
 } from './route';
 
 let POST: typeof POSTType;
 let isWorkspaceCapacityFailure: typeof isWorkspaceCapacityFailureType;
+let getGitHubFailureStatus: typeof getGitHubFailureStatusType;
 let USAGE_LAG_RECHECK_DELAY_MS: number;
 let AUTOMATIC_RETRY_ATTEMPT_LIMIT: number;
 
@@ -558,12 +565,22 @@ beforeEach(async () => {
   );
   mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
   mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
-  ({ POST, isWorkspaceCapacityFailure, USAGE_LAG_RECHECK_DELAY_MS } = await import('./route'));
+  ({ POST, isWorkspaceCapacityFailure, getGitHubFailureStatus, USAGE_LAG_RECHECK_DELAY_MS } =
+    await import('./route'));
   ({ AUTOMATIC_RETRY_ATTEMPT_LIMIT } = await import('@/lib/code-reviews/retry-review'));
 });
 
 afterEach(() => {
   jest.useRealTimers();
+});
+
+describe('getGitHubFailureStatus', () => {
+  it('reads the wrapped adapter status, a raw Octokit status, and nothing else', () => {
+    expect(getGitHubFailureStatus({ httpStatus: 404 })).toBe(404);
+    expect(getGitHubFailureStatus({ status: 500 })).toBe(500);
+    expect(getGitHubFailureStatus(new Error('boom'))).toBeUndefined();
+    expect(getGitHubFailureStatus(null)).toBeUndefined();
+  });
 });
 
 describe('isWorkspaceCapacityFailure', () => {
@@ -3763,6 +3780,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
   });
 
   describe('best-effort terminal gate publication', () => {
+    const logExceptInTestMock = () =>
+      (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+
     it('persists GitLab terminal status before failed publication and continues dispatch', async () => {
       const callOrder: string[] = [];
       mockGetCodeReviewById.mockResolvedValue(
@@ -3846,6 +3870,148 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockCaptureException).toHaveBeenCalledWith(
         expect.any(Error),
         expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
+      );
+    });
+
+    it('treats a missing check run as expected without reporting to Sentry', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockUpdateCheckRun.mockRejectedValue(new GitHubCheckRunUpdateError(404, 1));
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCheckRun).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_missing',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: null,
+          httpStatus: 404,
+        })
+      );
+    });
+
+    it('reports a persistent check run failure with its HTTP status and request', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const updateError = new GitHubCheckRunUpdateError(500, 3);
+      mockUpdateCheckRun.mockRejectedValue(updateError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: null,
+          httpStatus: 500,
+        })
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        updateError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'check_run_update',
+            httpStatus: 500,
+            request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          }),
+        })
+      );
+    });
+
+    it('still reports a token issuance 404 and labels the setup stage', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const tokenError = Object.assign(new Error('Not Found'), { status: 404 });
+      mockUpdateCheckRun.mockRejectedValue(tokenError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'gate_check_setup',
+          request: null,
+          reason: null,
+          httpStatus: 404,
+        })
+      );
+      expect(logExceptInTestMock()).not.toHaveBeenCalledWith(
+        expect.stringContaining('code_review_gate_check_missing')
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        tokenError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'gate_check_setup',
+            httpStatus: 404,
+            request: null,
+          }),
+        })
+      );
+    });
+
+    it('reports a check run update deadline as a failure, not as a missing check run', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const deadlineError = new GitHubCheckRunUpdateError(undefined, 2, {
+        reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+      });
+      mockUpdateCheckRun.mockRejectedValue(deadlineError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+          httpStatus: null,
+        })
+      );
+      expect(logExceptInTestMock()).not.toHaveBeenCalledWith(
+        expect.stringContaining('code_review_gate_check_missing')
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        deadlineError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'check_run_update',
+            httpStatus: null,
+            reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+          }),
+        })
       );
     });
   });

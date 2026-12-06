@@ -97,15 +97,13 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
  * default port included), with no userinfo, path, query or fragment that could name another target.
  */
 function isProductionOriginUrl(url: string, origin: string): boolean {
-  if (!URL.canParse(url)) return false;
+  if (url.includes('?') || url.includes('#') || !URL.canParse(url)) return false;
   const parsed = new URL(url);
   return (
     parsed.username === '' &&
     parsed.password === '' &&
     parsed.origin === origin &&
-    parsed.pathname === '/' &&
-    parsed.search === '' &&
-    parsed.hash === ''
+    parsed.pathname === '/'
   );
 }
 

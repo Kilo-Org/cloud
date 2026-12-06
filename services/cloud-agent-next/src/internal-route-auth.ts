@@ -16,7 +16,6 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
-import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import type { Context } from 'hono';
 import type { HonoContext } from './hono-context.js';
 import {
@@ -227,7 +226,7 @@ export function internalResourceMetadata(env: Env): Response | null {
     for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);
     scopes.add(BALANCE_BYPASS.scope);
   }
-  if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts) {
+  if (env.UTS_FEED !== undefined) {
     scopes.add(ORG_PENDING_INTERACTIONS_FORWARD.scope);
   }
   if (scopes.size === 0) return null;

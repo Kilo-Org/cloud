@@ -204,10 +204,10 @@ describe('requireInternalApi in production', () => {
     });
   });
 
-  it('advertises the org pending-interactions forward scope when UTS reads are enabled', async () => {
+  it('advertises the org pending-interactions forward scope when UTS_FEED is bound', async () => {
     const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, {
       ...PRODUCTION,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_FEED: {} as Env['UTS_FEED'],
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({

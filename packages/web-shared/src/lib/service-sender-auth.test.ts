@@ -64,6 +64,36 @@ describe('resolveServiceSenderAuth', () => {
       expect(resolve('sts', LOCAL, url)).toEqual({ kind: 'refused', reason: 'insecure_url' });
     }
   });
+
+  test('productionOrigin allows trailing slash and explicit :443, and rejects bare query or fragment', () => {
+    for (const url of [HTTPS_URL, `${HTTPS_URL}/`, `${HTTPS_URL}:443`, `${HTTPS_URL}:443/`]) {
+      expect(
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url,
+          productionOrigin: HTTPS_URL,
+          runtime: PRODUCTION,
+        })
+      ).toEqual({ kind: 'sts', environment: 'production' });
+    }
+    for (const url of [
+      `${HTTPS_URL}?`,
+      `${HTTPS_URL}/?`,
+      `${HTTPS_URL}#`,
+      `${HTTPS_URL}/#`,
+      `${HTTPS_URL}/path`,
+      `https://user@receiver.example.test`,
+    ]) {
+      expect(
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url,
+          productionOrigin: HTTPS_URL,
+          runtime: PRODUCTION,
+        })
+      ).toEqual({ kind: 'refused', reason: 'insecure_url' });
+    }
+  });
 });
 
 describe('serviceSenderHeaders', () => {

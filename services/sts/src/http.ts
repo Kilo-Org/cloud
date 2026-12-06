@@ -68,11 +68,7 @@ import {
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
 import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
-import {
-  defaultMintAuthority,
-  serveMint,
-  type MintAuthority,
-} from './tokens/mint';
+import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 
 /** Infisical posts `secrets.modified` for this environment here (README). */

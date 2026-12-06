@@ -853,7 +853,6 @@ export function githubAppTokenMintFailedEvent(input: {
   });
 }
 
-
 /** Who asked for a CI DB migration lease: a verified GitHub job of a policy workload. */
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
@@ -975,4 +974,3 @@ export function dbMigrationLeaseDroppedEvent(input: {
     },
   });
 }
-

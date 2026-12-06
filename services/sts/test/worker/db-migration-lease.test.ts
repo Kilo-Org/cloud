@@ -1149,9 +1149,8 @@ describe('db migration lease drop and create races', () => {
     const unconfirmed = await runInDurableObject(
       getDbMigrationLeaseStub(env, config),
       (_instance, state) =>
-        state.storage.sql
-          .exec<{ state: string }>('SELECT state FROM db_migration_lease')
-          .one().state
+        state.storage.sql.exec<{ state: string }>('SELECT state FROM db_migration_lease').one()
+          .state
     );
     expect(unconfirmed).toBe('unconfirmed');
 

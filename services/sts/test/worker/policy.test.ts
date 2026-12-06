@@ -1042,9 +1042,7 @@ ${GRANT}
         ] as const) {
           const widened = ciKiloMcpReleasePolicy.replace(from, to);
           expect(widened).not.toBe(ciKiloMcpReleasePolicy);
-          expect(() =>
-            loadPolicies({ 'ci-kilo-mcp-release.yaml': widened })
-          ).toThrow(REFUSED);
+          expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': widened })).toThrow(REFUSED);
         }
       });
     });
@@ -1791,7 +1789,9 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
   it('grants the four database URLs to web and ai-gateway in production', () => {
     for (const workload of ['web', 'ai-gateway']) {
       expect(
-        policyIndex.get('production', workload)?.secrets.filter(name => name.startsWith('POSTGRES_'))
+        policyIndex
+          .get('production', workload)
+          ?.secrets.filter(name => name.startsWith('POSTGRES_'))
       ).toEqual(DATABASE_URL_SECRETS);
     }
     expect(

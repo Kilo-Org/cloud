@@ -23,7 +23,9 @@ export type DeadlineOutcome<T> =
 
 /** The failure a log line may name: an error's class, `none` for a deadline or a thrown non-Error. */
 export function deadlineFailureReason(outcome: DeadlineOutcome<unknown>): string {
-  return outcome.status === 'failed' && outcome.error instanceof Error ? outcome.error.name : 'none';
+  return outcome.status === 'failed' && outcome.error instanceof Error
+    ? outcome.error.name
+    : 'none';
 }
 
 /**

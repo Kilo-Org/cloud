@@ -456,9 +456,7 @@ const PINNED_POLICIES: readonly PinnedPolicy[] = [
     environment: 'release-kilo-mcp',
     refs: [GITHUB_PRODUCTION_REF],
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
-    callerWorkflowRefs: [
-      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
-    ],
+    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
     events: CARVE_OUT_EVENTS,
     environments: ['production'],
     secrets: [],

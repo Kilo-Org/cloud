@@ -182,9 +182,7 @@ describe('isolate denial buffer', () => {
     const counts: DenialCount[] = Array.from(
       {
         length:
-          2 * MAX_ISOLATE_DISTINCT_PER_MINUTE +
-          MAX_ISOLATE_DISTINCT_PER_MINUTE +
-          MAX_OVERFLOW_KEYS,
+          2 * MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS,
       },
       () => ({ denial: replayed('refs/heads/main'), count: 1, overflow: false, minute: FIRST })
     );

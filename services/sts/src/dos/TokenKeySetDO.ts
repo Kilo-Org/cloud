@@ -227,7 +227,10 @@ export class TokenKeySetDO extends DurableObject<Env> {
         version,
         revokedKids: revoked,
         jws,
-        expiresAt: Math.min(issuedAt + JWKS_SNAPSHOT_CACHE_MS, keySet.builtAt + TOKEN_JWKS_CACHE_MS),
+        expiresAt: Math.min(
+          issuedAt + JWKS_SNAPSHOT_CACHE_MS,
+          keySet.builtAt + TOKEN_JWKS_CACHE_MS
+        ),
       };
       return { jws, cacheUntil: this.#snapshot.expiresAt };
     }

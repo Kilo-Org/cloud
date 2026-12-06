@@ -333,6 +333,8 @@ export async function upsertAgentConfigForOwner(
               (${nextConfig}->'selected_repository_ids')
             OR (${agent_configs.config}->'repository_selection_mode') IS DISTINCT FROM
               (${nextConfig}->'repository_selection_mode')
+            OR (${agent_configs.config}->'manually_added_repositories') IS DISTINCT FROM
+              (${nextConfig}->'manually_added_repositories')
             ${data.isEnabled === undefined ? sql`` : sql`OR ${agent_configs.is_enabled} IS DISTINCT FROM EXCLUDED.is_enabled`}
             THEN 1 ELSE 0 END`,
         }

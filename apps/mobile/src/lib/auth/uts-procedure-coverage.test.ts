@@ -2,20 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  KILO_API_UTS_PROCEDURE_SCOPES,
-  THIRD_PARTY_CLIENTS,
-  UTS_SCOPE_REGISTRY,
-} from '@kilocode/uts-contracts';
+import { KILO_MOBILE_CLIENT_ID, UTS_SCOPE_REGISTRY } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
-import { mobileUtsRoutedProcedures } from './uts-procedures';
+import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
 
 /**
- * The mobile UTS client routes only procedures in the shared procedure→scope table whose scope the
- * sign-in grant holds, and the table is what the Web receiver accepts. This suite fails when the
- * app grows a call path that the link does not route and that is not in the checked-in ratchet of
- * known gaps, so the two sides cannot drift.
+ * The link opts into selected Web procedures whose scope the sign-in grant holds. This suite fails
+ * when the app grows a call path the link does not route and that is not in the checked-in ratchet.
  *
  * The app reaches the router through three fixed entries (`trpc` from `useTRPC()` and from
  * parameters typed from it, the `trpcClient` exported by `lib/trpc`, and `utils` from `useUtils()`)
@@ -266,7 +260,7 @@ const ROUTED = mobileUtsRoutedProcedures();
 const RATCHET: readonly string[] = JSON.parse(readFileSync(RATCHET_FILE, 'utf8')) as string[];
 
 describe('mobile UTS procedure coverage', () => {
-  it('routes no call path outside the shared table except the checked-in ratchet', () => {
+  it('accounts for every call path in mobile routing or the checked-in ratchet', () => {
     const uncovered = [...calledProcedurePaths()]
       .filter(path => !ROUTED.has(path) && !RATCHET.includes(path))
       .sort();
@@ -289,17 +283,12 @@ describe('mobile UTS procedure coverage', () => {
     expect([...RATCHET].sort()).toEqual([...RATCHET]);
   });
 
-  it('routes only paths the shared table admits under a held scope', () => {
-    expect([...ROUTED].filter(path => !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path))).toEqual(
-      []
-    );
-    const scopes = new Set(Object.values(KILO_API_UTS_PROCEDURE_SCOPES));
-    expect([...scopes].filter(scope => !Object.hasOwn(UTS_SCOPE_REGISTRY, scope))).toEqual([]);
+  it('uses only scopes mobile can mint to route its procedures', () => {
+    const scopes = new Set(Object.values(MOBILE_UTS_PROCEDURE_SCOPES));
     expect(
-      [...scopes].filter(scope => {
-        const clients = UTS_SCOPE_REGISTRY[scope]?.allowedClients ?? [];
-        return !clients.some(client => client !== THIRD_PARTY_CLIENTS);
-      })
+      [...scopes].filter(
+        scope => !UTS_SCOPE_REGISTRY[scope]?.allowedClients.includes(KILO_MOBILE_CLIENT_ID)
+      )
     ).toEqual([]);
   });
 });

@@ -327,7 +327,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `uts.revoke_refresh_token` |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `uts.introspect_refresh_token` (no audit row) |
 
-A registered public first-party client may authorize up to 32 of its registered scopes through
+A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
 audiences. A device authorization has no organization selector, so it refuses scopes that require
 an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
@@ -1101,7 +1101,20 @@ for the related-origin check.
 | `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code | `uts.read_device_code` |
 | `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `uts.decide_device_code` |
 | `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `uts.end_issuer_browser_session` |
+| `POST /signin/native/challenge` | The mobile app's one-time challenge. Apple and Google store the same sign-in flow the web sign-in starts and answer `challenge_id`, `challenge` and the ID-token `nonce`; the passkey answers the WebAuthn options. `kilo-mobile` only, in the anonymous-write windows | `uts.start_sign_in_flow`, or the passkey challenge statement |
+| `POST /signin/native/email/start` | Sends the sign-in email (link and six-digit code) to the app; an address whose organization requires SSO answers `sso_required` | `uts.start_email` |
+| `POST /signin/native/token` | Verifies the ID token, email code or passkey assertion with the pages' own checks, consumes the challenge once, starts the same session, then issues one authorization code bound to the request's PKCE challenge, redirect URI and DPoP key | `uts.complete_provider_sign_in`, `uts.verify_email_code`, `uts.complete_passkey_sign_in` |
 | `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
+
+Native sign-in (`src/signin/native/`) serves `kilo-mobile` without a system browser and without a
+second account path: the app proves the identity with the platform (Apple or Google ID token, a
+six-digit email code, or a passkey assertion), the endpoints settle it through the sign-in pages'
+statements, and the app exchanges the returned code at `POST /token` with its PKCE verifier, its
+DPoP proof and its App Attest or Play Integrity proof, exactly as after a browser sign-in. The
+grant table, the revocation feed and the audit trail are therefore the same as for every other
+UTS grant, and the organization pending-interactions read stays a browser sign-in's grant (it
+needs the selected WorkOS connection the app cannot prove). Its contract is
+`packages/uts-contracts/src/native-signin.ts`.
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives
@@ -1737,17 +1750,14 @@ missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_i
 
 **Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true
 because UTS always serves `kilo-web` (production, staging and local development). The on-demand sign-in copy
-(`POST /api/internal/uts/sign-in/resolve`), the scan (`account-import-scan.ts`) and the drain
-(`account-import-drain.ts`) all branch on it, so `mode: "web_mirror"` snapshots go out whether or
-not the legacy sender is on. The snapshot's `source_version` is
-`web_uts_authority.uts_web_authority_versions.source_version` when that row exists, a deletion
-snapshot included, and only falls back to the Web `updated_at` in epoch milliseconds when it does
-not. A live mirror scan submits every row of each page for queue admission without loading a
-snapshot: admission rechecks under a share lock and preserves deletion fences and completed mirror
-entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and,
-before sending, checks the work budget and that the snapshot is not older than the claim. After the
-response it compares a mirror success's `source_version` with the sent snapshot; a mismatch marks
-the claim pending with `unexpected_reply` and records an invariant failure, without preventing or
+(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
+it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on. The snapshot's
+`source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
+exists, a deletion snapshot included, and only falls back to the Web `updated_at` in epoch
+milliseconds when it does not. The drain loads each claimed snapshot and, before sending, checks
+the work budget and that the snapshot is not older than the claim. After the response it compares a
+mirror success's `source_version` with the sent snapshot; a mismatch marks the claim pending with
+`unexpected_reply` and records an invariant failure, without preventing or
 rolling back the UTS request. The legacy sender counts as on only with
 `UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
 imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
@@ -1760,9 +1770,9 @@ conflicts, the SSO authority match and deletion revocation. Turning
 included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
 before the statement, and after it only when the statement returned `imported` (an
 `already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
-pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops cron
-dispatch but not the on-demand sign-in route, then turn the receiver off. Stopping the receiver
-does not reverse already committed imports, and pausing the scan or drain does not fence an
+pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
+does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
@@ -2407,7 +2417,7 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
 cross-table guard triggers and 250 uncalled functions. It applies only after the Drizzle writers
 hold full rollout, and it is one-way, because those routines were the old Worker's fallback.
 
-197 routines in the `uts` schema stay, behind 37 `EXECUTE` grants:
+146 routines in the `uts` schema stay, behind 23 `EXECUTE` grants:
 
 - the routines the TypeScript stores and the DDL still call, with their helpers;
 - the row-local single-invariant triggers, the row-local clauses of the mixed guards, and the
@@ -2416,9 +2426,11 @@ hold full rollout, and it is one-way, because those routines were the old Worker
   `browser_selected_sso_proof`, `preview_ticket_redemption` and
   `third_party_consent_withdrawal`; `guard_attestation_claim` and `guard_notice_transition` keep
   their row-local transition clauses without the cross-table lookups;
-- 23 authority-hold and subject-import/mirror routines held for slice 12B, until the bulk import
-  completes;
-- `uts.exchange_ci_token`, dropped with its grant by migration `0041_drop_exchange_ci_token.sql`.
+- `uts.exchange_ci_token`, dropped with its grant by migration `0041_drop_exchange_ci_token.sql`;
+- the remaining slice-12B authority-hold and subject-import routines, dropped by migration
+  `0043_drop_slice12_routines.sql` once the Web backfill drained to zero. Their Drizzle stores in
+  `src/subjects` are the only implementation; the migration gate fails on any dependency the drop
+  list misses.
 
 The cross-table guard triggers are removed by plan decision: a trigger that refuses one table's
 write because of another table's rows cannot be seen by the Drizzle store that writes them, so

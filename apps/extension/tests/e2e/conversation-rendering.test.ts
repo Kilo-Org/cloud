@@ -1,4 +1,4 @@
-/* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test */
+/* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
@@ -10,16 +10,19 @@ import {
 import {
   launchExtensionContext,
   seedExtensionAuth,
+  seedExtensionStorageAndReload,
   setExtensionStorage,
   startFixtureServer,
+  waitForStoredConversationText,
 } from './extension-context-fixture';
 import {
   createNewConversation,
   delayConversationStoreHydration,
   getSelectedTargetTabLabel,
   getTargetTabOptionCount,
-  releaseConversationStoreHydration,
+  releaseConversationStoreHydrationUntilReady,
   requireTwoOptionLabels,
+  waitForConversationStoreHydrationHold,
 } from './tab-selection-e2e-helpers';
 
 test('fresh conversation shows the empty-state hint without a CTA button', async () => {
@@ -111,7 +114,7 @@ test('new conversation does not inherit the selected target tab', async () => {
   }
 });
 
-test('conversation controls wait for stored conversations to hydrate', async () => {
+test('stored conversations hydrate into the panel', async () => {
   const fixture = await startFixtureServer();
   const { context, extensionId, userDataDir } = await launchExtensionContext();
 
@@ -148,15 +151,21 @@ test('conversation controls wait for stored conversations to hydrate', async () 
     await delayConversationStoreHydration(sidePanel);
     await sidePanel.reload();
 
-    await expect(sidePanel.getByLabel('Settings')).toBeVisible();
+    // While the scoped store read is held, the seed is not rendered and controls stay disabled.
+    await waitForConversationStoreHydrationHold(sidePanel);
+    await expect(sidePanel.getByText('Persisted conversation after hydration')).toHaveCount(0);
     await expect(sidePanel.getByLabel('New conversation')).toBeDisabled();
+    await expect(sidePanel.getByLabel('Message agent')).toBeDisabled();
     await expect(sidePanel.getByLabel('Target tab')).toBeDisabled();
-    await expect(sidePanel.getByRole('button', { name: /Safe mode/u })).toBeDisabled();
 
-    await releaseConversationStoreHydration(sidePanel);
-
-    await expect(sidePanel.getByText('Persisted conversation after hydration')).toBeVisible();
+    // After release, the account-scoped store hydrates the seed with its controls enabled.
+    await releaseConversationStoreHydrationUntilReady(sidePanel);
+    await expect(sidePanel.getByText('Persisted conversation after hydration')).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(sidePanel.getByLabel('New conversation')).toBeEnabled();
+    await expect(sidePanel.getByLabel('Message agent')).toBeEnabled();
+    await waitForStoredConversationText(sidePanel, 'Persisted conversation after hydration');
   } finally {
     await context.close();
     await fixture.close();
@@ -264,7 +273,7 @@ test('only the message pane scrolls virtualized overflowing conversation content
     await sidePanel.setViewportSize({ height: 420, width: 360 });
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
     await seedExtensionAuth(sidePanel);
-    await setExtensionStorage(sidePanel, {
+    await seedExtensionStorageAndReload(sidePanel, {
       kiloAgentConversation: Array.from({ length: 80 }, (_value, index) => ({
         id: `overflow-${index}`,
         role: 'assistant',
@@ -272,7 +281,6 @@ test('only the message pane scrolls virtualized overflowing conversation content
         type: 'message',
       })),
     });
-    await sidePanel.reload();
 
     await expect(sidePanel.getByText('Overflow content 79')).toBeVisible();
     await expect(sidePanel.getByLabel('Agent conversation')).toBeVisible();

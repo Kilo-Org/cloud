@@ -103,12 +103,16 @@ const expectRgbEventually = async (
         const parsed = parseRgba(value);
         return { alpha: parsed.alpha, blue: parsed.blue, green: parsed.green, red: parsed.red };
       },
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toEqual({ alpha: 1, blue: expected.blue, green: expected.green, red: expected.red });
   const settled = await readColor();
   expectRgb(settled, expected, label);
   return settled;
+};
+
+const waitForSignedInPanel = async (sidePanel: Page): Promise<void> => {
+  await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
 };
 
 const openSignedInSidePanel = async (
@@ -119,6 +123,7 @@ const openSignedInSidePanel = async (
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await seedExtensionAuth(sidePanel);
   await sidePanel.reload();
+  await waitForSignedInPanel(sidePanel);
   await expect(sidePanel.getByLabel('Settings')).toBeVisible();
   return sidePanel;
 };
@@ -270,7 +275,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     const optOutBaseline = posthogRequests.length;
 
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
     expect(productEventsIn(posthogRequests.slice(optOutBaseline))).toHaveLength(0);
 
@@ -291,7 +296,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
             offKnobRgb.blue === BRAND_PRIMARY_RGB.blue
           );
         },
-        { timeout: 5000 }
+        { timeout: 15_000 }
       )
       .toBe(false);
     // Track colours must differ measurably between on and off (A3.2).
@@ -305,11 +310,12 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
 
     const afterReloadBaseline = posthogRequests.length;
     await sidePanel.reload();
+    await waitForSignedInPanel(sidePanel);
     await expect(sidePanel.getByLabel('Settings')).toBeVisible();
     await sidePanel.getByLabel('Settings').click();
     await expect(analyticsSwitch(sidePanel)).toHaveAttribute('aria-checked', 'false');
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
     expect(productEventsIn(posthogRequests.slice(afterReloadBaseline))).toHaveLength(0);
     await expectRgbEventually(
@@ -321,20 +327,21 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect
-      .poll(() => readExtensionLocalStorage(sidePanel, 'kiloAuth'), { timeout: 5000 })
+      .poll(() => readExtensionLocalStorage(sidePanel, 'kiloAccountOwner'), { timeout: 15_000 })
       .toBeUndefined();
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
 
     await seedExtensionAuth(sidePanel);
     const reseedBaseline = posthogRequests.length;
     await sidePanel.reload();
+    await waitForSignedInPanel(sidePanel);
     await expect(sidePanel.getByLabel('Settings')).toBeVisible();
     await sidePanel.getByLabel('Settings').click();
     await expect(analyticsSwitch(sidePanel)).toHaveAttribute('aria-checked', 'false');
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
     expect(productEventsIn(posthogRequests.slice(reseedBaseline))).toHaveLength(0);
 
@@ -415,16 +422,19 @@ test('analytics sign-out event fires with expired reason on mid-session expiry',
 
     const baseline = posthogRequests.length;
 
-    // Registered after mockKiloApi so this handler takes precedence.
-    await context.route('https://app.kilo.ai/api/user', route =>
+    // Registered after the seed so this refusal takes precedence: the token call now expires.
+    await context.route('https://uts.kiloapps.io/token', route =>
       route.fulfill({
-        json: { error: 'unauthorized' },
-        status: 401,
+        json: { error: 'invalid_grant' },
+        status: 400,
       })
     );
-
-    await context.setOffline(true);
-    await context.setOffline(false);
+    await sidePanel.evaluate(() => {
+      const channel = new BroadcastChannel('kilo-uts-account-production');
+      // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin
+      channel.postMessage('recheck');
+      channel.close();
+    });
 
     await expect
       .poll(

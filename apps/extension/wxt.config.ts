@@ -1,7 +1,7 @@
 import { defineConfig } from 'wxt';
 import tailwindcss from '@tailwindcss/vite';
-import { loadEnv } from 'vite';
 
+import { buildOutputRoot } from './scripts/build-output-root';
 import { sbomModulesPlugin } from './scripts/sbom-modules-plugin';
 
 const posthogApiKey = process.env['VITE_POSTHOG_API_KEY'];
@@ -13,7 +13,11 @@ if (posthogApiKey === undefined || posthogApiKey.trim().length === 0) {
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
-  manifest: ({ browser, mode }) => ({
+  manifest: ({ browser }) => ({
+    // A fixed test key keeps the local-E2E extension id (and its callback) stable across runs.
+    ...(browser === 'chrome' && process.env['VITE_EXTENSION_E2E_KEY'] !== undefined
+      ? { key: process.env['VITE_EXTENSION_E2E_KEY'] }
+      : {}),
     action: {
       default_title: 'Kilo',
     },
@@ -23,10 +27,10 @@ export default defineConfig({
           optional: ['technicalAndInteraction'],
           required: ['personallyIdentifyingInfo'],
         },
+        // A separate dev id keeps `wxt -b firefox` off the store identity and its callback family.
         id:
-          browser === 'firefox' &&
-          loadEnv(mode, import.meta.dirname, 'VITE_')['VITE_EXTENSION_UTS_TARGET'] === 'dev'
-            ? 'browser-agent-uts-local@kilo.ai'
+          process.env['NODE_ENV'] === 'development'
+            ? 'browser-agent-dev@kilo.ai'
             : 'browser-agent@kilo.ai',
       },
     },
@@ -60,6 +64,7 @@ export default defineConfig({
         : ['alarms', 'contextMenus', 'debugger', 'identity', 'scripting', 'storage', 'tabGroups'],
   }),
   modules: ['@wxt-dev/module-react'],
+  outDir: buildOutputRoot(process.argv),
   vite: () => ({
     plugins: [tailwindcss(), sbomModulesPlugin()],
   }),

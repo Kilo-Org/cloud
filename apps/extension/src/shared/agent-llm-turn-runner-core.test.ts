@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createToolCall, createToolResult, createUserMessage } from './agent-conversation';
 import type { AgentConversationEvent } from './agent-conversation';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { maxAgentToolRounds } from './agent-tool-round-limit';
 import type {
   KiloGatewayChatCompletion,
@@ -118,7 +118,7 @@ describe('agent LLM turn runner core', () => {
       onUsage: usage => usageCalls.push(usage),
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [],
       updateAssistantMessage: () => {},
@@ -165,7 +165,7 @@ describe('agent LLM turn runner core', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: (_eventId, text) => {
@@ -241,7 +241,7 @@ describe('agent LLM turn runner core', () => {
           createToolResult({ error: 'Refused.', ok: false, toolCallId: callEvent.id }),
         ];
       },
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -289,7 +289,7 @@ describe('agent LLM turn runner core', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -332,7 +332,7 @@ describe('agent LLM turn runner core', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [],
       updateAssistantMessage: () => {},
@@ -393,7 +393,7 @@ describe('agent LLM turn runner core', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [],
       updateAssistantMessage: () => {},
@@ -431,7 +431,7 @@ describe('agent LLM turn runner core', () => {
         },
         signal: undefined,
         toToolCallEvents: () => [],
-        token: 'token-1',
+        getToken: () => Promise.resolve('token-1'),
         tooManyToolRoundsMessage: 'Too many rounds.',
         tools: [],
         updateAssistantMessage: () => {},
@@ -485,7 +485,7 @@ describe('prepareTools', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -553,7 +553,7 @@ describe('prepareTools', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -589,7 +589,7 @@ describe('prepareTools', () => {
       noResponseMessage: 'No response.',
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -626,11 +626,24 @@ describe('stream retry', () => {
             ]
           : []
       ),
-    token: 'token',
+    getToken: () => Promise.resolve('token'),
     tooManyToolRoundsMessage: 'too many rounds',
     tools: [getPageSnapshotTool],
     updateAssistantMessage: () => {},
     updateThinkingBlock: () => {},
+  });
+
+  it('reports a credential failure as a turn error without a request', async () => {
+    const fetch = vi.fn<FetchLike>();
+    const appended: AgentConversationEvent[] = [];
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appended.push(...events)),
+      getToken: () => Promise.reject(new Error('issuer unavailable')),
+    });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(appended.some(event => event.type === 'error')).toBe(true);
   });
 
   it('retries a 503 response transparently and completes the turn', async () => {
@@ -811,7 +824,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
-      token: 'token',
+      getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
       toToolCallEvents: () => [],
@@ -850,7 +863,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
-      token: 'token',
+      getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
       toToolCallEvents: () => [],
@@ -884,7 +897,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
-      token: 'token',
+      getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
       toToolCallEvents: () => [],
@@ -930,7 +943,7 @@ describe('identical failing tool call guard', () => {
           // Varies per round, like signed reasoning on a thinking model; the guard must still see identical repeats.
           reasoningDetails: [toolCall.id],
         })),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -987,7 +1000,7 @@ describe('per-tool failure cap', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -1014,7 +1027,7 @@ describe('continue nudge', () => {
     maxToolRounds: 6,
     model: 'kilo-auto/efficient',
     noResponseMessage: 'no response',
-    token: 'token',
+    getToken: () => Promise.resolve('token'),
     tools: [getPageSnapshotTool],
     tooManyToolRoundsMessage: 'too many rounds',
     toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
@@ -1484,7 +1497,7 @@ describe('target tab closed during a turn', () => {
           tabId: 1,
         })
       ),
-    token: 'token',
+    getToken: () => Promise.resolve('token'),
     tooManyToolRoundsMessage: 'too many rounds',
     tools: [getPageSnapshotTool],
     updateAssistantMessage: () => {},
@@ -1602,7 +1615,7 @@ describe('reasoning details on persisted tool calls', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},

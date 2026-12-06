@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   verifyUserOwnsSessionV2ByCloudAgentId,

@@ -262,7 +262,7 @@ export function renderLocalWorker(
     // The local proof extension's callback. Set after the hosted-URL rewrite, which drops any
     // other https value it cannot map to a local service.
     vars.UTS_EXTENSION_REDIRECT_URIS =
-      'https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.chromiumapp.org/kilo-account';
+      'https://chbobgncobkleiackfdkdpdkeokdmbie.chromiumapp.org/kilo-account';
   }
   if (service === 'git-token-service') {
     Object.assign(vars, localGitEnvelopeVars(false));

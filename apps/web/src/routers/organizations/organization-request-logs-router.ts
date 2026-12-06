@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   api_kind,
   auto_model,
@@ -258,105 +259,108 @@ async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetada
 export const organizationRequestLogsRouter = createTRPCRouter({
   isAvailable: organizationBillingProcedure.query(() => ({ available: true })),
 
-  list: organizationBillingProcedure.input(RequestLogsListInputSchema).query(async ({ input }) => {
-    const rows = await timedUsageQuery(
-      {
-        db: readDb,
-        route: 'organizations.requestLogs.list',
-        queryLabel: 'org_latest_requests',
-        scope: 'org',
-        period: `${REQUEST_LOGS_WINDOW_HOURS}h`,
-        omitErrorMessage: true,
-      },
-      tx =>
-        tx
-          .select({
-            id: microdollar_usage.id,
-            created_at: microdollar_usage.created_at,
-            kilo_user_id: microdollar_usage.kilo_user_id,
-            user_name: kilocode_users.google_user_name,
-            user_email: kilocode_users.google_user_email,
-            model: microdollar_usage.model,
-            requested_model: microdollar_usage.requested_model,
-            provider: microdollar_usage.provider,
-            inference_provider: microdollar_usage.inference_provider,
-            user_agent: http_user_agent.http_user_agent,
-            cost: microdollar_usage.cost,
-            input_tokens: microdollar_usage.input_tokens,
-            output_tokens: microdollar_usage.output_tokens,
-            cache_hit_tokens: microdollar_usage.cache_hit_tokens,
-            is_user_byok: microdollar_usage_metadata.is_user_byok,
-            has_error: microdollar_usage.has_error,
-            project_id: microdollar_usage.project_id,
-            feature: feature.feature,
-            latency: microdollar_usage_metadata.latency,
-            generation_time: microdollar_usage_metadata.generation_time,
-          })
-          .from(microdollar_usage)
-          .leftJoin(
-            microdollar_usage_metadata,
-            eq(microdollar_usage_metadata.id, microdollar_usage.id)
-          )
-          .leftJoin(
-            http_user_agent,
-            eq(http_user_agent.http_user_agent_id, microdollar_usage_metadata.http_user_agent_id)
-          )
-          .leftJoin(feature, eq(feature.feature_id, microdollar_usage_metadata.feature_id))
-          .leftJoin(kilocode_users, eq(kilocode_users.id, microdollar_usage.kilo_user_id))
-          .where(
-            and(
-              eq(microdollar_usage.organization_id, input.organizationId),
-              withinRequestLogWindow(input.startTime),
-              input.userId === undefined
-                ? undefined
-                : eq(microdollar_usage.kilo_user_id, input.userId),
-              input.modelPrefix ? microdollarUsageModelStartsWith(input.modelPrefix) : undefined,
-              input.projectId === undefined
-                ? undefined
-                : eq(microdollar_usage.project_id, input.projectId),
-              input.autoModel === undefined
-                ? undefined
-                : eq(
-                    microdollar_usage_metadata.auto_model_id,
-                    tx
-                      .select({ id: auto_model.auto_model_id })
-                      .from(auto_model)
-                      .where(eq(auto_model.auto_model, input.autoModel))
-                  ),
-              input.taskType === undefined
-                ? undefined
-                : eq(microdollar_usage_metadata.task_type, TASK_TYPE_CODES[input.taskType]),
-              input.subtask === undefined
-                ? undefined
-                : eq(microdollar_usage_metadata.subtask_type, SUBTASK_TYPE_CODES[input.subtask])
+  list: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
+    .input(RequestLogsListInputSchema)
+    .query(async ({ input }) => {
+      const rows = await timedUsageQuery(
+        {
+          db: readDb,
+          route: 'organizations.requestLogs.list',
+          queryLabel: 'org_latest_requests',
+          scope: 'org',
+          period: `${REQUEST_LOGS_WINDOW_HOURS}h`,
+          omitErrorMessage: true,
+        },
+        tx =>
+          tx
+            .select({
+              id: microdollar_usage.id,
+              created_at: microdollar_usage.created_at,
+              kilo_user_id: microdollar_usage.kilo_user_id,
+              user_name: kilocode_users.google_user_name,
+              user_email: kilocode_users.google_user_email,
+              model: microdollar_usage.model,
+              requested_model: microdollar_usage.requested_model,
+              provider: microdollar_usage.provider,
+              inference_provider: microdollar_usage.inference_provider,
+              user_agent: http_user_agent.http_user_agent,
+              cost: microdollar_usage.cost,
+              input_tokens: microdollar_usage.input_tokens,
+              output_tokens: microdollar_usage.output_tokens,
+              cache_hit_tokens: microdollar_usage.cache_hit_tokens,
+              is_user_byok: microdollar_usage_metadata.is_user_byok,
+              has_error: microdollar_usage.has_error,
+              project_id: microdollar_usage.project_id,
+              feature: feature.feature,
+              latency: microdollar_usage_metadata.latency,
+              generation_time: microdollar_usage_metadata.generation_time,
+            })
+            .from(microdollar_usage)
+            .leftJoin(
+              microdollar_usage_metadata,
+              eq(microdollar_usage_metadata.id, microdollar_usage.id)
             )
-          )
-          .orderBy(desc(microdollar_usage.created_at))
-          .limit(REQUEST_LOGS_LIMIT)
-    );
+            .leftJoin(
+              http_user_agent,
+              eq(http_user_agent.http_user_agent_id, microdollar_usage_metadata.http_user_agent_id)
+            )
+            .leftJoin(feature, eq(feature.feature_id, microdollar_usage_metadata.feature_id))
+            .leftJoin(kilocode_users, eq(kilocode_users.id, microdollar_usage.kilo_user_id))
+            .where(
+              and(
+                eq(microdollar_usage.organization_id, input.organizationId),
+                withinRequestLogWindow(input.startTime),
+                input.userId === undefined
+                  ? undefined
+                  : eq(microdollar_usage.kilo_user_id, input.userId),
+                input.modelPrefix ? microdollarUsageModelStartsWith(input.modelPrefix) : undefined,
+                input.projectId === undefined
+                  ? undefined
+                  : eq(microdollar_usage.project_id, input.projectId),
+                input.autoModel === undefined
+                  ? undefined
+                  : eq(
+                      microdollar_usage_metadata.auto_model_id,
+                      tx
+                        .select({ id: auto_model.auto_model_id })
+                        .from(auto_model)
+                        .where(eq(auto_model.auto_model, input.autoModel))
+                    ),
+                input.taskType === undefined
+                  ? undefined
+                  : eq(microdollar_usage_metadata.task_type, TASK_TYPE_CODES[input.taskType]),
+                input.subtask === undefined
+                  ? undefined
+                  : eq(microdollar_usage_metadata.subtask_type, SUBTASK_TYPE_CODES[input.subtask])
+              )
+            )
+            .orderBy(desc(microdollar_usage.created_at))
+            .limit(REQUEST_LOGS_LIMIT)
+      );
 
-    return rows.map(row => ({
-      id: row.id,
-      created_at: toIsoTimestamp(row.created_at),
-      user: { id: row.kilo_user_id, name: row.user_name, email: row.user_email },
-      model: row.requested_model ?? row.model,
-      provider: formatRequestLogProvider(row.inference_provider),
-      user_agent_name: getUserAgentName(row.user_agent),
-      cost_microdollars: row.cost,
-      input_tokens: row.input_tokens,
-      output_tokens: row.output_tokens,
-      cache_hit_tokens: row.cache_hit_tokens,
-      is_user_byok:
-        row.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-        row.provider === CLAUDE_BILLING_PROVIDER_ID ||
-        row.is_user_byok,
-      has_error: row.has_error,
-      project_id: row.project_id,
-      feature: row.feature,
-      latency_ms: row.latency,
-      generation_time_ms: row.generation_time,
-    }));
-  }),
+      return rows.map(row => ({
+        id: row.id,
+        created_at: toIsoTimestamp(row.created_at),
+        user: { id: row.kilo_user_id, name: row.user_name, email: row.user_email },
+        model: row.requested_model ?? row.model,
+        provider: formatRequestLogProvider(row.inference_provider),
+        user_agent_name: getUserAgentName(row.user_agent),
+        cost_microdollars: row.cost,
+        input_tokens: row.input_tokens,
+        output_tokens: row.output_tokens,
+        cache_hit_tokens: row.cache_hit_tokens,
+        is_user_byok:
+          row.provider === OPENAI_CHATGPT_PROVIDER_ID ||
+          row.provider === CLAUDE_BILLING_PROVIDER_ID ||
+          row.is_user_byok,
+        has_error: row.has_error,
+        project_id: row.project_id,
+        feature: row.feature,
+        latency_ms: row.latency,
+        generation_time_ms: row.generation_time,
+      }));
+    }),
 
   listEnkryptUsage: organizationBillingProcedure
     .input(EnkryptUsageListInputSchema)

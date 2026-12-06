@@ -2,7 +2,7 @@
 import { expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { z } from 'zod';
-import { seedExtensionAuth } from './extension-context-fixture';
+import { openSettings, seedExtensionAuth } from './extension-context-fixture';
 import { FAKE_HUB_ID, fakeHubMac, fakeHubNonce } from './local-agents-hub-fixture';
 import type { FakeHub } from './local-agents-hub-fixture';
 
@@ -140,7 +140,7 @@ export const enableLocalAgents = async (sidePanel: Page, extensionId: string): P
   // Actionability waits for an animation frame that a hidden tab never runs, so the click below would hang.
   // The panel is the page under test here: make it the active tab, as a user's open side panel is.
   await sidePanel.bringToFront();
-  await sidePanel.getByLabel('Settings').click();
+  await openSettings(sidePanel);
 
   const toggle = sidePanel.getByRole('switch', { name: 'Allow local agents' });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');

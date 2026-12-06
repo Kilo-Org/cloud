@@ -31,6 +31,9 @@ export type GitLabCredentialActor = {
 const selectionSchema = z.looseObject({
   repository_selection_mode: z.literal('selected'),
   selected_repository_ids: z.array(z.number().int().positive()),
+  manually_added_repositories: z
+    .array(z.looseObject({ id: z.number().int().positive() }))
+    .catch([]),
 });
 
 type GitLabForgeGrantEnrollment =
@@ -106,8 +109,17 @@ export async function enrollGitLabForgeGrant(
   )
     return 'connection_changed';
   const selection = selectionSchema.safeParse(snapshot.config);
-  if (!selection.success || selection.data.selected_repository_ids.length === 0)
-    return 'not_eligible';
+  // Runtime admission treats manually added repositories as selected, so enrolment binds the
+  // union of both lists — a manual-only project must release its credential too.
+  const selectedProjectIds = selection.success
+    ? [
+        ...new Set([
+          ...selection.data.selected_repository_ids,
+          ...selection.data.manually_added_repositories.map(repository => repository.id),
+        ]),
+      ]
+    : [];
+  if (!selection.success || selectedProjectIds.length === 0) return 'not_eligible';
 
   const grant = await createGitForgeGrant(new Headers(await headers()), userId, {
     scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
@@ -115,7 +127,7 @@ export async function enrollGitLabForgeGrant(
   });
   if (grant.kind !== 'created') return grant.kind;
 
-  const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
+  const projectIds = selectedProjectIds.map(String);
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
   const prepared = new Map<
     string,

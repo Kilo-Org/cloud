@@ -1,5 +1,6 @@
+/* eslint-disable sort-keys -- each context mirrors the executor's documented fields */
 import { describe, expect, it, vi } from 'vitest';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import {
   createWebSearchExecutor,
   executeWebSearchToolCall,
@@ -14,7 +15,7 @@ const context = (fetchMock: FetchLike) => ({
   apiBaseUrl: 'https://app.kilo.ai',
   fetch: fetchMock,
   organizationId: 'org-1',
-  token: 'token-1',
+  getToken: () => Promise.resolve('token-1'),
 });
 
 describe('web search tool runtime', () => {

@@ -567,9 +567,8 @@ describe('device authorization', () => {
     const deps = deviceDeps(store.deps);
     for (const refused of [
       'gateway:unknown.read',
-      'kilo-api:organizations.write',
+      'kilo-api:permission-policy.read',
       KILO_MCP_CATALOG_INVOKE_SCOPE,
-      Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
     ]) {
       const response = await handleDeviceAuthorization(
         request({ client_id: 'kilo-cli', scope: refused }),
@@ -585,6 +584,29 @@ describe('device authorization', () => {
     expect(response.status).toBe(200);
     expect(store.calls).toHaveLength(1);
     expect(store.calls[0].input[0]).toMatchObject({ scopes });
+  });
+
+  it('stores exactly 48 device scopes and refuses an otherwise valid 49th scope', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const base = deviceDeps(store.deps);
+    const deps = { ...base, scopes: () => base.scopes('gateway:models.read') };
+    const scopes = Array.from({ length: 49 }, (_, i) => `gateway:permission${i}`).sort();
+    const send = (selected: readonly string[]) =>
+      handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: selected.join(' ') }),
+        deps
+      );
+    expect(await errorOf(await send(scopes))).toBe('invalid_scope');
+    expect(store.calls).toEqual([]);
+    const atLimit = scopes.slice(0, 48);
+    expect((await send(atLimit)).status).toBe(200);
+    expect(store.calls[0]?.input[0]).toMatchObject({ scopes: atLimit });
   });
 
   it('draws another user code when one is taken, and gives up after three', async () => {

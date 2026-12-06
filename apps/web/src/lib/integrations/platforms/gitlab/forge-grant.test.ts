@@ -128,6 +128,67 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   );
 });
 
+it('binds manually added repositories alongside the selected ones', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const [credential43] = await db
+    .insert(platform_access_token_credentials)
+    .values({
+      platform_integration_id: integrationId,
+      provider_credential_type: 'project_access_token',
+      provider_resource_id: '43',
+      provider_base_url: providerBase,
+      token_encrypted: 'synthetic-envelope-fixture',
+      credential_version: 4,
+      provider_metadata: {
+        providerCredentialId: '5',
+        authorizedAccountId: '98',
+        expiresOn: '2031-01-01',
+      },
+    })
+    .returning({ id: platform_access_token_credentials.id });
+  await db
+    .update(agent_configs)
+    .set({
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [42],
+        manually_added_repositories: [{ id: 43 }],
+      },
+    })
+    .where(eq(agent_configs.id, configId));
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
+    if (projectId !== '42' && projectId !== '43')
+      throw new Error('provisioned an unselected project');
+    return {
+      token: syntheticToken,
+      credentialId: projectId === '43' ? credential43.id : credentialId,
+      credentialVersion: projectId === '43' ? 4 : 3,
+    };
+  });
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(result).toBe('enrolled');
+  expect(row.metadata).toHaveProperty('uts_forge_grant', {
+    ...binding(owner.id, configId, credentialId, grantId),
+    projects: {
+      '42': {
+        credential_id: credentialId,
+        credential_version: 3,
+        token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+      },
+      '43': {
+        credential_id: credential43.id,
+        credential_version: 4,
+        token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+      },
+    },
+  });
+});
+
 it('treats a connection write during preparation as its own and binds the grant', async () => {
   const { owner, integrationId, credentialId } = await selectedProject();
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';

@@ -20,7 +20,6 @@ const config: UtsConfig = {
   endpoints: UTS_ENDPOINTS.development,
   jurisdiction: 'none',
   relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };

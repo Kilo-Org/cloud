@@ -65,7 +65,15 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
+  errorExceptInTest: jest.fn(),
+  sentryLogger: jest.fn(() => jest.fn()),
+}));
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   cloud_agent_code_reviews,
@@ -142,6 +150,13 @@ function defineReview(
       : {}),
     ...overrides,
   };
+}
+
+/** The structured rejection lines prepare emits for a rejected GitLab credential. */
+function gitlabCredentialRejectionEvents() {
+  return jest
+    .mocked(logExceptInTest)
+    .mock.calls.filter(([line]) => line === '[prepareReviewPayload] GitLab credential rejected');
 }
 
 describe('prepareReviewPayload', () => {
@@ -240,6 +255,7 @@ describe('prepareReviewPayload', () => {
 
   beforeEach(() => {
     jest.mocked(captureException).mockClear();
+    jest.mocked(logExceptInTest).mockClear();
     mockGenerateGitHubInstallationToken.mockResolvedValue({
       token: 'github-token',
       expires_at: '2099-01-01T00:00:00.000Z',
@@ -857,6 +873,21 @@ describe('prepareReviewPayload', () => {
     expect(failure).toBeInstanceOf(GitLabReviewCredentialRejectedError);
     // The credential is the customer's to replace, so this is not an unexpected error.
     expect(captureException).not.toHaveBeenCalled();
+    // One countable event with the stable reason keeps the rejection visible in logs.
+    expect(gitlabCredentialRejectionEvents()).toEqual([
+      [
+        '[prepareReviewPayload] GitLab credential rejected',
+        {
+          reviewId: review.id,
+          platform: 'gitlab',
+          ownerType: 'user',
+          ownerId: testUser.id,
+          integrationId: gitlabIntegration.id,
+          repoFullName: REPO,
+          reason: 'gitlab_credential_rejected',
+        },
+      ],
+    ]);
   });
 
   it('reports a broker reconnect refusal as a reconnect problem', async () => {
@@ -886,6 +917,20 @@ describe('prepareReviewPayload', () => {
       })
     ).rejects.toThrow('Reconnect the GitLab integration, then retry.');
     expect(captureException).not.toHaveBeenCalled();
+    expect(gitlabCredentialRejectionEvents()).toEqual([
+      [
+        '[prepareReviewPayload] GitLab credential rejected',
+        {
+          reviewId: review.id,
+          platform: 'gitlab',
+          ownerType: 'user',
+          ownerId: testUser.id,
+          integrationId: gitlabIntegration.id,
+          repoFullName: REPO,
+          reason: 'gitlab_credential_rejected',
+        },
+      ],
+    ]);
   });
 
   it('keeps Maintainer-role guidance when GitLab refuses the role', async () => {

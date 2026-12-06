@@ -60,6 +60,7 @@ import {
   attemptLogoutReconciliation,
   hasPendingActivityUnregister,
   fenceLegacyUpgradeCleanup,
+  hasPendingPushUnregister,
   resetLogoutReconciliationForTests,
   TOMBSTONE_MAX_AGE_MS,
 } from '@/lib/auth/logout-reconciliation';
@@ -661,6 +662,21 @@ describe('attemptLogoutReconciliation', () => {
     // No record of that payload is readable for this build, so registration
     // does not wait while it exists.
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(false);
+  });
+
+  it('parks Expo registration while a record still owes that token an unregister', async () => {
+    // A failed legacy-upgrade retirement leaves a pending lookup: registering
+    // the device token now would let the retry delete the fresh UTS row by
+    // its current version.
+    cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
+    await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[device]')).resolves.toBe(true);
+
+    cleanupMock.readState.records = [
+      makeRecord({ pushLookupPending: false, pushTokens: ['ExponentPushToken[other]'] }),
+    ];
+    await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[device]')).resolves.toBe(false);
+    await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[other]')).resolves.toBe(true);
+    await expect(hasPendingPushUnregister('u2', 'ExponentPushToken[other]')).resolves.toBe(false);
   });
 
   it('does not deadlock sign-in reconciliation against a failing legacy unregister', async () => {

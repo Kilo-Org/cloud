@@ -181,6 +181,29 @@ export async function hasPendingActivityUnregister(userId: string | null): Promi
   );
 }
 
+/**
+ * True while Expo push registration stays parked for `token`: a record that can
+ * belong to this session still owes that token an unregister (a recorded token,
+ * or a pending lookup that may resolve to it). Registering now would let the
+ * later retry read the fresh row's current version and delete the row this
+ * session just wrote. The store answers follow `hasPendingActivityUnregister`.
+ */
+export async function hasPendingPushUnregister(userId: string, token: string): Promise<boolean> {
+  const read = await readLogoutCleanupStore();
+  if (read.status === 'unreadable') {
+    return true;
+  }
+  if (read.status === 'unsupported') {
+    return false;
+  }
+  const records = read.status === 'records' ? read.records : [];
+  return records.some(
+    record =>
+      (record.userId === null || record.userId === userId) &&
+      (record.pushLookupPending || record.pushTokens.includes(token))
+  );
+}
+
 async function runReconciliation(
   userId: string,
   epoch: number

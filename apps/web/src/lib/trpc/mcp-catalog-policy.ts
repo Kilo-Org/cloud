@@ -53,6 +53,10 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // the app only; clients read the policy from /api/organizations/[id]/browser-policy.
   'organizations.settings.updateBrowserControl': true,
   'activeSessions.widgetCredential': true,
+  // Installed native builds still take the relay token and the app-shell hand-off here; both are
+  // credential issuers a person's app calls, not MCP actions.
+  'activeSessions.getToken': true,
+  'appShell.mintHandoff': true,
   'agentBriefing.updateContextPreferences': true,
   // Starting a benchmark requires the pool owner's confirmation of the estimate in the app.
   'customRouterBenchmarks.start': true,

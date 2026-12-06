@@ -39,7 +39,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
     credential: 'opaque',
   }),
 }));
-jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: () => mockSso() }));
+jest.mock('@/lib/organizations/workos-authority', () => ({ lookupRequiredSso: () => mockSso() }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
   getResourceDelegationAuthority: (...args: unknown[]) => mockDelegation(...args),
 }));

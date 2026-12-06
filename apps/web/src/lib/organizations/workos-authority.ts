@@ -1,8 +1,5 @@
 import { OrganizationDomainState } from '@workos-inc/node';
-import { eq } from 'drizzle-orm';
-import { organizations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getWorkOsClient } from '@/lib/workos';
 
 export type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
@@ -44,14 +41,11 @@ export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthor
 export async function lookupRequiredSso(
   appOrganizationId: string
 ): Promise<WorkosAuthority | null> {
-  const [organization] = await db
-    .select({ ssoDomain: organizations.sso_domain })
-    .from(organizations)
-    .where(eq(organizations.id, appOrganizationId))
-    .limit(1);
-  const domain = organization?.ssoDomain;
-  if (!domain) return null;
-  const authority = await resolveSsoAuthorityForDomain(domain);
-  if (authority.status !== 'required') return null;
-  return lookupSso(authority.sourceOrganizationId);
+  // The canonical policy walks the parent chain, so a child organization that inherits a
+  // mandatory parent policy is held to it. An unresolvable required policy refuses rather than
+  // silently skipping SSO.
+  const policy = await resolveEffectiveOrganizationSsoPolicy(appOrganizationId);
+  if (policy.status === 'not_required') return null;
+  if (policy.status === 'misconfigured') throw new Error('SSO policy is unavailable');
+  return lookupSso(policy.sourceOrganizationId);
 }

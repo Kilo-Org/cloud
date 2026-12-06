@@ -102,6 +102,7 @@
       "uts:preview-session.issue",
       "uts:preview-session.verify",
       "uts:token-exchange",
+      "uts:workflow-token.mint",
       "uts:delegation-renew",
       "uts:sandbox-grant.issue",
       "uts:sandbox-token.mint"

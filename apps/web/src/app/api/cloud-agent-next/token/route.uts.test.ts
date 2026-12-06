@@ -7,7 +7,10 @@ import {
   browserSessionSetup,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import {
+  createControlTokenForRequest,
+  isModernResourceDelegationRequest,
+} from '@/lib/auth/resource-delegation';
 import { POST } from './route';
 
 const ENV_KEY = 'CLOUD_AGENT_CONTROL_TOKEN_ISSUER';
@@ -196,16 +199,21 @@ it('refuses an organization header that is not an organization id', async () => 
   expect(mint).not.toHaveBeenCalled();
 });
 
-it('retires a bearer caller with 410 and mints nothing', async () => {
-  const response = await POST(
-    request({ operation: 'sessions.read' }, { authorization: 'Bearer legacy-token' })
-  );
+it('keeps the bearer exchange in front of the browser arm', async () => {
+  jest.mocked(isModernResourceDelegationRequest).mockResolvedValue(false);
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user,
+    organizationId: undefined,
+  } as never);
+  jest
+    .mocked(createControlTokenForRequest)
+    .mockResolvedValue({ token: 'legacy-control', expiresAt: SESSION_EXPIRES_AT, user } as never);
 
-  expect(response.status).toBe(410);
-  expect(await response.json()).toMatchObject({ error: 'use_uts_direct' });
+  const response = await POST(request({}, { authorization: 'Bearer legacy-token' }));
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ token: 'legacy-control' });
   expect(mint).not.toHaveBeenCalled();
-  expect(createControlTokenForRequest).not.toHaveBeenCalled();
-  expect(getUserFromAuth).not.toHaveBeenCalled();
 });
 
 it.each([{}, { operation: 'sessions.unknown' }, { operation: 'sessions.read', extra: true }])(

@@ -1070,6 +1070,18 @@ async function provisionGitLabProjectAccessToken(
   // the credential that would mint the bot token, so a caller can never widen the connection to a
   // project it does not hold Maintainer on, and a refusal never falls back to provisioning.
   if (!enrollment) {
+    // A runtime caller must hold the live project grant before anything is minted or returned:
+    // the grant is what binds this connection to the caller's consent for this project.
+    const grant = await readGitLabProjectAccessToken(integration, projectIdStr, actor, false).catch(
+      error => {
+        if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') return null;
+        throw error;
+      }
+    );
+    if (grant === null) {
+      throw new TRPCError({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
+    }
+
     const authorityToken = await getValidGitLabToken(integration, actor);
     const accessLevel = await fetchGitLabProjectAccessLevel(
       authorityToken,

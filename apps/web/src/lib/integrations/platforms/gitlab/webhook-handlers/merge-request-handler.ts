@@ -131,7 +131,9 @@ const RELEASE_CLAIM_SCRIPT =
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** A duplicate delivery that could not claim the recovery; the provider is asked to retry. */
-class GitLabRecoveryBusyError extends Error {}
+class GitLabRecoveryBusyError extends Error {
+  override name = 'GitLabRecoveryBusyError';
+}
 
 async function withGitLabProjectRecoveryLock<T>(
   integrationId: string,

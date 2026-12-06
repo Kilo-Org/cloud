@@ -1228,6 +1228,9 @@ async function provisionGitLabProjectAccessToken(
           });
         }
       } catch (error) {
+        // Losing the recovery claim is terminal: it must never be mistaken for a provider failure
+        // that falls back to creating and settling a replacement token.
+        if (error instanceof Error && error.name === 'GitLabRecoveryBusyError') throw error;
         if (error instanceof GitLabAuthenticationError) {
           throw new TRPCError({
             code: 'UNAUTHORIZED',
@@ -1252,6 +1255,7 @@ async function provisionGitLabProjectAccessToken(
 
       if (rotatedToken?.token) {
         // Keep persistence outside the provider fallback so a version conflict fails closed.
+        assertLeaseOwned?.();
         const rotatedVersion = await updateStoredProjectAccessToken(
           integration,
           projectIdStr,
@@ -1268,6 +1272,7 @@ async function provisionGitLabProjectAccessToken(
       }
 
       if (replacedTokenUnsettled) {
+        assertLeaseOwned?.();
         const removal = await settleReplacedProjectCredential(integration, projectIdStr, {
           userToken,
           expectedCredential: replacedTokenUnsettled,
@@ -1329,6 +1334,7 @@ async function provisionGitLabProjectAccessToken(
       });
     }
 
+    assertLeaseOwned?.();
     const createdVersion = await updateStoredProjectAccessToken(
       integration,
       projectIdStr,

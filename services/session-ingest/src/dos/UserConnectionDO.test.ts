@@ -552,7 +552,6 @@ describe('UTS CLI relay authorization', () => {
     vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     });
     const cli = createMockWs(['cli', 'uts-cli'], {
       role: 'cli',

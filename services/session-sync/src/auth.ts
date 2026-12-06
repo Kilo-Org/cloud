@@ -572,7 +572,7 @@ function refusedCredential(response: Response): Response {
   );
 }
 
-async function verifyUtsCredential(
+export async function verifyUtsCredential(
   token: string,
   env: AuthEnv,
   ctx: SecretsExecutionContext | undefined,

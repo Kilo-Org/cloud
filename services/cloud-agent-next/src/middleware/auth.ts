@@ -208,15 +208,6 @@ const personalDeleteGate = createUtsUserGate({
   routes: personalDeleteRoutes,
 });
 
-function personalDeleteRouteEnabled(
-  env: HonoContext['Bindings'],
-  route: keyof typeof personalDeleteRoutes
-) {
-  return route === 'deleteSession'
-    ? env.UTS_SESSION_DELETE_ACCEPT === 'true'
-    : env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true';
-}
-
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   requiresSession: true,
@@ -321,9 +312,7 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
     'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
   };
-  if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
-    routes.getPendingInteractions = pendingInteractionsRead;
-  }
+  routes.getPendingInteractions = pendingInteractionsRead;
   if (env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true') {
     routes.getPreviewOptions = previewOptionsRead;
   }
@@ -352,9 +341,7 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
     Object.assign(routes, personalRuntimeControlRoutes);
   }
-  for (const route of ['deleteSession', 'deleteHostedWorkspaceSession'] as const) {
-    if (personalDeleteRouteEnabled(env, route)) routes[route] = personalDeleteRoutes[route];
-  }
+  Object.assign(routes, personalDeleteRoutes);
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
 
@@ -455,7 +442,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const botRoute =
       isBotRouteUtsBearer &&
       botBearer.length <= MAX_AUTHORIZATION_LENGTH &&
-      c.env.UTS_KILO_API_WRITE_ACCEPT === 'true' &&
       procedureName !== null &&
       // A Kilo API prepare carries no session id but must not be read as a bot work grant.
       (procedureName === 'prepareSession' || kiloApiWriteSessionKey(procedureName) !== undefined)
@@ -583,9 +569,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         return next();
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
-      const pendingInteractionsReadRoute =
-        pathname === '/trpc/getPendingInteractions' &&
-        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const pendingInteractionsReadRoute = pathname === '/trpc/getPendingInteractions';
       if (pathname === '/trpc/getPendingInteractions' && family === 'uts' && token !== null) {
         const routing = readRoutingClaims(token);
         if (routing?.audienceHint === 'kilo-api') {
@@ -694,9 +678,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true'
           ? 'sessions.history.hydrate'
           : null;
-      const utsWriteEnabled = c.env.UTS_KILO_API_WRITE_ACCEPT === 'true';
       const kiloApiWriteOperation =
-        utsWriteEnabled &&
         c.req.method === 'POST' &&
         procedureName !== null &&
         pathname === `/trpc/${procedureName}` &&
@@ -706,7 +688,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // Preparation creates the session, so it has no input session id to check: the write grant
       // is verified on the one procedure name and the created session records the credential.
       const kiloApiPrepareOperation =
-        utsWriteEnabled &&
         c.req.method === 'POST' &&
         procedureName === 'prepareSession' &&
         pathname === '/trpc/prepareSession'
@@ -715,10 +696,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const unbatchedPost = c.req.method === 'POST' && url.search === '';
       const personalDelete = !unbatchedPost
         ? null
-        : pathname === '/trpc/deleteSession' && personalDeleteRouteEnabled(c.env, 'deleteSession')
+        : pathname === '/trpc/deleteSession'
           ? 'deleteSession'
-          : pathname === '/trpc/deleteHostedWorkspaceSession' &&
-              personalDeleteRouteEnabled(c.env, 'deleteHostedWorkspaceSession')
+          : pathname === '/trpc/deleteHostedWorkspaceSession'
             ? 'deleteHostedWorkspaceSession'
             : null;
       const scopedDelete =

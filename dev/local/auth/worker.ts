@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
-import { localGitEnvelopeVars, localIdentityFiles, localWebJwk, privateFile } from './state';
+import { localGitEnvelopeVars, localIdentityFiles, localSharedAppSecret, localWebJwk, privateFile } from './state';
 import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -91,7 +91,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     useDevVars: true,
   },
-  'event-service': { feed: true },
+  'event-service': { caller: 'event-service', feed: true },
   'git-token-service': {
     caller: 'git-token-service-dev',
     profile: 'dev',
@@ -136,9 +136,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // resource origin, so the strict production value would answer every web-route request
       // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
       SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
-      SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     },
   },
   'session-sync': {
@@ -146,6 +143,12 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     profile: 'local',
     vars: { SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'false' },
+  },
+  'latency-ingest': {
+    caller: 'latency-ingest',
+    feed: true,
+    profile: 'local',
+    useDevVars: true,
   },
   'user-data-export': {
     caller: 'user-data-export',
@@ -378,6 +381,16 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
+  // Event Service reads its legacy signer as a plain development binding (WORKER_ENV below), so
+  // the env file carries the same value apps/web signs with; without it a local legacy bearer
+  // never verifies. The other newly dual-accept Workers read theirs from the STS bundle.
+  if (service === 'event-service') {
+    const secret = localSharedAppSecret('NEXTAUTH_SECRET');
+    const existing = readFileSync(varsPath, 'utf8');
+    if (secret !== undefined && !/^NEXTAUTH_SECRET=/m.test(existing)) {
+      writeFileSync(varsPath, `${existing}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
+    }
+  }
   if (service === 'sts') {
     const identities = Object.fromEntries(
       Object.entries(localIdentityFiles()).map(([caller, file]) => [

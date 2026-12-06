@@ -37,6 +37,7 @@ import {
   requestProtectedCall,
 } from './call';
 import { MCP_DELEGATED_READ_PATHS, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
 import { onError, tokenExchangeCallback } from './oauth/provider-hooks';
@@ -94,6 +95,8 @@ import {
 import OAuthProvider, {
   getOAuthApi,
   type OAuthProviderOptions,
+  type ResolveExternalTokenInput,
+  type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
@@ -1075,6 +1078,47 @@ const defaultHandler: ExportedHandler<Env> = {
 };
 
 /**
+ * The library's external-token resolver: a bearer that is not one of this provider's own access
+ * tokens is validated as the signed-in app's Kilo session token, so the app connects with the
+ * session it already has - no key pasted and no URL typed. During dual-accept both families work: a
+ * UTS bearer is left to the UTS route and its verifier, and every other bearer takes this legacy
+ * path. The organization the client sent on `ORGANIZATION_ID_HEADER` is a context selector only
+ * (the bearer is the authorization), and apps/web re-checks membership on every proxied call.
+ *
+ * On a verified identity the returned props are exactly the ones the API handler forwards to
+ * apps/web. Anything else returns `null`, which the library turns into a generic `invalid_token`
+ * challenge. No `audience` is supplied because `resourceMetadata.resource` is unset.
+ */
+export async function resolveExternalToken(
+  input: ResolveExternalTokenInput<Env>
+): Promise<ResolveExternalTokenResult | null> {
+  if (isUtsBearer(input.token)) return null;
+  const identity = await verifyKiloSessionToken({
+    webBaseUrl: input.env.WEB_BASE_URL,
+    token: input.token,
+  });
+  if (!identity) return null;
+
+  const requestedOrganizationId = input.request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  const scope = identity.cloudAgentAuthority;
+  if (
+    scope &&
+    requestedOrganizationId !== undefined &&
+    requestedOrganizationId !== scope.organizationId
+  )
+    return null;
+  const organizationId = scope ? (scope.organizationId ?? undefined) : requestedOrganizationId;
+  return {
+    props: {
+      kiloToken: input.token,
+      kiloUserId: identity.kiloUserId,
+      ...(organizationId ? { organizationId } : {}),
+      ...(scope ? { cloudAgentAuthority: scope, adminEnabled: false, adminEligible: false } : {}),
+    },
+  };
+}
+
+/**
  * The worker: `@cloudflare/workers-oauth-provider` owns the OAuth 2.1 protocol
  * endpoints (token, DCR, metadata) and the /mcp audience check; this module
  * supplies the /mcp JSON-RPC handler and the browser consent handler. Leaving
@@ -1100,6 +1144,7 @@ export const providerOptions: OAuthProviderOptions<Env> = {
     bearer_methods_supported: ['header'],
   },
   tokenExchangeCallback: options => tokenExchangeCallback(options),
+  resolveExternalToken,
 };
 
 function fetchWithProvider(

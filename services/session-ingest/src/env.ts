@@ -22,13 +22,6 @@ export type Env = Omit<
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_CALLER_ACCEPT?: string;
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
-  /**
-   * Opts the personal browser session-deletion route into UTS independently:
-   * `legacy-and-uts` accepts the scoped bearer alongside the existing
-   * credentials. Unset or any other value leaves the route on them.
-   */
-  SESSION_INGEST_UTS_DELETE?: string;
-  SESSION_INGEST_UTS_INGEST?: string;
   SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
   /**
    * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
@@ -41,9 +34,6 @@ export type Env = Omit<
    * anything else refuses it.
    */
   SESSION_INGEST_RUNTIME_WRITE?: string;
-
-  /** `legacy-and-uts` admits the CLI's scoped `sessions.write` bearer on the title report. Unset: legacy only. */
-  SESSION_INGEST_UTS_TITLE?: string;
 
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;

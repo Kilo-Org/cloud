@@ -17,7 +17,6 @@ import {
   type AccessibleKiloSession,
 } from '../services/session-access';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
-import { deleteScopeEnabled } from '../services/session-delete-policy';
 import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
@@ -926,10 +925,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
-        if (!deleteScopeEnabled(this.env)) {
-          this.handleCliEvent(msg);
-          break;
-        }
         return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
       }
       case 'response':

@@ -1968,8 +1968,11 @@ describe('OAuthProvider transport (library auth)', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('refuses the signed-in app session token: UTS owns the MCP credential', async () => {
-    const upstream = vi.fn(async () => Response.json({}));
+  it('accepts the signed-in app session token as the MCP credential', async () => {
+    const upstream = vi.fn(async (input: string | URL, _init?: RequestInit) => {
+      if (String(input).includes('/api/user')) return Response.json({ id: 'user-session' });
+      return new Response('unexpected', { status: 500 });
+    });
     vi.stubGlobal('fetch', upstream);
     const response = await worker.fetch(
       new Request('https://kilo-mcp.test/mcp', {
@@ -1984,9 +1987,16 @@ describe('OAuthProvider transport (library auth)', () => {
       { ...TEST_CTX }
     );
 
-    expect(response.status).toBe(401);
-    // The legacy resolver is gone: no apps/web session verification is attempted.
-    expect(upstream).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as { result: { tools: Array<{ name: string }> } };
+    expect(json.result.tools.map(tool => tool.name)).toEqual(['search', 'call']);
+
+    // apps/web is the trust anchor: the verification request carried the bearer.
+    const verification = upstream.mock.calls.find(call => String(call[0]).includes('/api/user'));
+    expect(verification).toBeDefined();
+    expect(new Headers(verification?.[1]?.headers).get('Authorization')).toBe(
+      'Bearer kilo-session-token'
+    );
   });
 
   it('OPTIONS /mcp preflight is answered by the library with CORS headers', async () => {

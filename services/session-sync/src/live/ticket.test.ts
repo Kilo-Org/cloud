@@ -519,7 +519,7 @@ describe('UTS one-use live tickets', () => {
     );
   });
 
-  it('cannot substitute a direct UTS access token for a legacy mint grant', async () => {
+  it('mints a live ticket from a direct UTS access token', async () => {
     const { feed, mint } = await createUtsFixture();
     const access = await mint({
       aud: 'session-sync',
@@ -528,16 +528,16 @@ describe('UTS one-use live tickets', () => {
     });
     const sts = stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET });
     const getBundle = vi.spyOn(sts, 'getBundle');
-    await expect(
-      mintTicket(
-        request(access),
-        { ...utsEnv, UTS_FEED: feed, STS: sts },
-        principal,
-        'session-relay',
-        'viewer',
-        SESSION
-      )
-    ).rejects.toMatchObject({ status: 401, code: 'invalid_grant' });
+    const minted = await mintTicket(
+      request(access),
+      { ...utsEnv, UTS_FEED: feed, STS: sts },
+      principal,
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    expect(minted.ticket).toBeTruthy();
+    expect(await verifyTicket(minted.ticket, utsEnv, 'session-relay', SESSION)).toBeDefined();
     expect(getBundle).not.toHaveBeenCalled();
   });
 

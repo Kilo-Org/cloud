@@ -9,7 +9,8 @@ type LatencyIngestEnv = {
   MIN_APP_VERSION: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
-  NEXTAUTH_SECRET?: SecretsStoreSecret;
+  /** A plain string under the local profile (`env.local`), read from `.dev.vars`. */
+  NEXTAUTH_SECRET?: SecretsStoreSecret | string;
 };
 
 export default {
@@ -31,7 +32,9 @@ export default {
       feed: env.UTS_FEED,
       readNextAuthSecret: async () => {
         try {
-          return await env.NEXTAUTH_SECRET?.get();
+          return typeof env.NEXTAUTH_SECRET === 'string'
+            ? env.NEXTAUTH_SECRET
+            : await env.NEXTAUTH_SECRET?.get();
         } catch {
           return undefined;
         }

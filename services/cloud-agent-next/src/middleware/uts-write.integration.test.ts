@@ -70,7 +70,6 @@ vi.mock('../session/answer-admission.js', () => ({ answerWithAdmission: answer }
 const fixture = await createUtsFixture();
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
-  UTS_KILO_API_WRITE_ACCEPT: 'true',
   ENVIRONMENT: 'development',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',
@@ -140,24 +139,6 @@ describe('UTS writes through auth, billing and tRPC', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.resetAllMocks();
-  });
-
-  it('keeps UTS writes off when only general UTS bearer admission is enabled', async () => {
-    const http = vi.fn(async () => new Response(null, { status: 204 }));
-    vi.stubGlobal('fetch', http);
-    const response = await post(
-      'answerPermission',
-      await writeBearer(),
-      {
-        sessionId: SESSION_A,
-        permissionId: 'perm',
-        response: 'reject',
-      },
-      { ...env, UTS_KILO_API_WRITE_ACCEPT: undefined }
-    );
-    expect(response.status).toBe(401);
-    expect(http).not.toHaveBeenCalled();
-    expect(answer).not.toHaveBeenCalled();
   });
 
   it.each([

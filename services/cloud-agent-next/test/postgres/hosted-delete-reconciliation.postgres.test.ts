@@ -34,8 +34,7 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
   });
   const deletePersonalSessionIfCurrent = vi.fn(async () => true);
   const env = {
-    UTS_HOSTED_WORKSPACE_DELETE_ACCEPT: 'true',
-    SESSION_INGEST: { deleteHostedWorkspaceSession },
+      SESSION_INGEST: { deleteHostedWorkspaceSession },
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),
@@ -147,8 +146,7 @@ it('resumes an abandoned managed reservation from its exact receipt and never er
   const confirmManagedPersonalSessionTeardown = vi.fn().mockResolvedValue(undefined);
   const eraseManagedPersonalSession = vi.fn().mockResolvedValue(undefined);
   const env = {
-    UTS_SESSION_DELETE_ACCEPT: 'true',
-    SESSION_INGEST: { confirmManagedPersonalSessionTeardown, eraseManagedPersonalSession },
+      SESSION_INGEST: { confirmManagedPersonalSessionTeardown, eraseManagedPersonalSession },
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),

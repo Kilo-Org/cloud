@@ -55,4 +55,24 @@
       "simple": { "limit": 120, "period": 60 },
     },
   ],
+  "env": {
+    // Local development only; no deploy workflow targets this name. NEXTAUTH_SECRET comes from
+    // .dev.vars as a plain string, so the local Worker never reads the production Secrets Store.
+    "local": {
+      "name": "latency-ingest-local",
+      "routes": [],
+      "workers_dev": false,
+      "vars": {
+        "MIN_APP_VERSION": "1.0.11",
+        "WORKER_ENV": "development",
+      },
+      "ratelimits": [
+        {
+          "name": "LATENCY_RATE_LIMITER",
+          "namespace_id": "1004",
+          "simple": { "limit": 120, "period": 60 },
+        },
+      ],
+    },
+  },
 }

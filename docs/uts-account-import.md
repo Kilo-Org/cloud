@@ -1,8 +1,12 @@
 # Web account mirror into UTS
 
 The Web app pushes a mirror snapshot of each account to UTS on the runtime paths below. The bulk
-backfill scanner and its `uts-account-import` cron are gone: every account that existed when the
-backfill ran has been imported, so the mirror now follows live user activity only.
+backfill scanner is gone: every account that existed when the backfill ran has been imported, so
+the mirror now follows live user activity only. The `uts-account-import` cron stays as the
+scheduled drain for the live account-copy outbox rows that activity queues: with
+`UTS_ACCOUNT_IMPORT_DRAIN=all` (or `canary` for the one pinned account) it dispatches queued
+snapshots, and with the drain off it returns without reading secrets or doing work. It never
+scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
 

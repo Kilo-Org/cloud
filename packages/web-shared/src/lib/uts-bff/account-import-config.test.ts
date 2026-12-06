@@ -1,4 +1,4 @@
-import { webAccountCopyEnabled } from './account-import-config';
+import { utsAccountImportDrain, webAccountCopyEnabled } from './account-import-config';
 
 const production = {
   NODE_ENV: 'production',
@@ -19,4 +19,32 @@ it('cannot serve the production browser cutover without enabling copy, but can c
       UTS_BROWSER_SESSIONS: 'on',
     })
   ).toBe(false);
+});
+
+it('selects only the configured live drain scope and fails closed otherwise', () => {
+  const enabled = { ...production, UTS_ACCOUNT_IMPORT_SCRUB: 'on' };
+  expect(utsAccountImportDrain(enabled)).toBeNull();
+  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
+    mode: 'all',
+  });
+  expect(
+    utsAccountImportDrain({
+      ...enabled,
+      UTS_ACCOUNT_IMPORT_DRAIN: 'canary',
+      UTS_ACCOUNT_IMPORT_CANARY_ID: 'fixture',
+    })
+  ).toEqual({ mode: 'canary', userId: 'fixture' });
+  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'canary' })).toBeNull();
+  expect(
+    utsAccountImportDrain({
+      ...enabled,
+      UTS_ACCOUNT_IMPORT_DRAIN: 'canary',
+      UTS_ACCOUNT_IMPORT_CANARY_ID: 'uts_fixture',
+    })
+  ).toBeNull();
+  expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'true' })).toBeNull();
+  expect(
+    utsAccountImportDrain({ ...enabled, VERCEL_ENV: 'preview', UTS_ACCOUNT_IMPORT_DRAIN: 'all' })
+  ).toBeNull();
+  expect(utsAccountImportDrain({ ...production, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toBeNull();
 });

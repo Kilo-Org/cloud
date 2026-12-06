@@ -8,7 +8,7 @@ import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/s
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
-import { createUtsAuthorityHeartbeat } from './account-import-readiness';
+import { createUtsAuthorityHeartbeat, createUtsImportReadiness } from './account-import-readiness';
 import { webAuthorityTransportConfig } from './web-authority-transport';
 
 export const utsAccountOperator = createUtsAccountOperator({
@@ -25,6 +25,11 @@ export function webMirrorAccountOperator() {
     mint: request => stsServiceTokenFrom(stsIssuer, request),
   });
 }
+
+export const utsImportAuthorityReady = createUtsImportReadiness(
+  UTS_ENDPOINTS.production.issuer,
+  request => stsServiceToken('production', request)
+);
 
 export async function sendUtsAuthorityHeartbeat(
   signal: AbortSignal,

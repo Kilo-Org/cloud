@@ -856,6 +856,8 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     directory: string;
     kiloSessionId: string;
     destination?: RuntimeTokenDestination;
+    /** How this Sandbox verified the presented handle; omitting it keeps the legacy path. */
+    issuer?: 'legacy' | 'uts';
   }): Promise<ScopeBackingAnswer>;
   /**
    * The member's live delegation expiry in milliseconds, or null when this

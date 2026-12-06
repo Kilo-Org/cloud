@@ -449,7 +449,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
-          await writtenConfigRow?.publishDeferredRetirements();
+          try {
+            await writtenConfigRow?.publishDeferredRetirements();
+          } catch (error) {
+            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -719,7 +725,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
-          await writtenConfigRow?.publishDeferredRetirements();
+          try {
+            await writtenConfigRow?.publishDeferredRetirements();
+          } catch (error) {
+            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

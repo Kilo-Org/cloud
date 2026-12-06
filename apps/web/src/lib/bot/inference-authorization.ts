@@ -13,7 +13,6 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { lookupBotGrant } from '@/lib/bot-grants';

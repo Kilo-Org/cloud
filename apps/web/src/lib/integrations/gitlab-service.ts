@@ -1190,6 +1190,7 @@ async function provisionGitLabProjectAccessToken(
       );
 
       // Remove the invalid token from storage and skip to creating a new one
+      assertLeaseOwned?.();
       await deleteStoredProjectCredential({
         integrationId: integration.id,
         projectId: projectIdStr,
@@ -1259,7 +1260,12 @@ async function provisionGitLabProjectAccessToken(
         const rotatedVersion = await updateStoredProjectAccessToken(
           integration,
           projectIdStr,
-          rotatedToken
+          rotatedToken,
+          {
+            credentialId: storedCredential.credentialId,
+            credentialVersion: storedCredential.credentialVersion,
+          },
+          assertLeaseOwned
         );
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
@@ -1338,7 +1344,9 @@ async function provisionGitLabProjectAccessToken(
     const createdVersion = await updateStoredProjectAccessToken(
       integration,
       projectIdStr,
-      newToken
+      newToken,
+      undefined,
+      assertLeaseOwned
     );
 
     logExceptInTest('[getOrCreateProjectAccessToken] Token created successfully', {
@@ -1398,7 +1406,9 @@ async function syncGitLabForgeGrantProjectCredential(
 async function updateStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
-  providerToken: GitLabProjectAccessToken
+  providerToken: GitLabProjectAccessToken,
+  expected?: { credentialId: string; credentialVersion: number },
+  assertLeaseOwned?: () => void
 ): Promise<{ credentialId: string; credentialVersion: number }> {
   if (!providerToken.token) {
     throw new Error('GitLab project access token value is required');
@@ -1425,6 +1435,9 @@ async function updateStoredProjectAccessToken(
 
   return db.transaction(async tx => {
     const currentMetadata = await readGitLabMetadataInTransaction(tx, integration.id);
+    // The integration lifecycle lock is held: a holder that lost its recovery claim must not
+    // overwrite the row the new holder owns.
+    assertLeaseOwned?.();
     const currentProviderBaseUrl = normalizeInstanceUrl(
       readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
     );
@@ -1459,6 +1472,13 @@ async function updateStoredProjectAccessToken(
         )
       )
       .limit(1);
+    if (
+      expected !== undefined &&
+      (existingCredential?.id !== expected.credentialId ||
+        existingCredential.credential_version !== expected.credentialVersion)
+    ) {
+      throw new Error('GitLab project access token was replaced concurrently');
+    }
     const credentialId = existingCredential?.id ?? randomUUID();
     const credentialVersion = (existingCredential?.credential_version ?? 0) + 1;
     const tokenEncrypted = encryptGitLabProjectAccessToken({

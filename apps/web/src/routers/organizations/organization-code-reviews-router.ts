@@ -844,8 +844,16 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
-          // Enrolment already replaced the forge binding: publish only after it succeeded.
-          await writtenConfigRow?.publishDeferredRetirements();
+          // Enrolment already replaced the forge binding: publish only after it succeeded. The
+          // save is committed by now, so a failed retirement publish must never turn it into an
+          // error; the retirements are recomputed by the next write or reconciliation.
+          try {
+            await writtenConfigRow?.publishDeferredRetirements();
+          } catch (error) {
+            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -1236,8 +1244,15 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             throw error;
           }
           // Enrolment already replaced the forge binding: publish only after it succeeded, never
-          // inside the rollback scope.
-          await writtenConfigRow?.publishDeferredRetirements();
+          // inside the rollback scope. The save is committed, so a failed publish is logged and
+          // reconciled by the next write instead of failing the request.
+          try {
+            await writtenConfigRow?.publishDeferredRetirements();
+          } catch (error) {
+            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

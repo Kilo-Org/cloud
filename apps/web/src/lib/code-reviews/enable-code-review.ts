@@ -4,6 +4,7 @@ import {
   setAgentEnabledForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
@@ -55,7 +56,13 @@ export async function setCodeReviewEnabled(params: {
         });
         throw error;
       }
-      await written.publishDeferredRetirements?.();
+      try {
+        await written.publishDeferredRetirements?.();
+      } catch (error) {
+        logExceptInTest('[enableCodeReview] Deferred retirement publish failed after commit', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }

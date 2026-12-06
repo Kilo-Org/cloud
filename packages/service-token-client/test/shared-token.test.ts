@@ -587,6 +587,36 @@ describe('shared exchanged token (D10)', () => {
       expect(calls.attempts).toBe(2);
     });
 
+    it('never resurrects a dropped token when a concurrent get() runs during cache deletion', async () => {
+      const { cache, held, gated } = heldCache();
+      const { calls, exchange } = fakeExchange({ budget: 100 });
+      const settings = { jitterMs: 1, claim: false };
+      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+      const instance = new SharedExchangedToken(cache, { settings });
+      const cached = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(cached).toMatchObject({ status: 'ok', report: { source: 'cache' } });
+      const token = cached.status === 'ok' ? cached.token : '';
+
+      gated.deleted = true;
+      const invalidation = instance.invalidate(token);
+      await until(() => held.deleted.length === 1);
+      const concurrentRead = instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      await sleep(5);
+
+      gated.deleted = false;
+      held.deleted[0]?.();
+      expect(await invalidation).toBe(true);
+      const replacement = await concurrentRead;
+      expect(replacement).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+      expect(replacement.status === 'ok' && replacement.token).not.toBe(token);
+      const retry = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(retry).toMatchObject({ status: 'ok', report: { source: 'memory' } });
+      expect(retry.status === 'ok' && retry.token).toBe(
+        replacement.status === 'ok' ? replacement.token : ''
+      );
+      expect(calls.attempts).toBe(2);
+    });
+
     it('keeps the replacement and answers false while a refusal marker lives', async () => {
       const cache = fakeCache(0);
       const { exchange } = fakeExchange({ budget: 100 });

@@ -176,7 +176,26 @@ export async function resolveWebInternalCredential(
   const mode = senderAuth(env.WEB_INTERNAL_AUTH);
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {
-    const value = await secret();
+    const signal = options?.signal;
+    if (signal?.aborted) return unavailable(target, 'secret_missing');
+    const read = secret();
+    let value: string | null | undefined;
+    if (signal === undefined) {
+      value = await read;
+    } else {
+      const aborted = Promise.withResolvers<null>();
+      const onAbort = () => aborted.resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        value = await Promise.race([read, aborted.promise]);
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+      if (signal.aborted) {
+        void read.catch(() => undefined);
+        return unavailable(target, 'secret_missing');
+      }
+    }
     return value ? { kind: 'legacy', secret: value } : unavailable(target, 'secret_missing');
   }
   // Production is pinned to `WEB_PRODUCTION_ORIGINS`: only a local development stack, which names

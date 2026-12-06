@@ -449,20 +449,22 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
         await sleep(scope, attempt.startedAt + JWKS_FETCH_TIMEOUT_MS);
         continue;
       }
+      const unknownKidNextRefreshAt =
+        unknownKid === null
+          ? undefined
+          : Math.min(set.refreshAt, unknownKid.attemptedAt + UNKNOWN_KID_REFRESH_INTERVAL_MS);
       if (refreshFor !== null) {
         return refresh.state === 'failed' && refresh.attempt.id === refreshFor
-          ? unavailable(now)
+          ? unavailable(now, unknownKidNextRefreshAt)
           : { status: 'unknown_kid' };
       }
       if (unknownKid !== null && now - unknownKid.attemptedAt < UNKNOWN_KID_REFRESH_INTERVAL_MS) {
-        if (unknownKid.confirmed) return { status: 'unknown_kid' };
+        if (unknownKid.confirmed) {
+          return waiting && now >= set.refreshAt ? unavailable(now) : { status: 'unknown_kid' };
+        }
         // Keep the unknown-kid anti-DoS interval intact; advertise the earliest time a scheduled
         // or cooldown-cleared refresh can run rather than clamping Retry-After to 1 s.
-        const nextRefreshAt = Math.min(
-          set.refreshAt,
-          unknownKid.attemptedAt + UNKNOWN_KID_REFRESH_INTERVAL_MS
-        );
-        return unavailable(now, nextRefreshAt);
+        return unavailable(now, unknownKidNextRefreshAt);
       }
       if (waiting) return unavailable(now);
       unknownKid = { attemptedAt: now, confirmed: false };

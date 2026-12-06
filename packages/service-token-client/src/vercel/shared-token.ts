@@ -308,7 +308,7 @@ export class SharedExchangedToken {
     for (const [stored, value] of this.memory) {
       if (value.untilMs <= now) this.memory.delete(stored);
     }
-    this.dropped.delete(key);
+    if (this.dropped.get(key)?.token !== entry.token) this.dropped.delete(key);
     this.memory.set(key, { ...entry, untilMs: now + ttlSeconds * 1000, shared });
   }
 
@@ -362,7 +362,7 @@ export class SharedExchangedToken {
     if (this.memory.get(key)?.token !== token) {
       const dropped = this.dropped.get(key);
       if (dropped?.token === token) await dropped.done;
-      return true;
+      return !isRefused(await this.cache.get(`${key}:refused`).catch(() => null));
     }
     const deleted = Promise.withResolvers<void>();
     this.dropped.set(key, { token, done: deleted.promise });
@@ -468,7 +468,8 @@ export class SharedExchangedToken {
     const owner = crypto.randomUUID();
     const readShared = async (): Promise<Entry | null> => {
       const entry = asEntry(await read(key), deployment, audience);
-      return entry !== null && entry.exp - MIN_REMAINING_SECONDS > nowSeconds() ? entry : null;
+      if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
+      return entry.token === this.dropped.get(key)?.token ? null : entry;
     };
 
     const remembered = this.memory.get(key);
@@ -494,7 +495,18 @@ export class SharedExchangedToken {
       if (!memoryOnly) await write(key, exchanged, ttl);
       return finish('exchanged', exchanged);
     };
-
+    const dropped = memoryOnly ? undefined : this.dropped.get(key);
+    if (dropped !== undefined) {
+      const settled = await beforeDeadline(async () => {
+        await dropped.done;
+        return true;
+      });
+      if (settled === LATE) return fail('no token before the deadline');
+      const afterDrop = this.memory.get(key);
+      if (afterDrop !== undefined && afterDrop.untilMs > clock.now()) {
+        return finish('memory', afterDrop);
+      }
+    }
     let entry = memoryOnly ? null : await readShared();
     if (entry !== null) return keep('cache', entry);
     const baseExp = baseClaims.exp;

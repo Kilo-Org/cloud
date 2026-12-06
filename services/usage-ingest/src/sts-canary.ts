@@ -150,7 +150,7 @@ function verifyEnvironment(
  * The canary's own protected resource: its RFC 9728 metadata sits at the root metadata path plus
  * this suffix, and the `resource` it names is the deployment origin plus the same suffix.
  */
-export const STS_CANARY_RESOURCE_PATH = '/internal/sts-canary';
+export const STS_CANARY_RESOURCE_PATH = STS_CANARY_VERIFY_PATH;
 /** `GET` path of the canary's own metadata; the verify route's 401 challenge names it. */
 export const STS_CANARY_METADATA_PATH = `${RESOURCE_METADATA_PATH}${STS_CANARY_RESOURCE_PATH}`;
 

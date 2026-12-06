@@ -396,7 +396,7 @@ export function createSecrets(
                 timeOut(fetch);
                 continue;
               }
-              if (crossed || (fetch.failure === null && age >= CACHE_TTL_MS)) {
+              if (crossed || (fetch.failure === null && (age >= CACHE_TTL_MS || pastLimit))) {
                 await waitFor(owned, timesOutAt);
                 continue;
               }

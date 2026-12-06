@@ -191,7 +191,7 @@ describe('POST /sts-canary/verify', () => {
   });
 });
 
-describe('GET /.well-known/oauth-protected-resource/internal/sts-canary', () => {
+describe('GET /.well-known/oauth-protected-resource/sts-canary/verify', () => {
   it('serves the canary metadata from its own STS settings', async () => {
     const response = stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'production' });
     expect(response?.status).toBe(200);

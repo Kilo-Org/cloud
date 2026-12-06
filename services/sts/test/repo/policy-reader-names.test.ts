@@ -102,6 +102,7 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['BOT_TOKEN_MINT_SECRET', 'INTERNAL_API_SECRET'],
+  'kilo-ai-attribution': ['AI_ATTRIBUTION_ADMIN_SECRET'],
 };
 
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */

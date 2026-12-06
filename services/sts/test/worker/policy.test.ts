@@ -8,6 +8,7 @@ import {
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
+  STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -63,6 +64,7 @@ const GATEWAY_STAGING_SCOPES = [
   'web:claude-billing.payer-state.read',
   'uts-feed:revocation.read',
   'uts:pats.lookup',
+  'uts:bot-keys.lookup',
 ];
 const GATEWAY_STAGING_AUDIENCES = [
   'usage-ingest',
@@ -308,6 +310,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'notifications:low-balance.dispatch',
   'uts-feed:revocation.read',
   'uts:pats.lookup',
+  'uts:bot-keys.lookup',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...DATABASE_URL_SECRETS,
@@ -1545,6 +1548,17 @@ secrets: [APP_TWO_SECRET]
       expect(granted[0]?.audiences).toContain(STS_UTS_PAT_LOOKUP.audience);
     }
   );
+
+  it.each(['staging', 'production'] as const)(
+    'grants org bot key lookup only to Gateway in %s',
+    environment => {
+      const granted = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_BOT_KEY_LOOKUP.scope));
+      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(granted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {
@@ -1788,6 +1802,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
+    [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',

@@ -90,10 +90,26 @@ export {
   type SharedPatCache,
 } from './pat';
 export {
+  BOT_KEY_LENGTH,
+  BOT_KEY_PREFIX,
   PAT_LENGTH,
   PAT_PREFIX,
+  createBotKeyString,
   createPatString,
   hashPat,
+  hashSecret,
+  hasBotKeyPrefix,
+  hasPatPrefix,
+  parseBotKey,
   parsePat,
   patReference,
+  secretReference,
 } from './pat-format';
+export {
+  BOT_KEY_LOOKUP_TIMEOUT_MS,
+  BotKeyRecordSchema,
+  type BotKeyConfig,
+  type BotKeyLookup,
+  type BotKeyLookupResult,
+  type BotKeyRecord,
+} from './bot-key';

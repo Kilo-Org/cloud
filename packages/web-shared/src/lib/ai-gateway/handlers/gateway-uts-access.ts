@@ -126,6 +126,28 @@ export async function decideGatewayUtsAccess(
       retryAfter: result.headers['retry-after'],
     } as const;
   }
+  // An org bot key belongs to its organization, not to a person: the organization the request
+  // names must be the key's, and it is the payer. The scope stays the one inference scope.
+  if (result.credential === 'bot_key') {
+    if (result.caller.kind !== 'bot_key') {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
+    }
+    if (scope !== SCOPE) return insufficientScope('bot_key_scope', scope);
+    const organizationId = canonicalUuid(result.caller.org);
+    if (organizationId === null) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'bot_key_org' } as const;
+    }
+    const requested = ci?.requestedOrganizationId;
+    if (requested !== null && requested !== undefined && canonicalUuid(requested) !== organizationId) {
+      return {
+        kind: 'refused',
+        status: 403,
+        error: 'org_mismatch',
+        reason: 'bot_key_org',
+      } as const;
+    }
+    return { kind: 'uts-org-bot', organizationId } as const;
+  }
   if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
     return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
   }

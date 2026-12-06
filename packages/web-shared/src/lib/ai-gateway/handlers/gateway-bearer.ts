@@ -1,7 +1,9 @@
 import 'server-only';
 import jwt from 'jsonwebtoken';
 import { NextResponse } from 'next/server';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
@@ -39,6 +41,7 @@ export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
+  | { kind: 'uts-org-bot'; organizationId: string }
   | { kind: 'uts-cimd'; subject: string; organizationId: string | null }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
@@ -230,6 +233,46 @@ async function getGatewayUtsAccount(
   }
 }
 
+/**
+ * The account an org bot key acts as. The key proves the organization, not a person, while every
+ * gateway authorization reads a member row for the organization's balance and limits: its first
+ * owner is that row. The key never grants the owner's admin rights, and the caller is marked as an
+ * organization bot so the account cap keys on it.
+ */
+async function getGatewayUtsOrganizationBot(organizationId: string) {
+  try {
+    const [owner] = await readDb
+      .select({ userId: organization_memberships.kilo_user_id })
+      .from(organization_memberships)
+      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.role, 'owner'),
+          isNull(organizations.deleted_at)
+        )
+      )
+      .orderBy(asc(organization_memberships.created_at))
+      .limit(1);
+    if (!owner) {
+      return refuse({
+        status: 403,
+        error: 'access_denied',
+        reason: 'organization_bot_unavailable',
+      });
+    }
+    const auth = await getGatewayUtsAccount(owner.userId, organizationId);
+    return auth.user === null ? auth : { ...auth, botId: 'organization-bot-key' };
+  } catch {
+    return refuse({
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'account_check_unavailable',
+      retryAfter: '60',
+    });
+  }
+}
+
 async function authorizePresentedBearer(
   bearer: Exclude<GatewayBearer, typeof LEGACY>,
   headers: Headers
@@ -310,6 +353,13 @@ async function authorizePresentedBearer(
       return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
     }
     return getGatewayUtsAccount(bearer.subject, organizationId);
+  }
+  if (bearer.kind === 'uts-org-bot') {
+    const requested = headers.get(ORGANIZATION_ID_HEADER);
+    if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
+    }
+    return getGatewayUtsOrganizationBot(bearer.organizationId);
   }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;

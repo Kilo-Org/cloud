@@ -1,13 +1,16 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
-import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
-import { utsPatLookupPort } from '@kilocode/web-shared/lib/user/uts-pat-verification';
+import { httpsBotKeyLookup, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
+import {
+  utsBotKeyLookupPort,
+  utsPatLookupPort,
+} from '@kilocode/web-shared/lib/user/uts-pat-verification';
 import {
   decideGatewayUtsAccess,
   gatewayUtsRequest,
@@ -30,6 +33,16 @@ function configureVerifier(): Verifier<true> | null {
           ),
         }
       : null;
+  // An org bot key is a first-party operator credential: UTS grants no other workload its
+  // lookup, and a local development deployment has no operator keys to mint.
+  const botKeys =
+    environment !== 'development'
+      ? {
+          lookup: utsBotKeyLookupPort(
+            httpsBotKeyLookup(issuer, () => stsServiceToken(environment, STS_UTS_BOT_KEY_LOOKUP))
+          ),
+        }
+      : null;
   return createVerifier({
     audience: KILO_GATEWAY_AUDIENCE,
     environment: transport.environment,
@@ -41,6 +54,7 @@ function configureVerifier(): Verifier<true> | null {
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
       ...(pat !== null && { pat }),
+      ...(botKeys !== null && { botKeys }),
     },
   });
 }

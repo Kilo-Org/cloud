@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
-import { personalAccessTokens } from '../db/tables';
+import { orgBotKeys, personalAccessTokens } from '../db/tables';
 import type { Env } from '../env';
 
 /**
@@ -140,6 +140,47 @@ export function patLastUsedTouch(
   return patTouchScheduler(
     context,
     patId => touchPatLastUsed(binding.connectionString, context, patId),
+    touches,
+    now
+  );
+}
+
+/** One statement through the shared identity-store config; no write when the key was used recently. */
+export async function touchBotKeyLastUsed(
+  connectionString: string,
+  context: WaitUntil,
+  botKeyId: string
+): Promise<void> {
+  await withIdentityStore(connectionString, context, store =>
+    store.drizzle(db =>
+      db
+        .update(orgBotKeys)
+        .set({ lastUsedAt: sql`now()` })
+        .where(
+          and(
+            eq(orgBotKeys.id, botKeyId),
+            sql`(${orgBotKeys.lastUsedAt} is null
+                 or ${orgBotKeys.lastUsedAt} < now() - interval '1 hour')`
+          )
+        )
+    )
+  );
+}
+
+const ISOLATE_BOT_TOUCHES = patTouches();
+
+/** The background `last_used_at` touch for the org bot key lookup. */
+export function botKeyLastUsedTouch(
+  env: Pick<Env, 'IDENTITY_STORE'>,
+  context: WaitUntil,
+  touches: PatTouches = ISOLATE_BOT_TOUCHES,
+  now: () => number = Date.now
+): (botKeyId: string) => void {
+  const binding = env.IDENTITY_STORE;
+  if (binding === undefined) return () => undefined;
+  return patTouchScheduler(
+    context,
+    botKeyId => touchBotKeyLastUsed(binding.connectionString, context, botKeyId),
     touches,
     now
   );

@@ -28,8 +28,8 @@ scopes:
   - usage-ingest:usage.publish
   - o11y:api-metrics.write
   - ai-gateway-secure-proxy:request.forward
-# Each grant belongs to one environment. The UTS HTTPS feed and hash-only PAT lookup require STS
-# service tokens in staging and production. Bouncer (repo Kilo-Org/bouncer) runs in production only
+# Each grant belongs to one environment. The UTS HTTPS feed and hash-only PAT and org bot key
+# lookups require STS service tokens in staging and production. Bouncer (repo Kilo-Org/bouncer) runs in production only
 # and accepts only production STS tokens: the shared Bouncer client sends a bouncer:decide token
 # with decide and release and a bouncer:usage.write token with usage events. Bouncer verifies STS
 # tokens only; its STS_AUTH selector is gone. The gateway sends no signup call, so it holds neither
@@ -70,6 +70,7 @@ environmentGrants:
       - web:claude-billing.payer-state.read
       - uts-feed:revocation.read
       - uts:pats.lookup
+      - uts:bot-keys.lookup
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -100,6 +101,7 @@ environmentGrants:
       - notifications:low-balance.dispatch
       - uts-feed:revocation.read
       - uts:pats.lookup
+      - uts:bot-keys.lookup
     secrets:
       - POSTGRES_URL
       - POSTGRES_REPLICA_US_URL

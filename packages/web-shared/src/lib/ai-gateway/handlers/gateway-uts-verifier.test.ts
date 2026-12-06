@@ -3,6 +3,10 @@ import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
+  decideGatewayUtsAccess,
+  type GatewayChatContext,
+} from './gateway-uts-access';
+import {
   UTS_FIXTURE_RESOURCE,
   createUtsFixture,
   emptyRevocationList,
@@ -48,5 +52,69 @@ describe('the production Gateway UTS verifier configuration', () => {
     );
 
     expect(result.ok).toBe(true);
+  });
+});
+
+describe('the Gateway org bot key decision', () => {
+  const ORG = '11111111-1111-4111-8111-111111111111';
+  const OTHER = '22222222-2222-4222-8222-222222222222';
+  const botKeyResult = {
+    ok: true,
+    credential: 'bot_key',
+    issuerKind: 'uts',
+    botKey: {
+      botKeyId: '33333333-3333-4333-8333-333333333333',
+      org: ORG,
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      validUntil: 2_000_000_000,
+    },
+    caller: { kind: 'bot_key', botKeyId: '33333333-3333-4333-8333-333333333333', org: ORG },
+  } as const;
+  const chat = (requestedOrganizationId: string | null): GatewayChatContext => ({
+    requestedOrganizationId,
+  });
+
+  test('bills the key organization when the request names none', () => {
+    expect(decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE)).toEqual({
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+    });
+  });
+
+  test('admits the request that names the key organization in another case spelling', () => {
+    expect(
+      decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE, chat(ORG.toUpperCase()))
+    ).toEqual({ kind: 'uts-org-bot', organizationId: ORG });
+  });
+
+  test('refuses a request that names another organization', () => {
+    expect(
+      decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE, chat(OTHER))
+    ).toMatchObject({ kind: 'refused', status: 403, error: 'org_mismatch' });
+  });
+
+  test('refuses a bot key that carries any other scope', () => {
+    expect(decideGatewayUtsAccess(botKeyResult, 'kilo-gateway:slack.inference')).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      error: 'insufficient_scope',
+    });
+  });
+
+  test('passes a refused verification through unchanged', () => {
+    expect(
+      decideGatewayUtsAccess(
+        {
+          ok: false,
+          status: 401,
+          error: 'invalid_token',
+          reason: 'bot_key_revoked',
+          headers: {},
+          body: { error: 'invalid_token' },
+        },
+        KILO_GATEWAY_INFERENCE_SCOPE
+      )
+    ).toMatchObject({ kind: 'refused', status: 401, error: 'invalid_token' });
   });
 });

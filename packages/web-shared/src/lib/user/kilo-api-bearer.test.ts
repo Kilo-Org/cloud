@@ -1,5 +1,8 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { createPatString } from '@kilocode/verify';
+import {
+  createBotKeyString,
+  createPatString,
+} from '@kilocode/verify';
 import { kiloApiBearerAcceptance } from './kilo-api-bearer';
 import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
@@ -57,6 +60,11 @@ describe('kiloApiBearerAcceptance', () => {
 describe('kiloApiBearerFamily', () => {
   test('a PAT is UTS', () => {
     expect(kiloApiBearerFamily(createPatString())).toBe('uts');
+  });
+
+  test('an org bot key is UTS', () => {
+    expect(kiloApiBearerFamily(createBotKeyString())).toBe('uts');
+    expect(kiloApiBearerFamily(`kilo_bot_${'a'.repeat(49)}`)).toBe('uts');
   });
 
   test('an EdDSA access token is UTS', () => {

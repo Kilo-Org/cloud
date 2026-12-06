@@ -109,7 +109,9 @@ export async function gatewayAccountRateLimitRejection(
 ): Promise<NextResponse | null> {
   let accountKey: string;
   try {
-    if (
+    if (gatewayBearer?.kind === 'uts-org-bot') {
+      accountKey = gatewayBearer.organizationId;
+    } else if (
       gatewayBearer?.kind === 'uts' ||
       gatewayBearer?.kind === 'uts-cimd' ||
       gatewayBearer?.kind === 'uts-watch' ||

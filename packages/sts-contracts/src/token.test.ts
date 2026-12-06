@@ -302,6 +302,7 @@ describe('STS scope registry', () => {
           'uts:preview-session.issue',
           'uts:preview-session.verify',
           'uts:pats.lookup',
+          'uts:bot-keys.lookup',
           'uts:selected-organization-grants.current',
         ],
       },

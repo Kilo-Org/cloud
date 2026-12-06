@@ -136,7 +136,7 @@ class GitLabRecoveryBusyError extends Error {}
 async function withGitLabProjectRecoveryLock<T>(
   integrationId: string,
   projectId: string,
-  recover: () => Promise<T>
+  recover: (assertLeaseOwned: () => void) => Promise<T>
 ): Promise<T> {
   const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
   const owner = crypto.randomUUID();
@@ -147,7 +147,7 @@ async function withGitLabProjectRecoveryLock<T>(
     // No Redis configured: only a single-instance test or development run may proceed, because
     // there is no other instance to fence against. Production refuses.
     if (process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development') {
-      return recover();
+      return recover(() => undefined);
     }
     throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
   }
@@ -176,9 +176,12 @@ async function withGitLabProjectRecoveryLock<T>(
   }, GITLAB_RECOVERY_RENEW_MS);
   // The heartbeat keeps the claim alive for as long as the provider work runs; cleanup runs once
   // the recovery itself settles, so the claim is never released under live work.
-  try {
+  const assertLeaseOwned = () => {
     if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
-    const result = await recover();
+  };
+  try {
+    assertLeaseOwned();
+    const result = await recover(assertLeaseOwned);
     if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
     return result;
   } finally {
@@ -302,8 +305,13 @@ export async function handleMergeRequestCodeReview(
         boundAccessToken = await withGitLabProjectRecoveryLock(
           binding.integration.id,
           String(binding.projectId),
-          () =>
-            getOrCreateProjectAccessToken(binding.integration, binding.projectId, credentialActor)
+          assertLeaseOwned =>
+            getOrCreateProjectAccessToken(
+              binding.integration,
+              binding.projectId,
+              credentialActor,
+              assertLeaseOwned
+            )
         );
       } catch (error) {
         if (error instanceof GitLabRecoveryBusyError) {

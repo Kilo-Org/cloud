@@ -1031,9 +1031,12 @@ async function validateStoredProjectAccessToken(
 export async function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
-  actor: GitLabCredentialActor
+  actor: GitLabCredentialActor,
+  assertLeaseOwned?: () => void
 ): Promise<string> {
-  return (await provisionGitLabProjectAccessToken(integration, projectId, actor, false)).token;
+  return (
+    await provisionGitLabProjectAccessToken(integration, projectId, actor, false, assertLeaseOwned)
+  ).token;
 }
 
 export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {
@@ -1064,7 +1067,8 @@ async function provisionGitLabProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor,
-  enrollment: boolean
+  enrollment: boolean,
+  assertLeaseOwned?: () => void
 ): Promise<{ token: string; credentialId: string; credentialVersion: number }> {
   const metadata = integration.metadata as GitLabIntegrationMetadata | null;
   const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
@@ -1202,6 +1206,7 @@ async function provisionGitLabProjectAccessToken(
 
       let replacedTokenUnsettled: StoredProjectCredential | null = null;
       let rotatedToken: GitLabProjectAccessToken | null = null;
+      assertLeaseOwned?.();
       const userToken = await getValidGitLabToken(integration, actor);
       try {
         const newExpiresAt = calculateProjectAccessTokenExpiry(365);
@@ -1290,6 +1295,7 @@ async function provisionGitLabProjectAccessToken(
     projectId,
   });
 
+  assertLeaseOwned?.();
   const userToken = await getValidGitLabToken(integration, actor);
   // Minting needs the connection's own credential to hold Maintainer on the project, so a caller
   // can never widen the connection to a project it does not administer.
@@ -1303,6 +1309,7 @@ async function provisionGitLabProjectAccessToken(
   const expiresAt = calculateProjectAccessTokenExpiry(365);
 
   try {
+    assertLeaseOwned?.();
     const newToken = await createProjectAccessToken(
       userToken,
       projectId,

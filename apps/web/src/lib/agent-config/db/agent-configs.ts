@@ -384,12 +384,32 @@ export async function upsertAgentConfigForOwner(
     // caller's grant enrolment succeeds, so the whole settlement is captured and held.
     if (data.deferRetirements) {
       const heldRow = row;
-      const heldApply = apply;
       const heldPrevious = previous;
+      const consent = data.workGrantConsent;
+      const owner = data.owner;
       deferredSettlement = async () => {
-        const retirements = await db.transaction(async heldTx =>
-          completeReviewConfigWrite(heldTx, heldRow, heldApply, heldPrevious)
-        );
+        const retirements = await db.transaction(async heldTx => {
+          await heldTx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${data.platform}:${data.agentType}`}, 0))`
+          );
+          const [current] = await heldTx
+            .select()
+            .from(agent_configs)
+            .where(and(...agentConfigOwnerConditions(owner, data.agentType, data.platform)))
+            .for('update');
+          // The held settlement only applies to the exact row this write produced; a later save
+          // replaced it, so its settlement stands and this one is dropped.
+          if (
+            !current ||
+            current.id !== heldRow.id ||
+            current.config_revision !== heldRow.config_revision ||
+            new Date(current.updated_at).getTime() !== new Date(heldRow.updated_at).getTime()
+          ) {
+            return [];
+          }
+          const freshApply = await consent?.(heldTx);
+          return completeReviewConfigWrite(heldTx, heldRow, freshApply, heldPrevious);
+        });
         await publishWorkGrantRetirements(retirements);
       };
       return { retirements: undefined, row: { ...row, inserted }, predecessor };
@@ -540,11 +560,31 @@ export async function setAgentEnabledForOwner(
       .returning();
     if (options.deferRetirements) {
       const heldRow = row;
-      const heldApply = apply;
+      const consent = workGrantConsent;
+      const heldOwner = owner;
+      const heldAgentType = agentType;
+      const heldPlatform = platform;
       deferredSettlement = async () => {
-        const retirements = await db.transaction(async heldTx =>
-          completeReviewConfigWrite(heldTx, heldRow, heldApply)
-        );
+        const retirements = await db.transaction(async heldTx => {
+          await heldTx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${heldOwner.type}:${heldOwner.id}:${heldPlatform}:${heldAgentType}`}, 0))`
+          );
+          const [current] = await heldTx
+            .select()
+            .from(agent_configs)
+            .where(and(...agentConfigOwnerConditions(heldOwner, heldAgentType, heldPlatform)))
+            .for('update');
+          if (
+            !current ||
+            current.id !== heldRow.id ||
+            current.config_revision !== heldRow.config_revision ||
+            new Date(current.updated_at).getTime() !== new Date(heldRow.updated_at).getTime()
+          ) {
+            return [];
+          }
+          const freshApply = await consent?.(heldTx);
+          return completeReviewConfigWrite(heldTx, heldRow, freshApply);
+        });
         await publishWorkGrantRetirements(retirements);
       };
       return { retirements: undefined, row, predecessor };

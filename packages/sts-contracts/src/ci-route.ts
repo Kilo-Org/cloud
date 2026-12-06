@@ -35,9 +35,7 @@ type CiResultStatus =
  * HTTP status of a CI mint answer: ok 200, invalid_request 400, denied 401 (identity) or 403,
  * limited 429 and unavailable 503, both with `Retry-After`.
  */
-export function ciIssueResultHttpStatus(
-  result: CiResultStatus
-): 200 | 400 | 401 | 403 | 429 | 503 {
+export function ciIssueResultHttpStatus(result: CiResultStatus): 200 | 400 | 401 | 403 | 429 | 503 {
   switch (result.status) {
     case 'ok':
       return 200;

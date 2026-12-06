@@ -29,13 +29,10 @@ class HomeWidgetUtsPolicyTest {
   }
 
   @Test
-  fun `a payload is a UTS child or a legacy bearer`() {
-    // A stored payload is a UTS child, a legacy bearer, or neither: only the
-    // UTS child is a credential this client sends.
-    assertTrue(HomeWidgetUtsPolicy.payloadKind(true, false) == "uts")
-    assertTrue(HomeWidgetUtsPolicy.payloadKind(true, true) == "uts")
-    assertTrue(HomeWidgetUtsPolicy.payloadKind(false, true) == "legacy")
-    assertTrue(HomeWidgetUtsPolicy.payloadKind(false, false) == "invalid")
+  fun `a payload is a UTS child or not a credential`() {
+    // Only the UTS child is a credential this client stores or sends.
+    assertTrue(HomeWidgetUtsPolicy.payloadKind(true) == "uts")
+    assertTrue(HomeWidgetUtsPolicy.payloadKind(false) == "invalid")
 
     // A replacement in flight keeps a predecessor's refusal from latching,
     // including when its response is lost before configure.

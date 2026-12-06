@@ -358,7 +358,9 @@ vi.mock('@/components/ui/text', async importOriginal => {
   const { EYEBROW_LATIN_DISPLAY } = await importOriginal<typeof TextModule>();
   return { EYEBROW_LATIN_DISPLAY, Text: 'Text', TextClassContext: createContext('') };
 });
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => state.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...state.auth, hasSession: state.auth.token != null }),
+}));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({
     ...state.organization,

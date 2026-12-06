@@ -197,6 +197,7 @@ vi.mock('@/components/centered-state-surface', () => ({
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     token: 'account',
+    hasSession: true,
     isLoading: false,
     isSigningOut: false,
     authEpoch: currentAuthEpoch(),

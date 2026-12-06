@@ -3056,262 +3056,266 @@ export const cliSessionsV2Router = createTRPCRouter({
       };
     }),
 
-  delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
-    const { session_id } = input;
-    const session = await findSessionWithAccessCheck(session_id, ctx);
-    let cleanup: 'complete' | 'pending' = 'complete';
-    let scopedManagedCloudId: string | undefined;
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(DeleteSessionInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const session = await findSessionWithAccessCheck(session_id, ctx);
+      let cleanup: 'complete' | 'pending' = 'complete';
+      let scopedManagedCloudId: string | undefined;
 
-    const scopedHostedDelete =
-      process.env.CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER === 'uts' &&
-      ctx.scopedUtsBrowserSession === true;
-    const hostedOperationKey =
-      scopedHostedDelete || !session
-        ? hostedWorkspaceSessionDeleteOperationKey(session_id)
-        : undefined;
-    if (!session && hostedOperationKey !== undefined) {
-      const ledger = operation_ledgers;
-      const [operation] = await db
-        .select({ status: ledger.status, outcomeCode: ledger.outcome_code })
-        .from(ledger)
-        .where(
-          and(
-            eq(ledger.kilo_user_id, ctx.user.id),
-            eq(ledger.domain, 'session'),
-            eq(ledger.intent, 'delete_workspace_session'),
-            isNull(ledger.organization_id),
-            eq(ledger.operation_key, hostedOperationKey),
-            sql`${ledger.canonical_result}->>'kiloSessionId' = ${session_id}`,
-            sql`${ledger.canonical_result} ? 'generation'`
+      const scopedHostedDelete =
+        process.env.CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true;
+      const hostedOperationKey =
+        scopedHostedDelete || !session
+          ? hostedWorkspaceSessionDeleteOperationKey(session_id)
+          : undefined;
+      if (!session && hostedOperationKey !== undefined) {
+        const ledger = operation_ledgers;
+        const [operation] = await db
+          .select({ status: ledger.status, outcomeCode: ledger.outcome_code })
+          .from(ledger)
+          .where(
+            and(
+              eq(ledger.kilo_user_id, ctx.user.id),
+              eq(ledger.domain, 'session'),
+              eq(ledger.intent, 'delete_workspace_session'),
+              isNull(ledger.organization_id),
+              eq(ledger.operation_key, hostedOperationKey),
+              sql`${ledger.canonical_result}->>'kiloSessionId' = ${session_id}`,
+              sql`${ledger.canonical_result} ? 'generation'`
+            )
           )
-        )
-        .limit(1);
-      if (operation?.status === 'failed') {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: operation.outcomeCode ?? 'session_deletion_failed',
-        });
+          .limit(1);
+        if (operation?.status === 'failed') {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: operation.outcomeCode ?? 'session_deletion_failed',
+          });
+        }
+        if (operation !== undefined) {
+          return {
+            success: true,
+            session_id,
+            cleanup:
+              operation.status === 'completed' ? ('complete' as const) : ('pending' as const),
+          };
+        }
       }
-      if (operation !== undefined) {
-        return {
-          success: true,
-          session_id,
-          cleanup: operation.status === 'completed' ? ('complete' as const) : ('pending' as const),
-        };
-      }
-    }
 
-    const hostedCloudSessionId =
-      session &&
-      session.cloud_agent_session_id !== null &&
-      SESSION_ID_RE.test(session.cloud_agent_session_id) &&
-      session.cloud_agent_worktree_id !== null &&
-      session.parent_session_id === null
-        ? session.cloud_agent_session_id
-        : null;
-    if (
-      session?.organization_id === null &&
-      hostedCloudSessionId !== null &&
-      hostedOperationKey !== undefined
-    ) {
-      const result = await deleteScopedHostedWorkspaceSession(ctx, {
-        workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
-        sessionId: hostedCloudSessionId,
-        kiloSessionId: session_id,
-        operationKey: hostedOperationKey,
-      });
-      return { success: true, session_id, cleanup: result.cleanup };
-    }
-    if (session && hostedCloudSessionId !== null) {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: session.organization_id ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const client = createCloudAgentNextClient(authToken);
-      try {
-        const result = await client.deleteHostedWorkspaceSession({
+      const hostedCloudSessionId =
+        session &&
+        session.cloud_agent_session_id !== null &&
+        SESSION_ID_RE.test(session.cloud_agent_session_id) &&
+        session.cloud_agent_worktree_id !== null &&
+        session.parent_session_id === null
+          ? session.cloud_agent_session_id
+          : null;
+      if (
+        session?.organization_id === null &&
+        hostedCloudSessionId !== null &&
+        hostedOperationKey !== undefined
+      ) {
+        const result = await deleteScopedHostedWorkspaceSession(ctx, {
           workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
           sessionId: hostedCloudSessionId,
-          operationKey: input.operationKey ?? randomUUID(),
+          kiloSessionId: session_id,
+          operationKey: hostedOperationKey,
         });
-        return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
-      } catch (err) {
-        const code = sessionTrpcErrorCode(err);
-        if (
-          code === 'CONFLICT' ||
-          code === 'FORBIDDEN' ||
-          code === 'UNAUTHORIZED' ||
-          code === 'PRECONDITION_FAILED' ||
-          code === 'BAD_REQUEST'
-        ) {
-          throw new TRPCError({
-            code,
-            message:
-              err instanceof Error && err.message === WORKSPACE_REQUIRES_ROOT_SESSION
-                ? WORKSPACE_REQUIRES_ROOT_SESSION
-                : err instanceof Error
-                  ? err.message
-                  : 'session_deletion_conflict',
-            cause: err,
-          });
-        }
-        if (!isSessionNotFoundError(err)) {
-          captureException(err, {
-            tags: {
-              source: 'cli-sessions-v2-router',
-              endpoint: 'delete-hosted-workspace-session',
-            },
-            extra: {
-              session_id,
-              cloud_agent_session_id: session.cloud_agent_session_id,
-              cloud_agent_worktree_id: session.cloud_agent_worktree_id,
-            },
-          });
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Failed to clean up cloud-agent session',
-            cause: err,
-          });
-        }
+        return { success: true, session_id, cleanup: result.cleanup };
       }
-    } else if (
-      process.env.CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER === 'uts' &&
-      ctx.scopedUtsBrowserSession === true &&
-      session?.organization_id === null &&
-      session.cloud_agent_session_id &&
-      SESSION_ID_RE.test(session.cloud_agent_session_id)
-    ) {
-      await deleteScopedSession(ctx, {
-        sessionId: session.cloud_agent_session_id,
-        kiloSessionId: session_id,
-      });
-      scopedManagedCloudId = session.cloud_agent_session_id;
-    } else if (
-      session?.cloud_agent_session_id &&
-      SESSION_ID_RE.test(session.cloud_agent_session_id)
-    ) {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: session.organization_id ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const client = createCloudAgentNextClient(authToken);
-      try {
-        const result = await client.deleteSession(session.cloud_agent_session_id);
-        if (!result.success) {
-          throw new Error('Cloud-agent session deletion was not confirmed');
-        }
-      } catch (err) {
-        if (isSessionConflictError(err)) {
-          const message =
-            err instanceof Error && err.message.includes(WORKSPACE_REQUIRES_ROOT_SESSION)
-              ? WORKSPACE_REQUIRES_ROOT_SESSION
-              : 'session_deletion_conflict';
-          throw new TRPCError({ code: 'CONFLICT', message, cause: err });
-        }
-        const code = sessionTrpcErrorCode(err);
-        if (code === 'SERVICE_UNAVAILABLE') {
-          throw new TRPCError({
-            code,
-            message: err instanceof Error ? err.message : 'Session deletion is retryable',
-            cause: err,
+      if (session && hostedCloudSessionId !== null) {
+        const authToken = (
+          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+            headers: ctx.headersList,
+            organizationId: session.organization_id ?? undefined,
+            tokenSource: 'cloud-agent',
+          })
+        ).token;
+        const client = createCloudAgentNextClient(authToken);
+        try {
+          const result = await client.deleteHostedWorkspaceSession({
+            workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
+            sessionId: hostedCloudSessionId,
+            operationKey: input.operationKey ?? randomUUID(),
           });
-        }
-        if (
-          code === 'FORBIDDEN' ||
-          code === 'UNAUTHORIZED' ||
-          code === 'PRECONDITION_FAILED' ||
-          code === 'BAD_REQUEST'
-        ) {
-          throw new TRPCError({
-            code,
-            message: err instanceof Error ? err.message : 'Session access denied',
-            cause: err,
-          });
-        }
-        if (code !== 'NOT_FOUND') {
-          captureException(err, {
-            tags: { source: 'cli-sessions-v2-router', endpoint: 'delete' },
-            extra: {
-              session_id,
-              cloud_agent_session_id: session.cloud_agent_session_id,
-            },
-          });
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: 'Cloud Agent could not confirm session deletion',
-            cause: err,
-          });
-        }
-        // Session not found in cloud-agent DO — already gone, continue with DB cleanup.
-      }
-    }
-
-    // Delegate DB deletion (including child sessions) and ingest DO/cache cleanup
-    // to the session-ingest worker. The call is mapped like every other
-    // session-ingest call: a budget expiry is a retryable upstream answer, not
-    // an internal defect.
-    try {
-      if (!session) {
-        const [retirement] = await db
-          .select({ id: cli_session_retirements.session_id })
-          .from(cli_session_retirements)
-          .where(
-            and(
-              eq(cli_session_retirements.session_id, session_id),
-              eq(cli_session_retirements.kilo_user_id, ctx.user.id)
-            )
-          )
-          .limit(1);
-        if (!retirement) throw sessionNotFound();
-      }
-      // Cloud Agent keeps responsibility for its managed sessions, so only a plain
-      // personal row is eligible for the scoped browser bearer.
-      const credential =
-        session &&
-        (session.cloud_agent_session_id !== null ||
-          session.cloud_agent_session_scope_id !== null ||
-          session.cloud_agent_worktree_id !== null)
-          ? ctx.user.id
-          : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
-      const ingestDelete =
-        scopedManagedCloudId === undefined
-          ? deleteSessionIngest(session_id, credential)
-          : deleteSessionIngest(session_id, credential, {
-              personalCloudSessionId: scopedManagedCloudId,
+          return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
+        } catch (err) {
+          const code = sessionTrpcErrorCode(err);
+          if (
+            code === 'CONFLICT' ||
+            code === 'FORBIDDEN' ||
+            code === 'UNAUTHORIZED' ||
+            code === 'PRECONDITION_FAILED' ||
+            code === 'BAD_REQUEST'
+          ) {
+            throw new TRPCError({
+              code,
+              message:
+                err instanceof Error && err.message === WORKSPACE_REQUIRES_ROOT_SESSION
+                  ? WORKSPACE_REQUIRES_ROOT_SESSION
+                  : err instanceof Error
+                    ? err.message
+                    : 'session_deletion_conflict',
+              cause: err,
             });
-      const ingestCleanup = await ingestDelete.catch(async (error: unknown) => {
-        if (!session || !(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
-        const [remaining] = await db
-          .select({ id: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, session_id),
-              eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-            )
-          )
-          .limit(1);
-        if (remaining) throw error;
-        return 'pending' as const;
-      });
-      if (ingestCleanup === 'pending') cleanup = 'pending';
-    } catch (err) {
-      // `deleteSession` raises its own `TRPCError` for the worker's workspace
-      // conflicts (409). The client reads that code and message to cascade into
-      // deleting the workspace, so forward it unchanged; only a transport
-      // failure is mapped.
-      if (err instanceof TRPCError) throw err;
-      throw sessionIngestTrpcError('Failed to delete session', err);
-    }
+          }
+          if (!isSessionNotFoundError(err)) {
+            captureException(err, {
+              tags: {
+                source: 'cli-sessions-v2-router',
+                endpoint: 'delete-hosted-workspace-session',
+              },
+              extra: {
+                session_id,
+                cloud_agent_session_id: session.cloud_agent_session_id,
+                cloud_agent_worktree_id: session.cloud_agent_worktree_id,
+              },
+            });
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to clean up cloud-agent session',
+              cause: err,
+            });
+          }
+        }
+      } else if (
+        process.env.CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
+        session?.organization_id === null &&
+        session.cloud_agent_session_id &&
+        SESSION_ID_RE.test(session.cloud_agent_session_id)
+      ) {
+        await deleteScopedSession(ctx, {
+          sessionId: session.cloud_agent_session_id,
+          kiloSessionId: session_id,
+        });
+        scopedManagedCloudId = session.cloud_agent_session_id;
+      } else if (
+        session?.cloud_agent_session_id &&
+        SESSION_ID_RE.test(session.cloud_agent_session_id)
+      ) {
+        const authToken = (
+          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+            headers: ctx.headersList,
+            organizationId: session.organization_id ?? undefined,
+            tokenSource: 'cloud-agent',
+          })
+        ).token;
+        const client = createCloudAgentNextClient(authToken);
+        try {
+          const result = await client.deleteSession(session.cloud_agent_session_id);
+          if (!result.success) {
+            throw new Error('Cloud-agent session deletion was not confirmed');
+          }
+        } catch (err) {
+          if (isSessionConflictError(err)) {
+            const message =
+              err instanceof Error && err.message.includes(WORKSPACE_REQUIRES_ROOT_SESSION)
+                ? WORKSPACE_REQUIRES_ROOT_SESSION
+                : 'session_deletion_conflict';
+            throw new TRPCError({ code: 'CONFLICT', message, cause: err });
+          }
+          const code = sessionTrpcErrorCode(err);
+          if (code === 'SERVICE_UNAVAILABLE') {
+            throw new TRPCError({
+              code,
+              message: err instanceof Error ? err.message : 'Session deletion is retryable',
+              cause: err,
+            });
+          }
+          if (
+            code === 'FORBIDDEN' ||
+            code === 'UNAUTHORIZED' ||
+            code === 'PRECONDITION_FAILED' ||
+            code === 'BAD_REQUEST'
+          ) {
+            throw new TRPCError({
+              code,
+              message: err instanceof Error ? err.message : 'Session access denied',
+              cause: err,
+            });
+          }
+          if (code !== 'NOT_FOUND') {
+            captureException(err, {
+              tags: { source: 'cli-sessions-v2-router', endpoint: 'delete' },
+              extra: {
+                session_id,
+                cloud_agent_session_id: session.cloud_agent_session_id,
+              },
+            });
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Cloud Agent could not confirm session deletion',
+              cause: err,
+            });
+          }
+          // Session not found in cloud-agent DO — already gone, continue with DB cleanup.
+        }
+      }
 
-    return { success: true, session_id, cleanup };
-  }),
+      // Delegate DB deletion (including child sessions) and ingest DO/cache cleanup
+      // to the session-ingest worker. The call is mapped like every other
+      // session-ingest call: a budget expiry is a retryable upstream answer, not
+      // an internal defect.
+      try {
+        if (!session) {
+          const [retirement] = await db
+            .select({ id: cli_session_retirements.session_id })
+            .from(cli_session_retirements)
+            .where(
+              and(
+                eq(cli_session_retirements.session_id, session_id),
+                eq(cli_session_retirements.kilo_user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (!retirement) throw sessionNotFound();
+        }
+        // Cloud Agent keeps responsibility for its managed sessions, so only a plain
+        // personal row is eligible for the scoped browser bearer.
+        const credential =
+          session &&
+          (session.cloud_agent_session_id !== null ||
+            session.cloud_agent_session_scope_id !== null ||
+            session.cloud_agent_worktree_id !== null)
+            ? ctx.user.id
+            : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
+        const ingestDelete =
+          scopedManagedCloudId === undefined
+            ? deleteSessionIngest(session_id, credential)
+            : deleteSessionIngest(session_id, credential, {
+                personalCloudSessionId: scopedManagedCloudId,
+              });
+        const ingestCleanup = await ingestDelete.catch(async (error: unknown) => {
+          if (!session || !(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
+          const [remaining] = await db
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, session_id),
+                eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (remaining) throw error;
+          return 'pending' as const;
+        });
+        if (ingestCleanup === 'pending') cleanup = 'pending';
+      } catch (err) {
+        // `deleteSession` raises its own `TRPCError` for the worker's workspace
+        // conflicts (409). The client reads that code and message to cascade into
+        // deleting the workspace, so forward it unchanged; only a transport
+        // failure is mapped.
+        if (err instanceof TRPCError) throw err;
+        throw sessionIngestTrpcError('Failed to delete session', err);
+      }
+
+      return { success: true, session_id, cleanup };
+    }),
 
   /**
    * Rename a V2 session by updating its title.

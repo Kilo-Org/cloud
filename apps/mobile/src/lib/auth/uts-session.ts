@@ -1,11 +1,15 @@
+/* oxlint-disable max-lines -- the one UTS grant store keeps persistence, refresh, renewals, and revocation on the active owner */
 import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
 
-import { isCurrentAuthEpoch } from './auth-epoch';
+import { chainSave } from '@/lib/hooks/save-chain';
+
+import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
-import { deleteStoredValue, writeStoredValue } from './secure-store-value';
+import { deleteStoredValue, readStoredValue, writeStoredValue } from './secure-store-value';
+import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
@@ -18,12 +22,18 @@ import {
   tokenSelection,
 } from './uts-protocol';
 
-const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+/** Resolved per call: a test mock of expo-secure-store need not export the constant to import this. */
+function storageOptions() {
+  return { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+}
 const recordSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('grant'),
     key: z.union([z.string().regex(/^[a-f0-9]{64}$/), nativeWidgetKeySchema]),
     refreshToken: refreshGrantSchema,
+    /* Written from the first verified exchange. A record from before this field restores its
+       identity offline with an empty id and adopts the issuer's on the next verified refresh. */
+    grantId: z.string().min(1).optional(),
   }),
   z.strictObject({
     kind: z.literal('revoking'),
@@ -58,8 +68,32 @@ function storeKey(): string {
   return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
 }
 
+/**
+ * Whether this device holds a stored grant: `true`/`false`, or `undefined` when the store or the
+ * record could not be read. The iOS launch restore uses it to tell a signed-out device from one that
+ * is signed in but has not written its identity hint yet; a read that proves nothing must never end
+ * a Live Activity.
+ */
+export async function hasStoredMobileGrant(): Promise<boolean | undefined> {
+  let raw: string | null = null;
+  try {
+    raw = await readStoredValue(storeKey(), storageOptions());
+  } catch {
+    return undefined;
+  }
+  if (raw === null) {
+    return false;
+  }
+  try {
+    const parsed = recordSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.kind === 'grant' : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readRecord() {
-  const raw = await readStoredValueWithRetry(storeKey(), storageOptions);
+  const raw = await readStoredValueWithRetry(storeKey(), storageOptions());
   if (raw === null) {
     return null;
   }
@@ -83,11 +117,15 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<v
     await deleteUtsWidgetKey(nativeKey.data);
   }
   await revokeMobileGrant(refreshToken);
-  await deleteStoredValue(storeKey(), storageOptions);
+  await deleteStoredValue(storeKey(), storageOptions());
 }
 
-async function refresh(key: string, refreshToken: string, scope: string) {
+async function refresh(input: { key: string; refreshToken: string; scope: string }) {
+  const { key, refreshToken, scope } = input;
   const params = tokenSelection([scope]);
+  // The grant is personal: the issuer binds a token to an organization only for a
+  // grant issued for that organization, never from an `org` refresh parameter.
+  // Organization procedures admit the personal token and decide by membership.
   params.set('grant_type', UTS_GRANT_TYPES.refreshToken);
   params.set('refresh_token', refreshToken);
   const response = await requestUtsTokens(key, params);
@@ -110,6 +148,24 @@ function isScopeRefusal(error: unknown): error is MobileUtsError {
   );
 }
 
+/** A restore failure the network alone explains: a stale or refused grant stays terminal. */
+function isOfflineRestoreCandidate(error: unknown): boolean {
+  if (!(error instanceof MobileUtsError)) {
+    return true;
+  }
+  return error.code === 'server_error' || error.code === 'request_failed';
+}
+
+/** The account hint written after an authoritative identity read, or undefined when unavailable. */
+async function readIdentityHint(): Promise<string | undefined> {
+  try {
+    return (await readStoredValue(ACTIVE_USER_ID_KEY)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Restores the stored grant. Every caller holds the auth-transition queue. */
 export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
@@ -121,7 +177,12 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
+    const { subject, tokens } = await refresh({
+      key,
+      refreshToken,
+      scope: PROFILE_SCOPE,
+    });
+    await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (
@@ -134,8 +195,65 @@ export async function restoreMobileGrant(
     ) {
       active = undefined;
     }
+    if (!isScopeRefusal(error) && isOfflineRestoreCandidate(error) && isRestoreCurrent()) {
+      // Offline launch: the grant cannot mint a token, but the stored report and the
+      // identity hint still name the account the person signed in as. Restore that
+      // identity so cached screens stay signed in; tokens are minted again on reconnect.
+      const userId = await readIdentityHint();
+      if (userId !== undefined) {
+        return {
+          key,
+          refreshToken,
+          subject: { userId, grantId: record.grantId ?? '' },
+          tokens: new Map(),
+        };
+      }
+    }
     throw error;
   }
+}
+
+let headlessRestore: Promise<boolean> | undefined = undefined;
+
+/**
+ * Adopt the stored grant in a process with no React provider (a widget, a push, or a headless
+ * approval action), so its UTS tokens can be minted after a cold start. Restores once, restores the
+ * same owner every caller sees, and never rejects.
+ */
+export function ensureMobileGrantRestored(): Promise<boolean> {
+  if (active !== undefined) {
+    return Promise.resolve(true);
+  }
+  if (isSignOutTeardownActive()) {
+    return Promise.resolve(false);
+  }
+  headlessRestore ??= (async () => {
+    try {
+      // The restore writes the grant id it learns, so it holds the auth-transition queue like the
+      // provider's restore and every sign-in, renewal and sign-out: a sign-out queued behind it
+      // cannot be undone by that write, and one ordered before it wins.
+      return await chainSave('auth-transition', async () => {
+        if (active !== undefined) {
+          return true;
+        }
+        if (isSignOutTeardownActive()) {
+          return false;
+        }
+        const epoch = currentAuthEpoch();
+        const session = await restoreMobileGrant(epoch, () => isCurrentAuthEpoch(epoch));
+        if (session === null) {
+          return false;
+        }
+        publishMobileGrant(session, epoch);
+        return true;
+      });
+    } catch {
+      return false;
+    } finally {
+      headlessRestore = undefined;
+    }
+  })();
+  return headlessRestore;
 }
 
 function assertSignInNotCancelled(signal: AbortSignal): void {
@@ -168,17 +286,54 @@ export async function persistMobileGrant(
       refreshToken,
       key: nativeWidgetKeySchema.safeParse(key).data,
     }),
-    storageOptions
+    storageOptions()
   );
   assertSignInNotCancelled(signal);
   // The final native write cannot be interrupted. Once it starts, the auth
   // transition owns completion even if the form unmounts. A remount waits
   // for that transition before restoring the account.
+  const grantId = session.subject.grantId;
   await writeStoredValue(
     storeKey(),
-    JSON.stringify({ kind: 'grant', key, refreshToken }),
-    storageOptions
+    JSON.stringify({
+      kind: 'grant',
+      key,
+      refreshToken,
+      ...(grantId === '' ? {} : { grantId }),
+    }),
+    storageOptions()
   );
+}
+
+/**
+ * Writes the issuer's grant id into the stored record when it is missing or has moved. Every
+ * caller holds the auth-transition queue: the provider's restore and the headless restore both run
+ * inside it, so a sign-out ordered behind that step cannot be overwritten by this write.
+ */
+async function rememberGrantIdLocked(refreshToken: string, grantId: string): Promise<void> {
+  if (grantId === '') {
+    return;
+  }
+  const record = await readRecord().catch(() => null);
+  if (record?.kind !== 'grant') {
+    return;
+  }
+  if (record.refreshToken !== refreshToken) {
+    return;
+  }
+  if (record.grantId === grantId) {
+    return;
+  }
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({ ...record, grantId }),
+    storageOptions()
+  ).catch(() => undefined);
+}
+
+/** The same backfill from a renewal, which runs outside the auth-transition queue. */
+function rememberGrantId(refreshToken: string, grantId: string): Promise<void> {
+  return chainSave('auth-transition', () => rememberGrantIdLocked(refreshToken, grantId));
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
@@ -193,7 +348,7 @@ export async function retireMobileGrant(): Promise<void> {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    await deleteStoredValue(storeKey(), storageOptions);
+    await deleteStoredValue(storeKey(), storageOptions());
     active = undefined;
     return;
   }
@@ -208,7 +363,7 @@ export async function retireMobileGrant(): Promise<void> {
       refreshToken,
       key: nativeWidgetKeySchema.safeParse(record?.key).data,
     }),
-    storageOptions
+    storageOptions()
   );
   active = undefined;
   // If the network is down, the durable retirement cannot restore the account.
@@ -250,26 +405,46 @@ export function issueMobileWidgetGrant(
   });
 }
 
-async function renewAccess(owner: Active, scope: string): Promise<string> {
+async function renewAccess(input: {
+  owner: Active;
+  scope: string;
+  cacheKey: string;
+}): Promise<string> {
+  const { owner, scope, cacheKey } = input;
   const { session, epoch } = owner;
   try {
-    const { subject, tokens } = await refresh(session.key, session.refreshToken, scope);
+    const { subject, tokens } = await refresh({
+      key: session.key,
+      refreshToken: session.refreshToken,
+      scope,
+    });
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
     }
     const token = tokens.get(scope);
+    /* A record written before the grant id was persisted, or an offline restore without one,
+       learns the issuer's id from this first verified exchange; every later renewal must agree. */
+    const adopting = session.subject.grantId === '';
     if (
       !token ||
-      subject.grantId !== session.subject.grantId ||
-      subject.userId !== session.subject.userId
+      subject.userId !== session.subject.userId ||
+      (!adopting && subject.grantId !== session.subject.grantId)
     ) {
       throw new MobileUtsError('invalid_response');
     }
-    session.tokens.set(scope, token);
+    if (adopting) {
+      session.subject = subject;
+      await rememberGrantId(session.refreshToken, subject.grantId);
+    }
+    session.tokens.set(cacheKey, token);
     return token.value;
   } catch (error) {
+    /* A renewal names one scope: a grant that cannot mint it refuses `invalid_scope` for that
+       call alone, and clearing the session would sign the account out over an optional
+       permission. Only a grant the issuer no longer honours (`invalid_grant`) ends it. */
     if (
-      isScopeRefusal(error) &&
+      error instanceof MobileUtsError &&
+      error.code === 'invalid_grant' &&
       active === owner &&
       isCurrentAuthEpoch(epoch) &&
       !isSignOutTeardownActive()
@@ -279,16 +454,21 @@ async function renewAccess(owner: Active, scope: string): Promise<string> {
     }
     throw error;
   } finally {
-    owner.renewals.delete(scope);
+    owner.renewals.delete(cacheKey);
   }
 }
 
+/** A token for one scope from the personal grant. */
 export async function mobileAccessToken(
   scope: string,
   origin: string,
   epoch: number
 ): Promise<string> {
   const { environment } = mobileUtsConfig();
+  if (active === undefined && !isSignOutTeardownActive()) {
+    // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.
+    await ensureMobileGrantRestored();
+  }
   const owner = active;
   if (
     !owner ||
@@ -300,14 +480,15 @@ export async function mobileAccessToken(
   ) {
     throw new MobileUtsError('resource_not_available');
   }
-  const cached = owner.session.tokens.get(scope);
+  const cacheKey = scope;
+  const cached = owner.session.tokens.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt - 30_000) {
     return cached.value;
   }
-  let promise = owner.renewals.get(scope);
+  let promise = owner.renewals.get(cacheKey);
   if (promise === undefined) {
-    promise = renewAccess(owner, scope);
-    owner.renewals.set(scope, promise);
+    promise = renewAccess({ owner, scope, cacheKey });
+    owner.renewals.set(cacheKey, promise);
   }
   const token = await promise;
   return token;

@@ -578,7 +578,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
   async function mintGrant(operation: 'enroll' | 'rename' | 'remove' = 'enroll') {
     return mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation,
     });
   }
@@ -774,7 +774,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
     } as never);
     const grant = await mintPasskeyManagementAuthorization({
       userId: admin.id,
-      deviceSessionId: adminSessionId,
+      binding: { kind: 'device-session', deviceSessionId: adminSessionId },
       operation: 'enroll',
     });
     mockCreateRegistrationOptions.mockResolvedValue({

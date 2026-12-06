@@ -879,7 +879,7 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   describe('UTS bearer', () => {
-    test('passes the route scope and the path organization to the bearer gate', async () => {
+    test('passes only the route scope to the bearer gate for a personal token', async () => {
       const member = await insertTestUser();
       const calls: Parameters<typeof getUserFromAuth>[0][] = [];
 
@@ -888,6 +888,26 @@ describe('getAuthorizedOrgContext', () => {
           calls.push(opts);
           return { user: member, authFailedResponse: null };
         },
+        uts: 'kilo-api:organizations.read',
+      });
+
+      // A personal token names no organization: the gate admits it without an
+      // organization binding and membership decides, as on the tRPC receiver.
+      expect(calls[0]?.uts).toEqual({ scope: 'kilo-api:organizations.read' });
+    });
+
+    test('binds the bearer gate to the path organization for a signed-organization token', async () => {
+      const member = await insertTestUser();
+      const calls: Parameters<typeof getUserFromAuth>[0][] = [];
+      const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const token = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({ org: testOrganizationId })}.signature`;
+
+      await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async opts => {
+          calls.push(opts);
+          return { user: member, authFailedResponse: null };
+        },
+        requestHeaders: new Headers({ authorization: `Bearer ${token}` }),
         uts: 'kilo-api:organizations.read',
       });
 

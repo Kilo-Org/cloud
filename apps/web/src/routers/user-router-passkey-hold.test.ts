@@ -119,7 +119,7 @@ describe('passkey removal while Web holds the account authority', () => {
     const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
     const grant = await mintPasskeyManagementAuthorization({
       userId: owner.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'remove',
     });
     await stampDeletionRequested(daysAgo);
@@ -136,7 +136,7 @@ describe('passkey removal while Web holds the account authority', () => {
     const caller = await createNativeCallerForUser(owner.id, deviceSessionId);
     const grant = await mintPasskeyManagementAuthorization({
       userId: owner.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'remove',
     });
     await stampDeletionRequested(15);

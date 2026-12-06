@@ -149,7 +149,7 @@ export type TRPCContext = {
   userBearerFamily?: 'uts';
   orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
-  utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
   utsVerifiedScope?: KiloApiUtsScope;
   /**
    * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent

@@ -1,13 +1,5 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-
 import { MOBILE_SCOPES } from './uts-config';
-
-// Mobile opts into routes separately from Web making a scope available.
-export const MOBILE_UTS_PROCEDURE_SCOPES = {
-  'user.getMe': KILO_API_UTS_SCOPES.profileRead,
-  'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
-  'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
-} as const;
+import { MOBILE_UTS_PROCEDURE_SCOPES } from './uts-procedure-scopes';
 
 /** The mobile link's opted-in procedures, grouped by the scope its grant holds. */
 export function mobileUtsProcedureScopes(): ReadonlyMap<string, ReadonlySet<string>> {
@@ -33,3 +25,5 @@ export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
   }
   return paths;
 }
+
+export { MOBILE_UTS_PROCEDURE_SCOPES };

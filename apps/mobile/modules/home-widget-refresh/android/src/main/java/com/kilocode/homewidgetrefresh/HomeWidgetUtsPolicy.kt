@@ -16,9 +16,8 @@ internal object HomeWidgetUtsPolicy {
     return if (refreshLimited || refreshExpiresAt - now > replacementMargin) "reuse" else "exchange"
   }
 
-  /** A stored widget payload is a UTS child, a legacy bearer, or neither. */
-  fun payloadKind(hasUts: Boolean, hasToken: Boolean): String =
-    if (hasUts) "uts" else if (hasToken) "legacy" else "invalid"
+  /** A stored widget payload is a UTS child or not a widget credential. */
+  fun payloadKind(hasUts: Boolean): String = if (hasUts) "uts" else "invalid"
 
   /** A replacement the app started but has not configured yet keeps its wake from latching a refusal. */
   fun replacementPending(

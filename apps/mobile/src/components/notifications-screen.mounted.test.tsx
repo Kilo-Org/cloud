@@ -181,7 +181,9 @@ vi.mock('@/components/settings-search/settings-target', () => ({
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'auth-token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'auth-token' }),
+}));
 vi.mock('@/lib/hooks/use-app-lifecycle', () => ({ useAppLifecycle: () => ({ isActive: true }) }));
 vi.mock('@/lib/hooks/use-language-preference', () => ({ getResolvedLanguage: () => 'en' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -201,6 +203,10 @@ vi.mock('@/lib/notifications', () => ({
   getDevicePushToken,
   getPlatform: () => 'android',
   registerForPushNotifications,
+}));
+vi.mock('@/lib/auth/logout-reconciliation', () => ({
+  awaitLogoutReconciliationSettled: () => Promise.resolve(),
+  hasPendingPushUnregister: () => Promise.resolve(false),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({

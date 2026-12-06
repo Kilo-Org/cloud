@@ -664,6 +664,7 @@ export const activeSessionsRouter = createTRPCRouter({
     }),
 
   widgetCredential: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.homeWidgetUse })
     .input(z.object({ organizationId: z.uuid().nullable() }))
     .output(z.object({ token: z.string().min(1), expiresAt: z.number().int().positive() }))
     .query(({ ctx, input }) =>

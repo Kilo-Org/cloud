@@ -36,8 +36,6 @@ vi.mock('@/lib/cloud-agent-stream-ticket', () => ({
   fetchCloudAgentStreamTicket,
   StreamTicketHttpError,
 }));
-const performRefresh = vi.fn();
-vi.mock('@/lib/auth/credentials', () => ({ performRefresh }));
 const createConnection = vi.fn();
 vi.mock('@kilocode/cloud-agent-sdk', () => ({ createConnection }));
 vi.mock('@/lib/config', () => ({
@@ -548,7 +546,6 @@ describe('runGlanceableApprove', () => {
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: 'agent_1' });
     fetchCloudAgentStreamTicket.mockImplementation(resolveTicket);
     createConnection.mockImplementation(fakeStream([connectedFrame(['perm_1'])]).open);
-    performRefresh.mockResolvedValue({ kind: 'transient' });
   });
 
   it('is none when no ask is recorded', async () => {
@@ -754,72 +751,23 @@ describe('runGlanceableApprove', () => {
     }
   );
 
-  it('refreshes the credential and stays retryable when the stream ticket answers 401', async () => {
+  it('stays retryable when the stream ticket answers 401: the grant renews its own token', async () => {
     // The route answers 401 before it can decide ownership, so this is a stale
-    // background credential, not a gone ask. Without the refresh the ask would
-    // stay retryable on a token only a refresh can rotate, and every later tap
-    // would fail the same way.
+    // background credential, not a gone ask. The UTS grant renews its own token
+    // on the next request, so the tap stays retryable and never ends the ask.
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     fetchCloudAgentStreamTicket.mockRejectedValue(new StreamTicketHttpError(401, 'Unauthorized'));
-    performRefresh.mockResolvedValue({
-      kind: 'ok',
-      token: 't',
-      refreshToken: 'r',
-      expiresIn: 60,
-      sessionVersion: 1,
-    });
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
-    expect(performRefresh).toHaveBeenCalledTimes(1);
     expect(answerPermissionMutate).not.toHaveBeenCalled();
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
 
-  it('stays retryable when the 401 ticket refresh itself rejects', async () => {
-    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    fetchCloudAgentStreamTicket.mockRejectedValue(new StreamTicketHttpError(401, 'Unauthorized'));
-    performRefresh.mockRejectedValue(new Error('network down'));
-    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
-    expect(performRefresh).toHaveBeenCalledTimes(1);
-    expect(recordWaitingAsk).not.toHaveBeenCalled();
-  });
-
-  it('is retryable when a rotated token can be refreshed', async () => {
-    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    getSessionQuery.mockRejectedValue(withCode('UNAUTHORIZED'));
-    performRefresh.mockResolvedValue({
-      kind: 'ok',
-      token: 't',
-      refreshToken: 'r',
-      expiresIn: 60,
-      sessionVersion: 1,
-    });
-    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
-    expect(performRefresh).toHaveBeenCalledTimes(1);
-    expect(recordWaitingAsk).not.toHaveBeenCalled();
-  });
-
-  it('is retryable when the refresh itself is only transiently unavailable', async () => {
-    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    getSessionQuery.mockRejectedValue(withCode('UNAUTHORIZED'));
-    performRefresh.mockResolvedValue({ kind: 'superseded' });
-    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
-  });
-
-  it('is retryable when the refresh is refused: an unauthenticated tap never proves the ask is gone', async () => {
+  it('stays retryable when an unauthorized read proves nothing about the ask', async () => {
     // The headless contexts have no app root, so the first tap after a cold
     // start lands here with the ask still waiting. Ending the ask would hide a
     // pending permission from the shade and leave no way to answer it.
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     getSessionQuery.mockRejectedValue(withCode('UNAUTHORIZED'));
-    performRefresh.mockResolvedValue({ kind: 'refused', sessionVersion: 1 });
-    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
-    expect(recordWaitingAsk).not.toHaveBeenCalled();
-  });
-
-  it('is retryable when the refresh itself rejects', async () => {
-    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
-    getSessionQuery.mockRejectedValue(withCode('UNAUTHORIZED'));
-    performRefresh.mockRejectedValue(new Error('network down'));
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });

@@ -100,11 +100,11 @@ export function shouldSyncOnForeground({
 }
 
 function useArtifactMirrorSync(): void {
-  const { token, isLoading, isSigningOut, authEpoch } = useAuth();
+  const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
   const { userId, isLoading: isUserIdLoading, isError: isUserIdError } = useCurrentUserId();
   const lastRunAt = useRef<number | null>(null);
   const signedIn =
-    Boolean(token) &&
+    hasSession &&
     userId !== undefined &&
     !isLoading &&
     !isUserIdLoading &&

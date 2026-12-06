@@ -10,6 +10,10 @@ import * as z from 'zod';
 import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
 import { type ActivityTokenLifetime, getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import { chainSave } from '@/lib/hooks/save-chain';
+import {
+  type ObservedRegistrationVersion,
+  observedRegistrationVersions,
+} from '@/lib/glanceable/unregister-session';
 import { readCachedUserId } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
@@ -57,6 +61,20 @@ const logoutCleanupRecordSchema = z.object({
   needsActivityUnregister: z.boolean(),
   /** The exact activity tokens captured at logout; retried verbatim. */
   activityTokens: z.array(z.string()),
+  /**
+   * The registration versions those tokens last answered for. A UTS delivery grant retires the
+   * version it observed, so a retry after a restart must name it, not the token form.
+   */
+  activityRegistrations: z
+    .array(
+      z.object({
+        token: z.string(),
+        sessionId: z.string().nullable(),
+        id: z.string(),
+        updatedAt: z.string(),
+      })
+    )
+    .default([]),
   /** Epoch ms of the latest failed logout; records past 30 days are discarded. */
   failedAt: z.number(),
 });
@@ -77,6 +95,16 @@ const legacyLogoutCleanupRecordSchema = z.object({
   needsPushUnregister: z.boolean(),
   needsActivityUnregister: z.boolean().default(false),
   activityTokens: z.array(z.string()).default([]),
+  activityRegistrations: z
+    .array(
+      z.object({
+        token: z.string(),
+        sessionId: z.string().nullable(),
+        id: z.string(),
+        updatedAt: z.string(),
+      })
+    )
+    .default([]),
   failedAt: z.number(),
 });
 
@@ -163,6 +191,7 @@ function fromLegacyRecord(
     pushLookupPending: legacy.needsPushUnregister && legacy.pushToken === null,
     needsActivityUnregister: legacy.needsActivityUnregister,
     activityTokens: legacy.activityTokens,
+    activityRegistrations: legacy.activityRegistrations,
     failedAt: legacy.failedAt,
   };
 }
@@ -209,24 +238,9 @@ export async function readLogoutCleanupRecords(): Promise<LogoutCleanupRecord[]>
   return read.status === 'records' ? read.records : [];
 }
 
-function logoutCleanupRecordFor(
-  records: readonly LogoutCleanupRecord[],
-  owner: LogoutCleanupOwner
-): LogoutCleanupRecord | null {
-  return records.find(record => record.userId === owner) ?? null;
-}
-
 /** Whether the record still describes remote work to retry. */
 export function hasLogoutCleanupObligation(record: LogoutCleanupRecord): boolean {
   return record.pushLookupPending || record.pushTokens.length > 0 || record.needsActivityUnregister;
-}
-
-/** Replaces only the record of the same owner; every other record is kept. */
-function upsertLogoutCleanupRecord(
-  records: readonly LogoutCleanupRecord[],
-  record: LogoutCleanupRecord
-): LogoutCleanupRecord[] {
-  return [...records.filter(existing => existing.userId !== record.userId), record];
 }
 
 /** Removes only the record of `owner`; every other record is kept. */
@@ -264,7 +278,7 @@ export async function writeLogoutCleanupRecords(
  * Reads, changes and writes the record list as one serialized transaction with
  * the other logout-cleanup writers.
  */
-async function chainLogoutCleanupRecords(
+export async function chainLogoutCleanupRecords(
   mutate: (records: LogoutCleanupRecord[]) => LogoutCleanupRecord[]
 ): Promise<void> {
   await chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
@@ -276,10 +290,6 @@ async function chainLogoutCleanupRecords(
     // A corrupt payload has nothing recoverable, so this write repairs it.
     await writeLogoutCleanupRecords(mutate(read.status === 'records' ? read.records : []));
   });
-}
-
-function uniqueTokens(tokens: readonly string[]): string[] {
-  return [...new Set(tokens)];
 }
 
 /**
@@ -371,6 +381,10 @@ export async function runLogoutCleanup(): Promise<void> {
             ...(pending?.needsActivityUnregister ? pending.activityTokens : []),
             ...(needsActivityUnregister ? activityResult.tokens : []),
           ]),
+          activityRegistrations: uniqueRegistrations([
+            ...(pending?.needsActivityUnregister ? pending.activityRegistrations : []),
+            ...(needsActivityUnregister ? observedRegistrationVersions(activityResult.tokens) : []),
+          ]),
           failedAt: Date.now(),
         };
         return hasLogoutCleanupObligation(record)
@@ -391,6 +405,36 @@ export async function runLogoutCleanup(): Promise<void> {
       tags: { 'error.subsystem': 'auth', 'error.operation': 'run_logout_cleanup' },
     });
   }
+}
+
+export function logoutCleanupRecordFor(
+  records: readonly LogoutCleanupRecord[],
+  owner: LogoutCleanupOwner
+): LogoutCleanupRecord | null {
+  return records.find(record => record.userId === owner) ?? null;
+}
+
+/** Replaces only the record of the same owner; every other record is kept. */
+export function upsertLogoutCleanupRecord(
+  records: readonly LogoutCleanupRecord[],
+  record: LogoutCleanupRecord
+): LogoutCleanupRecord[] {
+  return [...records.filter(existing => existing.userId !== record.userId), record];
+}
+
+export function uniqueTokens(tokens: readonly string[]): string[] {
+  return [...new Set(tokens)];
+}
+
+/** The versions deduplicated by the row they name: one token, one session, one version. */
+function uniqueRegistrations(
+  versions: readonly ObservedRegistrationVersion[]
+): ObservedRegistrationVersion[] {
+  const seen = new Map<string, ObservedRegistrationVersion>();
+  for (const version of versions) {
+    seen.set(`${version.token}\u0000${version.sessionId ?? ''}`, version);
+  }
+  return [...seen.values()];
 }
 
 let activityCleanupInFlight: Promise<void> | null = null;
@@ -464,6 +508,10 @@ async function runActivityCleanup(
           pushTokens: pending?.pushTokens ?? [],
           pushLookupPending: pending?.pushLookupPending ?? false,
           needsActivityUnregister: true,
+          activityRegistrations: uniqueRegistrations([
+            ...(pending?.needsActivityUnregister ? pending.activityRegistrations : []),
+            ...observedRegistrationVersions(result.tokens),
+          ]),
           activityTokens: uniqueTokens([
             ...(pending?.needsActivityUnregister ? pending.activityTokens : []),
             ...result.tokens,

@@ -39,7 +39,7 @@ async function startRequest(kiloUserId: string): Promise<string> {
   }
   const started = await createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId: session.id,
+    binding: { kind: 'device-session', deviceSessionId: session.id } as const,
     operation: 'remove',
     ssoOrganizationId: ORGANIZATION_ID,
   });

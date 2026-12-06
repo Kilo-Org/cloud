@@ -1352,6 +1352,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * first, so a foreign session fails instead of reading an empty set.
    */
   getPendingInteractions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead })
     .input(baseGetPendingInteractionsNextSchema)
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {

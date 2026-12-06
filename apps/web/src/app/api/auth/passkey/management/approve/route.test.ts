@@ -59,7 +59,7 @@ async function startRequest(kiloUserId: string, ssoOrganizationId = ORGANIZATION
   const deviceSessionId = await insertNativeSession(kiloUserId);
   return createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
     operation: 'enroll',
     ssoOrganizationId,
   });

@@ -160,7 +160,9 @@ vi.mock('@/components/agents/remote-session-row', () => ({ RemoteSessionRow: 'Re
 vi.mock('@/components/agents/use-agent-session-navigator', () => ({
   useAgentSessionNavigator: () => vi.fn(),
 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => state.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...state.auth, hasSession: state.auth.token != null }),
+}));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({
     ...state.organization,

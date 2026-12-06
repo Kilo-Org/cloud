@@ -22,7 +22,9 @@ vi.mock('@/components/bootstrap-loading-surface', () => ({
   BootstrapLoadingSurface: mocks.Loading,
 }));
 vi.mock('@/components/login-screen', () => ({ LoginScreen: mocks.Login }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...mocks.auth, hasSession: mocks.auth.token != null }),
+}));
 vi.mock('@/lib/login-fixture', () => ({
   isLoginFixtureState: (value: string) => value === 'denied',
   writeLoginFixture: mocks.write,

@@ -38,8 +38,8 @@ function useActiveSessionsLiveSync(): void {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading, isSigningOut, authEpoch } = useAuth();
-  const enabled = Boolean(token) && !isLoading && !isSigningOut && isLoaded;
+  const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
+  const enabled = hasSession && !isLoading && !isSigningOut && isLoaded;
 
   // Each per-context owner also owns and releases its own lease.
   useEffect(() => {
@@ -114,7 +114,7 @@ function useNeedsInputLocalNotifications(): void {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading, isSigningOut } = useAuth();
+  const { hasSession, isLoading, isSigningOut } = useAuth();
   const pathname = usePathname();
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
   const queryKey = useMemo(() => trpc.activeSessions.list.queryKey(input), [trpc, input]);
@@ -124,7 +124,7 @@ function useNeedsInputLocalNotifications(): void {
     [trpc]
   );
   const preferencesQueryHash = useMemo(() => hashKey(preferencesQueryKey), [preferencesQueryKey]);
-  const enabled = Boolean(token) && !isLoading && !isSigningOut && isLoaded;
+  const enabled = hasSession && !isLoading && !isSigningOut && isLoaded;
   // The ack store answers "not acked" for every raise while it loads, so a plan
   // derived then would post a notification for a raise the person already
   // answered. The phase is a plan input: it sits in `recompute`'s dependency

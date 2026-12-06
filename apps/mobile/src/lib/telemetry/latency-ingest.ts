@@ -1,7 +1,6 @@
+import { latencyIngestAccessToken } from '@/lib/auth/uts-api';
 import { LATENCY_INGEST_URL } from '@/lib/config';
-import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { type LatencyBatch } from '@/lib/telemetry/request-latency';
 
 /**
@@ -38,13 +37,20 @@ export async function postLatencyBatch(batch: LatencyBatch): Promise<void> {
     return;
   }
   try {
-    const token = await getAuthTokenForRequest();
+    // The ingest Worker verifies a `latency-ingest:telemetry.write` token, so the batch carries a
+    // token issued for the ingest resource rather than the Kilo API identity bearer. A signed-out
+    // device holds no grant, and a batch without the header would only be refused, so it is
+    // dropped.
+    const token = await latencyIngestAccessToken().catch(() => null);
+    if (token === null) {
+      return;
+    }
     await fetch(resolveLatencyIngestUrl(LATENCY_INGEST_URL), {
       method: 'POST',
       headers: {
-        ...buildAuthHeaders(token),
         ...buildClientMetadataHeaders(),
         'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ samples: batch.samples }),
     });

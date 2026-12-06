@@ -2,7 +2,6 @@ import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
 import { handleAppActionPath } from '@/lib/app-actions/action-url-handler';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { takeMobileUtsRedirect } from '@/lib/auth/uts-browser';
 import { takeRemoteMcpRedirect } from '@/lib/chat/remote-mcp-oauth-browser';
 import { contextPickerFixtureRoute } from '@/lib/context-picker-fixture';
@@ -36,7 +35,7 @@ export function redirectSystemPath({
   path: string;
   initial: boolean;
 }): string | null {
-  if (MOBILE_USES_UTS && takeMobileUtsRedirect(path)) {
+  if (takeMobileUtsRedirect(path)) {
     return initial ? '/' : null;
   }
   let shareKey: string | null = null;

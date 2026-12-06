@@ -80,12 +80,3 @@ export async function openAppShellHandoff(
     couldNotOpen();
   }
 }
-
-/** The in-shell sign-in page for the device-auth flow, which runs signed out. */
-export function appShellSignInUrl(options: { email?: string; callbackPath: string }): string {
-  const params = new URLSearchParams({ callbackPath: options.callbackPath });
-  if (options.email) {
-    params.set('email', options.email);
-  }
-  return `${appShellBase()}/app-shell/sign-in?${params.toString()}`;
-}

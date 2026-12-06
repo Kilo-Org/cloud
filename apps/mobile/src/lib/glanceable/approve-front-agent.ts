@@ -325,7 +325,7 @@ async function defaultFrontApprovalDeps(): Promise<FrontApprovalDeps> {
   const { getLiveSessionManager } =
     await import('@/components/agents/live-session-manager-registry');
   const { ackSessionAttention } = await import('@/lib/session-attention');
-  const { getActiveToken } = await import('@/lib/auth/token-owner');
+  const { ensureMobileGrantRestored } = await import('@/lib/auth/uts-session');
   const { confirmAuthenticatedOwner, getAuthenticatedOwner, isCurrentOwner } =
     await import('@/lib/context-scope');
 
@@ -351,7 +351,9 @@ async function defaultFrontApprovalDeps(): Promise<FrontApprovalDeps> {
       const connection = createUserWebConnection({
         websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
         getAuthToken: async () => {
-          if (!isCurrentOwner(captured) || !getActiveToken()) {
+          // A headless launch has no React provider to restore the grant: adopt it here so the
+          // connection's tRPC calls can mint UTS tokens under the epoch fence.
+          if (!isCurrentOwner(captured) || !(await ensureMobileGrantRestored())) {
             throw new Error('Authenticated owner changed');
           }
           if (getAuthenticatedOwner().userId === null) {

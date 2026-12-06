@@ -57,7 +57,7 @@ function authenticate(user: User, deviceSessionId: string | undefined) {
 async function startRequest(kiloUserId: string, deviceSessionId: string): Promise<string> {
   const started = await createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
     operation: 'rename',
     ssoOrganizationId: ORGANIZATION_ID,
   });
@@ -111,7 +111,7 @@ describe('POST /api/auth/passkey/management/sso/collect', () => {
       validatePasskeyManagementAuthorization({
         token: body.authorization,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'rename',
       })
     ).resolves.toBe(true);

@@ -18,7 +18,7 @@ import { layerExpoStore } from '@kilocode/harness-sdk/plugins/store/expo';
 import * as Crypto from 'expo-crypto';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { API_BASE_URL } from '@/lib/config';
 import { chatFetch, remoteChatFetch } from './fetch';
 import { backendHeaders } from './backend-request';
@@ -116,13 +116,7 @@ const layerCatalog = Layer.succeed(ModelCatalog, {
 const layerToken = Layer.succeed(TokenSource, {
   get: () =>
     Effect.tryPromise({
-      try: async () => {
-        const token = await getAuthTokenForRequest();
-        if (token === null) {
-          throw new Error('the app is signed out');
-        }
-        return token;
-      },
+      try: () => gatewayAccessToken(),
       catch: cause => new TokenError({ cause }),
     }),
 } satisfies TokenSourceService);

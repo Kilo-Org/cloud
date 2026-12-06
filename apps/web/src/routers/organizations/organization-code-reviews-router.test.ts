@@ -795,6 +795,46 @@ describe('organization review agent router: patchReviewConfig', () => {
     );
   });
 
+  it('rolls a GitLab patch back and fails retryably when deferred work-grant settlement fails', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      // Malformed grant state makes the deferred settlement transaction fail when it
+      // reconciles `runtime_state`; the patch must not report success over stale grants.
+      runtime_state: {
+        uts_work_grants: { [`review-installation:${crypto.randomUUID()}`]: 'not-a-uuid' },
+      },
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryDelta: { add: [303], remove: [101] },
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Code review settings could not finish applying. Try saving again.',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(before?.config);
+    expect(stored?.config_revision).toBe(before?.config_revision);
+  });
+
   // A webhook sync can fail after the selection is already stored. The form
   // retries by re-sending the stored selection unchanged, so a patch that
   // repeats the stored ids must still run the sync and report its errors.

@@ -449,12 +449,29 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
+          // A failed deferred settlement leaves `runtime_state` matching the previous config
+          // with no retry record, and a repeat save of this selection would short-circuit
+          // consent and never recompute it. Roll this write back under the same fence as an
+          // enrolment failure and fail retryably, so saving again re-runs enrolment and
+          // settlement from the previous state.
           try {
             await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
-            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
-              error: error instanceof Error ? error.message : String(error),
+            await settleFailedCodeReviewWrite({
+              owner,
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
             });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
           }
         }
 
@@ -708,12 +725,32 @@ export const personalReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: true,
           createdBy: ctx.user.id,
         });
-        if (
-          isGitLab &&
-          (input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined)
-        ) {
+        if (isGitLab) {
+          if (
+            input.selectedRepositoryIds !== undefined ||
+            input.selectedRepositoryDelta !== undefined
+          ) {
+            try {
+              await enrollSelectedGitLabProjects(owner, ctx.user.id);
+            } catch (error) {
+              await settleFailedCodeReviewWrite({
+                owner,
+                platform,
+                previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
+                writtenConfigRevision: writtenConfigRow?.config_revision,
+                writtenUpdatedAt: writtenConfigRow?.updated_at,
+                inserted: writtenConfigRow?.inserted ?? false,
+              });
+              throw error;
+            }
+          }
+          // A failed deferred settlement leaves `runtime_state` matching the previous config
+          // with no retry record, and a repeat save of this selection would short-circuit
+          // consent and never recompute it. Roll this write back under the same fence as an
+          // enrolment failure and fail retryably, so saving again re-runs enrolment and
+          // settlement from the previous state.
           try {
-            await enrollSelectedGitLabProjects(owner, ctx.user.id);
+            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,
@@ -723,14 +760,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
             });
-            throw error;
-          }
-          try {
-            await writtenConfigRow?.publishDeferredRetirements();
-          } catch (error) {
-            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
-              error: error instanceof Error ? error.message : String(error),
-            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
           }
         }
 

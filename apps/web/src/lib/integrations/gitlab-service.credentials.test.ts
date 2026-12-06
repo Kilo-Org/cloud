@@ -2323,6 +2323,71 @@ describe('GitLab encrypted credential persistence', () => {
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
+  it('revokes the minted token and keeps the credential a concurrent writer stored during creation', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockCreateProjectAccessToken.mockImplementationOnce(async () => {
+      await db.insert(platform_access_token_credentials).values({
+        platform_integration_id: integration.id,
+        token_encrypted: 'encrypted.concurrent-token',
+        provider_credential_type: 'project_access_token',
+        provider_resource_id: '42',
+        provider_base_url: 'https://gitlab.com',
+        provider_metadata: {
+          providerCredentialId: '999',
+          expiresOn: '2027-07-13',
+          authorizedAccountId: '123',
+        },
+        provider_scopes: ['api', 'self_rotate'],
+        credential_version: 1,
+      });
+      return {
+        id: 777,
+        name: 'Kilo Code Review Bot',
+        token: 'glpat-orphaned-token',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toThrow('GitLab project access token was replaced concurrently');
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledTimes(1);
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      777,
+      'https://gitlab.com'
+    );
+    const credentials = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.provider_resource_id, '42'));
+    expect(credentials).toEqual([
+      expect.objectContaining({
+        token_encrypted: 'encrypted.concurrent-token',
+        credential_version: 1,
+      }),
+    ]);
+  });
+
   it('requires a connected account before serving a project credential', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(

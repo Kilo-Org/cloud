@@ -34,6 +34,7 @@ import {
   fetchGitLabBranches,
   createProjectAccessToken,
   findKiloProjectAccessToken,
+  revokeProjectAccessToken,
   rotateProjectAccessToken,
   calculateProjectAccessTokenExpiry,
   isProjectAccessTokenExpiringSoon,
@@ -65,6 +66,7 @@ import {
   encryptGitLabProjectAccessToken,
 } from '@/lib/integrations/platforms/gitlab/credential-encryption';
 import {
+  ProjectCredentialReplacedError,
   deleteStoredProjectCredential,
   readGitLabAccountId,
   retireStoredProjectCredential,
@@ -1076,6 +1078,17 @@ async function provisionGitLabProjectAccessToken(
 
   // Credential metadata is authoritative; the plaintext project map is migration-only.
   let storedCredential = await getStoredProjectCredential(integration.id, projectIdStr);
+  // The create branch below must only store over the credential state observed here. An
+  // unusable or retained row stays in place until the create overwrites that exact version;
+  // every path that deletes the row first narrows this to 'absent'. A concurrent recovery or
+  // enrolment that stores first therefore fails the locked write instead of being overwritten.
+  let createPrecondition: { credentialId: string; credentialVersion: number } | 'absent' =
+    storedCredential
+      ? {
+          credentialId: storedCredential.credentialId,
+          credentialVersion: storedCredential.credentialVersion,
+        }
+      : 'absent';
   const integratingAccountId = readGitLabAccountId(integration);
 
   if (integratingAccountId === null) {
@@ -1110,13 +1123,14 @@ async function provisionGitLabProjectAccessToken(
     storedCredential = null;
   } else if (storedCredential && storedCredential.authorizedAccountId !== integratingAccountId) {
     const userToken = await getValidGitLabToken(integration, actor);
-    await retireStoredProjectCredential({
+    const retirement = await retireStoredProjectCredential({
       integrationId: integration.id,
       projectId: projectIdStr,
       credential: storedCredential,
       userToken,
       instanceUrl,
     });
+    if (retirement === 'retired') createPrecondition = 'absent';
     storedCredential = null;
   }
 
@@ -1196,6 +1210,7 @@ async function provisionGitLabProjectAccessToken(
         projectId: projectIdStr,
         credential: storedCredential,
       });
+      createPrecondition = 'absent';
       // Don't try to rotate - fall through to create new token below
     } else {
       // Token is expiring soon, try to rotate it
@@ -1298,6 +1313,7 @@ async function provisionGitLabProjectAccessToken(
             message: describeProjectTokenReplacementBlocker(removal.reason),
           });
         }
+        createPrecondition = 'absent';
       }
     }
   }
@@ -1341,13 +1357,34 @@ async function provisionGitLabProjectAccessToken(
     }
 
     assertLeaseOwned?.();
-    const createdVersion = await updateStoredProjectAccessToken(
-      integration,
-      projectIdStr,
-      newToken,
-      undefined,
-      assertLeaseOwned
-    );
+    let createdVersion: { credentialId: string; credentialVersion: number };
+    try {
+      createdVersion = await updateStoredProjectAccessToken(
+        integration,
+        projectIdStr,
+        newToken,
+        createPrecondition,
+        assertLeaseOwned
+      );
+    } catch (error) {
+      // The provider token was minted but never stored — most often because a concurrent
+      // recovery or enrolment stored its own credential first and the expected-state check
+      // refused the overwrite. Revoke the orphan so no live, unstored token is left behind;
+      // a failed revocation is logged and never masks the storing failure.
+      try {
+        await revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl);
+      } catch (revokeError) {
+        logExceptInTest(
+          '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',
+          {
+            projectId,
+            tokenId: newToken.id,
+            error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+          }
+        );
+      }
+      throw error;
+    }
 
     logExceptInTest('[getOrCreateProjectAccessToken] Token created successfully', {
       projectId,
@@ -1407,7 +1444,7 @@ async function updateStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
   providerToken: GitLabProjectAccessToken,
-  expected?: { credentialId: string; credentialVersion: number },
+  expected?: { credentialId: string; credentialVersion: number } | 'absent',
   assertLeaseOwned?: () => void
 ): Promise<{ credentialId: string; credentialVersion: number }> {
   if (!providerToken.token) {
@@ -1472,12 +1509,14 @@ async function updateStoredProjectAccessToken(
         )
       )
       .limit(1);
-    if (
+    if (expected === 'absent') {
+      if (existingCredential) throw new ProjectCredentialReplacedError();
+    } else if (
       expected !== undefined &&
       (existingCredential?.id !== expected.credentialId ||
         existingCredential.credential_version !== expected.credentialVersion)
     ) {
-      throw new Error('GitLab project access token was replaced concurrently');
+      throw new ProjectCredentialReplacedError();
     }
     const credentialId = existingCredential?.id ?? randomUUID();
     const credentialVersion = (existingCredential?.credential_version ?? 0) + 1;
@@ -1518,7 +1557,7 @@ async function updateStoredProjectAccessToken(
         )
         .returning({ id: platform_access_token_credentials.id });
       if (updatedCredential.length !== 1) {
-        throw new Error('GitLab project access token was replaced concurrently');
+        throw new ProjectCredentialReplacedError();
       }
       await syncGitLabForgeGrantProjectCredential(tx, integration.id, projectId, {
         credential_id: credentialId,

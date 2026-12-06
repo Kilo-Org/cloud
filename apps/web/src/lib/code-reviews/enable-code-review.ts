@@ -4,7 +4,7 @@ import {
   setAgentEnabledForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { TRPCError } from '@trpc/server';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
@@ -37,7 +37,9 @@ export async function setCodeReviewEnabled(params: {
       params.platform,
       params.isEnabled,
       params.workGrantConsent,
-      { deferRetirements: params.platform === 'gitlab' }
+      // Only an enable waits on enrolment; a disable has nothing to enrol, so its settlement
+      // runs inline instead of being held for a publish that would never come.
+      { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
       try {
@@ -56,12 +58,30 @@ export async function setCodeReviewEnabled(params: {
         });
         throw error;
       }
+      // A failed deferred settlement leaves `runtime_state` matching the previous enable
+      // state with no retry record. Restore only the flag under the same fence as an
+      // enrolment failure and fail retryably, so toggling again re-runs enrolment and
+      // settlement from the previous state instead of reporting a success that stranded
+      // stale work grants.
       try {
         await written.publishDeferredRetirements?.();
       } catch (error) {
-        logExceptInTest('[enableCodeReview] Deferred retirement publish failed after commit', {
-          error: error instanceof Error ? error.message : String(error),
+        await settleFailedCodeReviewWrite({
+          owner: params.owner,
+          platform: params.platform,
+          previousConfig: written?.predecessor ?? existingConfig,
+          writtenConfigRevision: written?.config_revision,
+          writtenUpdatedAt: written?.updated_at,
+          inserted: false,
+          restore: 'is_enabled',
         });
+        throw error instanceof TRPCError
+          ? error
+          : new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Code review could not finish enabling. Try again.',
+              cause: error,
+            });
       }
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };

@@ -845,14 +845,30 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             throw error;
           }
           // Enrolment already replaced the forge binding: publish only after it succeeded. The
-          // save is committed by now, so a failed retirement publish must never turn it into an
-          // error; the retirements are recomputed by the next write or reconciliation.
+          // deferred settlement swaps `runtime_state` and stages retirements in its own
+          // transaction, so a failure leaves the work grants matching the previous config
+          // with no retry record — and a repeat save of this selection would short-circuit
+          // consent and never recompute them. Roll this write back to the previous config
+          // (the same fence as an enrolment failure) and fail retryably, so saving again
+          // re-runs enrolment and settlement from the previous state.
           try {
             await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
-            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
-              error: error instanceof Error ? error.message : String(error),
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
             });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
           }
         }
 
@@ -1223,16 +1239,37 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });
-        if (isGitLab && patchesSelection) {
+        if (isGitLab) {
+          if (patchesSelection) {
+            try {
+              await enrollSelectedGitLabProjects(
+                { type: 'org', id: input.organizationId },
+                ctx.user.id
+              );
+            } catch (error) {
+              // Enrollment failed after the selection committed. Put the previous config and its
+              // revision back, fenced by the exact revision this request wrote: a concurrent save
+              // that already moved it must never be overwritten by this rollback.
+              await settleFailedCodeReviewWrite({
+                owner: { type: 'org', id: input.organizationId },
+                platform,
+                previousConfig: writtenConfigRow?.predecessor ?? null,
+                writtenConfigRevision: writtenConfigRow?.config_revision,
+                writtenUpdatedAt: writtenConfigRow?.updated_at,
+                inserted: writtenConfigRow?.inserted ?? false,
+              });
+              throw error;
+            }
+          }
+          // Enrolment already replaced the forge binding: publish only after it succeeded, never
+          // inside the rollback scope. A failed deferred settlement leaves `runtime_state`
+          // matching the previous config with no retry record, and a repeat save of this
+          // selection would short-circuit consent and never recompute it. Roll this write
+          // back under the same fence and fail retryably, so saving again re-runs enrolment
+          // and settlement from the previous state.
           try {
-            await enrollSelectedGitLabProjects(
-              { type: 'org', id: input.organizationId },
-              ctx.user.id
-            );
+            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
-            // Enrollment failed after the selection committed. Put the previous config and its
-            // revision back, fenced by the exact revision this request wrote: a concurrent save
-            // that already moved it must never be overwritten by this rollback.
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
               platform,
@@ -1241,17 +1278,13 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
             });
-            throw error;
-          }
-          // Enrolment already replaced the forge binding: publish only after it succeeded, never
-          // inside the rollback scope. The save is committed, so a failed publish is logged and
-          // reconciled by the next write instead of failing the request.
-          try {
-            await writtenConfigRow?.publishDeferredRetirements();
-          } catch (error) {
-            logExceptInTest('[codeReviews] Deferred retirement publish failed after commit', {
-              error: error instanceof Error ? error.message : String(error),
-            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
           }
         }
 

@@ -48,7 +48,7 @@ export async function enrollGitLabForgeGrant(
     integration: PlatformIntegration,
     projectId: string,
     actor: GitLabCredentialActor
-  ) => Promise<{ token: string; credentialVersion: number | null }>
+  ) => Promise<{ token: string; credentialId: string; credentialVersion: number }>
 ): Promise<GitLabForgeGrantEnrollment> {
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
@@ -96,17 +96,21 @@ export async function enrollGitLabForgeGrant(
 
   const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
-  const prepared = new Map<string, { digest: string; credentialVersion: number | null }>();
+  const prepared = new Map<
+    string,
+    { digest: string; credentialId: string; credentialVersion: number }
+  >();
   // A grant that enrolment does not bind is left in place: a durable grant does not expire, and it
   // cannot release a credential because the release path requires the exact active binding.
   for (const projectId of projectIds) {
-    const { token, credentialVersion } = await prepareProject(
+    const { token, credentialId, credentialVersion } = await prepareProject(
       snapshot.integration,
       projectId,
       actor
     );
     prepared.set(projectId, {
       digest: createHash('sha256').update(token).digest('hex'),
+      credentialId,
       credentialVersion,
     });
   }
@@ -164,9 +168,9 @@ export async function enrollGitLabForgeGrant(
       if (row.project === null) return false;
       const entry = prepared.get(row.project);
       if (entry === undefined) return false;
-      // The digest and the version must be the pair the preparation produced: pairing an old
-      // digest with a newer stored version would bind a credential the caller never prepared.
-      if (entry.credentialVersion === null || entry.credentialVersion !== row.version) return false;
+      // The digest belongs to the exact credential the preparation wrote: pairing an old digest
+      // with a newer stored identity or version would bind a credential the caller never prepared.
+      if (entry.credentialId !== row.id || entry.credentialVersion !== row.version) return false;
       projects[row.project] = {
         credential_id: row.id,
         credential_version: row.version,

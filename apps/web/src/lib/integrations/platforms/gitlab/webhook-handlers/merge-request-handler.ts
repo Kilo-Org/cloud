@@ -159,19 +159,33 @@ async function withGitLabProjectRecoveryLock<T>(
     if (!acquired) await delay(GITLAB_RECOVERY_ACQUIRE_DELAY_MS);
   }
   if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
+  const recovery = recover();
+  let settled = false;
+  void recovery.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
   try {
     // A live recovery must never outlast its lease: the budget stays below the claim TTL.
     return await Promise.race([
-      recover(),
+      recovery,
       delay(GITLAB_RECOVERY_BUDGET_MS).then(() => {
         throw new GitLabRecoveryBusyError('GitLab project recovery timed out');
       }),
     ]);
   } finally {
-    try {
-      await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
-    } catch {
-      // The claim expires on its own.
+    // A timed-out recovery may still be running provider work: leave the claim to its TTL
+    // instead of releasing it under that work.
+    if (settled) {
+      try {
+        await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
+      } catch {
+        // The claim expires on its own.
+      }
     }
   }
 }

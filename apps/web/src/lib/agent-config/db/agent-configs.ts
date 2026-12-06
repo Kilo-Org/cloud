@@ -331,6 +331,11 @@ export async function upsertAgentConfigForOwner(
   };
 
   const written = await db.transaction(async tx => {
+    const [predecessor] = await tx
+      .select()
+      .from(agent_configs)
+      .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
+      .for('update');
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
@@ -363,17 +368,18 @@ export async function upsertAgentConfigForOwner(
       .limit(1);
     const inserted = identity?.inserted ?? false;
     if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
-      return { retirements: [], row: { ...row, inserted } };
+      return { retirements: [], row: { ...row, inserted }, predecessor };
     }
     return {
       retirements: await completeReviewConfigWrite(tx, row, apply, previous),
       row: { ...row, inserted },
+      predecessor,
     };
   });
   await publishWorkGrantRetirements(written.retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
-  return written.row;
+  return { ...written.row, predecessor: written.predecessor };
 }
 
 /**

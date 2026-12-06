@@ -789,11 +789,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        const previousConfigRow = await getAgentConfig(
-          input.organizationId,
-          'code_review',
-          platform
-        );
         const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
@@ -841,7 +836,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
               platform,
-              previousConfig: previousConfigRow,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
@@ -1177,11 +1172,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.repositorySelectionMode !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        const previousConfigRow = await getAgentConfig(
-          input.organizationId,
-          'code_review',
-          platform
-        );
         const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
@@ -1234,7 +1224,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
               platform,
-              previousConfig: previousConfigRow,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,

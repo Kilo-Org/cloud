@@ -1053,7 +1053,7 @@ async function provisionGitLabProjectAccessToken(
   projectId: string | number,
   actor: GitLabCredentialActor,
   enrollment: boolean
-): Promise<{ token: string; credentialVersion: number | null }> {
+): Promise<{ token: string; credentialId: string; credentialVersion: number }> {
   const metadata = integration.metadata as GitLabIntegrationMetadata | null;
   const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
   const projectIdStr = requireGitLabProjectId(projectId);
@@ -1139,7 +1139,11 @@ async function provisionGitLabProjectAccessToken(
           tokenId: storedCredential.tokenId,
           expiresAt: storedCredential.expiresAt,
         });
-        return { token: projectToken, credentialVersion: storedCredential.credentialVersion };
+        return {
+          token: projectToken,
+          credentialId: storedCredential.credentialId,
+          credentialVersion: storedCredential.credentialVersion,
+        };
       }
 
       // Token is denied or revoked, remove from storage and create a new one
@@ -1226,7 +1230,7 @@ async function provisionGitLabProjectAccessToken(
           newExpiresAt: rotatedToken.expires_at,
         });
 
-        return { token: rotatedToken.token, credentialVersion: rotatedVersion };
+        return { token: rotatedToken.token, ...rotatedVersion };
       }
 
       if (replacedTokenUnsettled) {
@@ -1301,7 +1305,7 @@ async function provisionGitLabProjectAccessToken(
       expiresAt: newToken.expires_at,
     });
 
-    return { token: newToken.token, credentialVersion: createdVersion };
+    return { token: newToken.token, ...createdVersion };
   } catch (error) {
     if (error instanceof GitLabAuthenticationError) {
       throw new TRPCError({
@@ -1353,7 +1357,7 @@ async function updateStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
   providerToken: GitLabProjectAccessToken
-): Promise<number> {
+): Promise<{ credentialId: string; credentialVersion: number }> {
   if (!providerToken.token) {
     throw new Error('GitLab project access token value is required');
   }
@@ -1459,7 +1463,7 @@ async function updateStoredProjectAccessToken(
         credential_version: credentialVersion,
         token_digest: createHash('sha256').update(token).digest('hex'),
       });
-      return credentialVersion;
+      return { credentialId, credentialVersion };
     }
 
     await tx.insert(platform_access_token_credentials).values({
@@ -1483,7 +1487,7 @@ async function updateStoredProjectAccessToken(
       credential_version: credentialVersion,
       token_digest: createHash('sha256').update(token).digest('hex'),
     });
-    return credentialVersion;
+    return { credentialId, credentialVersion };
   });
 }
 

@@ -441,7 +441,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             await settleFailedCodeReviewWrite({
               owner,
               platform,
-              previousConfig,
+              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
@@ -709,7 +709,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             await settleFailedCodeReviewWrite({
               owner,
               platform,
-              previousConfig,
+              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,

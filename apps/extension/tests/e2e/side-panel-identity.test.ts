@@ -4,6 +4,7 @@ import type { BrowserContext } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { mockAgentsApi } from './agents-fixture';
 import {
+  openSettings,
   EXTENSION_READ_SCOPE,
   extensionUtsAccessToken,
   launchExtensionContext,
@@ -205,7 +206,7 @@ test('side panel agents views follow the seeded account across a UTS session swi
     await expect(sidePanel.getByRole('option', { name: FIRST_INSTANCE_LABEL })).toHaveCount(1);
     await sidePanel.getByLabel('Back').click();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible({
       timeout: 15_000,

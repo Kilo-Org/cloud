@@ -34,6 +34,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
+  clearExtensionStorage,
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
@@ -889,21 +890,13 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
  */
 /** Clears the stores one attempt owns, leaving the issuer-backed account session intact. */
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
-  await sidePanel.evaluate(() => {
-    const stale: string[] = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (
-        key !== null &&
-        (key === 'kiloWorkflowSettings' || key.startsWith('kiloAgentConversations'))
-      ) {
-        stale.push(key);
-      }
-    }
-    for (const key of stale) {
-      localStorage.removeItem(key);
-    }
-  });
+  await clearExtensionStorage(
+    sidePanel,
+    key =>
+      key === 'kiloWorkflowSettings' ||
+      key === 'kiloAgentWorkflows' ||
+      key.startsWith('kiloAgentConversations')
+  );
 };
 
 const openAuthenticatedSidePanel = async (

@@ -354,6 +354,52 @@ const issuedTokens = (
  * The token, revoke and profile endpoints a seeded grant needs. Routes are installed once per
  * context; later seeds only move the identity the handlers answer with.
  */
+export const clearExtensionStorage = async (
+  page: Page,
+  isStale: (key: string) => boolean
+): Promise<void> => {
+  await page.evaluate(
+    stale =>
+      new Promise<void>((resolve, reject) => {
+        const chromeApi = (
+          globalThis as typeof globalThis & {
+            chrome?: {
+              runtime?: { lastError?: { message?: string } };
+              storage?: {
+                local?: {
+                  get: (keys: null, callback: (items: Record<string, unknown>) => void) => void;
+                  remove: (keys: string[], callback: () => void) => void;
+                };
+              };
+            };
+          }
+        ).chrome;
+        const runtime = chromeApi?.runtime;
+        const storage = chromeApi?.storage?.local;
+        if (runtime === undefined || storage === undefined) {
+          reject(new Error('Extension runtime storage is unavailable.'));
+          return;
+        }
+        storage.get(null, items => {
+          const keys = Object.keys(items).filter(key => stale(key));
+          if (keys.length === 0) {
+            resolve();
+            return;
+          }
+          storage.remove(keys, () => {
+            const message = runtime.lastError?.message;
+            if (message !== undefined && message !== '') {
+              reject(new Error(message));
+              return;
+            }
+            resolve();
+          });
+        });
+      }),
+    isStale
+  );
+};
+
 const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentity): void => {
   const existing = utsRouteStates.get(context);
 
@@ -802,6 +848,12 @@ export const confirmLocalUtsApp = async (context: BrowserContext): Promise<void>
   const continueButton = page.locator('#confirm-app');
   await continueButton.waitFor({ state: 'visible', timeout: 15_000 });
   await continueButton.click({ timeout: 10_000 });
+};
+
+/** Opens the Settings dialog only after the signed-in panel has mounted. */
+export const openSettings = async (page: Page): Promise<void> => {
+  await expect(page.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
+  await page.getByLabel('Settings').click();
 };
 
 export const establishLocalUtsSession = async (

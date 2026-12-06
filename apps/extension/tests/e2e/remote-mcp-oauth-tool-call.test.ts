@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -438,7 +439,7 @@ const openSidePanel = async (context: BrowserContext, extensionId: string): Prom
  * Connect control with no tools, so the caller seeds tokens before the turn.
  */
 const addOAuthServerAndAllowInSafeMode = async (sidePanel: Page, url: string): Promise<void> => {
-  await sidePanel.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(sidePanel);
   await sidePanel.getByRole('button', { name: 'Add server' }).click();
   await sidePanel.getByLabel('Name').fill('Fixture MCP');
   await sidePanel.getByLabel('URL').fill(url);
@@ -480,7 +481,7 @@ const reloadUntilToolCached = async (sidePanel: Page): Promise<void> => {
     )
     .toBe('connected');
 
-  await sidePanel.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(sidePanel);
   await expect(sidePanel.getByText('1 tool')).toBeVisible({ timeout: 60_000 });
   await expect(sidePanel.getByRole('button', { name: 'Refresh' })).toBeVisible();
 };

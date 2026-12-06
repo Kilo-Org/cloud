@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { z } from 'zod';
 import { mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -222,7 +223,7 @@ const addConnectEnableAndRunTurn = async (
   sidePanel: Page,
   { configureAuth, url }: { configureAuth?: (page: Page) => Promise<void>; url: string }
 ): Promise<void> => {
-  await sidePanel.getByRole('button', { name: 'Settings' }).click();
+  await openSettings(sidePanel);
   await sidePanel.getByRole('button', { name: 'Add server' }).click();
   await sidePanel.getByLabel('Name').fill('Fixture MCP');
   await sidePanel.getByLabel('URL').fill(url);
@@ -301,7 +302,7 @@ test('remote MCP server can be added, connected, used in a turn, and removed', a
     await addConnectEnableAndRunTurn(sidePanel, { url: mcp.url });
 
     // Remove the server (no undo) and confirm it leaves storage.
-    await sidePanel.getByRole('button', { name: 'Settings' }).click();
+    await openSettings(sidePanel);
     await sidePanel.getByRole('button', { name: 'Remove Fixture MCP' }).click();
 
     await expect

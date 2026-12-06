@@ -4,6 +4,7 @@ import type { Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   setExtensionStorage,
@@ -821,7 +822,7 @@ test('conversation remount loads current storage instead of cached query history
     ).toBeVisible();
     await sidePanel.getByLabel('Close history').click();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect

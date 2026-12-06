@@ -24,6 +24,7 @@ function pinnedTarget(environment: UtsEnvironment): UtsTarget {
    */
   const localIssuer = import.meta.env.VITE_UTS_ISSUER;
   const localResource = import.meta.env.VITE_KILO_API_BASE_URL;
+  const localGateway = import.meta.env.VITE_KILO_GATEWAY_URL;
   if (
     environment === 'development' &&
     import.meta.env.VITE_EXTENSION_LOCAL_E2E === '1' &&
@@ -32,12 +33,14 @@ function pinnedTarget(environment: UtsEnvironment): UtsTarget {
     localResource !== undefined &&
     localResource.length > 0
   ) {
-    return {
-      environment,
-      gatewayResource: localResource,
-      issuer: localIssuer,
-      resource: localResource,
-    };
+    const gatewayResource =
+      localGateway !== undefined && localGateway.length > 0
+        ? localGateway
+        : resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+    if (gatewayResource === null) {
+      throw new Error(`No gateway resource origin is registered in ${environment}.`);
+    }
+    return { environment, gatewayResource, issuer: localIssuer, resource: localResource };
   }
   const resource = resourceOriginOf(environment, KILO_API_AUDIENCE);
   const gatewayResource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);

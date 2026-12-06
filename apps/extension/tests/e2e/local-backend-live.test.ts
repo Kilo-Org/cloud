@@ -4,6 +4,7 @@ import type { BrowserContext, Page, Request } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod';
 import {
+  openSettings,
   confirmLocalUtsApp,
   establishLocalUtsSession,
   launchExtensionContext,
@@ -444,7 +445,7 @@ test('live local backend keeps frontier conversations stable across modes, reloa
       fullPage: true,
       path: testInfo.outputPath('local-backend-live-before-logout.png'),
     });
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await expect(sidePanel.getByText(localUserEmail)).toBeVisible();
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
@@ -637,7 +638,7 @@ test('live local backend aborts an active frontier request on logout', async () 
       .fill('LOCAL_LOGOUT_ABORT: write a very long answer with at least 1500 words.');
     await sidePanel.getByLabel('Message agent').press('Enter');
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await expect(sidePanel.getByText(localUserEmail)).toBeVisible();
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();

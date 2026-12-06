@@ -223,6 +223,13 @@ export class TokenKeySetDO extends DurableObject<Env> {
     return { jws };
   }
 
+  /**
+   * The signing key of `version`: the copy this object persisted on first use, else the bootstrap
+   * secret of the configured version, which is stored only after its signature verifies against
+   * `JWKS_SNAPSHOT_PUBLIC_KEY`. The object never generates one: the snapshot verifier pins that
+   * public key, so a replacement key would sign a snapshot no verifier accepts. A restarted
+   * object therefore signs from storage, and the bootstrap secret only seeds a fresh object.
+   */
   async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {
     if (this.#snapshotKey?.version === version) return this.#snapshotKey.key;
     const name = `${SNAPSHOT_KEY_PREFIX}${version}`;

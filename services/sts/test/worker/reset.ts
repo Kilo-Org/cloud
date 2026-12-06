@@ -34,8 +34,6 @@ export async function resetBundleObject(stub: DurableObjectStub): Promise<void> 
       'bundle-keys',
       'bundle-fill-id',
       'bundle-generation',
-      'bundle-provenance-v1',
-      'bundle-last-write-legacy',
     ]
   );
 }

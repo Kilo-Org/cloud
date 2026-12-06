@@ -55,7 +55,7 @@ import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
-import { importSnapshotKey, JWKS_SNAPSHOT_PATH, signJwksSnapshot } from './jwks-snapshot';
+import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
 import {
   IdentityVerifier,
   type DeniedReason,
@@ -330,32 +330,15 @@ let signedSnapshotCache:
 
 /**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
- * with the dedicated Ed25519 key as a compact JWS (`application/jose`). `issued_at` is fixed
- * before any key read, and `expires_at` is exactly the contract's maximum lifetime later. An
- * environment without a key version serves the route off (404); an enabled route whose secret is
- * absent or cannot be imported answers 503, never a partial or unsigned body. Neither the secret
- * nor a parser error is logged.
+ * by the key-set object's dedicated Ed25519 key as a compact JWS (`application/jose`), with
+ * `issued_at` fixed before any key read and `expires_at` exactly the contract's maximum lifetime
+ * later. An environment without a key version serves the route off (404); an enabled route whose
+ * key-set object cannot sign answers 503, never a partial or unsigned body.
  */
 async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   const keyVersion = config.jwksSnapshotKeyVersion;
   if (keyVersion === null) {
     return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } });
-  }
-
-  if (config.jwksSnapshotSigner === 'worker') {
-    const issuedAt = Date.now();
-    const key = await importSnapshotKey(env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8);
-    if (key === null) return unavailableResponse();
-    const keys = await tokenKeySetKeys(env, config);
-    if (keys === null) return unavailableResponse();
-    const jws = await signJwksSnapshot({
-      issuer: config.issuer,
-      keyVersion,
-      issuedAt,
-      keys,
-      signingKey: key,
-    });
-    return jws === null ? unavailableResponse() : snapshotResponse(jws);
   }
 
   const revokedKids = config.revokedTokenKids.join(',');

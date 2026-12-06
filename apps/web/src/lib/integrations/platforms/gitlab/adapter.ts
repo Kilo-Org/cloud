@@ -51,29 +51,6 @@ async function readGitLabList<T>(response: Response, operation: string): Promise
   return body as T[];
 }
 
-const MAX_GITLAB_ERROR_DETAIL_CHARS = 300;
-
-/**
- * The bounded provider message from one failed request, for the error a caller
- * sees. GitLab answers a denied request with a short body such as
- * `{"message":"403 Forbidden"}`, so this keeps the vendor's own words without
- * copying an unbounded response into a log line.
- */
-async function readGitLabErrorDetail(response: Response): Promise<string | null> {
-  let text: string;
-  try {
-    text = await response.text();
-  } catch {
-    return null;
-  }
-
-  const compact = text.replace(/\s+/g, ' ').trim();
-  if (!compact) return null;
-  return compact.length > MAX_GITLAB_ERROR_DETAIL_CHARS
-    ? `${compact.slice(0, MAX_GITLAB_ERROR_DETAIL_CHARS)}…`
-    : compact;
-}
-
 const MAX_GITLAB_PAGINATION_PAGES = 100;
 const MAX_GITLAB_PAGINATION_ITEMS = 10_000;
 
@@ -3194,6 +3171,27 @@ export class GitLabCommitStatusPermissionError extends Error {
 }
 
 /**
+ * A local classification of a failed status request, for the log line. The
+ * provider's response body is deliberately not used: a self-managed instance
+ * or an intermediate proxy can return arbitrary content, and the status plus
+ * this reason are all the diagnostic a caller needs.
+ */
+function gitLabCommitStatusFailureReason(
+  status: number
+): 'credential_rejected' | 'permission_denied' | 'not_found' | 'request_failed' {
+  switch (status) {
+    case 401:
+      return 'credential_rejected';
+    case 403:
+      return 'permission_denied';
+    case 404:
+      return 'not_found';
+    default:
+      return 'request_failed';
+  }
+}
+
+/**
  * GitLab commit statuses are idempotent by (sha, name): posting the same
  * name+sha combination updates the existing status rather than creating
  * a duplicate. This means we don't need to track a status ID like GitHub.
@@ -3231,30 +3229,33 @@ export async function setCommitStatus(
   });
 
   if (!response.ok) {
-    const detail = await readGitLabErrorDetail(response);
+    // The response body belongs to the provider and can carry anything a
+    // self-managed instance or an intermediate proxy chooses to return, so it
+    // never reaches a log line or an error. The status, the request and a
+    // locally derived reason are the whole diagnostic.
+    const reason = gitLabCommitStatusFailureReason(response.status);
     logExceptInTest('[setCommitStatus] Failed to set commit status', {
       status: response.status,
+      reason,
       projectId,
       sha: sha.substring(0, 8),
       state,
-      detail,
     });
 
-    const suffix = detail ? `: ${detail}` : '';
     if (response.status === 403) {
       throw new GitLabCommitStatusPermissionError(
         projectId,
         sha,
         state,
         response.status,
-        `GitLab rejected the commit status: POST ${requestPath} returned 403${suffix}. ` +
+        `GitLab rejected the commit status: POST ${requestPath} returned 403. ` +
           "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
           'typically because the project protects that branch for a higher role than the token holds.'
       );
     }
 
     throw new Error(
-      `GitLab set commit status failed: POST ${requestPath} returned ${response.status}${suffix}`
+      `GitLab set commit status failed: POST ${requestPath} returned ${response.status}`
     );
   }
 

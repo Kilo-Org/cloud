@@ -16,13 +16,18 @@ beforeAll(async () => {
 });
 afterAll(() => database.drop());
 
-async function renew(acceptBy: number, generation: number) {
-  const ready = await renewReadiness(new IdentityStore(app), 'staging', {
+async function renew(
+  acceptBy: number,
+  generation: number,
+  environment: 'development' | 'staging' = 'staging'
+) {
+  const ready = await renewReadiness(new IdentityStore(app), environment, {
     accept_by: acceptBy,
     generation,
   });
   const { rows } = await app.query<{ generation: string }>(
-    "SELECT generation FROM uts.web_authority_readiness WHERE environment = 'staging'"
+    'SELECT generation FROM uts.web_authority_readiness WHERE environment = $1',
+    [environment]
   );
   return { ready, generation: rows[0]?.generation };
 }
@@ -86,7 +91,7 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
 });
 
 it('refuses a stale first heartbeat and reports the environment as not fresh', async () => {
-  const result = await renew(await cutoff(-1), 1);
+  const result = await renew(await cutoff(-1), 1, 'development');
   expect(result).toEqual({ ready: false, generation: undefined });
 });
 

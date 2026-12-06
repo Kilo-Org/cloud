@@ -3475,9 +3475,9 @@ describe('user router - passkeys', () => {
     const row = await insertPasskey(owner.id, 'Work laptop');
     const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
 
-    await expect(
-      caller.user.renamePasskey({ id: row.id, name: 'Home desktop' })
-    ).resolves.toEqual({ success: true });
+    await expect(caller.user.renamePasskey({ id: row.id, name: 'Home desktop' })).resolves.toEqual({
+      success: true,
+    });
     const [stored] = await db
       .select()
       .from(passkey_credentials)

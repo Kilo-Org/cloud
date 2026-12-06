@@ -1105,11 +1105,7 @@ export const userRouter = createTRPCRouter({
             if (await requiresWebAuthorityHold(ctx.user.id)) {
               if (isBrowserSessionCredential(ctx.credential)) {
                 const session = await getUserFromSessionForCredentialIssuance();
-                if (
-                  !session.user ||
-                  session.user.id !== ctx.user.id ||
-                  !session.webSessionId
-                ) {
+                if (!session.user || session.user.id !== ctx.user.id || !session.webSessionId) {
                   throw signInMethodChangeRefused('browserSessionRequired');
                 }
                 removed.passkey = await removeHeldPasskey({

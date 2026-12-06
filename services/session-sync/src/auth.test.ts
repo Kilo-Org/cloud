@@ -447,8 +447,6 @@ describe('authorize with a UTS access token', () => {
     const result = await authorize(
       dataRequest(token),
       env({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        UTS_SESSION_SYNC_ENABLED: 'true',
         UTS_FEED: feed,
         ...overrides,
       }),
@@ -467,15 +465,6 @@ describe('authorize with a UTS access token', () => {
     });
   });
 
-  it('keeps direct UTS admission off until explicitly enabled', async () => {
-    expect(
-      await errorCode(await utsAuthorize({}, { UTS_SESSION_SYNC_ENABLED: undefined }))
-    ).toEqual({
-      status: 401,
-      code: 'invalid_grant',
-    });
-  });
-
   it('refuses a revoked device session and a token without one', async () => {
     expect(await errorCode(await utsAuthorize({ sid: FIXTURE_REVOKED_SESSION }))).toEqual({
       status: 401,
@@ -487,22 +476,22 @@ describe('authorize with a UTS access token', () => {
     });
   });
 
-  it('never falls back between bearer families', async () => {
-    // Direct admission requires the original UTS family in uts-only mode.
-    expect(
-      await errorCode(
-        await authorize(
-          dataRequest(await grant()),
-          env({ USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' }),
-          undefined,
-          gate
-        )
+  it('routes each bearer family to its own verifier', async () => {
+    // A signed legacy grant runs the grant verifier, never the UTS verifier.
+    await expect(
+      authorize(
+        dataRequest(await grant()),
+        env({ UTS_FEED: (await fixture).feed }),
+        undefined,
+        gate
       )
-    ).toEqual({ status: 401, code: 'invalid_grant' });
-    // A UTS token is refused in legacy-only mode.
-    expect(await errorCode(await utsAuthorize({}, { USER_BEARER_ACCEPT: undefined }))).toEqual({
-      status: 401,
-      code: 'invalid_grant',
+    ).resolves.toEqual({ userID: USER, tenant: { type: 'user', id: USER } });
+    // A UTS token is verified by the gate; the only database here is unreachable, so reaching it
+    // proves the token passed the gate.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
     });
   });
 
@@ -539,7 +528,7 @@ describe('exchange with a UTS access token', () => {
     const body = organizationID === undefined ? undefined : { version: 1, organizationID };
     const response = await exchange(
       exchangeRequest(token, body),
-      env({ USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed, ...overrides }),
+      env({ UTS_FEED: feed, ...overrides }),
       { waitUntil: promise => void pending.push(promise) },
       gate
     );
@@ -572,11 +561,6 @@ describe('exchange with a UTS access token', () => {
     expect(limit).not.toHaveBeenCalled();
   });
 
-  it('sends a UTS token to the legacy verifier, which refuses it, in legacy-only mode', async () => {
-    const response = await utsExchange({}, { USER_BEARER_ACCEPT: undefined });
-    expect(await errorCode(response)).toEqual({ status: 401, code: 'invalid_credential' });
-  });
-
   it.each<[string, Partial<FixtureClaims>, number]>([
     ['an organization-bound token', { org: ORGANIZATION }, 403],
     ['a delegated token', { act: { sub: 'sandbox-1' } }, 403],
@@ -596,21 +580,23 @@ describe('exchange with a UTS access token', () => {
     const { feed } = await fixture;
     const response = await exchange(
       exchangeRequest(`kilo_pat_${'A'.repeat(49)}`),
-      env({ USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed }),
+      env({ UTS_FEED: feed }),
       undefined,
       gate
     );
     expect(response.status).toBe(401);
   });
 
-  it('refuses a legacy credential in uts-only mode', async () => {
+  it('sends a legacy credential to the legacy verifier', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ USER_BEARER_ACCEPT: 'uts-only' }),
+      env(),
       undefined,
       gate
     );
-    expect(response.status).toBe(401);
+    // The legacy credential passes verification; the only database here is unreachable.
+    expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
 
   it('limits the verified UTS subject before SQL', async () => {
@@ -657,59 +643,27 @@ describe('exchange with a UTS access token', () => {
       return response;
     }
 
-    it.each([undefined, 'legacy-only'])(
-      'keeps the legacy answer exactly in mode %s',
-      async mode => {
-        const { feed } = await fixture;
-        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
-        expect(response.status).toBe(401);
-        expect(response.headers.get('cache-control')).toBe('no-store');
-        expect(response.headers.get('www-authenticate')).toBeNull();
-        expect(await response.json()).toEqual(UNAUTHENTICATED);
-      }
-    );
+    it('names the served resource metadata', async () => {
+      const { feed } = await fixture;
+      const response = await bareExchange({ UTS_FEED: feed });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer resource_metadata="${METADATA}"`
+      );
+      expect(await response.json()).toEqual(UNAUTHENTICATED);
+    });
 
-    it.each(['legacy-and-uts', 'uts-only'])(
-      'names the served resource metadata in mode %s',
-      async mode => {
-        const { feed } = await fixture;
-        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
-        expect(response.status).toBe(401);
-        expect(response.headers.get('cache-control')).toBe('no-store');
-        expect(response.headers.get('www-authenticate')).toBe(
-          `Bearer resource_metadata="${METADATA}"`
-        );
-        expect(await response.json()).toEqual(UNAUTHENTICATED);
-      }
-    );
-
-    it('names no metadata in legacy-and-uts while the deployment does not serve it', async () => {
-      const response = await bareExchange({ USER_BEARER_ACCEPT: 'legacy-and-uts' });
+    it('names no metadata while the deployment does not serve it', async () => {
+      const response = await bareExchange({});
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBeNull();
       expect(await response.json()).toEqual(UNAUTHENTICATED);
     });
 
-    it('answers 500 naming no metadata in uts-only while UTS is unconfigured', async () => {
-      vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const response = await bareExchange({ USER_BEARER_ACCEPT: 'uts-only' });
-      expect(response.status).toBe(500);
-      expect(response.headers.get('www-authenticate')).toBeNull();
-    });
-
-    it('keeps the disabled challenge, which names no metadata', async () => {
-      const { feed } = await fixture;
-      const response = await bareExchange({ USER_BEARER_ACCEPT: 'disabled', UTS_FEED: feed });
-      expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
-    });
-
     it('answers the IP limit before any challenge', async () => {
       const { feed } = await fixture;
-      const response = await bareExchange(
-        { USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed },
-        false
-      );
+      const response = await bareExchange({ UTS_FEED: feed }, false);
       expect(response.status).toBe(429);
       expect(response.headers.get('www-authenticate')).toBeNull();
     });

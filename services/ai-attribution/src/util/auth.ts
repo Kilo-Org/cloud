@@ -64,17 +64,13 @@ export const attributionUserGate = createUtsUserGate({
 });
 
 /**
- * The UTS settings of the user routes. Both are optional: an absent `USER_BEARER_ACCEPT` keeps
- * `legacy-only`, and a deployment that enables UTS without the feed binding answers 500 rather
+ * The UTS settings of the user routes. A deployment without the feed binding answers 500 rather
  * than admitting a token it cannot verify (the gate fails closed).
  */
-export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & {
-  USER_BEARER_ACCEPT?: string;
-  UTS_FEED?: UtsFeedBinding;
-};
+export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & { UTS_FEED?: UtsFeedBinding };
 
 function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });

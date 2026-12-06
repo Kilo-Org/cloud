@@ -389,7 +389,7 @@ describe('export service and user credentials', () => {
       send('dispatch', 'sts-only', undefined, user, { legacy: true }),
       send('dispatch', 'legacy-and-sts', webDispatch, user, { legacy: true }),
     ]);
-    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 401, 401, 400]);
+    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 500, 401, 400]);
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
@@ -505,7 +505,6 @@ describe('export service and user credentials', () => {
     const options = {
       body: message,
       env: {
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: uts.environment,
         UTS_FEED: uts.feed,
         EXPORT_QUEUE: { ...exportEnv().EXPORT_QUEUE, send: enqueue },
@@ -573,7 +572,6 @@ describe('export service and user credentials', () => {
     const fixed = await dispatchTarget(bearer, exportId, 4);
     const requestBody = { version: 1, operation: 'generate', exportId, generation: 4 };
     const env = {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
     };

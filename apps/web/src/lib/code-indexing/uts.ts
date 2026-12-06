@@ -2,9 +2,8 @@ import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
 import type { KiloApiUtsRoute } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 /**
- * The UTS route policy of one code-indexing REST operation. The route always opts in: the shared
- * `KILO_API_BEARER_ACCEPT` mode decides the admitted families, so the default `legacy-only` keeps
- * the legacy bearer, an additive or strict mode admits UTS, and `uts-only` closes the legacy path.
+ * The UTS route policy of one code-indexing REST operation. The route accepts both bearer
+ * families: a legacy bearer keeps its legacy path and a UTS bearer is verified.
  * Each operation names its own scope and, when the request names an organization, binds the signed
  * `org` to it before any index read or write (`resolveKiloApiBearer` compares the claims first).
  */

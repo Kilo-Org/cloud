@@ -113,7 +113,7 @@ export const developmentUserGate = createUtsUserGate({
 });
 
 export function userBearerEnv(env: Env) {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
 /**

@@ -4,14 +4,11 @@ import {
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   gatewayEndpointResource,
 } from '@kilocode/uts-contracts';
-import { kiloApiBearerAcceptance } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 
 const ENDPOINT_METADATA_PREFIX = `${UTS_PROTECTED_RESOURCE_METADATA_PATH}/`;
 
 function gatewayOAuthResource() {
-  if (process.env.KILO_GATEWAY_OAUTH_DISCOVERY !== 'true') return null;
-  if (!kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '')?.uts) return null;
   return gatewayUtsDeployment();
 }
 

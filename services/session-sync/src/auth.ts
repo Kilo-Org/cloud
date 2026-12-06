@@ -23,7 +23,6 @@ import { z } from 'zod';
 import {
   createUtsUserGate,
   RESOURCE_METADATA_PATH,
-  userBearerAcceptance,
   userBearerFamily,
   type UserBearerEnv,
   type UtsFeedBinding,
@@ -54,10 +53,6 @@ export type AuthEnv = CloudAgentUploadEnv &
     HYPERDRIVE: Hyperdrive;
     EXCHANGE_IP_LIMITER?: RateLimit;
     EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
-    /** Bearer families the exchange accepts (`@kilocode/worker-uts-auth`); unset: legacy-only. */
-    USER_BEARER_ACCEPT?: string;
-    /** Enables direct UTS sync and one-use socket tickets after issuer and clients are ready. */
-    UTS_SESSION_SYNC_ENABLED?: string;
     /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
     UTS_FEED?: UtsFeedBinding;
     /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
@@ -416,11 +411,7 @@ export async function exchange(
     request.headers.get('CF-Connecting-IP') ?? 'local'
   );
   if (ipDenied) return ipDenied;
-  const bearerEnv: UserBearerEnv = {
-    mode: env.USER_BEARER_ACCEPT,
-    environment,
-    feed: env.UTS_FEED,
-  };
+  const bearerEnv: UserBearerEnv = { environment, feed: env.UTS_FEED };
   const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return missingCredential(bearerEnv, gate, waitUntil);
@@ -481,18 +472,10 @@ export async function exchange(
 
     const now = Math.floor(Date.now() / 1000);
     if (credential.expiresAt <= now) return invalidCredential();
-    if (credential.kind === 'uts' && env.UTS_SESSION_SYNC_ENABLED === 'true') {
-      return jsonResponse(
-        {
-          version: 1,
-          token,
-          expiresAt: new Date(credential.expiresAt * 1000).toISOString(),
-          tenant: issued.data.tenant,
-          userID: issued.data.userID,
-        },
-        { headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
+    // Pre-cutover NativeSyncClient expects this exchange to answer a Worker sync grant it can
+    // present to the mint routes; a direct UTS access token is never echoed back. The grant is
+    // still bounded by the UTS credential's own expiry below, and the mint routes keep rejecting
+    // direct UTS bearers.
     const grantSecret = requireSecret(
       await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
       MIN_GRANT_SECRET_BYTES
@@ -523,17 +506,6 @@ export async function exchange(
 }
 
 export type SyncCredential = { principal: Principal; expiresAt: number };
-
-const LEGACY_SYNC_ONLY = { legacy: true, uts: false } as const;
-
-/** Before direct UTS admission, the bearer mode applies to exchange, not to signed sync grants. */
-export function syncBearerAcceptance(
-  env: Pick<AuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_SESSION_SYNC_ENABLED'>
-) {
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  if (acceptance === null) return null;
-  return env.UTS_SESSION_SYNC_ENABLED === 'true' ? acceptance : LEGACY_SYNC_ONLY;
-}
 
 /** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
 export async function verifyGrant(
@@ -592,7 +564,7 @@ function refusedCredential(response: Response): Response {
   );
 }
 
-async function verifyUtsCredential(
+export async function verifyUtsCredential(
   token: string,
   env: AuthEnv,
   ctx: SecretsExecutionContext | undefined,
@@ -603,11 +575,7 @@ async function verifyUtsCredential(
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  const bearerEnv: UserBearerEnv = {
-    mode: env.USER_BEARER_ACCEPT,
-    environment,
-    feed: env.UTS_FEED,
-  };
+  const bearerEnv: UserBearerEnv = { environment, feed: env.UTS_FEED };
   const waitUntil = (promise: Promise<unknown>) => void ctx?.waitUntil(promise);
   const { route, org } = utsRouteOf(token);
   try {
@@ -630,9 +598,9 @@ async function verifyUtsCredential(
 
 /**
  * Verifies a sync credential: the Worker's own short-lived grant (legacy path) or a UTS access
- * token admitted by `USER_BEARER_ACCEPT`, verified live against the revocation feed. The two
- * bearer families never fall back into each other. `undefined` means the bearer is not a valid
- * credential; a `Response` is the answer to send (a refusal or an unavailable dependency).
+ * token, verified live against the revocation feed. The two bearer families never fall back into
+ * each other. `undefined` means the bearer is not a valid credential; a `Response` is the answer
+ * to send (a refusal or an unavailable dependency).
  */
 async function verifySyncToken(
   token: string,
@@ -640,20 +608,7 @@ async function verifySyncToken(
   ctx?: SecretsExecutionContext,
   gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
 ): Promise<SyncCredential | Response | undefined> {
-  const acceptance = syncBearerAcceptance(env);
-  if (acceptance === null) {
-    console.error('Session sync auth configuration error', { missing: 'USER_BEARER_ACCEPT' });
-    return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
-  }
-  if (userBearerFamily(token) === 'uts') {
-    if (!acceptance.uts) {
-      return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
-    }
-    return verifyUtsCredential(token, env, ctx, gate);
-  }
-  if (!acceptance.legacy) {
-    return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
-  }
+  if (userBearerFamily(token) === 'uts') return verifyUtsCredential(token, env, ctx, gate);
   try {
     return await verifyGrant(token, env, ctx);
   } catch (error) {

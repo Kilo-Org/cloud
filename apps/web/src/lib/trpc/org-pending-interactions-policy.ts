@@ -17,11 +17,7 @@ export function orgPendingInteractionsUtsPolicy(
   request: Request,
   info: ControlPlaneRequestInfo
 ): KiloApiUtsPolicy | undefined {
-  if (
-    process.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT !== 'true' ||
-    !info.calls?.some(call => call.path === pendingPath)
-  )
-    return undefined;
+  if (!info.calls?.some(call => call.path === pendingPath)) return undefined;
 
   const authorization = request.headers.get('authorization');
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return undefined;

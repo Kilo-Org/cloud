@@ -84,7 +84,6 @@ describe('notifications wrangler.jsonc', () => {
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(boundKinds(production)).toEqual([
       'analytics_engine_datasets',

@@ -28,8 +28,9 @@ function configureVerifier(): Verifier<true> | null {
   if (deployment === null) return null;
   const { resource, transport } = deployment;
   const { environment, issuer } = transport;
+  // Development binds no STS, so it has no PAT lookup port; every other environment accepts a PAT.
   const pat =
-    process.env.UTS_PAT_ACCEPT === 'on' && environment !== 'development'
+    environment !== 'development'
       ? {
           workload: 'ai-gateway',
           lookup: utsPatLookupPort(
@@ -68,6 +69,11 @@ function configureVerifier(): Verifier<true> | null {
 }
 
 let state: Verifier<true> | null | undefined;
+
+/** Test seam: forget the isolate's verifier so the next call re-reads the mocked transport. */
+export function __resetGatewayUtsVerifierForTests(): void {
+  state = undefined;
+}
 
 export type GatewayUtsBearerContext = GatewayChatContext & {
   bearer: string;
@@ -133,21 +139,19 @@ export async function verifyGatewayUtsBearer(
       allowCiBot: chat.allowCiBot,
       watch: chat.watch,
     },
-    chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
-      ? {
-          requestedOrganizationId: chat.requestedOrganizationId,
-          attest: async (userId, authorizationId, resourceId) =>
-            chat.proof !== null &&
-            verifyRuntimeProxyAttestation({
-              value: chat.proof,
-              secret: await readNextAuthSecret(),
-              audience: KILO_GATEWAY_AUDIENCE,
-              userId,
-              authorizationId,
-              resourceId,
-              bearer: chat.bearer,
-            }),
-        }
-      : undefined
+    chat && {
+      requestedOrganizationId: chat.requestedOrganizationId,
+      attest: async (userId, authorizationId, resourceId) =>
+        chat.proof !== null &&
+        verifyRuntimeProxyAttestation({
+          value: chat.proof,
+          secret: await readNextAuthSecret(),
+          audience: KILO_GATEWAY_AUDIENCE,
+          userId,
+          authorizationId,
+          resourceId,
+          bearer: chat.bearer,
+        }),
+    }
   );
 }

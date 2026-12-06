@@ -1,5 +1,4 @@
 import 'server-only';
-import jwt from 'jsonwebtoken';
 import { NextResponse } from 'next/server';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
@@ -16,10 +15,6 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
-import {
-  kiloApiBearerAcceptance,
-  type KiloApiBearerAcceptance,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
@@ -40,7 +35,6 @@ type RefusedAuth = {
 
 export type GatewayBearer =
   | { kind: 'legacy' }
-  | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-org-bot'; organizationId: string }
   | { kind: 'uts-cimd'; subject: string; organizationId: string | null }
@@ -59,8 +53,6 @@ export type GatewayBearer =
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
-const LEGACY_IN_DUAL = { kind: 'legacy-in-dual' } as const;
-const MULTIPLE_AUDIENCES = z.object({ aud: z.array(z.string()).min(2) });
 const ORGANIZATION_ID = z.uuid();
 
 function refuse({
@@ -107,33 +99,19 @@ export function resolveGatewayBearer(
   headers: Headers,
   route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
-  const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
-  if (acceptance?.legacy && !acceptance.uts) return LEGACY;
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
   const token = extractBearerToken(authorization);
   if (token === 'anonymous' && authorization.slice(7) === token) return LEGACY;
-  if (acceptance === null) {
-    return {
-      kind: 'refused',
-      auth: refuse({ status: 500, error: 'server_error', reason: 'acceptance_misconfigured' }),
-    };
-  }
-  if (!acceptance.uts) return invalidToken('family_not_accepted');
-  if (token === null) {
-    return acceptance.legacy && !acceptance.singleLegacyAudience
-      ? LEGACY
-      : invalidToken('malformed_bearer');
-  }
-  return resolveDualBearer(
+  if (token === null) return invalidToken('malformed_bearer');
+  return resolveUtsBearer(
     authorization,
     token,
-    acceptance,
     headers,
     route && {
       requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
-      allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
-      allowBotRuntime: process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
+      allowBot: route === 'bot-chat',
+      allowBotRuntime: true,
       allowCi: route === 'ci-chat' || route === 'bot-chat',
       // The per-job CI bot grant serves every inference route (chat, messages, responses).
       allowCiBot: true,
@@ -144,28 +122,14 @@ export function resolveGatewayBearer(
   );
 }
 
-async function resolveDualBearer(
+async function resolveUtsBearer(
   authorization: string,
   token: string,
-  acceptance: KiloApiBearerAcceptance,
   headers: Headers,
   chat?: GatewayUtsBearerContext
 ): Promise<GatewayBearer> {
-  // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
-  if (kiloApiBearerFamily(token) === 'legacy') {
-    if (!acceptance.legacy) return invalidToken('family_not_accepted');
-    if (!acceptance.singleLegacyAudience) return LEGACY;
-    // This unverified read can only refuse. Legacy authentication still verifies the signature,
-    // audience and pepper, and continues to admit the legacy format with no audience.
-    try {
-      if (MULTIPLE_AUDIENCES.safeParse(jwt.decode(token)).success) {
-        return invalidToken('legacy_multiple_audiences');
-      }
-    } catch {
-      return invalidToken('malformed_bearer');
-    }
-    return LEGACY_IN_DUAL;
-  }
+  // Keep the verifier and STS/feed transport unloaded until a route has a bearer.
+  if (kiloApiBearerFamily(token) === 'legacy') return LEGACY;
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
   // Only the edge-observed address keys the PAT lookup limit, regardless of the route policy.
   const result = await verifyGatewayUtsBearer(authorization, ipAddress(headers) ?? null, chat);

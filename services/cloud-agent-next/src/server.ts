@@ -21,7 +21,7 @@ import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
-import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -954,11 +954,6 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
     const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
     return hosted.bindStream ? hosted.bindStream(response) : response;
   }
-  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-  if (!acceptance) {
-    return c.text('User bearer authentication is unavailable', 503);
-  }
-  if (!acceptance.legacy) return c.text('Invalid or expired token', 401);
   const nextAuthSecret = await readCloudAgentNextSecret(
     c.env,
     'NEXTAUTH_SECRET',

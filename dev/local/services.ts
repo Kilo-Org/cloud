@@ -291,7 +291,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'latency-ingest': {
     group: 'observability',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/latency-ingest',
   },
   'cloudflare-ai-attribution': {

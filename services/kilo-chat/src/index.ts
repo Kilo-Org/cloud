@@ -77,13 +77,9 @@ app.use('*', async (c, next) => {
 
 app.get('/health', c => c.json({ ok: true }));
 
-// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  kiloChatUserGate.metadata({
-    mode: c.env.USER_BEARER_ACCEPT,
-    environment: c.env.WORKER_ENV,
-    feed: c.env.UTS_FEED,
-  })
+  kiloChatUserGate.metadata({ environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED })
 );
 
 app.use('/v1/*', authMiddleware);

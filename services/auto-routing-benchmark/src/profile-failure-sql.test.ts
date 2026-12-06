@@ -12,6 +12,7 @@ import {
   markProfilesRunningForRun,
   recordLaneFailure,
   requeueRetryableCurrentProfiles,
+  countRequeueableCurrentProfiles,
 } from './db';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
@@ -364,6 +365,111 @@ describe('profile failure transitions (production migrations and real SQLite)', 
       BenchmarkModelCatalogSchema.parse(catalog),
       iso(at)
     );
+
+  const readmit = (at: number) =>
+    refreshCurrentProfiles(
+      db,
+      { ...current, entries: [pair], mode: 'readmit' },
+      BenchmarkModelCatalogSchema.parse({ data: [{ id: pair.model }] }),
+      iso(at)
+    );
+
+  it('counts exactly the rows a backoff-ignoring requeue moves, excluding live chunks', async () => {
+    await failedRun('run-1', providerDown, T0);
+    const countNow = () =>
+      countRequeueableCurrentProfiles(db, current, 'platform', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      });
+    const requeueNow = () =>
+      requeueRetryableCurrentProfiles(db, current, 'platform', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      });
+
+    expect(await countNow()).toBe(1);
+    expect(await requeueNow()).toBe(1);
+    expect(await countNow()).toBe(0);
+
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET status = 'failed', retry_after = ? WHERE model = ?`)
+      .run(iso(T0 + HOUR), pair.model);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (id, router, kind, status, started_at, min_accuracy,
+          switch_cost_factor, max_concurrency, engine_identity, repetitions)
+         VALUES ('live-run', 'efficient', 'decider', 'running', ?, 0.7, 3, 4, ?, 1)`
+      )
+      .run(iso(T0), current.engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
+          case_ids, status)
+         VALUES ('live-chunk', 'live-run', ?, '', '[]', 0, 0, '[]', 'active')`
+      )
+      .run(pair.model);
+    // The count applies the same live-chunk guard as the write.
+    expect(await countNow()).toBe(0);
+    expect(await requeueNow()).toBe(0);
+
+    sqlite.prepare(`UPDATE scheduler_chunks SET status = 'completed'`).run();
+    expect(await countNow()).toBe(1);
+    expect(await requeueNow()).toBe(1);
+  });
+
+  it('leaves a bulk-requeued row untouched when its re-admit lands after it', async () => {
+    await failedRun('run-1', providerDown, T0);
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'platform', iso(T0 + 48 * HOUR), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+
+    // A concurrent per-row Re-admit must not match, stamp or reset the pending row.
+    await expect(readmit(T0 + 49 * HOUR)).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [pair],
+      refusals: [],
+    });
+    expect(stored().status).toBe('pending');
+    expect(
+      sqlite
+        .prepare(`SELECT invalidated_at FROM benchmark_profiles WHERE model = ?`)
+        .get(pair.model)
+    ).toEqual({ invalidated_at: null });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('re-admits a failed row atomically from the re-admit mode', async () => {
+    await failedRun('run-1', providerDown, T0);
+    await expect(readmit(T0 + HOUR)).resolves.toEqual({
+      refreshed: [pair],
+      unavailable: [],
+      skipped: [],
+      refusals: [],
+    });
+    expect(stored()).toMatchObject({
+      status: 'pending',
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: null,
+      retry_after: null,
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT invalidated_at FROM benchmark_profiles WHERE model = ?`)
+        .get(pair.model)
+    ).toEqual({ invalidated_at: null });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 1 });
+  });
 
   it('re-admits one permanent pair with a clean history when the catalog has it', async () => {
     await failedRun('run-1', { failureClass: 'model_not_found', reason: 'gone' }, T0);

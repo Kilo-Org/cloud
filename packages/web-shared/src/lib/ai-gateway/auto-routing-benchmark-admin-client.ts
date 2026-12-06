@@ -185,17 +185,25 @@ export function requeueBenchmarkRegistry(
   router: AutoRouter = DEFAULT_AUTO_ROUTER,
   options?: { ignoreBackoff?: boolean }
 ) {
+  if (options?.ignoreBackoff) {
+    return fetchBenchmarkAdmin(
+      'benchmarkAdminWrite',
+      `/admin/registry/requeue-immediate?router=${router}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ scope, router }),
+      },
+      RequeueBenchmarkRegistryResponseSchema
+    );
+  }
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
     `/admin/registry/requeue?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        scope,
-        router,
-        ...(options?.ignoreBackoff ? { ignoreBackoff: true } : {}),
-      }),
+      body: JSON.stringify({ scope, router }),
     },
     RequeueBenchmarkRegistryResponseSchema
   );
@@ -215,7 +223,7 @@ export function readmitBenchmarkProfile(
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ router, mode: 'refresh', entries: [entry] }),
+      body: JSON.stringify({ router, mode: 'readmit', entries: [entry] }),
     },
     RefreshBenchmarkProfilesResponseSchema
   );

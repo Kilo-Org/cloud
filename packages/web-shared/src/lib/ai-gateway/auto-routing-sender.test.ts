@@ -70,6 +70,7 @@ const BENCHMARK_GOVERNED_ROUTES: readonly [string, string, AutoRoutingSenderRout
   ['POST', '/admin/runs/:runId/cancel', 'benchmarkAdminWrite'],
   ['POST', '/admin/registry/refresh', 'benchmarkAdminWrite'],
   ['POST', '/admin/registry/requeue', 'benchmarkAdminWrite'],
+  ['POST', '/admin/registry/requeue-immediate', 'benchmarkAdminWrite'],
   ['POST', '/admin/registry/remeasure-prompt-transport', 'benchmarkAdminWrite'],
   ['POST', '/admin/debug-cli', 'benchmarkAdminWrite'],
   ['POST', '/admin/profiles/register', 'benchmarkAdminWrite'],

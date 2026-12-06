@@ -155,6 +155,7 @@ vi.mock('./db', async importOriginal => {
     listCurrentPlatformProfileStatuses: vi.fn(),
     listCurrentFailedProfiles: vi.fn().mockResolvedValue([]),
     requeueRetryableCurrentProfiles: vi.fn(),
+    countRequeueableCurrentProfiles: vi.fn().mockResolvedValue(0),
     markProfilesFailedForRun: vi.fn(),
     markProfilesRunningForRun: vi.fn(),
     markProfilesReadyForRun: vi.fn(),
@@ -2042,6 +2043,7 @@ describe('GET /admin/registry', () => {
       user: { pending: 0, running: 0, ready: 0, failed: 0 },
       platformEntries: [],
       failedEntries: [],
+      requeueablePlatformFailed: 0,
     });
     expect(BenchmarkRegistryResponseSchema.parse(body).router).toBe(router);
     expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, router);
@@ -2097,14 +2099,13 @@ describe('GET /admin/registry', () => {
 });
 
 describe('POST /admin/registry/requeue', () => {
-  it('forwards ignoreBackoff and returns the requeued count', async () => {
+  it('moves every retryable row now on the immediate route', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(3);
 
-    const response = await authedPost('/admin/registry/requeue', {
+    const response = await authedPost('/admin/registry/requeue-immediate', {
       scope: 'platform',
       router: 'efficient',
-      ignoreBackoff: true,
     });
 
     expect(response.status).toBe(200);
@@ -2118,11 +2119,14 @@ describe('POST /admin/registry/requeue', () => {
     );
   });
 
-  it('defaults to ignoring no backoff', async () => {
+  it('keeps the plain route due-only even when the body asks to ignore backoff', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(0);
 
-    const response = await authedPost('/admin/registry/requeue', { scope: 'both' });
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'both',
+      ignoreBackoff: true,
+    });
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ requeued: 0 });

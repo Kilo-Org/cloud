@@ -29,11 +29,11 @@ import {
   isNotNull,
   isNull,
   lt,
-  lte,
   ne,
   notInArray,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
@@ -3528,6 +3528,44 @@ export async function listCurrentPlatformProfileStatuses(
 }
 
 /**
+ * The rows a bulk requeue can move: retryable failed current-engine rows of a queue,
+ * excluding pairs another chunk is measuring. Shared by the write and the count so the
+ * console's eligible number is exactly what a requeue moves.
+ */
+function requeueableCurrentProfileConditions(
+  current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
+  queue: BenchmarkRunPurpose | 'both',
+  nowIso: string,
+  options: { ignoreBackoff?: boolean }
+): SQL[] {
+  const queueFilter: SQL =
+    queue === 'both'
+      ? sql`(${benchmarkProfiles.platform_requested} = 1 OR ${benchmarkProfiles.user_requested} = 1)`
+      : queue === 'platform'
+        ? sql`${benchmarkProfiles.platform_requested} = 1`
+        : sql`${benchmarkProfiles.user_requested} = 1`;
+  return [
+    eq(benchmarkProfiles.status, 'failed'),
+    ...(options.ignoreBackoff
+      ? []
+      : [
+          sql`(${benchmarkProfiles.retry_after} IS NULL OR ${benchmarkProfiles.retry_after} <= ${nowIso})`,
+        ]),
+    eq(benchmarkProfiles.router, current.router ?? 'efficient'),
+    eq(benchmarkProfiles.engine_identity, current.engineIdentity),
+    eq(benchmarkProfiles.repetitions, current.repetitions),
+    noLiveBenchmarkChunks({
+      router: benchmarkProfiles.router,
+      model: benchmarkProfiles.model,
+      variant: benchmarkProfiles.variant,
+      engineIdentity: benchmarkProfiles.engine_identity,
+      repetitions: benchmarkProfiles.repetitions,
+    }),
+    queueFilter,
+  ];
+}
+
+/**
  * Admin requeue: put retryable failed current-engine rows of a queue back to `pending`.
  * By default only rows whose retry window has passed move; `ignoreBackoff` drops that
  * wait so every retryable failed row moves now. Permanently failed rows are never bulk
@@ -3542,15 +3580,6 @@ export async function requeueRetryableCurrentProfiles(
   nowIso: string = new Date().toISOString(),
   options: { ignoreBackoff?: boolean } = {}
 ): Promise<number> {
-  const queueFilter =
-    queue === 'both'
-      ? or(
-          eq(benchmarkProfiles.platform_requested, true),
-          eq(benchmarkProfiles.user_requested, true)
-        )
-      : queue === 'platform'
-        ? eq(benchmarkProfiles.platform_requested, true)
-        : eq(benchmarkProfiles.user_requested, true);
   const result = await drizzle(db)
     .update(benchmarkProfiles)
     .set({
@@ -3562,28 +3591,23 @@ export async function requeueRetryableCurrentProfiles(
       updated_at: nowIso,
       completed_at: null,
     })
-    .where(
-      and(
-        eq(benchmarkProfiles.status, 'failed'),
-        ...(options.ignoreBackoff
-          ? []
-          : [
-              or(isNull(benchmarkProfiles.retry_after), lte(benchmarkProfiles.retry_after, nowIso)),
-            ]),
-        eq(benchmarkProfiles.router, current.router ?? 'efficient'),
-        eq(benchmarkProfiles.engine_identity, current.engineIdentity),
-        eq(benchmarkProfiles.repetitions, current.repetitions),
-        noLiveBenchmarkChunks({
-          router: benchmarkProfiles.router,
-          model: benchmarkProfiles.model,
-          variant: benchmarkProfiles.variant,
-          engineIdentity: benchmarkProfiles.engine_identity,
-          repetitions: benchmarkProfiles.repetitions,
-        }),
-        queueFilter
-      )
-    );
+    .where(and(...requeueableCurrentProfileConditions(current, queue, nowIso, options)));
   return result.meta.changes ?? 0;
+}
+
+/** How many rows `requeueRetryableCurrentProfiles` would move with the same arguments. */
+export async function countRequeueableCurrentProfiles(
+  db: D1Database,
+  current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
+  queue: BenchmarkRunPurpose | 'both',
+  nowIso: string = new Date().toISOString(),
+  options: { ignoreBackoff?: boolean } = {}
+): Promise<number> {
+  const [row] = await drizzle(db)
+    .select({ count: count() })
+    .from(benchmarkProfiles)
+    .where(and(...requeueableCurrentProfileConditions(current, queue, nowIso, options)));
+  return row?.count ?? 0;
 }
 
 /**

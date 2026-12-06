@@ -627,6 +627,9 @@ export function AutoRoutingAdminContent() {
             // model selector list the app shell and the newer pickers use.
             void queryClient.invalidateQueries({ queryKey: ['openrouter-models'] });
             void queryClient.invalidateQueries({
+              queryKey: ['auto-routing', 'benchmark-registry'],
+            });
+            void queryClient.invalidateQueries({
               queryKey: trpc.models.selectorList.queryKey(),
             });
           }}

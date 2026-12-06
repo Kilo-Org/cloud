@@ -140,7 +140,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function retryable(model: string, queues: BenchmarkRegistryFailedEntry['queues']) {
+const now = Date.now();
+const pastRetry = new Date(now - 3_600_000).toISOString();
+const futureRetry = new Date(now + 3_600_000).toISOString();
+
+function retryable(
+  model: string,
+  queues: BenchmarkRegistryFailedEntry['queues'],
+  retryAfter = futureRetry
+) {
   return {
     model,
     variant: null,
@@ -151,9 +159,9 @@ function retryable(model: string, queues: BenchmarkRegistryFailedEntry['queues']
       failureClass: 'provider_unavailable' as const,
       reason: 'Benchmark lane did not finish.',
       attempts: 1,
-      firstFailedAt: '2026-11-20T11:00:00.000Z',
-      lastFailedAt: '2026-11-20T12:00:00.000Z',
-      retryAfter: '2026-11-20T18:00:00.000Z',
+      firstFailedAt: new Date(now - 7_200_000).toISOString(),
+      lastFailedAt: new Date(now - 3_600_000).toISOString(),
+      retryAfter,
     },
   };
 }
@@ -176,7 +184,7 @@ function permanent(model: string) {
   };
 }
 
-function registryFixture(failedEntries: unknown[]) {
+function registryFixture(failedEntries: unknown[], requeueablePlatformFailed?: number) {
   return {
     engineIdentity: 'v1:abc',
     router: 'efficient',
@@ -185,11 +193,12 @@ function registryFixture(failedEntries: unknown[]) {
     user: { pending: 0, running: 0, ready: 0, failed: 0 },
     platformEntries: [],
     failedEntries,
+    ...(requeueablePlatformFailed === undefined ? {} : { requeueablePlatformFailed }),
   };
 }
 
 const retryablePlatformAndPermanent = [
-  retryable('vendor/due', ['platform']),
+  retryable('vendor/due', ['platform'], pastRetry),
   retryable('vendor/backoff', ['platform']),
   retryable('vendor/user-only', ['user']),
   permanent('vendor/permanent'),
@@ -312,7 +321,7 @@ describe('decider registry requeue failed models', () => {
   });
 
   it('disables the button and omits a count when no retryable platform pair failed', async () => {
-    mockAdminFetch.mockImplementation(answerAdminRequests({ registry: registryFixture([]) }));
+    mockAdminFetch.mockImplementation(answerAdminRequests({ registry: registryFixture([], 0) }));
     let rendered: Rendered | undefined;
     try {
       const modules = await loadModules();
@@ -330,7 +339,7 @@ describe('decider registry requeue failed models', () => {
 
   it('counts every retryable platform pair from the full registry, not the search filter', async () => {
     mockAdminFetch.mockImplementation(
-      answerAdminRequests({ registry: registryFixture(retryablePlatformAndPermanent) })
+      answerAdminRequests({ registry: registryFixture(retryablePlatformAndPermanent, 2) })
     );
     let rendered: Rendered | undefined;
     try {
@@ -357,7 +366,7 @@ describe('decider registry requeue failed models', () => {
     let registryReads = 0;
     mockAdminFetch.mockImplementation(
       answerAdminRequests({
-        registry: registryFixture(retryablePlatformAndPermanent),
+        registry: registryFixture(retryablePlatformAndPermanent, 2),
         requeue: () => jsonResponse({ requeued: 2 }),
         onRegistryRead: () => {
           registryReads += 1;
@@ -396,7 +405,7 @@ describe('decider registry requeue failed models', () => {
   it('toasts the honest empty result of an already-clear queue', async () => {
     mockAdminFetch.mockImplementation(
       answerAdminRequests({
-        registry: registryFixture(retryablePlatformAndPermanent),
+        registry: registryFixture(retryablePlatformAndPermanent, 2),
         requeue: () => jsonResponse({ requeued: 0 }),
       })
     );
@@ -407,9 +416,41 @@ describe('decider registry requeue failed models', () => {
       await waitFor(() => requeueLabel().includes('(2)'));
       await clickRequeue();
       await waitFor(() => jest.mocked(modules.toast.success).mock.calls.length > 0);
-      expect(modules.toast.success).toHaveBeenCalledWith(
-        'No retryable failed models in the platform queue'
+      expect(modules.toast.success).toHaveBeenCalledWith('No models requeued');
+    } finally {
+      if (rendered) dispose(rendered);
+    }
+  });
+
+  it('offers a Retry when the registry read fails, then loads the requeue control', async () => {
+    const fixture = registryFixture(retryablePlatformAndPermanent, 2);
+    const answer = answerAdminRequests({ registry: fixture });
+    let registryReads = 0;
+    mockAdminFetch.mockImplementation(async (url, init) => {
+      if (url.startsWith('/admin/api/auto-routing/benchmark-registry') && init?.method !== 'POST') {
+        registryReads += 1;
+        return registryReads === 1
+          ? jsonResponse({ error: 'D1 unavailable' }, 503)
+          : jsonResponse(fixture);
+      }
+      return answer(url, init);
+    });
+    let rendered: Rendered | undefined;
+    try {
+      const modules = await loadModules();
+      rendered = await renderSection(modules);
+      await waitFor(() => dom.container.textContent?.includes('D1 unavailable') ?? false);
+      const retry = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Retry'
       );
+      if (!retry) throw new Error('registry retry button missing');
+      await act(async () => {
+        retry.dispatchEvent(new (dom.window.Event as typeof Event)('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+      await waitFor(() => requeueLabel().includes('(2)'));
+      expect(requeueButton().disabled).toBe(false);
+      expect(registryReads).toBe(2);
     } finally {
       if (rendered) dispose(rendered);
     }
@@ -421,7 +462,7 @@ describe('decider registry requeue failed models', () => {
   ])('toasts $kind and re-enables the button', async ({ status, error }) => {
     mockAdminFetch.mockImplementation(
       answerAdminRequests({
-        registry: registryFixture(retryablePlatformAndPermanent),
+        registry: registryFixture(retryablePlatformAndPermanent, 2),
         requeue: () => jsonResponse({ error }, status),
       })
     );

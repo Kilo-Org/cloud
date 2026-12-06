@@ -8,6 +8,7 @@ import {
   getBenchmarkRoutingTable,
   getBenchmarkRegistry,
   requeueBenchmarkRegistry,
+  readmitBenchmarkProfile,
   registerOwnerBenchmarkProfiles,
 } from './auto-routing-benchmark-admin-client';
 import { installAutoRoutingSender } from './auto-routing-sender';
@@ -307,7 +308,7 @@ describe('auto routing benchmark admin client', () => {
     );
   });
 
-  it('asks the worker to ignore the retry backoff', async () => {
+  it('asks the worker to ignore the retry backoff on the immediate route', async () => {
     mockFetch.mockResolvedValue({
       status: 200,
       ok: true,
@@ -317,11 +318,35 @@ describe('auto routing benchmark admin client', () => {
     await expect(
       requeueBenchmarkRegistry('platform', 'frontier', { ignoreBackoff: true })
     ).resolves.toEqual({ status: 200, body: { requeued: 4 } });
-    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://benchmark-worker.example.com/admin/registry/requeue-immediate?router=frontier',
+      {
+        method: 'POST',
+        signal: expect.any(AbortSignal),
+        redirect: 'error',
+        headers: {
+          authorization: 'Bearer admin-test-sts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ scope: 'platform', router: 'frontier' }),
+      }
+    );
+  });
+
+  it('re-admits one pair through the readmit mode', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ refreshed: [], unavailable: [], skipped: [] }),
+    });
+
+    await readmitBenchmarkProfile({ model: 'vendor/model', variant: null }, 'frontier');
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://benchmark-worker.example.com/admin/registry/refresh?router=frontier');
     expect(JSON.parse(init.body as string)).toEqual({
-      scope: 'platform',
       router: 'frontier',
-      ignoreBackoff: true,
+      mode: 'readmit',
+      entries: [{ model: 'vendor/model', variant: null }],
     });
   });
 

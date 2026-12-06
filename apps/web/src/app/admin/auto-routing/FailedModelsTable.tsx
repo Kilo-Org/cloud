@@ -45,13 +45,14 @@ function nextRetryText(failure: BenchmarkRegistryFailedEntry['failure'], now: Da
 }
 
 /**
- * Failed platform-queue pairs a bulk requeue can move now: retryable and still wanted by
- * the platform queue. The count is over every entry, never the console's search filter,
- * and includes pairs still inside their retry window because the bulk requeue ignores it.
- * A reply from a worker that predates `failedEntries` falls back to its aggregate, which
- * counts permanent failures too.
+ * Failed platform-queue pairs a bulk requeue can move now. The worker's own eligible count
+ * wins because it applies the shared live-chunk guard; older replies fall back to filtering
+ * every failed entry (never the console's search filter), which cannot see a live chunk.
  */
 export function countRetryablePlatformFailedEntries(data: BenchmarkRegistryResponse): number {
+  if (typeof data.requeueablePlatformFailed === 'number') {
+    return data.requeueablePlatformFailed;
+  }
   if (data.failedEntries !== undefined) {
     return data.failedEntries.filter(
       entry => entry.queues.includes('platform') && entry.failure.kind === 'retryable'

@@ -1977,7 +1977,7 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
     onSuccess: data => {
       toast.success(
         data.requeued === 0
-          ? 'No retryable failed models in the platform queue'
+          ? 'No models requeued'
           : `${data.requeued} failed platform ${data.requeued === 1 ? 'model' : 'models'} requeued`
       );
       void queryClient.invalidateQueries({
@@ -2098,10 +2098,21 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
             {registryQuery.isLoading ? (
               <Skeleton className="h-20 w-full" />
             ) : registryQuery.error ? (
-              <div className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm">
-                {registryQuery.error instanceof Error
-                  ? registryQuery.error.message
-                  : 'Failed to load registry'}
+              <div className="border-destructive/40 bg-destructive/10 text-destructive flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                <span>
+                  {registryQuery.error instanceof Error
+                    ? registryQuery.error.message
+                    : 'Failed to load registry'}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={registryQuery.isFetching}
+                  onClick={() => void registryQuery.refetch()}
+                >
+                  Retry
+                </Button>
               </div>
             ) : registryQuery.data ? (
               <>

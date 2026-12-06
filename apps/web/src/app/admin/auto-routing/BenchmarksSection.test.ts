@@ -971,7 +971,9 @@ describe('benchmark run completion refresh', () => {
 });
 
 describe('requeue failed platform models count', () => {
-  const futureRetry = '2026-11-20T13:00:00.000Z';
+  const now = Date.now();
+  const pastRetry = new Date(now - 3_600_000).toISOString();
+  const futureRetry = new Date(now + 3_600_000).toISOString();
 
   function failedEntry(
     model: string,
@@ -1007,7 +1009,8 @@ describe('requeue failed platform models count', () => {
 
   function registry(
     failedEntries: BenchmarkRegistryFailedEntry[] | undefined,
-    platformFailed = 0
+    platformFailed = 0,
+    requeueablePlatformFailed?: number
   ): BenchmarkRegistryResponse {
     return {
       engineIdentity: 'v1:abc',
@@ -1016,8 +1019,17 @@ describe('requeue failed platform models count', () => {
       platform: { pending: 0, running: 0, ready: 0, failed: platformFailed },
       user: { pending: 0, running: 0, ready: 0, failed: 0 },
       ...(failedEntries === undefined ? {} : { failedEntries }),
+      ...(requeueablePlatformFailed === undefined ? {} : { requeueablePlatformFailed }),
     };
   }
+
+  it('prefers the worker eligible count over the failed-entry fallback', () => {
+    expect(
+      countRetryablePlatformFailedEntries(
+        registry([failedEntry('vendor/platform', ['platform'], retryable())], 4, 3)
+      )
+    ).toBe(3);
+  });
 
   it('counts nothing when no failed entry is retryable in the platform queue', () => {
     expect(countRetryablePlatformFailedEntries(registry([]))).toBe(0);
@@ -1028,7 +1040,7 @@ describe('requeue failed platform models count', () => {
     expect(
       countRetryablePlatformFailedEntries(
         registry([
-          failedEntry('vendor/due', ['platform'], retryable('2026-11-20T11:00:00.000Z')),
+          failedEntry('vendor/due', ['platform'], retryable(pastRetry)),
           failedEntry('vendor/backoff', ['platform'], retryable(futureRetry)),
         ])
       )

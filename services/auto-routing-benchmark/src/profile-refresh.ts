@@ -14,7 +14,7 @@ type RefreshInput = {
   engineIdentity: string;
   repetitions: number;
   entries: readonly BenchmarkPair[];
-  mode: 'refresh' | 'repair_unavailable';
+  mode: 'refresh' | 'repair_unavailable' | 'readmit';
 };
 
 type RefreshedRow = {
@@ -123,7 +123,8 @@ export async function refreshCurrentProfiles(
   const selectedSql = `router = ?1 AND engine_identity = ?2 AND repetitions = ?3
       AND EXISTS (${availableSql}) AND status != 'running'
       AND NOT EXISTS (${runningSql})
-      AND (?5 = 'refresh' OR EXISTS (
+      AND (?5 <> 'readmit' OR ${failedSql})
+      AND (?5 IN ('refresh', 'readmit') OR EXISTS (
         SELECT 1 FROM json_each(?6) AS repairable
         WHERE json_extract(repairable.value, '$.run_id') = benchmark_profiles.run_id
           AND json_extract(repairable.value, '$.model') = benchmark_profiles.model
@@ -143,7 +144,8 @@ export async function refreshCurrentProfiles(
   const readmitted = entries.filter(
     entry =>
       entry.available &&
-      (input.mode === 'refresh' || repairableKeys.has(JSON.stringify([entry.model, entry.variant])))
+      (input.mode !== 'repair_unavailable' ||
+        repairableKeys.has(JSON.stringify([entry.model, entry.variant])))
   );
   // A reset marker must commit with the re-admission: the UPDATE's streak read uses the
   // row's pre-update first_failed_at, which this update clears to NULL.

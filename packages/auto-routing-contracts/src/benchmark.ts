@@ -553,6 +553,11 @@ export const BenchmarkRegistryResponseSchema = z.object({
     .optional(),
   /** Failed rows of the live identity that a queue still wants, retryable and permanent. */
   failedEntries: z.array(BenchmarkRegistryFailedEntrySchema).optional(),
+  /**
+   * Retryable failed platform pairs a bulk requeue can move now, with no live chunk.
+   * Optional so a response from a worker that predates it still parses.
+   */
+  requeueablePlatformFailed: z.number().int().min(0).optional(),
 });
 export type BenchmarkRegistryResponse = z.infer<typeof BenchmarkRegistryResponseSchema>;
 
@@ -577,7 +582,7 @@ export const ReadmitBenchmarkProfileRequestSchema = z.object({
 
 export const RefreshBenchmarkProfilesRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-  mode: z.enum(['refresh', 'repair_unavailable']),
+  mode: z.enum(['refresh', 'repair_unavailable', 'readmit']),
   entries: z
     .array(
       BenchmarkPairSchema.refine(entry => !entry.model.startsWith('~'), {

@@ -1278,7 +1278,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const cutoff = now - DB_MIGRATION_LEASE_ROW_RETENTION_MS;
     const pendingSlots = new Set(this.#pendingDrops().map(pending => pending.slot));
     const candidates = this.#db
-      .select({ slot: schema.dbMigrationLease.slot })
+      .select({
+        slot: schema.dbMigrationLease.slot,
+        leaseId: schema.dbMigrationLease.leaseId,
+      })
       .from(schema.dbMigrationLease)
       .where(
         and(
@@ -1288,9 +1291,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         )
       )
       .all();
-    // Filter pending-audit rows in memory and delete in bounded batches (<= 50 params) so a large
-    // pending backlog can never exceed Durable Object SQLite's 100-parameter limit.
-    const eligible = candidates.map(row => row.slot).filter(slot => !pendingSlots.has(slot));
+    // Filter pending-audit and in-flight-drop rows in memory and delete in bounded batches
+    // (<= 50 params) so a large backlog can never exceed Durable Object SQLite's 100-parameter limit.
+    const eligible = candidates
+      .filter(row => !pendingSlots.has(row.slot) && !this.#dropping.has(row.leaseId))
+      .map(row => row.slot);
     const PRUNE_CHUNK = 50;
     for (let i = 0; i < eligible.length; i += PRUNE_CHUNK) {
       const chunk = eligible.slice(i, i + PRUNE_CHUNK);

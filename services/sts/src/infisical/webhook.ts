@@ -123,12 +123,17 @@ export class WebhookGate {
   private lastLoadAt: number | null = null;
   /** When the latest failed load started while no key was loaded; null once one is. */
   private failedAt: number | null = null;
-  /** Whether the latest reload failed while another key stayed loaded; cleared by a newer load. */
+  /** Whether the latest load failed while another key stayed loaded; cleared by a newer load. */
   private reloadFailed = false;
-  /** The error that latest reload threw, answered as 503 until a newer load succeeds. */
+  /** The error that latest load threw, answered as 503 until a newer load succeeds. */
   private reloadError: unknown = null;
-  /** Count of reloads currently awaiting `loadSecret()` while a previous key remains loaded. */
-  private reloadsInFlight = 0;
+  /** Monotonic sequence of load starts, breaking equal-millisecond ties cleanly. */
+  private loadSeq = 0;
+  /** Sequence number of the currently installed `loaded` key. */
+  private loadedSeq = 0;
+  /** Count of all loads currently awaiting `loadSecret()`. */
+  private loadsInFlight = 0;
+
   constructor(private readonly options: { now: () => number }) {}
 
   /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
@@ -152,7 +157,7 @@ export class WebhookGate {
       // A reload is in flight, the latest reload failed, or the held key is past its TTL: the
       // refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
       const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
-      if (this.reloadsInFlight > 0 || this.reloadFailed || stale) {
+      if (this.loadsInFlight > 0 || this.reloadFailed || stale) {
         throw this.reloadError ?? new Error('webhook secret reload is in progress or cooling down');
       }
       return outcome;
@@ -202,31 +207,32 @@ export class WebhookGate {
 
   /** Loads in the calling request and stores the outcome from that request's own continuation. */
   private async load(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
-    const hadLoaded = this.loaded !== null;
+    const seq = ++this.loadSeq;
     this.lastLoadAt = Math.max(this.lastLoadAt ?? now, now);
-    if (hadLoaded) this.reloadsInFlight += 1;
+    this.loadsInFlight += 1;
     let key: CryptoKey;
     try {
       key = await importWebhookKey(await loadSecret());
     } catch (error) {
       if (this.loaded === null) {
         this.failedAt = Math.max(this.failedAt ?? now, now);
-      } else if (hadLoaded && this.loaded.at < now && now >= this.lastLoadAt) {
-        // The held key still serves, but the latest reload failed: a refusal may be a rotated key.
+      } else if (seq > this.loadedSeq && seq >= this.loadSeq) {
+        // The held key still serves, but the latest load failed: a refusal may be a rotated key.
         this.reloadFailed = true;
         this.reloadError = error;
       }
       throw error;
     } finally {
-      if (hadLoaded) this.reloadsInFlight -= 1;
+      this.loadsInFlight -= 1;
     }
-    if (this.loaded === null || (this.loaded.at <= now && now >= this.lastLoadAt)) {
+    if (seq > this.loadedSeq) {
       this.loaded = { key, at: now };
+      this.loadedSeq = seq;
       this.failedAt = null;
       this.reloadFailed = false;
       this.reloadError = null;
     }
-    return key;
+    return this.loaded?.key ?? key;
   }
 
   private check(

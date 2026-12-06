@@ -182,7 +182,7 @@ import {
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
-import { settleProfileRunAttempts } from './profile-failure-history';
+import { isValidNewCaseResult, settleProfileRunAttempts } from './profile-failure-history';
 import { pickClassifierWinner } from './winner';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { fetchBenchmarkUserToken, type BenchmarkTokenAudience } from './benchmark-token';
@@ -4696,6 +4696,11 @@ async function finalizeRunIfComplete(
         })
       );
       rows = await getCaseResults(env.BENCH_DB, runId);
+      // With no valid row, nothing can be a copied measurement: recording attempts is safe
+      // and keeps a dead lane's failure and streak instead of leaving the profile `running`
+      // for the orphan sweep. One valid row keeps `null`, so a possible copy is never counted
+      // as fresh progress.
+      if (!rows.some(isValidNewCaseResult)) copiedSlots = new Set();
     }
   } else {
     rows = await getCaseResults(env.BENCH_DB, runId);

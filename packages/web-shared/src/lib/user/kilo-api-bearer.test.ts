@@ -1,8 +1,5 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import {
-  createBotKeyString,
-  createPatString,
-} from '@kilocode/verify';
+import { createBotKeyString, createPatString } from '@kilocode/verify';
 import { kiloApiBearerAcceptance } from './kilo-api-bearer';
 import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 

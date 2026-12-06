@@ -124,7 +124,10 @@ async function handleLookup(request: Request, deps: LookupDeps): Promise<Respons
     controller.abort();
   }, DEADLINE_MS);
   try {
-    return await Promise.race([timeout.promise, serve(request, authorization, deps, controller.signal)]);
+    return await Promise.race([
+      timeout.promise,
+      serve(request, authorization, deps, controller.signal),
+    ]);
   } finally {
     clearTimeout(timer);
   }

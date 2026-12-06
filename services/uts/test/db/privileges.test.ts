@@ -1111,14 +1111,7 @@ describe('relation privileges', () => {
       app('uts.passkey_credentials(imported_at)', 'SELECT'),
       ...Object.entries({
         personal_access_tokens: ['last_used_at', 'status', 'revoked_at', 'revoke_reason'],
-        org_bot_keys: [
-          'last_used_at',
-          'status',
-          'revoked_at',
-          'revoked_by',
-          'kept_at',
-          'kept_by',
-        ],
+        org_bot_keys: ['last_used_at', 'status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),

@@ -32,7 +32,14 @@ import {
   type InspectedJws,
 } from './jws';
 import { MAX_AUTHORIZATION_LENGTH } from './limits';
-import { hashPat, hashSecret, hasBotKeyPrefix, hasPatPrefix, parseBotKey, parsePat } from './pat-format';
+import {
+  hashPat,
+  hashSecret,
+  hasBotKeyPrefix,
+  hasPatPrefix,
+  parseBotKey,
+  parsePat,
+} from './pat-format';
 import {
   BOT_KEY_LOOKUP_TIMEOUT_MS,
   type BotKeyConfig,

@@ -5,7 +5,12 @@ import {
   type BotKeyLookupBinding,
   type PatLookupBinding,
 } from '@kilocode/uts-contracts';
-import type { BotKeyConfig, BotKeyLookupResult, PatConfig, PatLookupResult } from '@kilocode/verify';
+import type {
+  BotKeyConfig,
+  BotKeyLookupResult,
+  PatConfig,
+  PatLookupResult,
+} from '@kilocode/verify';
 
 /**
  * The lookup port of `@kilocode/verify` over a binding. The verifier's own deadline reaches the

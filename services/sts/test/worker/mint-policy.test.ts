@@ -6,7 +6,7 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_DENIED_PROBE,
-  STS_ENVIRONMENTS,
+  type STS_ENVIRONMENTS,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
@@ -487,18 +487,20 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
   const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
 
   it('grants the custom-staging Gateway the feed and both lookups over HTTP', async () => {
-    const response = await postShipped(
-      await kilocodeToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID, GATEWAY_STAGING_ID),
-      { tokens: [FEED, STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP] }
+    const token = await kilocodeToken(
+      'kilocode-ai-gateway',
+      GATEWAY_PROJECT_ID,
+      GATEWAY_STAGING_ID
     );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      status: 'ok',
-      tokens: [FEED, STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP].map(entry => ({
-        status: 'issued',
-        ...entry,
-      })),
-    });
+    // One token per audience in a call, so the two `uts` lookups go in separate calls.
+    for (const lookup of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
+      const response = await postShipped(token, { tokens: [FEED, lookup] });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: 'ok',
+        tokens: [FEED, lookup].map(entry => ({ status: 'issued', ...entry })),
+      });
+    }
   });
 
   it('denies it every other audience and scope', async () => {

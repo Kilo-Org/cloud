@@ -119,17 +119,13 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
       <CustomRoutersCard />
 
-      {params.source && (
-        <SupportCard ideName={ideName} logoSrc={logoSrc} isProminent={true} />
-      )}
+      {params.source && <SupportCard ideName={ideName} logoSrc={logoSrc} isProminent={true} />}
 
       <SurveyCredits {...customerInfo} />
 
       <RedeemPromoCode />
 
-      {!params.source && (
-        <SupportCard ideName={ideName} logoSrc={logoSrc} isProminent={false} />
-      )}
+      {!params.source && <SupportCard ideName={ideName} logoSrc={logoSrc} isProminent={false} />}
 
       <AccountCredentialsCard
         key={sessionRef ?? 'sign-in'}

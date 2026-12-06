@@ -119,7 +119,8 @@ describe('org bot key verification', () => {
     const botKeys = fakeBotKeys(() => ({ status: 'found', record: record() }));
     const h = await instance(botKeys);
     const key = createBotKeyString();
-    expect(await verify(h, `${key.slice(0, -1)}A`)).toMatchObject({
+    const other = key.at(-1) === 'A' ? 'B' : 'A';
+    expect(await verify(h, `${key.slice(0, -1)}${other}`)).toMatchObject({
       ok: false,
       status: 401,
       error: 'invalid_token',

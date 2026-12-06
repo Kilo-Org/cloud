@@ -250,7 +250,11 @@ describe('the org bot key last-used touch', () => {
   it('writes through the drizzle statement the scheduler runs', async () => {
     const botKeyId = await insertBotKey();
     const waits: Promise<unknown>[] = [];
-    await touchBotKeyLastUsed(db.url('uts_app_a'), { waitUntil: p => void waits.push(p) }, botKeyId);
+    await touchBotKeyLastUsed(
+      db.url('uts_app_a'),
+      { waitUntil: p => void waits.push(p) },
+      botKeyId
+    );
 
     expect(await botKeyLastUsedAt(botKeyId)).not.toBeNull();
     await Promise.all(waits);

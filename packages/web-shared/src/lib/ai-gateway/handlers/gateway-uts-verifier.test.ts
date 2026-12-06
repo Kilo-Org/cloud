@@ -2,10 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
-import {
-  decideGatewayUtsAccess,
-  type GatewayChatContext,
-} from './gateway-uts-access';
+import { decideGatewayUtsAccess, type GatewayChatContext } from './gateway-uts-access';
 import {
   UTS_FIXTURE_RESOURCE,
   createUtsFixture,
@@ -76,9 +73,10 @@ describe('the Gateway org bot key decision', () => {
   });
 
   test('bills the key organization when the request names none', async () => {
-    expect(
-      await decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE)
-    ).toEqual({ kind: 'uts-org-bot', organizationId: ORG });
+    expect(await decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE)).toEqual({
+      kind: 'uts-org-bot',
+      organizationId: ORG,
+    });
   });
 
   test('admits the request that names the key organization in another case spelling', async () => {

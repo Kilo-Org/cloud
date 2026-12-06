@@ -1,4 +1,7 @@
-import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -158,6 +161,8 @@ export async function prepareAutoRoutingPreview(request: Request) {
 
     const { user, organizationId } = caller;
     const organizationBot = isOrganizationBot(caller.botId);
+    const principalKiloUserId =
+      organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
     const account = await getBalanceAndOrgSettings(
       organizationId,
       user,
@@ -253,7 +258,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const result = await fetchAutoRoutingPreview({
       input,
       router: profile,
-      userId: user.id,
+      userId: principalKiloUserId,
       organizationId: organizationId ?? null,
       ...(dataCollection && { classifierProvider: { data_collection: dataCollection } }),
       ...(bouncerSpendWatch && { bouncerSpendWatch }),

@@ -58,7 +58,10 @@ export async function organizationMemberCatalog(params: {
 }): Promise<OpenRouterModelsResponse> {
   const result = await getAvailableModelsForOrganization(
     params.organizationId,
-    { type: 'member', kiloUserId: params.kiloUserId },
+    // An organization bot key is not a member: organization-level policy only, no member groups.
+    params.organizationBot === true
+      ? { type: 'defaultAccess' }
+      : { type: 'member', kiloUserId: params.kiloUserId },
     'member',
     {
       fromDb: params.fromDb ?? readDb,

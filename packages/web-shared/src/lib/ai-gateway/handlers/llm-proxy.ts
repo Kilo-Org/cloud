@@ -278,7 +278,10 @@ export async function handleLlmProxyRequest(
     if (caller.kind !== 'signed-in' || !caller.organizationId) return null;
     return await getOrganizationGroupPolicyContext({
       organizationId: caller.organizationId,
-      subject: { type: 'member', kiloUserId: caller.user.id },
+      // An organization bot key inherits organization-level policy, never a member's groups.
+      subject: isOrganizationBot(caller.botId)
+        ? { type: 'defaultAccess' }
+        : { type: 'member', kiloUserId: caller.user.id },
       fromDb: readDb,
     });
   });

@@ -171,9 +171,16 @@ export async function freeModelRateLimitRejection(params: {
   feature: string | null;
 }): Promise<NextResponse | null> {
   const { caller } = params;
+  // An organization bot key counts against the organization's bot bucket, never a member's.
+  const accountId =
+    caller.kind === 'signed-in'
+      ? isOrganizationBot(caller.botId) && caller.organizationId
+        ? organizationBotUsageUserId(caller.organizationId)
+        : caller.user.id
+      : undefined;
   const subject: FreeModelRateLimitSubject =
     caller.kind === 'signed-in'
-      ? { kind: 'account', kiloUserId: caller.user.id }
+      ? { kind: 'account', kiloUserId: accountId ?? caller.user.id }
       : { kind: 'ip', ipAddress: caller.user.ipAddress };
 
   // The default internal benchmark user is exempt: a run sends every case of
@@ -449,7 +456,8 @@ export function gatewayUsageContextBase(
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
       extractHeaderAndLimitLength(request, 'x-kilo-session'),
     parent_session_id: extractParentSessionId(request),
-    posthog_distinct_id: caller.kind === 'signed-in' ? caller.user.google_user_email : undefined,
+    posthog_distinct_id:
+      caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,
     prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
     custom_llm_pricing: null,

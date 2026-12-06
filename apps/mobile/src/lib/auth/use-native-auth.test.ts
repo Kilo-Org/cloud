@@ -7,7 +7,6 @@ import { act, TestRenderer } from '@/test/renderer';
 import { getAdmission } from '@/lib/auth/admission';
 import type * as AdmissionTypes from '@/lib/auth/admission';
 import type * as AuthFetchTypes from '@/lib/auth/auth-fetch';
-import { type SignInResponse } from '@react-native-google-signin/google-signin';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
 
@@ -22,7 +21,7 @@ import {
 } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
-const authMock = vi.hoisted(() => ({ signInWithUtsSession: vi.fn() }));
+const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
 
 // Mock @/lib/config to avoid pulling in react-native at module import time.
 vi.mock('@/lib/config', () => ({
@@ -85,7 +84,10 @@ vi.mock('expo-crypto', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signInWithUtsSession: authMock.signInWithUtsSession }),
+  useAuth: () => ({
+    signInWithUts: authMock.signInWithUts,
+    signInWithUtsSession: authMock.signInWithUtsSession,
+  }),
 }));
 
 // The passkey ceremony itself is covered by passkey-client.test.ts; only the
@@ -405,14 +407,6 @@ const APPLE_CHALLENGE: UtsNativeChallengeResponse = {
   expires_in: 300,
 };
 
-const GOOGLE_CHALLENGE: UtsNativeChallengeResponse = {
-  method: 'google',
-  challenge_id: 'google-challenge-id',
-  challenge: 'google-challenge',
-  nonce: 'google-nonce',
-  expires_in: 300,
-};
-
 const PASSKEY_CHALLENGE: UtsNativeChallengeResponse = {
   method: 'passkey',
   options: { challenge: 'ceremony-challenge' },
@@ -427,26 +421,6 @@ const PENDING_OFFER: PendingLinkOffer = {
   emailCode: true,
   expiresAt: Date.now() + 600_000,
 };
-
-function googleSignsIn(idToken: string | null = 'google-id-token') {
-  const response: SignInResponse = {
-    type: 'success',
-    data: {
-      serverAuthCode: 'server-code',
-      idToken,
-      scopes: [],
-      user: {
-        id: 'google-user',
-        name: null,
-        email: 'person@example.com',
-        photo: null,
-        familyName: null,
-        givenName: null,
-      },
-    },
-  };
-  vi.mocked(GoogleSignin.signIn).mockResolvedValue(response);
-}
 
 /** The hook instance a mounted result ref holds, or a failure if nothing mounted. */
 function mounted(resultRef: { current: NativeAuthResult | null }): NativeAuthResult {
@@ -540,50 +514,44 @@ describe('useNativeAuth apple sign-in', () => {
 });
 
 describe('useNativeAuth google sign-in', () => {
-  beforeEach(() => {
-    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
-    googleSignsIn();
-    mockCompleteSignIn.mockResolvedValue(SESSION);
-  });
-
   afterEach(() => {
     vi.clearAllMocks();
   });
 
-  it('settles the Google ID token through the native endpoint and the UTS session', async () => {
+  it('starts the browser authorization, because the native SDK cannot carry the nonce', async () => {
+    authMock.signInWithUts.mockResolvedValue(undefined);
     const resultRef = await mountNativeAuth();
+
     await act(async () => {
       await mounted(resultRef).signInWithGoogle();
     });
 
-    expect(GoogleSignin.hasPlayServices).toHaveBeenCalled();
-    expect(mockCompleteSignIn).toHaveBeenCalledWith(
-      { method: 'google', idToken: 'google-id-token' },
-      GOOGLE_CHALLENGE,
-      expect.any(AbortSignal)
-    );
-    expect(authMock.signInWithUtsSession).toHaveBeenCalledWith(SESSION, expect.any(AbortSignal));
-  });
-
-  it('does nothing when the sheet is cancelled', async () => {
-    vi.mocked(GoogleSignin.signIn).mockResolvedValue({ type: 'cancelled', data: null });
-    const resultRef = await mountNativeAuth();
-    await act(async () => {
-      await mounted(resultRef).signInWithGoogle();
-    });
-
+    expect(authMock.signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    // The pinned native Google SDK cannot inject the issuer's OpenID Connect nonce.
+    expect(GoogleSignin.signIn).not.toHaveBeenCalled();
     expect(mockCompleteSignIn).not.toHaveBeenCalled();
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
   });
 
-  it('reports a success without an ID token without completing', async () => {
-    googleSignsIn(null);
+  it('stays silent when the browser sheet is dismissed', async () => {
+    authMock.signInWithUts.mockResolvedValue(undefined);
     const resultRef = await mountNativeAuth();
+
     await act(async () => {
       await mounted(resultRef).signInWithGoogle();
     });
 
-    expect(mockCompleteSignIn).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed browser attempt with the refusal copy', async () => {
+    authMock.signInWithUts.mockRejectedValue(new Error('network'));
+    const resultRef = await mountNativeAuth();
+
+    await act(async () => {
+      await mounted(resultRef).signInWithGoogle();
+    });
+
     expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
   });
 });
@@ -637,13 +605,22 @@ describe('useNativeAuth busy guard', () => {
 
   it('ignores a second press while the first provider runs', async () => {
     const settled = Promise.withResolvers<MobileUtsSession | null>();
-    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
-    googleSignsIn();
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
     mockCompleteSignIn.mockReturnValue(settled.promise);
     const resultRef = await mountNativeAuth();
 
     await act(async () => {
-      void mounted(resultRef).signInWithGoogle();
+      void mounted(resultRef).signInWithApple();
       await Promise.resolve();
     });
     await act(async () => {
@@ -736,8 +713,17 @@ describe('useNativeAuth pending account link', () => {
 
   it('stores an inline retryable failure instead of a toast', async () => {
     const onPendingLinkResolved = vi.fn<() => void>();
-    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
-    googleSignsIn();
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
     mockCompleteSignIn.mockRejectedValue(new Error('network'));
     const resultRef = await mountNativeAuth({
       pendingLink: PENDING_OFFER,
@@ -746,7 +732,7 @@ describe('useNativeAuth pending account link', () => {
     });
 
     await act(async () => {
-      await mounted(resultRef).signInWithGoogle();
+      await mounted(resultRef).signInWithApple();
     });
 
     expect(mounted(resultRef).pendingLinkFailure).toEqual({
@@ -759,8 +745,17 @@ describe('useNativeAuth pending account link', () => {
 
   it('clears the inline failure and reports the resolved link on success', async () => {
     const onPendingLinkResolved = vi.fn<() => void>();
-    mockRequestChallenge.mockResolvedValue(GOOGLE_CHALLENGE);
-    googleSignsIn();
+    mockRequestChallenge.mockResolvedValue(APPLE_CHALLENGE);
+    appleMock.isAvailableAsync.mockResolvedValue(true);
+    vi.mocked(AppleAuthentication.signInAsync).mockResolvedValue({
+      user: 'apple-user',
+      state: null,
+      fullName: null,
+      email: 'person@example.com',
+      realUserStatus: 0,
+      identityToken: 'apple-id-token',
+      authorizationCode: 'apple-code',
+    });
     mockCompleteSignIn.mockResolvedValue(SESSION);
     const resultRef = await mountNativeAuth({
       pendingLink: PENDING_OFFER,
@@ -769,7 +764,7 @@ describe('useNativeAuth pending account link', () => {
     });
 
     await act(async () => {
-      await mounted(resultRef).signInWithGoogle();
+      await mounted(resultRef).signInWithApple();
     });
 
     expect(authMock.signInWithUtsSession).toHaveBeenCalled();

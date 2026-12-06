@@ -1,6 +1,5 @@
 /* eslint-disable max-lines -- the hook owns the Apple, Google, passkey, and email-OTP paths in one place so they share the busy guard and the error mapping */
 import * as AppleAuthentication from 'expo-apple-authentication';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { useCallback, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { toast } from 'sonner-native';
@@ -28,10 +27,6 @@ import { GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from '@/lib/config';
 // before delivery, keeping validation beside the email field.
 const emailAddressSchema = z.email().max(254);
 
-// Module-level guard — GoogleSignin.configure() is cheap but re-calling it
-// on every button press is pointless.
-let googleSignInConfigured = false;
-
 // The native sign-in a browser sign-in supersedes: one screen starts it, so the screen cancels it
 // when the person switches to the browser instead.
 let activeNativeController: AbortController | undefined = undefined;
@@ -40,18 +35,6 @@ let activeNativeController: AbortController | undefined = undefined;
 export function abortPendingNativeSignIn(): void {
   activeNativeController?.abort();
   activeNativeController = undefined;
-}
-
-function ensureGoogleConfigured() {
-  if (googleSignInConfigured) {
-    return;
-  }
-  GoogleSignin.configure({
-    webClientId: GOOGLE_WEB_CLIENT_ID,
-    iosClientId: GOOGLE_IOS_CLIENT_ID,
-    offlineAccess: true,
-  });
-  googleSignInConfigured = true;
 }
 
 export type BusyAction = 'apple' | 'google' | 'passkey' | 'otp-send' | 'otp-verify' | undefined;
@@ -121,7 +104,7 @@ function isLinkRequired(error: unknown): boolean {
  * receives a standard, attestable UTS grant. The browser sheet stays available for SSO.
  */
 export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
-  const { signInWithUtsSession } = useAuth();
+  const { signInWithUts, signInWithUtsSession } = useAuth();
   const [busy, setBusy] = useState<BusyAction>(undefined);
   const [emailErrorKey, setEmailErrorKey] = useState<EmailErrorKey | undefined>(undefined);
   const [linkFailure, setLinkFailure] = useState<PendingLinkFailure | undefined>(undefined);
@@ -253,55 +236,22 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     const controller = new AbortController();
     activeNativeController = controller;
     try {
-      ensureGoogleConfigured();
-      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-      const challenge = await requestNativeChallenge('google');
-      if (challenge.method !== 'google') {
-        throw new MobileUtsError('invalid_response');
+      /* The issuer requires the OpenID Connect nonce on Google's ID token, and the pinned native
+         Google SDK cannot inject one. The browser sign-in page runs the authorization-code flow
+         (PKCE, nonce, related-origin passkeys) for this provider instead. */
+      await signInWithUts(controller.signal);
+    } catch {
+      // A sheet the person closed aborts the attempt; only a real failure is reported.
+      if (!controller.signal.aborted) {
+        reportFailure(refusalMessage());
       }
-      const response = await GoogleSignin.signIn();
-      if (response.type === 'cancelled') {
-        return;
-      }
-      const idToken = response.data.idToken;
-      if (!idToken) {
-        reportFailure(i18n.t('login.couldNotCompleteSignIn'));
-        return;
-      }
-      const session = await completeNativeSignIn(
-        { method: 'google', idToken },
-        challenge,
-        controller.signal
-      );
-      if (!session) {
-        return;
-      }
-      await signInWithUtsSession(session, controller.signal);
-      announceSignedIn();
-    } catch (error) {
-      if (error instanceof MobileUtsError && error.code === 'sso_required') {
-        handleSsoError('', undefined);
-        return;
-      }
-      if (isLinkRequired(error)) {
-        reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
-        return;
-      }
-      reportFailure(refusalMessage());
     } finally {
       if (activeNativeController === controller) {
         activeNativeController = undefined;
       }
       finishAction('google');
     }
-  }, [
-    announceSignedIn,
-    finishAction,
-    handleSsoError,
-    reportFailure,
-    signInWithUtsSession,
-    startAction,
-  ]);
+  }, [finishAction, reportFailure, signInWithUts, startAction]);
 
   const signInWithPasskey = useCallback(async () => {
     if (!startAction('passkey')) {

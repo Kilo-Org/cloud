@@ -219,6 +219,11 @@ export const KILO_API_UTS_SCOPES = {
   cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
   /** Cloud Agent session, worktree, preview and environment actions. */
   cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
+  /**
+   * The retired name of `modelsRead`. An extension grant minted before the rename still holds it,
+   * so the router admits it as an alternate; new grants ask for `modelsRead`.
+   */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
   /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
@@ -521,6 +526,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
+  [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION, MOBILE),
   [KILO_API_UTS_SCOPES.organizationsAuditRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingWrite]: kiloApiSessionScope(MOBILE),

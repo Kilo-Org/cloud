@@ -55,7 +55,11 @@ function isAllowed(id: string, allowed: Set<string> | null): boolean {
 
 export const modelPreferencesRouter = createTRPCRouter({
   get: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.modelsRead,
+      // A grant minted before the scope was renamed still reads with its old scope.
+      utsAlternate: KILO_API_UTS_SCOPES.modelPreferencesRead,
+    })
     .input(getInput)
     .query(async ({ ctx, input }) => {
       const organizationId = input?.organizationId;

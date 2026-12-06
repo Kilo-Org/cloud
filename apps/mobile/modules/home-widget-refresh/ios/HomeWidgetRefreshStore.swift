@@ -350,15 +350,36 @@ enum HomeWidgetRefreshStore {
   }
 
 
+  /// What the widget's stored credential says about waking, decided under the lock.
+  private enum RefreshCredential {
+    case noConfig
+    case legacy
+    case child([String: Any])
+  }
+
   /// The stored child grant can still refresh. When neither its cached access
   /// token nor its refresh token is usable, the widget keeps the last snapshot
   /// and stops waking until the app installs a replacement.
   static func refreshable() -> Bool {
-    guard let config = context() else { return true }
-    guard let grant = HomeWidgetUts.grant(config) else {
+    // Read, decide and delete run under the cross-process lock: the app writes this credential
+    // from its own process, and a config it installs between an unlocked read and the delete
+    // would be destroyed together with the legacy state it replaced.
+    guard
+      let credential = locked({ _ -> RefreshCredential in
+        guard let config = context() else { return .noConfig }
+        guard let grant = HomeWidgetUts.grant(config) else { return .legacy }
+        return .child(grant)
+      })
+    else { return true }
+    switch credential {
+    case .noConfig:
+      return true
+    case .legacy:
       // A pre-UTS config carries no child grant this build can renew: drop the credential and
       // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
       _ = locked { defaults in
+        // Re-checked inside the lock: the app may have installed a config since the decision.
+        if let config = context(), HomeWidgetUts.grant(config) != nil { return }
         SecItemDelete(keyQuery as CFDictionary)
         defaults.removeObject(forKey: "homeWidgetRefreshAt")
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
@@ -367,13 +388,14 @@ enum HomeWidgetRefreshStore {
         defaults.synchronize()
       }
       return false
+    case .child(let grant):
+      return HomeWidgetUtsPolicy.canRefresh(
+        accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
+        refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
+        now: HomeWidgetUts.now,
+        renewalMargin: HomeWidgetUts.renewalMargin
+      )
     }
-    return HomeWidgetUtsPolicy.canRefresh(
-      accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
-      refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
-      now: HomeWidgetUts.now,
-      renewalMargin: HomeWidgetUts.renewalMargin
-    )
   }
 
   static func widgetToken(_ config: [String: Any], _ generation: String) async throws -> String? {

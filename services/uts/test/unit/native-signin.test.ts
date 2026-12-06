@@ -93,7 +93,18 @@ function nativeDeps(options: {
       config,
       settings,
       store: options.providerStore ?? (() => Promise.reject(new Error('unexpected store'))),
-      email: options.email ?? { status: 'off' },
+      /* A recording sender: the suite asserts what the endpoint stored and answered, and a
+         message it hands to this port is never sent. */
+      email:
+        options.email ??
+        ({
+          status: 'on',
+          hashKey: new Uint8Array(32),
+          delivery: {
+            kind: 'recording',
+            mailer: () => Promise.resolve('sent' as const),
+          },
+        } satisfies SignInMethods['email']),
       ...options.methods,
     },
     attestation: { kind: 'unattested_development', store: exemptOnlyStore },
@@ -255,7 +266,7 @@ describe('native email sign-in', () => {
 describe('native sign-in token', () => {
   it('issues the authorization code the /token exchange needs', async () => {
     const provider = fakeProviderStore({
-      localSignInOwner: async () => undefined,
+      localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         email: EMAIL,
@@ -314,7 +325,7 @@ describe('native sign-in token', () => {
   it('binds an organization grant to the requested organization', async () => {
     const organizationId = crypto.randomUUID();
     const provider = fakeProviderStore({
-      localSignInOwner: async () => undefined,
+      localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         email: EMAIL,
@@ -334,8 +345,17 @@ describe('native sign-in token', () => {
     const grants = fakeGrants({
       issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
     });
+    // The settled code is read back through the session the sign-in minted.
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
     const result = await call(
-      nativeDeps({ grants, providerStore: provider.store }),
+      nativeDeps({ grants, signIn, providerStore: provider.store }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
         ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),

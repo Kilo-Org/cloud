@@ -444,4 +444,16 @@ describe('UTS panel account lifecycle', () => {
     await screen.findByRole('button', { name: 'Sign in' });
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
   });
+
+  it('retries a stored revoking record without a grant id', async () => {
+    state.session = { grantId: null, kind: 'revocationPending' };
+    state.stored = { grantId: null, kind: 'revoking', refreshToken: 'refresh-token' };
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Sign-out not confirmed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts.mock.calls).toStrictEqual([[null]]);
+    expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+  });
 });

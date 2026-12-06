@@ -438,12 +438,16 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   const commit = useCallback(
     async (status: UtsSessionStatus): Promise<void> => {
       if (status.kind === 'signedOut' && status.reason === 'expired') {
+        signInSource.current = 'stored_session';
         void resetAnalyticsUser({ reason: 'expired' });
       }
       const previous = stateRef.current;
       const previousGrant = previous.kind === 'signedIn' ? previous.grant : null;
 
       if (status.kind === 'signedIn') {
+        if (previous.kind === 'authorizing') {
+          signInSource.current = 'uts';
+        }
         const grant = grantOf(status);
         if (grant === null) {
           return;
@@ -685,6 +689,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       }
       const capture = new AbortController();
       operation.current = capture;
+      signInSource.current = 'stored_session';
       void resetAnalyticsUser({ reason: 'explicit' });
       update({ kind: 'signingOut' });
       void (async () => {

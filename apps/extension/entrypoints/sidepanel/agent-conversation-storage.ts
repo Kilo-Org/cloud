@@ -286,12 +286,13 @@ export const useStoredAgentConversations = (
   StoredAgentConversationStore,
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
   boolean,
+  boolean,
 ] => {
   const [store, setStore] = useState<StoredAgentConversationStore>(() =>
     normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
   );
   const [isLoaded, setIsLoaded] = useState(false);
-  const { data: loadedStore, isSuccess } = useQuery({
+  const { data: loadedStore, isError, isSuccess } = useQuery({
     gcTime: 0,
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,
@@ -308,5 +309,5 @@ export const useStoredAgentConversations = (
       void storage.removeItem(legacyConversationStoreKey());
     }
   }, [isLoaded, store]);
-  return [store, setStore, isLoaded];
+  return [store, setStore, isLoaded, isSuccess || isError];
 };

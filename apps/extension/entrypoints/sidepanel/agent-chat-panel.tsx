@@ -297,8 +297,12 @@ export const AgentChatPanel = ({
 }): JSX.Element | null => {
   const store = useStore();
   const credential = useAccountCredential();
-  const [conversationStore, setConversationStore, isConversationStoreLoaded] =
-    useStoredAgentConversations(emptyDefaultConversationEvents);
+  const [
+    conversationStore,
+    setConversationStore,
+    isConversationStoreLoaded,
+    isConversationStoreSettled,
+  ] = useStoredAgentConversations(emptyDefaultConversationEvents);
   const { memories } = useAgentMemories();
   const { workflows } = useAgentWorkflows();
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
@@ -1533,7 +1537,7 @@ export const AgentChatPanel = ({
         activeConversationId={activeConversationId}
         blockedReason={sendBlockedReason}
         canSend={canSend}
-        isHydrated={isConversationStoreLoaded}
+        isHydrated={isConversationStoreSettled}
         isRunning={isRunning}
         mode={mode}
         onStop={stopRun}

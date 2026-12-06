@@ -451,6 +451,45 @@ const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentit
   );
 };
 
+/** Seeds storage and reloads in the same page task, so the live panel cannot write its own
+ * in-memory defaults over the seed before the reload. */
+export const seedExtensionStorageAndReload = async (
+  page: Page,
+  items: Record<string, unknown>
+): Promise<void> => {
+  await page.evaluate(async storageItems => {
+    const subject =
+      (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
+      'user-1';
+    const scoped = new Set([
+      'kiloAgentConversation',
+      'kiloAgentConversations',
+      'kiloAgentDrafts',
+      'kiloRemoteMcpServers',
+    ]);
+    const mirrored: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(storageItems)) {
+      if (scoped.has(key)) {
+        mirrored[`${key}:${subject}`] = value;
+      } else {
+        mirrored[key] = value;
+      }
+    }
+    const local = (
+      globalThis as typeof globalThis & {
+        chrome?: {
+          storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
+        };
+      }
+    ).chrome?.storage?.local;
+    if (local === undefined) {
+      throw new Error('Extension runtime storage is unavailable.');
+    }
+    await local.set(mirrored);
+    globalThis.location.reload();
+  }, items);
+};
+
 export const setExtensionStorage = async (
   page: Page,
   items: Record<string, unknown>

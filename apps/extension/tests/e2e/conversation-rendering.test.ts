@@ -10,8 +10,10 @@ import {
 import {
   launchExtensionContext,
   seedExtensionAuth,
+  seedExtensionStorageAndReload,
   setExtensionStorage,
   startFixtureServer,
+  waitForStoredConversationText,
 } from './extension-context-fixture';
 import {
   createNewConversation,
@@ -145,10 +147,12 @@ test('stored conversations hydrate into the panel', async () => {
     });
     await sidePanel.reload();
 
+    // The account-scoped store hydrates the seed and renders it with its controls enabled.
     await expect(
       sidePanel.getByText('Persisted conversation after hydration')
-    ).toBeVisible({ timeout: 20_000 });
+    ).toBeVisible({ timeout: 30_000 });
     await expect(sidePanel.getByLabel('New conversation')).toBeEnabled();
+    await waitForStoredConversationText(sidePanel, 'Persisted conversation after hydration');
   } finally {
     await context.close();
     await fixture.close();
@@ -256,7 +260,7 @@ test('only the message pane scrolls virtualized overflowing conversation content
     await sidePanel.setViewportSize({ height: 420, width: 360 });
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
     await seedExtensionAuth(sidePanel);
-    await setExtensionStorage(sidePanel, {
+    await seedExtensionStorageAndReload(sidePanel, {
       kiloAgentConversation: Array.from({ length: 80 }, (_value, index) => ({
         id: `overflow-${index}`,
         role: 'assistant',

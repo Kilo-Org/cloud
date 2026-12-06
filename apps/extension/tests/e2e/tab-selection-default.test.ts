@@ -241,7 +241,7 @@ test('hydration race preserves a manual pick and freeze survives reload', async 
 
     await sidePanel.reload();
 
-    // The selector and storage still show the picked tab after the reload.
+    // After the reload, selector and storage still show the picked tab.
     await expect
       .poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 })
       .toBe(pickedLabel);

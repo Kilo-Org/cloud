@@ -140,15 +140,19 @@ export const delayConversationStoreHydration = async (sidePanel: Page): Promise<
     }
 
     const originalGet = storageLocal.get.bind(storageLocal);
-    let isDelayed = false;
+    let matches = 0;
 
     storageLocal.get = async keys => {
-      if (!isDelayed && JSON.stringify(keys).includes('kiloAgentConversations')) {
-        isDelayed = true;
-        const { promise, resolve } = Promise.withResolvers<void>();
+      if (JSON.stringify(keys).includes('kiloAgentConversations')) {
+        matches += 1;
+        // The first matching read belongs to account admission, which must finish before the
+        // Conversation store's own hydration; hold that second read.
+        if (matches === 2) {
+          const { promise, resolve } = Promise.withResolvers<void>();
 
-        pageGlobal.__resolveKiloConversationStoreHydration = resolve;
-        await promise;
+          pageGlobal.__resolveKiloConversationStoreHydration = resolve;
+          await promise;
+        }
       }
 
       return originalGet(keys);

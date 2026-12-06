@@ -48,10 +48,10 @@ export const POST = auditedAdminRoute(
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid requeue request' }, { status: 400 });
     }
-    const { scope, router } = parsed.data;
-    addAdminAuditMetadata({ scope, router });
+    const { scope, router, ignoreBackoff } = parsed.data;
+    addAdminAuditMetadata({ scope, router, ignoreBackoff });
 
-    const result = await requeueBenchmarkRegistry(scope, router);
+    const result = await requeueBenchmarkRegistry(scope, router, { ignoreBackoff });
     return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

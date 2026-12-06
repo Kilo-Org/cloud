@@ -182,7 +182,8 @@ export function getBenchmarkRegistry(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
 
 export function requeueBenchmarkRegistry(
   scope: BenchmarkQueueSelector,
-  router: AutoRouter = DEFAULT_AUTO_ROUTER
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  options?: { ignoreBackoff?: boolean }
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
@@ -190,7 +191,11 @@ export function requeueBenchmarkRegistry(
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ scope, router }),
+      body: JSON.stringify({
+        scope,
+        router,
+        ...(options?.ignoreBackoff ? { ignoreBackoff: true } : {}),
+      }),
     },
     RequeueBenchmarkRegistryResponseSchema
   );

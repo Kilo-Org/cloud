@@ -190,6 +190,110 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     expect(await listCurrentFailedProfiles(db, current)).toEqual([]);
   });
 
+  it('requeues a still-backed-off retryable row now when the caller ignores the window', async () => {
+    await failedRun('run-1', providerDown, T0);
+    expect(stored()).toMatchObject({
+      status: 'failed',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 1,
+      model_failure_attempts: 1,
+      first_failed_at: iso(T0),
+      retry_after: iso(T0 + HOUR),
+    });
+    // The default requeue still respects the window...
+    expect(await requeue(T0 + HOUR / 2)).toBe(0);
+    expect(stored().status).toBe('failed');
+
+    // ...and ignoring it moves the same row without touching its history.
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+    expect(stored()).toMatchObject({
+      status: 'pending',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 1,
+      model_failure_attempts: 1,
+      first_failed_at: iso(T0),
+      retry_after: null,
+    });
+  });
+
+  it('never requeues a permanent failure, even when the caller ignores the window', async () => {
+    await failedRun('run-1', { failureClass: 'catalog_absent', reason: 'Not in the catalog.' }, T0);
+    expect(stored()).toMatchObject({ status: 'unavailable', retry_after: null });
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + 48 * HOUR), {
+        ignoreBackoff: true,
+      })
+    ).toBe(0);
+    expect(stored()).toMatchObject({
+      status: 'unavailable',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      first_failed_at: iso(T0),
+    });
+  });
+
+  it('leaves a row another queue alone, and skips a pair with a live chunk', async () => {
+    await failedRun('run-1', providerDown, T0);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/user-only', '', ?, 1, 'failed', 'Down',
+          'provider_unavailable', 1, ?, ?, ?, ?, 0, 1)`
+      )
+      .run(current.engineIdentity, iso(T0), iso(T0 + HOUR), iso(T0), iso(T0));
+
+    // The platform scope moves only its own row; the user-only failure stays put.
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'platform', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+    expect(
+      sqlite.prepare(`SELECT status FROM benchmark_profiles WHERE model = 'vendor/user-only'`).get()
+    ).toEqual({ status: 'failed' });
+    // Keep only the platform row so the chunk check below cannot be satisfied by another row.
+    sqlite.prepare(`DELETE FROM benchmark_profiles WHERE model = 'vendor/user-only'`).run();
+
+    // A live chunk of the pair blocks it even though the row is back in the queue.
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET status = 'failed', retry_after = ? WHERE model = ?`)
+      .run(iso(T0 + HOUR), pair.model);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (id, router, kind, status, started_at, min_accuracy,
+          switch_cost_factor, max_concurrency, engine_identity, repetitions)
+         VALUES ('live-run', 'efficient', 'decider', 'running', ?, 0.7, 3, 4, ?, 1)`
+      )
+      .run(iso(T0), current.engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,
+          case_ids, status)
+         VALUES ('live-chunk', 'live-run', ?, '', '[]', 0, 0, '[]', 'active')`
+      )
+      .run(pair.model);
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(0);
+    expect(stored().status).toBe('failed');
+
+    sqlite.prepare(`UPDATE scheduler_chunks SET status = 'completed'`).run();
+    expect(
+      await requeueRetryableCurrentProfiles(db, current, 'both', iso(T0 + HOUR / 2), {
+        ignoreBackoff: true,
+      })
+    ).toBe(1);
+    expect(stored().status).toBe('pending');
+  });
+
   it('never makes a retryable row permanent from its own counter, whatever the count', async () => {
     let at = T0;
     const failures = [

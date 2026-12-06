@@ -281,6 +281,50 @@ describe('auto routing benchmark admin client', () => {
     });
   });
 
+  it('requeues a queue without asking the worker to ignore the backoff', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ requeued: 2 }),
+    });
+
+    await expect(requeueBenchmarkRegistry('platform', 'frontier')).resolves.toEqual({
+      status: 200,
+      body: { requeued: 2 },
+    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://benchmark-worker.example.com/admin/registry/requeue?router=frontier',
+      {
+        method: 'POST',
+        signal: expect.any(AbortSignal),
+        redirect: 'error',
+        headers: {
+          authorization: 'Bearer admin-test-sts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ scope: 'platform', router: 'frontier' }),
+      }
+    );
+  });
+
+  it('asks the worker to ignore the retry backoff', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ requeued: 4 }),
+    });
+
+    await expect(
+      requeueBenchmarkRegistry('platform', 'frontier', { ignoreBackoff: true })
+    ).resolves.toEqual({ status: 200, body: { requeued: 4 } });
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      scope: 'platform',
+      router: 'frontier',
+      ignoreBackoff: true,
+    });
+  });
+
   it('gets the benchmark routing table', async () => {
     mockFetch.mockResolvedValue({
       status: 200,

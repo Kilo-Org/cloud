@@ -559,6 +559,11 @@ export type BenchmarkRegistryResponse = z.infer<typeof BenchmarkRegistryResponse
 export const RequeueBenchmarkRegistryRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
   scope: BenchmarkQueueSelectorSchema,
+  /**
+   * Requeue every retryable failed row now, including one still inside its
+   * `2^(attempts-1)` hour retry window. Permanent failures stay excluded.
+   */
+  ignoreBackoff: z.boolean().default(false),
 });
 export const RequeueBenchmarkRegistryResponseSchema = z.object({
   requeued: z.number().int(),

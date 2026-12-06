@@ -3528,17 +3528,19 @@ export async function listCurrentPlatformProfileStatuses(
 }
 
 /**
- * Admin requeue: put retryable failed current-engine rows of a queue whose retry window
- * has passed back to `pending`. Permanently failed rows are never bulk re-admitted. The
- * failure history stays so the retry budgets keep counting. Charges no owner quota —
- * this is the admin's own escape hatch, distinct from an owner's Retry. Returns how
- * many rows moved.
+ * Admin requeue: put retryable failed current-engine rows of a queue back to `pending`.
+ * By default only rows whose retry window has passed move; `ignoreBackoff` drops that
+ * wait so every retryable failed row moves now. Permanently failed rows are never bulk
+ * re-admitted. The failure history stays so the retry budgets keep counting. Charges no
+ * owner quota — this is the admin's own escape hatch, distinct from an owner's Retry.
+ * Returns how many rows moved.
  */
 export async function requeueRetryableCurrentProfiles(
   db: D1Database,
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
   queue: BenchmarkRunPurpose | 'both',
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  options: { ignoreBackoff?: boolean } = {}
 ): Promise<number> {
   const queueFilter =
     queue === 'both'
@@ -3563,7 +3565,11 @@ export async function requeueRetryableCurrentProfiles(
     .where(
       and(
         eq(benchmarkProfiles.status, 'failed'),
-        or(isNull(benchmarkProfiles.retry_after), lte(benchmarkProfiles.retry_after, nowIso)),
+        ...(options.ignoreBackoff
+          ? []
+          : [
+              or(isNull(benchmarkProfiles.retry_after), lte(benchmarkProfiles.retry_after, nowIso)),
+            ]),
         eq(benchmarkProfiles.router, current.router ?? 'efficient'),
         eq(benchmarkProfiles.engine_identity, current.engineIdentity),
         eq(benchmarkProfiles.repetitions, current.repetitions),

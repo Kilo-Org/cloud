@@ -791,7 +791,8 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  // Admin requeue of retryable failed registry rows whose retry window has passed.
+  // Admin requeue of retryable failed registry rows. By default only rows whose retry
+  // window has passed move; `ignoreBackoff` moves every retryable failed row now.
   // Permanent failures are re-admitted one at a time through /admin/registry/refresh.
   // Charges no owner quota — an owner's own Retry goes through
   // /admin/profiles/register and is quota-charged there.
@@ -801,7 +802,8 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       errorMessage: 'Invalid requeue request',
     }),
     async c => {
-      const router = AutoRouterSchema.parse(c.req.query('router') ?? c.req.valid('json').router);
+      const { router: requestedRouter, scope, ignoreBackoff } = c.req.valid('json');
+      const router = AutoRouterSchema.parse(c.req.query('router') ?? requestedRouter);
       const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
       if (!config) {
         return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
@@ -813,7 +815,9 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           engineIdentity: computeEngineIdentity('decider', router),
           repetitions: resolveEffectivePolicy(config).deciderRepetitions,
         },
-        c.req.valid('json').scope
+        scope,
+        undefined,
+        { ignoreBackoff }
       );
       return c.json({ requeued });
     }

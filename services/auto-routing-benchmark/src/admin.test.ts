@@ -196,6 +196,7 @@ import {
   listCurrentFailedProfiles,
   listCurrentPlatformProfileStatuses,
   countCurrentProfilesByStatus,
+  requeueRetryableCurrentProfiles,
   listRuns,
   listRunningRunIds,
   listRunProgressCounts,
@@ -2092,6 +2093,73 @@ describe('GET /admin/registry', () => {
       engineIdentity: body.engineIdentity,
       repetitions: body.repetitions,
     });
+  });
+});
+
+describe('POST /admin/registry/requeue', () => {
+  it('forwards ignoreBackoff and returns the requeued count', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(3);
+
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'platform',
+      router: 'efficient',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ requeued: 3 });
+    expect(requeueRetryableCurrentProfiles).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ router: 'efficient' }),
+      'platform',
+      undefined,
+      { ignoreBackoff: true }
+    );
+  });
+
+  it('defaults to ignoring no backoff', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(0);
+
+    const response = await authedPost('/admin/registry/requeue', { scope: 'both' });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ requeued: 0 });
+    expect(requeueRetryableCurrentProfiles).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ router: 'efficient' }),
+      'both',
+      undefined,
+      { ignoreBackoff: false }
+    );
+  });
+
+  it('returns 400 without a benchmark config', async () => {
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'platform',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'benchmark config not set: save it in the admin panel first',
+    });
+    expect(requeueRetryableCurrentProfiles).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid body before requeueing', async () => {
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'nope',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: 'Invalid requeue request',
+    });
+    expect(requeueRetryableCurrentProfiles).not.toHaveBeenCalled();
   });
 });
 

@@ -327,7 +327,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `uts.revoke_refresh_token` |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `uts.introspect_refresh_token` (no audit row) |
 
-A registered public first-party client may authorize up to 32 of its registered scopes through
+A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
 audiences. A device authorization has no organization selector, so it refuses scopes that require
 an organization. Third-party and confidential Web authorizations keep their eight-scope cap.
@@ -1101,7 +1101,20 @@ for the related-origin check.
 | `POST /device` | Looks up the code (and counts a wrong one). The approval page shows the signed-in account's primary email, offers **Not you? Sign out**, and clears the tab's stored code | `uts.read_device_code` |
 | `POST /device/decision` | Approves or denies the device sign-in only if the same browser session is still signed in | `uts.decide_device_code` |
 | `POST /device/sign-out` | Ends the issuer session shown on the approval page if it is still current. Returns to `/device` so the user can re-enter the code | `uts.end_issuer_browser_session` |
+| `POST /signin/native/challenge` | The mobile app's one-time challenge. Apple and Google store the same sign-in flow the web sign-in starts and answer `challenge_id`, `challenge` and the ID-token `nonce`; the passkey answers the WebAuthn options. `kilo-mobile` only, in the anonymous-write windows | `uts.start_sign_in_flow`, or the passkey challenge statement |
+| `POST /signin/native/email/start` | Sends the sign-in email (link and six-digit code) to the app; an address whose organization requires SSO answers `sso_required` | `uts.start_email` |
+| `POST /signin/native/token` | Verifies the ID token, email code or passkey assertion with the pages' own checks, consumes the challenge once, starts the same session, then issues one authorization code bound to the request's PKCE challenge, redirect URI and DPoP key | `uts.complete_provider_sign_in`, `uts.verify_email_code`, `uts.complete_passkey_sign_in` |
 | `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
+
+Native sign-in (`src/signin/native/`) serves `kilo-mobile` without a system browser and without a
+second account path: the app proves the identity with the platform (Apple or Google ID token, a
+six-digit email code, or a passkey assertion), the endpoints settle it through the sign-in pages'
+statements, and the app exchanges the returned code at `POST /token` with its PKCE verifier, its
+DPoP proof and its App Attest or Play Integrity proof, exactly as after a browser sign-in. The
+grant table, the revocation feed and the audit trail are therefore the same as for every other
+UTS grant, and the organization pending-interactions read stays a browser sign-in's grant (it
+needs the selected WorkOS connection the app cannot prove). Its contract is
+`packages/uts-contracts/src/native-signin.ts`.
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives

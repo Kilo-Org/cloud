@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -426,6 +427,7 @@ export const organizationsMembersRouter = createTRPCRouter({
     }),
 
   update: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(UpdateMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -759,6 +761,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   remove: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(RemoveMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -842,6 +845,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   invite: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(InviteMemberSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -990,6 +994,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   deleteInvite: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(DeleteInviteSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
@@ -1065,6 +1070,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       );
     }),
   resendInvite: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(ResendInviteSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;

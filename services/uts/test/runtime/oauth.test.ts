@@ -241,13 +241,12 @@ describe('token endpoint: authorization_code', () => {
   });
 
   it('mints one token per extension scope at the per-call cap and refuses a ninth', async () => {
-    // The eight scopes the browser extension requests in one authorization. Each mints its own
-    // token, so the set names exactly the per-call cap and cannot grow without a design change.
+    // Each requested permission mints its own token, independent of the authorization size.
     const scopes = [
       'kilo-api:profile.read',
       'kilo-api:organizations.read',
       'kilo-gateway:inference',
-      'kilo-api:model-preferences.read',
+      'kilo-api:cloud-agent.repositories.read',
       'kilo-api:model-preferences.write',
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
@@ -946,7 +945,7 @@ describe('authorization endpoint', () => {
   it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {
     const policy = testScopes('gateway:models.read');
     if (policy === null) throw new Error('missing fixture scope');
-    const scopes = Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`);
+    const scopes = Array.from({ length: 49 }, (_, index) => `gateway:permission${index}`);
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const deps = oauthDeps(grants.access, { handoff: approve, scopes: () => policy });
     const refused = await call(authorizeUrl({ ...base, scope: scopes.join(' ') }), deps);

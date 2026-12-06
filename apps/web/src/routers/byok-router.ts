@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -602,6 +603,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
     .input(ListBYOKKeysInputSchema)
     .output(z.array(BYOKApiKeyResponseSchema))
     .query(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
@@ -635,6 +637,7 @@ export const byokRouter = createTRPCRouter({
    * copy of the provider table.
    */
   listProviders: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
     .input(ListBYOKKeysInputSchema)
     .output(z.array(z.object({ id: UserByokProviderIdSchema, name: z.string() })))
     .query(async ({ input, ctx }) => {
@@ -712,6 +715,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(CreateBYOKKeyInputSchema)
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
@@ -825,6 +829,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(UpdateBYOKKeyInputSchema)
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
@@ -933,6 +938,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   setEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(SetBYOKKeyEnabledInputSchema)
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
@@ -1071,6 +1077,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   testApiKey: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(TestBYOKKeyInputSchema)
     .output(BYOKKeyTestResultSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
@@ -1516,6 +1523,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(DeleteBYOKKeyInputSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ input, ctx }) => {

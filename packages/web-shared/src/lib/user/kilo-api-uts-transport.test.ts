@@ -129,21 +129,23 @@ describe('UTS deployment selection', () => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
     if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
-      // Mobile-only authorities: no CLI, extension or web client is named.
+      // A mobile-only authority: no CLI, extension or web client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
     } else if (scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate) {
-      // The browser extension reads session history beside mobile.
-      expect(entry?.allowedClients).toEqual([KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID]);
+      // History hydration is a mobile and extension authority; never the CLI or the web BFF.
+      expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID, KILO_EXTENSION_CLIENT_ID]);
     } else {
-      // The CLI, the browser extension and the web BFF hold Web-app scopes; no third-party
-      // client can. The five code-indexing operation scopes are minted by the web BFF only.
+      // Other scopes either name their Web client (the CLI, the browser extension or the web
+      // BFF) or are mobile-only authorities that name only the app.
+      const clients = entry?.allowedClients ?? [];
       expect(
-        entry?.allowedClients.some(
-          client =>
-            client === 'kilo-cli' ||
-            client === KILO_EXTENSION_CLIENT_ID ||
-            client === KILO_WEB_CLIENT_ID
-        )
+        (clients.length > 0 && clients.every(client => client === KILO_MOBILE_CLIENT_ID)) ||
+          clients.some(
+            client =>
+              client === 'kilo-cli' ||
+              client === KILO_EXTENSION_CLIENT_ID ||
+              client === KILO_WEB_CLIENT_ID
+          )
       ).toBe(true);
     }
     expect(entry?.delegable).toBe(false);

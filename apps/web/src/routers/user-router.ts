@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -988,7 +989,7 @@ export const userRouter = createTRPCRouter({
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
   ),
   // Account linking routes
-  getMe: baseProcedure.query(async ({ ctx }) => {
+  getMe: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.profileRead }).query(async ({ ctx }) => {
     return successResult({
       id: ctx.user.id,
       email: ctx.user.google_user_email,
@@ -1002,6 +1003,7 @@ export const userRouter = createTRPCRouter({
    * needs.
    */
   getProfileLinks: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ linkedinUrl: z.string().nullable(), githubUrl: z.string().nullable() }))
     .query(async ({ ctx }) => {
       const [row] = await db
@@ -1022,6 +1024,7 @@ export const userRouter = createTRPCRouter({
   // request. The lookup is an indexed `LIMIT 1` on
   // `idx_kilo_user_id_created_at2`, so a cold-boot call is cheap.
   hasGatewayUsage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ hasUsage: z.boolean() }))
     .query(async ({ ctx }) => {
       const row = await db.query.microdollar_usage.findFirst({
@@ -1031,36 +1034,40 @@ export const userRouter = createTRPCRouter({
       return { hasUsage: row !== undefined };
     }),
 
-  getAuthProviders: baseProcedure.query(async ({ ctx }) => {
-    const providers = await getUserAuthProviders(ctx.user.id);
+  getAuthProviders: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
+      const providers = await getUserAuthProviders(ctx.user.id);
 
-    return successResult({
-      providers: providers.map(provider => ({
-        provider: provider.provider,
-        email: provider.email,
-        avatar_url: provider.avatar_url,
-        hosted_domain: provider.hosted_domain,
-        created_at: provider.created_at,
-      })),
-    });
-  }),
+      return successResult({
+        providers: providers.map(provider => ({
+          provider: provider.provider,
+          email: provider.email,
+          avatar_url: provider.avatar_url,
+          hosted_domain: provider.hosted_domain,
+          created_at: provider.created_at,
+        })),
+      });
+    }),
 
   // ─── Passkeys ───────────────────────────────────────────────────────
 
-  getPasskeys: baseProcedure.query(async ({ ctx }) => {
-    const passkeys = await listPasskeysForUser(ctx.user.id);
+  getPasskeys: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
+      const passkeys = await listPasskeysForUser(ctx.user.id);
 
-    return successResult({
-      passkeys: passkeys.map(passkey => ({
-        id: passkey.id,
-        name: passkey.name,
-        created_at: passkey.created_at,
-        last_used_at: passkey.last_used_at,
-        device_type: passkey.device_type,
-        backed_up: passkey.backed_up,
-      })),
-    });
-  }),
+      return successResult({
+        passkeys: passkeys.map(passkey => ({
+          id: passkey.id,
+          name: passkey.name,
+          created_at: passkey.created_at,
+          last_used_at: passkey.last_used_at,
+          device_type: passkey.device_type,
+          backed_up: passkey.backed_up,
+        })),
+      });
+    }),
 
   renamePasskey: baseProcedure
     .input(
@@ -1322,6 +1329,7 @@ export const userRouter = createTRPCRouter({
     ),
 
   unlinkAuthProvider: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(UnlinkAuthProviderInputSchema)
     .mutation(async ({ ctx, input }) => {
       // recordSignInMethodChange records the unlink; a refusal is recorded here.
@@ -1469,48 +1477,55 @@ export const userRouter = createTRPCRouter({
     return successResult();
   }),
 
-  signOutBrowserSessions: baseProcedure.mutation(async ({ ctx }) => {
-    const revocation = await auditAuthProcedure(
-      ctx,
-      { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
-      () => revokeWebSessions(ctx.user.id, undefined, true)
-    );
-    if (revocation) {
-      await scheduleSecurityNotice(
-        revocation.user,
-        { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
-        await currentSecurityNoticeRequest()
+  signOutBrowserSessions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .mutation(async ({ ctx }) => {
+      const revocation = await auditAuthProcedure(
+        ctx,
+        { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
+        () => revokeWebSessions(ctx.user.id, undefined, true)
       );
-    }
-    return successResult();
-  }),
+      if (revocation) {
+        await scheduleSecurityNotice(
+          revocation.user,
+          { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
+          await currentSecurityNoticeRequest()
+        );
+      }
+      return successResult();
+    }),
 
   // ─── Device Sessions ────────────────────────────────────────────────
 
-  listDeviceSessions: baseProcedure.query(async ({ ctx }) => {
-    const rows = await db
-      .select({
-        id: device_sessions.id,
-        user_agent: device_sessions.user_agent,
-        created_at: device_sessions.created_at,
-        last_seen_at: device_sessions.last_seen_at,
-      })
-      .from(device_sessions)
-      .where(and(eq(device_sessions.kilo_user_id, ctx.user.id), isNull(device_sessions.revoked_at)))
-      .orderBy(desc(device_sessions.last_seen_at));
+  listDeviceSessions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
+    .query(async ({ ctx }) => {
+      const rows = await db
+        .select({
+          id: device_sessions.id,
+          user_agent: device_sessions.user_agent,
+          created_at: device_sessions.created_at,
+          last_seen_at: device_sessions.last_seen_at,
+        })
+        .from(device_sessions)
+        .where(
+          and(eq(device_sessions.kilo_user_id, ctx.user.id), isNull(device_sessions.revoked_at))
+        )
+        .orderBy(desc(device_sessions.last_seen_at));
 
-    return rows.map(row => ({
-      id: DeviceSessionIdSchema.parse(row.id),
-      ...classifyDeviceSessionClient(row.user_agent),
-      // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
-      // to UTC ISO before returning it over the tRPC JSON boundary.
-      created_at: new Date(row.created_at).toISOString(),
-      last_seen_at: new Date(row.last_seen_at).toISOString(),
-      isCurrent: row.id === ctx.deviceSessionId,
-    }));
-  }),
+      return rows.map(row => ({
+        id: DeviceSessionIdSchema.parse(row.id),
+        ...classifyDeviceSessionClient(row.user_agent),
+        // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
+        // to UTC ISO before returning it over the tRPC JSON boundary.
+        created_at: new Date(row.created_at).toISOString(),
+        last_seen_at: new Date(row.last_seen_at).toISOString(),
+        isCurrent: row.id === ctx.deviceSessionId,
+      }));
+    }),
 
   revokeDeviceSessionById: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ sessionId: DeviceSessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
@@ -1539,6 +1554,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   getCreditBlocks: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditBlocksInputSchema)
     .output(GetCreditBlocksOutputSchema)
     .query(async ({ ctx }) => {
@@ -1581,6 +1597,7 @@ export const userRouter = createTRPCRouter({
   // requires `is_free = false`, so a balance funded by a welcome grant or a
   // referral bonus has a row here instead.
   getCreditGrantHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({}))
     .output(CreditGrantHistoryOutputSchema)
     .query(async ({ ctx }) => {
@@ -1621,6 +1638,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getCreditPurchaseHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CreditPurchaseHistoryInputSchema)
     .output(CreditPurchaseHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1709,6 +1727,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getCreditPurchaseReceipt: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CreditPurchaseTransactionInputSchema)
     .output(CreditPurchaseReceiptOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1743,6 +1762,7 @@ export const userRouter = createTRPCRouter({
    * to the caller's own customer instead of an organization's.
    */
   invoicesPage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(PersonalInvoicesPageInputSchema)
     .query(async ({ ctx, input }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -1760,6 +1780,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getBalance: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx }) => {
       const { balance } = await getBalanceForUser(ctx.user);
@@ -1767,6 +1788,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   getContextBalance: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .output(z.object({ balance: z.number(), isDepleted: z.boolean() }))
     .query(async ({ ctx, input }) => {
@@ -2007,6 +2029,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   updateProfile: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
         linkedin_url: z
@@ -2101,6 +2124,7 @@ export const userRouter = createTRPCRouter({
   }),
 
   requestAccountDeletionChallenge: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .output(z.object({ challengeId: z.uuid(), devCode: z.string().optional() }))
     .mutation(async ({ ctx }) => {
       const userEmail = ctx.user.google_user_email;
@@ -2159,6 +2183,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   requestAccountDeletion: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(z.object({ challengeId: z.uuid(), code: z.string().min(1) }).optional())
     .mutation(async ({ ctx, input }) => {
       const userEmail = ctx.user.google_user_email;
@@ -2253,6 +2278,7 @@ export const userRouter = createTRPCRouter({
   // ─── Push Notification Tokens ──────────────────────────────────────
 
   registerPushToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
         token: z.string().min(1),
@@ -2345,6 +2371,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   unregisterPushToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
         z.object({ token: z.string().min(1) }),
@@ -2402,6 +2429,7 @@ export const userRouter = createTRPCRouter({
   // registers its one Expo push token once per followed session.
 
   registerActivityToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z
         .object({
@@ -2606,6 +2634,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   unregisterActivityToken: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.union([
         z.object({
@@ -2685,26 +2714,29 @@ export const userRouter = createTRPCRouter({
       return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
-  getMyPushTokens: baseProcedure.query(async ({ ctx }) => {
-    return db
-      .select({
-        token: user_push_tokens.token,
-        platform: user_push_tokens.platform,
-        // The client compares this against the app's active language: the
-        // server row, not a client-side cache, decides whether a re-register
-        // is needed. Null means English.
-        locale: user_push_tokens.locale,
-        // The client compares this against the running app version so an
-        // upgrade re-registers the row. Without that the push route would keep
-        // classifying an upgraded device by the version it first registered
-        // under, and never address the named Android channel.
-        appVersion: user_push_tokens.app_version,
-      })
-      .from(user_push_tokens)
-      .where(eq(user_push_tokens.user_id, ctx.user.id));
-  }),
+  getMyPushTokens: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
+    .query(async ({ ctx }) => {
+      return db
+        .select({
+          token: user_push_tokens.token,
+          platform: user_push_tokens.platform,
+          // The client compares this against the app's active language: the
+          // server row, not a client-side cache, decides whether a re-register
+          // is needed. Null means English.
+          locale: user_push_tokens.locale,
+          // The client compares this against the running app version so an
+          // upgrade re-registers the row. Without that the push route would keep
+          // classifying an upgraded device by the version it first registered
+          // under, and never address the named Android channel.
+          appVersion: user_push_tokens.app_version,
+        })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, ctx.user.id));
+    }),
 
   lookupDeliveryRegistrations: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .input(
       z.object({
         expoToken: z.string().min(1).optional(),
@@ -2750,44 +2782,47 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification Preferences ──────────────────────────────────────
 
-  getNotificationPreferences: baseProcedure.query(async ({ ctx }) => {
-    const [row] = await db
-      .select({
-        agent_push_enabled: user_notification_preferences.agent_push_enabled,
-        chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-        agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-        session_status_enabled: user_notification_preferences.session_status_enabled,
-        kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-        balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-        spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-        security_findings_enabled: user_notification_preferences.security_findings_enabled,
-        notification_previews: user_notification_preferences.notification_previews,
-      })
-      .from(user_notification_preferences)
-      .where(eq(user_notification_preferences.user_id, ctx.user.id))
-      .limit(1);
-    // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
-    // column `agent_push_enabled`; ship both keys for shipped-client compat.
-    const agentPushEnabled = row?.agent_push_enabled ?? true;
-    const capabilities = await computeNotificationCapabilities(ctx.user.id);
-    return {
-      chatMessages: row?.chat_messages_enabled ?? true,
-      agentAttention: row?.agent_attention_enabled ?? true,
-      agentUpdates: agentPushEnabled,
-      sessionStatus: row?.session_status_enabled ?? true,
-      kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-      balanceAlerts: row?.balance_alerts_enabled ?? true,
-      spendAlerts: row?.spend_alerts_enabled ?? true,
-      securityFindings: row?.security_findings_enabled ?? true,
-      notificationPreviews: row?.notification_previews ?? 'generic',
-      agentPushEnabled,
-      capabilities,
-    };
-  }),
+  getNotificationPreferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
+    .query(async ({ ctx }) => {
+      const [row] = await db
+        .select({
+          agent_push_enabled: user_notification_preferences.agent_push_enabled,
+          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
+          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
+          session_status_enabled: user_notification_preferences.session_status_enabled,
+          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
+          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
+          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
+          security_findings_enabled: user_notification_preferences.security_findings_enabled,
+          notification_previews: user_notification_preferences.notification_previews,
+        })
+        .from(user_notification_preferences)
+        .where(eq(user_notification_preferences.user_id, ctx.user.id))
+        .limit(1);
+      // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
+      // column `agent_push_enabled`; ship both keys for shipped-client compat.
+      const agentPushEnabled = row?.agent_push_enabled ?? true;
+      const capabilities = await computeNotificationCapabilities(ctx.user.id);
+      return {
+        chatMessages: row?.chat_messages_enabled ?? true,
+        agentAttention: row?.agent_attention_enabled ?? true,
+        agentUpdates: agentPushEnabled,
+        sessionStatus: row?.session_status_enabled ?? true,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
+        balanceAlerts: row?.balance_alerts_enabled ?? true,
+        spendAlerts: row?.spend_alerts_enabled ?? true,
+        securityFindings: row?.security_findings_enabled ?? true,
+        notificationPreviews: row?.notification_previews ?? 'generic',
+        agentPushEnabled,
+        capabilities,
+      };
+    }),
 
   // ─── Notification History ──────────────────────────────────────────
 
   getNotificationHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .input(
       z.object({
         /**
@@ -2812,6 +2847,7 @@ export const userRouter = createTRPCRouter({
     ),
 
   setNotificationPreferences: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
     .input(
       z.object({
         chatMessages: z.boolean().optional(),

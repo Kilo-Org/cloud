@@ -7,6 +7,9 @@ const KILO_API_WRITE_SESSION_KEYS: Partial<Record<string, SessionIdInputKey>> = 
   answerPermission: 'sessionId',
   interruptSession: 'sessionId',
   rejectQuestion: 'sessionId',
+  cancelQueuedMessage: 'sessionId',
+  refreshWorktreeChanges: 'cloudAgentSessionId',
+  removeWorkspaceSnapshot: 'sessionId',
 };
 
 export function kiloApiWriteSessionKey(path: string): SessionIdInputKey | undefined {

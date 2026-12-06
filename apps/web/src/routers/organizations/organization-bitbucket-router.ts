@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -180,27 +181,31 @@ function rethrowBitbucketMutationError(error: unknown): never {
 }
 
 export const organizationBitbucketRouter = createTRPCRouter({
-  getStatus: baseProcedure.input(OrganizationIdInputSchema).query(async ({ ctx, input }) => {
-    const role = await ensureOrganizationAccess(ctx, input.organizationId);
-    const canManage = role === 'owner' || role === 'billing_manager';
-    const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
-      input.organizationId
-    );
-    if (workspaceAccessTokenStatus.integrationId) {
-      return {
-        ...workspaceAccessTokenStatus,
-        canManage,
-      };
-    }
+  getStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(OrganizationIdInputSchema)
+    .query(async ({ ctx, input }) => {
+      const role = await ensureOrganizationAccess(ctx, input.organizationId);
+      const canManage = role === 'owner' || role === 'billing_manager';
+      const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
+        input.organizationId
+      );
+      if (workspaceAccessTokenStatus.integrationId) {
+        return {
+          ...workspaceAccessTokenStatus,
+          canManage,
+        };
+      }
 
-    const oauthStatus = await getBitbucketOAuthIntegrationStatus(
-      { type: 'org', id: input.organizationId },
-      canManage
-    );
-    return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
-  }),
+      const oauthStatus = await getBitbucketOAuthIntegrationStatus(
+        { type: 'org', id: input.organizationId },
+        canManage
+      );
+      return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
+    }),
 
   connect: organizationBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -239,6 +244,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   replaceToken: organizationBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ReplaceTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -284,6 +290,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   refreshRepositories: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -322,6 +329,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   disconnect: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(({ ctx, input }) =>
       runBitbucketWrite(

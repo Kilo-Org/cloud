@@ -1,11 +1,7 @@
 /* eslint-disable capitalized-comments, import/no-nodejs-modules -- the scans are the test's subject */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import {
-  KILO_EXTENSION_CLIENT_ID,
-  KILO_API_UTS_PROCEDURE_SCOPES,
-  utsScopeEntry,
-} from '@kilocode/uts-contracts';
+import { KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { cloudAgentScopeFor, trpcScopeFor } from './account-credential';
@@ -77,7 +73,6 @@ describe('every product call runs on a UTS token', () => {
       const scope = trpcScopeFor(path);
       expect(granted.has(scope)).toBe(true);
       expect(utsScopeEntry(scope)?.allowedClients).toContain(KILO_EXTENSION_CLIENT_ID);
-      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
     }
   });
 

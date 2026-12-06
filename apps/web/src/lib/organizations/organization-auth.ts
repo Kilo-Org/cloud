@@ -2,6 +2,8 @@ import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { Organization, User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -185,6 +187,12 @@ export async function getAuthorizedOrgContext(
      * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
      */
     uts?: KiloApiUtsScope;
+    /**
+     * The earlier contract of a route that changed scope: a stored grant that still presents this
+     * scope is admitted under its own registry entry. The presented scope is read unverified only
+     * to select the policy; the verifier still checks signature, claims and this exact scope.
+     */
+    utsAlternate?: KiloApiUtsScope;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -195,11 +203,19 @@ export async function getAuthorizedOrgContext(
       ? getUserFromAuthOverride
       : getUserFromAuth;
 
+  let utsScope = options.uts;
+  if (options.uts !== undefined && options.utsAlternate !== undefined) {
+    const headerList = options.requestHeaders ?? (await headers());
+    const presented = presentedUtsScope(
+      extractBearerToken(headerList.get('authorization') ?? '') ?? ''
+    );
+    if (presented === options.utsAlternate) utsScope = options.utsAlternate;
+  }
   const auth = await getUserFromAuthFn({
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
-    ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
+    ...(utsScope !== undefined && { uts: { scope: utsScope, organizationId: id } }),
   });
   if (auth.authFailedResponse) {
     return {

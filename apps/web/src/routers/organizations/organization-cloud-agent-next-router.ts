@@ -412,6 +412,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * initiateFromPreparedSession.
    */
   prepareSession: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(organizationPrepareSessionNextSchema)
     .output(basePrepareSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -670,6 +671,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * The client connects to the streamUrl separately to receive events.
    */
   initiateFromPreparedSession: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(InitiateFromPreparedSessionInput)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -726,6 +728,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * The client connects to the streamUrl separately to receive events.
    */
   sendMessage: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(SendMessageInput)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -887,6 +890,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeChanges: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(WorktreeChangesInput)
     .output(getWorktreeChangesOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -905,6 +909,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   refreshWorktreeChanges: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(WorktreeChangesInput)
     .output(refreshWorktreeChangesOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -923,6 +928,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeFile: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(WorktreeFileInput)
     .output(getWorktreeFileOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1121,6 +1127,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   createPreview: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(CreatePreviewInput)
     .output(baseCreatePreviewNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -1162,6 +1169,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   listPreviewServices: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListPreviewServicesInput)
     .output(baseListPreviewServicesNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1277,6 +1285,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * Generate a presigned URL for uploading a canonical Cloud Agent attachment.
    */
   getAttachmentUploadUrl: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(AttachmentUploadUrlInput)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentUploadUrl({
@@ -1296,6 +1305,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * membership.
    */
   releasePendingUploads: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(ReleasePendingUploadsInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1307,6 +1317,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * Interrupt a running session by killing all associated processes (organization context).
    */
   interruptSession: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(InterruptSessionInput)
     .output(
       z.object({
@@ -1376,6 +1387,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorkspaceSnapshotRecovery: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
@@ -1397,6 +1409,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * (organization context).
    */
   removeWorkspaceSnapshot: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
@@ -1417,6 +1430,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * `{ dropped: false }`.
    */
   cancelQueuedMessage: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(CancelQueuedMessageInput)
     .output(z.object({ dropped: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1440,6 +1454,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   answerQuestion: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(AnswerQuestionInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1467,6 +1482,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   rejectQuestion: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(RejectQuestionInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1493,6 +1509,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   answerPermission: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(AnswerPermissionInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -1522,6 +1539,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * widget approve needs this organization-scoped twin beside `answerPermission`.
    */
   getPendingInteractions: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead })
     .input(GetPendingInteractionsInput)
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1557,6 +1575,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * Returns sanitized session info (no secrets).
    */
   getSessionMessagesPage: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(GetSessionMessagesPageInput)
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1674,6 +1693,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getSession: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(GetSessionInput)
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1724,6 +1744,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getSandboxStatus: baseProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+    })
     .input(GetSandboxStatusInput)
     .output(baseGetSandboxStatusNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1767,6 +1791,11 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * List GitHub repositories available for cloud agent sessions (organization context).
    */
   listGitHubRepositories: baseProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+    })
     .input(ListGitHubRepositoriesInput)
     .output(
       z.object({
@@ -1836,6 +1865,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * List GitLab repositories available for cloud agent sessions (organization context).
    */
   listGitLabRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(ListGitLabRepositoriesInput)
     .output(
       z.object({
@@ -1873,6 +1903,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   listBitbucketRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(ListBitbucketRepositoriesInput)
     .output(BitbucketOrganizationRepositoryListResultSchema)
     .query(async ({ ctx, input }) => {
@@ -1916,6 +1947,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * runs `ensureOrganizationAccess` before the resolver sees the input.
    */
   listRepositoryBranches: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(
       z
         .object({

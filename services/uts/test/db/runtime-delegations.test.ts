@@ -1610,7 +1610,7 @@ describe('Cloud Agent runtime delegation', () => {
     }
   );
 
-  it('refuses an organization-bound grant without selected-organization SSO', async () => {
+  it('refuses an organization-bound grant without an active membership', async () => {
     const orgId = randomUUID();
     const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {
       provenance: false,
@@ -1621,6 +1621,18 @@ describe('Cloud Agent runtime delegation', () => {
       orgId,
     ]);
     expect(row.rowCount).toBe(0);
+  });
+
+  it('ends a non-SSO delegation when its membership is removed', async () => {
+    const orgId = randomUUID();
+    const { id } = await issue(orgId);
+    expect((await act(id)).status).toBe(200);
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+       WHERE org_id = $1`,
+      [orgId]
+    );
+    await invalidGrant(await act(id));
   });
 
   it('refuses a read-scope subject and stores no delegation', async () => {
@@ -1733,10 +1745,15 @@ describe('Cloud Agent runtime delegation', () => {
     }
   });
 
-  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+  it('ends an SSO-required delegation whose selected-organization SSO changed on either isolate', async () => {
     const orgId = randomUUID();
     const { id } = await issue(orgId);
     expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+       VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
     for (const status of ['inactive', 'active']) {
       await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
         orgId,

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createBotKeyString, createPatString, parseBotKey, parsePat } from '@kilocode/verify';
 
 /**
  * The format of PATs and org bot keys (design 5.3):
@@ -11,10 +12,11 @@ import { Buffer } from 'node:buffer';
  * - checksum: CRC-32 (IEEE) of the ASCII text `<prefix><body>`, as 4 big-endian bytes in base64url
  *   without padding.
  *
- * The PAT format is the one `@kilocode/verify` parses (`createPatString`, `parsePat`, `hashPat`,
- * `patReference`); `test/unit/pat-format.test.ts` pins it with fixed vectors. The checksum lets a
- * verifier refuse a mistyped or made-up value offline, and lets secret scanners match the format
- * with few false positives. UTS stores the SHA-256 of the whole value and its last four characters.
+ * `@kilocode/verify` owns creation and parsing (`createPatString`, `createBotKeyString`,
+ * `parsePat`, `parseBotKey`); this module adds the deterministic byte-body form its test vectors
+ * use and the hash and reference forms UTS stores. The checksum lets a verifier refuse a mistyped
+ * or made-up value offline, and lets secret scanners match the format with few false positives.
+ * UTS stores the SHA-256 of the whole value and its last four characters.
  */
 
 export const PAT_PREFIX = 'kilo_pat_';
@@ -24,14 +26,6 @@ export type SecretKind = 'pat' | 'bot_key';
 
 const PREFIXES: Readonly<Record<SecretKind, string>> = { pat: PAT_PREFIX, bot_key: BOT_KEY_PREFIX };
 const RANDOM_BYTES = 32;
-const BODY_LENGTH = 43;
-const CHECKSUM_LENGTH = 6;
-/** Both prefixes are 9 characters, so both formats are 58 characters long. */
-const SECRET_LENGTH = PAT_PREFIX.length + BODY_LENGTH + CHECKSUM_LENGTH;
-const PATTERNS: Readonly<Record<SecretKind, RegExp>> = {
-  pat: /^kilo_pat_[A-Za-z0-9_-]{49}$/,
-  bot_key: /^kilo_bot_[A-Za-z0-9_-]{49}$/,
-};
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -62,17 +56,12 @@ export function secretOfBytes(kind: SecretKind, randomBytes: Uint8Array): string
 
 /** A new secret from 32 bytes of `crypto.getRandomValues`. UTS shows it once. */
 export function createSecret(kind: SecretKind): string {
-  return secretOfBytes(kind, crypto.getRandomValues(new Uint8Array(RANDOM_BYTES)));
+  return kind === 'pat' ? createPatString() : createBotKeyString();
 }
 
 /** The offline check: prefix, length, alphabet, canonical body, checksum. No I/O. */
 export function isWellFormedSecret(kind: SecretKind, value: string): boolean {
-  if (value.length !== SECRET_LENGTH || !PATTERNS[kind].test(value)) return false;
-  const prefix = PREFIXES[kind];
-  const body = value.slice(prefix.length, prefix.length + BODY_LENGTH);
-  const decoded = Buffer.from(body, 'base64url');
-  if (decoded.byteLength !== RANDOM_BYTES || decoded.toString('base64url') !== body) return false;
-  return checksum(`${prefix}${body}`) === value.slice(prefix.length + BODY_LENGTH);
+  return kind === 'pat' ? parsePat(value).ok : parseBotKey(value).ok;
 }
 
 /** The SHA-256 of the whole value: what the identity store keeps and looks up. */

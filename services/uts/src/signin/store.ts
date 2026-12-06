@@ -1,5 +1,5 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { readIssuerBrowserSession } from '../bff/issuer-session';
+import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
@@ -243,7 +243,7 @@ export type DeviceExchangeResult =
 export type SignInStore = {
   readSession(
     sessionTokenHash: Uint8Array,
-    selectedOrganizationId?: string
+    selectedOrganization?: SelectedOrganizationSession
   ): Promise<BrowserSession | null>;
   cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
@@ -278,10 +278,8 @@ export function signInAccess(connectionString: string, context: WaitUntil): Sign
 /** Every sign-in statement over one identity-store connection. */
 export function identityStoreSignIn(store: IdentityStore): SignInStore {
   return {
-    readSession: (sessionTokenHash, selectedOrganizationId) =>
-      store.transaction(tx =>
-        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganizationId)
-      ),
+    readSession: (sessionTokenHash, selectedOrganization) =>
+      store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
     cliOrgPreflight: (sessionTokenHash, orgId) =>
       store.transaction(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash);

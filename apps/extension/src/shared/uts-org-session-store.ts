@@ -253,13 +253,6 @@ async function writeAt(
   }
 }
 
-export async function deleteOrgSession(
-  environment: UtsEnvironment,
-  identity: OrgRecordIdentity
-): Promise<void> {
-  await deleteOrgRecord(environment, orgRecordKey(identity.accountId, identity.organizationId));
-}
-
 /** Moves one live grant to its revoking key in one transaction, then tells the store listeners. */
 export async function moveOrgSessionToRetiring(
   environment: UtsEnvironment,
@@ -388,88 +381,6 @@ export async function listOrgSessions(
       const subject = parsed.kind === 'active' ? parsed.account.subject : parsed.accountId;
       return subject === accountId ? [parsed] : [];
     });
-  } finally {
-    database.close();
-  }
-}
-
-/** Removes every organization grant of one account, for sign-out or an account switch. */
-export async function clearOrgSessions(
-  environment: UtsEnvironment,
-  accountId: string | null
-): Promise<void> {
-  if (accountId === null) {
-    return;
-  }
-  const database = await openStore(environment);
-  try {
-    const { promise, resolve, reject } = Promise.withResolvers<{
-      keys: IDBValidKey[];
-      values: unknown[];
-    }>();
-    const transaction = database.transaction(objectStore, 'readwrite');
-    const store = transaction.objectStore(objectStore);
-    const keysRequest = store.getAllKeys();
-    const valuesRequest = store.getAll();
-    transaction.addEventListener(
-      'complete',
-      () => {
-        resolve({ keys: keysRequest.result, values: valuesRequest.result });
-      },
-      { once: true }
-    );
-    transaction.addEventListener(
-      'error',
-      () => {
-        reject(transaction.error);
-      },
-      { once: true }
-    );
-    const { keys, values } = await promise;
-    const removing: IDBValidKey[] = [];
-    const removed: OrgSessionChange[] = [];
-    for (const [index, key] of keys.entries()) {
-      const record = recordSchema.safeParse(values[index]);
-      if (record.success) {
-        const owned =
-          record.data.kind === 'active'
-            ? record.data.account.subject === accountId
-            : record.data.accountId === accountId;
-        if (owned) {
-          removing.push(key);
-          removed.push({
-            accountId,
-            organizationId: record.data.organizationId,
-          });
-        }
-      }
-    }
-    if (removing.length === 0) {
-      return;
-    }
-    const deletion = Promise.withResolvers<void>();
-    const deleteTransaction = database.transaction(objectStore, 'readwrite');
-    deleteTransaction.addEventListener(
-      'complete',
-      () => {
-        deletion.resolve();
-      },
-      { once: true }
-    );
-    deleteTransaction.addEventListener(
-      'abort',
-      () => {
-        deletion.reject(deleteTransaction.error);
-      },
-      { once: true }
-    );
-    for (const key of removing) {
-      deleteTransaction.objectStore(objectStore).delete(key);
-    }
-    await deletion.promise;
-    for (const change of removed) {
-      notify(environment, change);
-    }
   } finally {
     database.close();
   }

@@ -31,8 +31,10 @@ const schemas = z.discriminatedUnion('kind', [
   }),
 ]);
 type StoredRecord = z.infer<typeof schemas>;
-type SessionRecord =
-  | (Omit<Extract<StoredRecord, { kind: 'active' }>, 'keys'> & { keys: CryptoKeyPair })
+export type StoredUtsSession =
+  | (Omit<Extract<StoredRecord, { kind: 'active' }>, 'keys'> & {
+      keys: CryptoKeyPair | undefined;
+    })
   | Extract<StoredRecord, { kind: 'revoking' }>;
 
 const changes = new Map<UtsEnvironment, BroadcastChannel>();
@@ -74,7 +76,9 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   return promise;
 }
 
-export async function readSession(environment: UtsEnvironment) {
+export async function readSession(
+  environment: UtsEnvironment
+): Promise<StoredUtsSession | undefined> {
   const db = await openStore(environment);
   try {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
@@ -108,7 +112,7 @@ export async function readSession(environment: UtsEnvironment) {
 
 export async function writeSession(
   environment: UtsEnvironment,
-  record?: SessionRecord,
+  record?: StoredUtsSession,
   signal?: AbortSignal
 ): Promise<void> {
   const checked = record === undefined ? undefined : schemas.parse(record);

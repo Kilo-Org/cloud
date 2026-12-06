@@ -169,15 +169,6 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'git-token-service:bitbucket.repositories.read',
 ]);
 
-/** The Cloud Agent Next control scopes one operation each; a call names an organization only to
- * mint an organization-bound token. */
-export type CloudAgentControlScope =
-  | 'cloud-agent-next:sessions.read'
-  | 'cloud-agent-next:sessions.write'
-  | 'cloud-agent-next:sessions.terminal'
-  | 'cloud-agent-next:sessions.preview'
-  | 'cloud-agent-next:sessions.delete';
-
 /**
  * One access token for the browser session's subject: the exact registered scope, the
  * organization only for a scope the registry binds to one and, for an inherited role, the

@@ -9,7 +9,7 @@ import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-pr
 
 /**
  * The link opts into selected Web procedures whose scope the sign-in grant holds. This suite fails
- * when the app grows a call path the link does not route and that is not in the checked-in ratchet.
+ * when the app grows a call path the link does not route.
  *
  * The app reaches the router through three fixed entries (`trpc` from `useTRPC()` and from
  * parameters typed from it, the `trpcClient` exported by `lib/trpc`, and `utils` from `useUtils()`)
@@ -17,14 +17,10 @@ import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-pr
  * client; those bound names are discovered from their constructor line. A binding such as
  * `const user = trpcClient.user` or `const { get } = trpc.user` becomes an alias for the prefixed
  * path, and an assignment from a client handle the scanner cannot resolve fails the suite.
- *
- * `uts-procedure-gaps.json` lists the paths the app calls today that the link does not route.
- * Phase B removes entries as it routes them, and the last one deletes the file.
  */
 
 const SOURCE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const COVERAGE_FILE = fileURLToPath(new URL('uts-procedure-coverage.test.ts', import.meta.url));
-const RATCHET_FILE = fileURLToPath(new URL('uts-procedure-gaps.json', import.meta.url));
 
 /** The fixed client entries: `useTRPC()`, the imperative client, and `useUtils()`. */
 const CLIENT_ENTRIES = ['trpc', 'trpcClient', 'utils'] as const;
@@ -257,30 +253,15 @@ function unresolvedAssignments(): string[] {
 }
 
 const ROUTED = mobileUtsRoutedProcedures();
-const RATCHET: readonly string[] = JSON.parse(readFileSync(RATCHET_FILE, 'utf8')) as string[];
 
 describe('mobile UTS procedure coverage', () => {
-  it('accounts for every call path in mobile routing or the checked-in ratchet', () => {
-    const uncovered = [...calledProcedurePaths()]
-      .filter(path => !ROUTED.has(path) && !RATCHET.includes(path))
-      .sort();
+  it('accounts for every call path in mobile routing', () => {
+    const uncovered = [...calledProcedurePaths()].filter(path => !ROUTED.has(path)).sort();
     expect(uncovered).toEqual([]);
   });
 
   it('resolves every assignment made from a client handle', () => {
     expect(unresolvedAssignments()).toEqual([]);
-  });
-
-  it('keeps the ratchet to paths the mobile link does not route', () => {
-    expect(RATCHET.filter(path => ROUTED.has(path))).toEqual([]);
-  });
-
-  it('keeps no ratchet gaps: every call path is routed', () => {
-    expect(RATCHET).toEqual([]);
-  });
-
-  it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {
-    expect([...RATCHET].sort()).toEqual([...RATCHET]);
   });
 
   it('routes each procedure to the scope its receiver declares', () => {

@@ -848,11 +848,19 @@ describe('selected organization MCP delegation', () => {
       [browserSessionId]
     );
     await expect(current()).resolves.toBe(true);
+    const introspect = () =>
+      grants.introspect({ tokenHash: refreshTokenHash, clientId, proof: null });
+    await expect(introspect()).resolves.toMatchObject({
+      outcome: 'active',
+      kind: 'third_party',
+      grantId,
+    });
     await owner.query(
       `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
       [workosConnectionId]
     );
     await expect(current()).resolves.toBe(false);
+    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
     await owner.query(
       `UPDATE uts.sso_connections SET status = 'active' WHERE workos_connection_id = $1`,

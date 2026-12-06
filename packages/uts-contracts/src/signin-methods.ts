@@ -76,10 +76,6 @@ export const UTS_SIGNUP_PATH = '/signin/create';
 export const UTS_SIGNIN_MODE_PARAM = 'mode';
 export const UTS_SIGNIN_MODE_SIGNUP = 'signup';
 
-/** Design 5.3: a sign-in email's link and code live 10 minutes; a code takes 5 wrong entries. */
-export const UTS_EMAIL_SIGN_IN_LIFETIME_SECONDS = 600;
-export const UTS_EMAIL_CODE_ENTRIES = 5;
-
 export const UTS_SIGN_IN_RESOLVE_SCOPE = 'web:uts-sign-in.resolve';
 export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
 

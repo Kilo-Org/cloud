@@ -144,6 +144,27 @@ export async function orgSsoRequired(tx: UtsDb, subject: string, orgId: string):
   return policy?.enforcement === 'required';
 }
 
+/**
+ * Whether a selected organization that does not require SSO still has the account as an active
+ * member. It takes the same locks a selected-SSO check does, so a membership removal cannot
+ * commit between the check and the write that depends on it.
+ */
+export async function selectedOrgMembershipIsCurrent(
+  tx: UtsDb,
+  subject: string,
+  orgId: string
+): Promise<boolean> {
+  await lockSelectedOrgAuthority(tx, subject, orgId);
+  const membership = alias(orgMemberships, 'selected_member');
+  const [member] = await tx
+    .select({ status: membership.status, account: accounts.status })
+    .from(membership)
+    .innerJoin(accounts, eq(accounts.id, membership.accountId))
+    .where(and(eq(membership.orgId, orgId), eq(membership.accountId, subject)))
+    .for('share', { of: membership, noWait: true });
+  return member?.status === 'active' && member.account === 'active';
+}
+
 export async function selectedOrgSsoIsCurrent(
   tx: UtsDb,
   subject: string | null,

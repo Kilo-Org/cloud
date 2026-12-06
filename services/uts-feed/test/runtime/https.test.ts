@@ -182,7 +182,9 @@ describe('the caller check', () => {
     for (const path of PATHS) {
       const response = await get(pathOf(path), envOf({}, reads.binding));
       expect(response.status).toBe(401);
-      expect(response.headers.get('WWW-Authenticate')).toMatch(/^Bearer resource_metadata="/);
+      const challenge = response.headers.get('WWW-Authenticate');
+      expect(challenge).toMatch(/^Bearer/);
+      expect(challenge).not.toContain('resource_metadata');
     }
     expect(reads.calls).toEqual([]);
   });
@@ -331,7 +333,9 @@ describe('the staging feed as deployed', () => {
     for (const path of PATHS) {
       const response = await get(pathOf(path), stagingEnv(reads.binding));
       expect(response.status).toBe(401);
-      expect(response.headers.get('WWW-Authenticate')).toMatch(/^Bearer resource_metadata="/);
+      const challenge = response.headers.get('WWW-Authenticate');
+      expect(challenge).toMatch(/^Bearer/);
+      expect(challenge).not.toContain('resource_metadata');
     }
     expect(reads.calls).toEqual([]);
   });

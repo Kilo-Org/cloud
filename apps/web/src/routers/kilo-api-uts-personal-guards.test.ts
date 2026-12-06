@@ -128,16 +128,42 @@ describe('UTS personal-only Agent history guards', () => {
     expect(JSON.stringify(list)).toContain(ORG_ID);
   });
 
-  it('refuses an explicit organization to a UTS active-session list and stays personal when omitted', async () => {
+  it('admits a member organization to a UTS active-session list and stays personal when omitted', async () => {
+    const unknownPersonalId = 'ses_uts_unattributed_guard_01';
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({
+          sessions: [
+            {
+              id: unknownPersonalId,
+              status: 'busy',
+              title: TITLE,
+              connectionId: 'conn-uts-personal',
+            },
+            { id: ORG_ID, status: 'busy', title: TITLE, connectionId: 'conn-uts-org' },
+          ],
+        })
+      )
+    );
+
     const uts = await createUtsBearerCallerForUser(user.id);
+    const memberList = await uts.activeSessions.list({ organizationId: organization.id });
+    expect(memberList.sessions.map(session => session.id)).toEqual([ORG_ID]);
+
+    const personalList = await uts.activeSessions.list();
+    expect(personalList.sessions.map(session => session.id)).toEqual([unknownPersonalId]);
+
+    const foreignUser = await insertTestUser();
+    const foreignOrganization = await createTestOrganization(
+      'UTS Personal Guards Foreign Org',
+      foreignUser.id,
+      0
+    );
+    fetchSpy.mockClear();
     await expect(
-      uts.activeSessions.list({ organizationId: organization.id })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    fetchSpy = mockWorker();
-    await uts.activeSessions.list();
-    expect(fetchSpy).toHaveBeenCalled();
-    const listUrl = fetchSpy.mock.calls[0]?.[0];
-    expect(String(listUrl)).not.toContain(`organizationId=${organization.id}`);
+      uts.activeSessions.list({ organizationId: foreignOrganization.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('keeps the legacy explicit-organization active list unchanged', async () => {

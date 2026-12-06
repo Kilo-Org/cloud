@@ -277,7 +277,6 @@ type RoutedRoute = Exclude<
   {
     kind:
       | 'import'
-      | 'import_status'
       | 'import_continuity'
       | 'readiness'
       | 'organization_hold'
@@ -297,7 +296,7 @@ async function routeResponse(
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
-      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload, true));
+      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
     case 'hold': {
       const result = await runAuthorityHold(deps, route.action, body, workload);
       if (result.outcome === 'invalid_request') return invalidRequest();
@@ -348,7 +347,6 @@ export async function handleInternalRequest(
 ): Promise<Response | null> {
   const route = routeOf(pathname);
   if (route === null) return null;
-  if (route.kind === 'organization_hold' && !deps.organizationHold) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }

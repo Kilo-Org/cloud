@@ -14,7 +14,6 @@ import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/cont
 import { rootRouter } from '@/routers/root-router';
 import { CATALOG_JSON_PATH, collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
   ORG_PENDING_INTERACTIONS_PROCEDURE,
@@ -531,57 +530,6 @@ describe('policy table against the router', () => {
       thirdPartySafe: false,
     });
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
-  });
-
-  test('every procedure the mobile app calls declares a UTS scope', () => {
-    const ratchet: string[] = JSON.parse(
-      readFileSync(
-        join(
-          __dirname,
-          '..',
-          '..',
-          '..',
-          '..',
-          '..',
-          'apps',
-          'mobile',
-          'src',
-          'lib',
-          'auth',
-          'uts-procedure-gaps.json'
-        ),
-        'utf8'
-      )
-    );
-    // The ratchet stores one namespace alias (`organizations.securityAgent`) beside its leaves;
-    // a path with no declaration of its own is a namespace exactly when a call extends it.
-    // Legacy-only paths have no UTS declaration on purpose:
-    // * `activeSessions.widgetCredential` is replaced by the UTS widget grant exchange, and
-    // * `kiloChat.getToken` is replaced by the Chat-audience grant-bound mint.
-    // The rest are still served to the legacy bearer only: the Web receiver cannot route them for
-    // a UTS grant yet (passkey management and current session retirement need the issuer's device
-    // inventory; the personal pending read needs its own worker-forwarded scope). Session
-    // deletion declares the sessions-write scope: the UTS-only mobile app has no legacy bearer
-    // left to call it with, and its hosted-workspace branch keeps its own scoped-session check.
-    const LEGACY_ONLY: Readonly<Record<string, true>> = Object.fromEntries(
-      [
-        'activeSessions.widgetCredential',
-        'cloudAgentNext.getPendingInteractions',
-        'kiloChat.getToken',
-        'user.deletePasskey',
-        'user.renamePasskey',
-        'user.revokeCurrentDeviceSession',
-      ].map(path => [path, true] as const)
-    );
-    const missing = ratchet.filter(
-      path =>
-        LEGACY_ONLY[path] !== true &&
-        !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path) &&
-        !ratchet.some(other => other.startsWith(`${path}.`))
-    );
-    expect(missing).toEqual([]);
-    // The mobile link routes every call path now, so the ratchet is empty.
-    expect(ratchet).toEqual([]);
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

@@ -76,7 +76,7 @@ export type VerifyFailure = {
   body: FailureBody | null;
 };
 
-/** Builds failures that share one `resource_metadata` URL. */
+/** Builds failures that share one `resource_metadata` URL, or name none when the service serves no document. */
 export type Failures = {
   missingCredential(): VerifyFailure;
   invalidToken(reason: FailureReason): VerifyFailure;
@@ -90,15 +90,19 @@ export type Failures = {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-export function createFailures(resourceMetadataUrl: string): Failures {
-  const metadata = `resource_metadata="${resourceMetadataUrl}"`;
+export function createFailures(resourceMetadataUrl?: string): Failures {
+  /* The bare challenge needs only a space; the parameterized ones follow another parameter. */
+  const bare =
+    resourceMetadataUrl === undefined ? '' : ` resource_metadata="${resourceMetadataUrl}"`;
+  const metadata =
+    resourceMetadataUrl === undefined ? '' : `, resource_metadata="${resourceMetadataUrl}"`;
   return {
     missingCredential: () => ({
       ok: false,
       status: 401,
       error: null,
       reason: 'missing_credential',
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer ${metadata}` },
+      headers: { ...NO_STORE, 'www-authenticate': `Bearer${bare}` },
       body: null,
     }),
     invalidToken: reason => ({
@@ -106,7 +110,7 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       status: 401,
       error: 'invalid_token',
       reason,
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_token", ${metadata}` },
+      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_token"${metadata}` },
       body: { error: 'invalid_token' },
     }),
     insufficientScope: (reason, requiredScope) => ({
@@ -116,7 +120,7 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       reason,
       headers: {
         ...NO_STORE,
-        'www-authenticate': `Bearer error="insufficient_scope", scope="${requiredScope}", ${metadata}`,
+        'www-authenticate': `Bearer error="insufficient_scope", scope="${requiredScope}"${metadata}`,
       },
       body: { error: 'insufficient_scope', scope: requiredScope },
     }),
@@ -149,7 +153,7 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       status: 400,
       error: 'invalid_request',
       reason,
-      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_request", ${metadata}` },
+      headers: { ...NO_STORE, 'www-authenticate': `Bearer error="invalid_request"${metadata}` },
       body: { error: 'invalid_request' },
     }),
   };

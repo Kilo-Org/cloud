@@ -1,14 +1,26 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHolds, browserSessions } from '../db/schema';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  orgSsoRequired,
+  selectedOrgMembershipIsCurrent,
+  selectedOrgSsoFromBrowser,
+} from '../subjects/selected-sso';
 import { byteaParameter } from './session-queries';
+
+/**
+ * The selected organization the request names. `requireSso` makes the SSO proof unconditional
+ * (mobile and MCP selected-org scopes); without it the organization's own policy decides, and a
+ * non-SSO organization accepts any live session with an active membership.
+ */
+export type SelectedOrganizationSession = { organizationId: string; requireSso: boolean };
 
 export async function readIssuerBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  selectedOrganizationId?: string
+  selected?: SelectedOrganizationSession
 ) {
+  const selectedOrganizationId = selected?.organizationId;
   const match = and(
     eq(browserSessions.tokenHash, byteaParameter(tokenHash)),
     eq(browserSessions.status, 'active'),
@@ -72,17 +84,20 @@ export async function readIssuerBrowserSession(
       );
   }
   const authTime = new Date(live.authTime);
-  if (
-    selectedOrganizationId !== undefined &&
-    !(await selectedOrgSsoFromBrowser(
-      tx,
-      live.sessionId,
-      live.accountId,
-      selectedOrganizationId,
-      authTime.toISOString()
-    ))
-  )
-    return null;
+  if (selected !== undefined) {
+    const ssoOnly =
+      selected.requireSso || (await orgSsoRequired(tx, live.accountId, selected.organizationId));
+    const current = ssoOnly
+      ? (await selectedOrgSsoFromBrowser(
+          tx,
+          live.sessionId,
+          live.accountId,
+          selected.organizationId,
+          authTime.toISOString()
+        )) !== null
+      : await selectedOrgMembershipIsCurrent(tx, live.accountId, selected.organizationId);
+    if (!current) return null;
+  }
   return {
     sessionId: live.sessionId,
     accountId: live.accountId,

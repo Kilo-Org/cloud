@@ -1502,6 +1502,84 @@ describe('introspection', () => {
     expect(await introspect(grant.jkt)).toEqual({ outcome: 'inactive' });
   });
 
+  it('rechecks a first-party organization grant against its membership before answering', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const jkt = randomBytes(32);
+    const redirectUri = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'first_party', clientId: 'kilo-extension', dpopJkt: jkt },
+        accountId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-api'],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+        orgId,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['passkey'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    const refreshToken = `kilo_rt_${token()}`;
+    const grantId = randomUUID();
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId: 'kilo-extension',
+        redirectUri,
+        codeChallenge: challenge,
+        binding: { kind: 'first_party', proof: proofOf(jkt), clientClass: 'desktop', device },
+        grantId,
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    const introspect = () =>
+      grants.introspect({
+        tokenHash: sha256(refreshToken),
+        clientId: 'kilo-extension',
+        proof: proofOf(jkt),
+      });
+    await expect(introspect()).resolves.toMatchObject({
+      outcome: 'active',
+      kind: 'first_party',
+      grantId,
+    });
+    await expect(
+      owner.query(
+        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+         WHERE org_id = $1 AND account_id = $2`,
+        [orgId, accountId]
+      )
+    ).resolves.toMatchObject({ rowCount: 1 });
+    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
+    await expect(
+      owner.query(
+        `UPDATE uts.org_memberships SET status = 'active', removed_at = NULL, event_version = 3
+         WHERE org_id = $1 AND account_id = $2`,
+        [orgId, accountId]
+      )
+    ).resolves.toMatchObject({ rowCount: 1 });
+    await owner.query(
+      `INSERT INTO uts.web_organization_authority_holds
+         (intent_id, org_id, predecessor_version, operation_id, batch_digest, effect, state)
+       VALUES ($1, $2, 0, $3, $4, '{}'::jsonb, 'prepared')`,
+      [randomUUID(), orgId, randomUUID(), randomBytes(32)]
+    );
+    await expect(introspect()).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+  });
+
   it('answers for the active third-party token, not for a rotated one', async () => {
     const accountId = await insertAccount(owner);
     const family = await thirdPartyFamily(accountId);

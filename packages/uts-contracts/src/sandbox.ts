@@ -75,7 +75,6 @@ export const SandboxGrantRequestSchema = z.strictObject({
     .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
     .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS),
 });
-export type SandboxGrantRequest = z.infer<typeof SandboxGrantRequestSchema>;
 
 /** `expires_at` is the grant's persisted expiry in epoch seconds. */
 export const SandboxGrantResponseSchema = z.strictObject({
@@ -96,7 +95,6 @@ export const SandboxTokenRequestSchema = z.strictObject({
   grant_id: z.uuid(),
   scope: UtsScopeSchema,
 });
-export type SandboxTokenRequest = z.infer<typeof SandboxTokenRequestSchema>;
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */
 export const SandboxTokenResponseSchema = z.strictObject({

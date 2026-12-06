@@ -5,10 +5,8 @@ export { UtsManagerAuthDO } from './dos/UtsManagerAuthDO';
 export { UtsSignerDO } from './dos/UtsSignerDO';
 export { FeedReads } from './feed/reads';
 export { UtsFeedDO } from './feed/UtsFeedDO';
-export { BotKeyLookup, PatLookup } from './pat/entrypoint';
 export { SignerKeys } from './signer-keys';
 export { WidgetGrantReads } from './widget-grants';
-export { SubjectRevocation } from './subjects/entrypoint';
 export { TicketRedeemer } from './tickets/redeemer';
 
 import type { Env } from './env';

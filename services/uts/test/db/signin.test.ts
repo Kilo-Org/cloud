@@ -173,6 +173,38 @@ describe('browser sessions', () => {
     expect(seen.rows[0].recent).toBe(true);
   });
 
+  it('accepts an active membership for a non-SSO selected organization, and SSO proof when the policy requires it', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const session = await browserSession(accountId);
+    const selected = (requireSso: boolean) => ({ organizationId: orgId, requireSso });
+    expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    expect(await signIn.readSession(session.hash, selected(false))).toMatchObject({
+      sessionId: session.id,
+      accountId,
+    });
+    expect(await signIn.readSession(session.hash, selected(true))).toBeNull();
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
+    await owner.query(
+      `UPDATE uts.org_sso_policies SET enforcement = 'off', event_version = 2 WHERE org_id = $1`,
+      [orgId]
+    );
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+       WHERE org_id = $1 AND account_id = $2`,
+      [orgId, accountId]
+    );
+    expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
+  });
+
   it('read nothing for an unknown, revoked or expired session, or a blocked account', async () => {
     expect(await signIn.readSession(randomBytes(32))).toBeNull();
     const accountId = await insertAccount(owner);

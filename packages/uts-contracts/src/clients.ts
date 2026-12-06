@@ -75,7 +75,6 @@ export function isKiloExtensionRedirect(uri: string): boolean {
  * run enrolls the local opt-in build's own read-back callback instead (`UTS_EXTENSION_REDIRECT_URIS`).
  */
 export const KILO_EXTENSION_RELEASE_CHROME_ID = 'fpihhpdjnlhjpefblefklcegfmnmbmib';
-export const KILO_EXTENSION_RELEASE_FIREFOX_ID = 'browser-agent@kilo.ai';
 
 /** The exact callbacks the two released builds receive. */
 export const KILO_EXTENSION_RELEASE_REDIRECT_URIS: readonly string[] = [

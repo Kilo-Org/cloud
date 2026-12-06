@@ -14044,16 +14044,3 @@ export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
     }).onDelete('cascade'),
   ]
 );
-
-export const uts_guided_subject_reservations = pgTable(
-  'uts_guided_subject_reservations',
-  {
-    subject_digest: text().primaryKey(),
-    kilo_user_id: text(),
-    attempt_id: uuid(),
-    dispatch_replayed: boolean().notNull().default(false),
-    confirmed_at: timestamp({ withTimezone: true, mode: 'string' }),
-    quarantined_at: timestamp({ withTimezone: true, mode: 'string' }),
-  },
-  table => [index('idx_uts_guided_subject_reservations_user').on(table.kilo_user_id)]
-);

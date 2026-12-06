@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { chainSave } from '@/lib/hooks/save-chain';
 
+import { deleteAccountMetadata } from './account-metadata-write';
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
@@ -167,7 +168,11 @@ function isOfflineRestoreCandidate(error: unknown): boolean {
   if (!(error instanceof MobileUtsError)) {
     return true;
   }
-  return error.code === 'server_error' || error.code === 'request_failed';
+  return (
+    error.code === 'server_error' ||
+    error.code === 'request_failed' ||
+    error.code === 'temporarily_unavailable'
+  );
 }
 
 /** The account hint written after an authoritative identity read, or undefined when unavailable. */
@@ -179,6 +184,33 @@ async function readIdentityHint(): Promise<string | undefined> {
   }
 }
 
+/** Removes the hint that would otherwise restore a refused account's identity offline. */
+async function clearIdentityHint(): Promise<void> {
+  await deleteAccountMetadata(ACTIVE_USER_ID_KEY).catch(() => undefined);
+}
+
+/**
+ * Retires a grant the issuer definitively refused. Every caller holds the auth-transition queue,
+ * so nothing can write the store between the restore's read and this write. The durable
+ * `revoking` record makes a later offline launch read the device as signed out instead of
+ * restoring the identity hint; that launch retries the remote revocation.
+ */
+async function retireRefusedGrant(record: {
+  readonly key: string;
+  readonly refreshToken: string;
+}): Promise<void> {
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken: record.refreshToken,
+      key: nativeWidgetKeySchema.safeParse(record.key).data,
+    }),
+    storageOptions()
+  );
+  await clearIdentityHint();
+}
+
 /** Restores the stored grant. Every caller holds the auth-transition queue. */
 export async function restoreMobileGrant(
   epoch: number,
@@ -186,7 +218,15 @@ export async function restoreMobileGrant(
 ): Promise<MobileUtsSession | null> {
   const owner = active;
   const record = await readRecord();
-  if (record === null || record.kind === 'revoking') {
+  if (record === null) {
+    return null;
+  }
+  if (record.kind === 'revoking') {
+    // A signed-out launch retries the durable retirement: the issuer revocation and the local
+    // widget-key deletion settle before the record clears. A failure keeps it for the next
+    // launch or reconnect; the device stays signed out either way.
+    await clearRevokedRecord(record.refreshToken, record.key).catch(() => undefined);
+    await clearIdentityHint();
     return null;
   }
   const { key, refreshToken } = record;
@@ -199,15 +239,19 @@ export async function restoreMobileGrant(
     await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
-    if (
-      isScopeRefusal(error) &&
-      owner?.epoch === epoch &&
-      owner.session.refreshToken === refreshToken &&
-      active === owner &&
-      isCurrentAuthEpoch(epoch) &&
-      isRestoreCurrent()
-    ) {
-      active = undefined;
+    if (isScopeRefusal(error)) {
+      if (
+        owner?.epoch === epoch &&
+        owner.session.refreshToken === refreshToken &&
+        active === owner &&
+        isCurrentAuthEpoch(epoch) &&
+        isRestoreCurrent()
+      ) {
+        active = undefined;
+      }
+      // The refusal is terminal: retire the record and hint before the provider reports the
+      // session ended, so a later offline launch cannot restore signed-in UI.
+      await retireRefusedGrant(record);
     }
     if (!isScopeRefusal(error) && isOfflineRestoreCandidate(error) && isRestoreCurrent()) {
       // Offline launch: the grant cannot mint a token, but the stored report and the

@@ -587,17 +587,20 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
-      // A native UTS bearer reads only the caller's personal roster. An
-      // explicit organization is refused; an omitted one stays personal.
+      // A native UTS bearer reads only a roster it is entitled to: its personal
+      // one by default, or an explicitly requested organization's after a live
+      // membership check. An interactive UTS browser reads the scoped roster.
       if (ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true) {
-        if (requestedOrganizationId !== undefined && requestedOrganizationId !== null) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+        if (typeof requestedOrganizationId === 'string') {
+          await ensureMemberOrganizationAccess(ctx.user, requestedOrganizationId);
         }
+        return listActiveSessions({
+          userId: ctx.user.id,
+          organizationId: requestedOrganizationId ?? null,
+          includeCloudAgentSessions,
+        });
       }
-      const organizationId =
-        ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true
-          ? null
-          : requestedOrganizationId;
+      const organizationId = requestedOrganizationId;
       if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
         if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
         const { sessions } = await listScopedRoster(

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one cohesive reconciliation module: the read, clean and write of one per-account record store share the same invariants */
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   awaitActivityCleanupSettled,
@@ -234,7 +235,7 @@ async function runReconciliation(
 
   const outcomes = await Promise.all(
     owned.map(async record => {
-      const reconciled = await reconcileRecord(record);
+      const reconciled = await reconcileRecord(record, epoch);
       return reconciled;
     })
   );
@@ -257,11 +258,21 @@ async function runReconciliation(
 /**
  * Attempts every outstanding part of one record. Returns the record with its
  * remaining obligations, or null when nothing is left to retry.
+ *
+ * A sign-out or sign-in that moves the auth epoch during the attempt owns the
+ * records now: this attempt stops dispatching and leaves the record untouched
+ * for its owner.
  */
-async function reconcileRecord(record: LogoutCleanupRecord): Promise<LogoutCleanupRecord | null> {
+async function reconcileRecord(
+  record: LogoutCleanupRecord,
+  epoch: number
+): Promise<LogoutCleanupRecord | null> {
+  if (!isCurrentAuthEpoch(epoch)) {
+    return record;
+  }
   const [push, activity] = await Promise.all([
-    reconcilePushUnregister(record),
-    reconcileActivityUnregister(record),
+    reconcilePushUnregister(record, epoch),
+    reconcileActivityUnregister(record, epoch),
   ]);
   const next: LogoutCleanupRecord = {
     ...record,
@@ -303,8 +314,14 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
  * each attempt reads the token's current row first. A row the server no longer holds means the
  * token is already retired; a `success: false` answer keeps the token for the next attempt.
  * Only a record with a known owner reaches this: a null-owned record is never looked up.
+ *
+ * Every remote step is fenced by the auth epoch captured at the start: once a sign-out or
+ * sign-in moves it, this attempt must not look up or delete a row under the new owner's auth.
  */
-async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
+async function reconcilePushUnregister(
+  record: LogoutCleanupRecord,
+  epoch: number
+): Promise<{
   lookupPending: boolean;
   outstandingTokens: string[];
 }> {
@@ -340,7 +357,7 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   // retired: the lookup is owner-scoped and the row cannot belong to another
   // account.
   const settled = await Promise.all(
-    [...tokens].map(async token => ({ token, ok: await retirePushRegistration(token) }))
+    [...tokens].map(async token => ({ token, ok: await retirePushRegistration(token, epoch) }))
   );
   return {
     lookupPending,
@@ -351,12 +368,20 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
 /**
  * Retires one Expo push row by the version the server holds now. True when the
  * server holds none: the owner is known, so no row for that owner is retired.
+ * A stale epoch stops before the delete, because the lookup may already have
+ * run under the next owner's auth; the token stays for its own retry.
  */
-async function retirePushRegistration(token: string): Promise<boolean> {
+async function retirePushRegistration(token: string, epoch: number): Promise<boolean> {
+  if (!isCurrentAuthEpoch(epoch)) {
+    return false;
+  }
   try {
     const { expo } = await trpcClient.user.lookupDeliveryRegistrations.query({ expoToken: token });
     if (expo === null) {
       return true;
+    }
+    if (!isCurrentAuthEpoch(epoch)) {
+      return false;
     }
     const answer = await trpcClient.user.unregisterPushToken.mutate({
       registration: { id: expo.id, updatedAt: expo.updatedAt },
@@ -392,11 +417,23 @@ type ActivityChunkRetention = {
   registrations: ObservedRegistrationVersion[];
 };
 
-/** Retires one at-most-100-token chunk, returning only the part that stays outstanding. */
+/**
+ * Retires one at-most-100-token chunk, returning only the part that stays outstanding. Both the
+ * owner-scoped lookup and the versioned delete run only while the attempt's auth epoch is current:
+ * a sign-out or sign-in during the attempt stops it before either dispatch.
+ */
 async function reconcileActivityChunk(
   tokens: readonly string[],
-  recorded: readonly ObservedRegistrationVersion[]
+  recorded: readonly ObservedRegistrationVersion[],
+  epoch: number
 ): Promise<ActivityChunkRetention> {
+  const retained = (): ActivityChunkRetention => ({
+    tokens: [...tokens],
+    registrations: recorded.filter(version => tokens.includes(version.token)),
+  });
+  if (!isCurrentAuthEpoch(epoch)) {
+    return retained();
+  }
   try {
     const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
       activityTokens: [...tokens],
@@ -405,6 +442,9 @@ async function reconcileActivityChunk(
       // The server holds none for this account: an earlier attempt, or the
       // row's own retirement, already removed them.
       return { tokens: [], registrations: [] };
+    }
+    if (!isCurrentAuthEpoch(epoch)) {
+      return retained();
     }
     const answer = await trpcClient.user.unregisterActivityToken.mutate({
       registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })),
@@ -416,17 +456,14 @@ async function reconcileActivityChunk(
     const pending = new Set(
       'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : []
     );
-    const retained = activity.filter(version => pending.has(version.id));
+    const pendingRows = activity.filter(version => pending.has(version.id));
     return {
-      tokens: [...new Set(retained.map(version => version.token))],
-      registrations: retained,
+      tokens: [...new Set(pendingRows.map(version => version.token))],
+      registrations: pendingRows,
     };
   } catch {
     // A failed lookup or delete is retryable: keep only this chunk as recorded.
-    return {
-      tokens: [...tokens],
-      registrations: recorded.filter(version => tokens.includes(version.token)),
-    };
+    return retained();
   }
 }
 
@@ -443,7 +480,8 @@ async function reconcileActivityChunk(
  * at most 100 tokens each, so a failed chunk keeps only its own tokens and versions.
  */
 async function reconcileActivityUnregister(
-  record: LogoutCleanupRecord
+  record: LogoutCleanupRecord,
+  epoch: number
 ): Promise<ActivityReconciliation> {
   if (!record.needsActivityUnregister || record.activityTokens.length === 0) {
     return { done: true, tokens: [], registrations: [] };
@@ -459,9 +497,16 @@ async function reconcileActivityUnregister(
       registrations: record.activityRegistrations,
     };
   }
+  if (!isCurrentAuthEpoch(epoch)) {
+    return {
+      done: false,
+      tokens: record.activityTokens,
+      registrations: record.activityRegistrations,
+    };
+  }
   const retained = await Promise.all(
     activityTokenChunks(record.activityTokens).map(chunk =>
-      reconcileActivityChunk(chunk, record.activityRegistrations)
+      reconcileActivityChunk(chunk, record.activityRegistrations, epoch)
     )
   );
   const tokens = retained.flatMap(chunk => chunk.tokens);

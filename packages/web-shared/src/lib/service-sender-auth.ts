@@ -92,6 +92,23 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
     : (protocol === 'http:' || protocol === 'https:') && LOOPBACK_HOSTS.includes(hostname);
 }
 
+/**
+ * Whether `url` is the receiver's production origin: the same scheme, host and port (an explicit
+ * default port included), with no userinfo, path, query or fragment that could name another target.
+ */
+function isProductionOriginUrl(url: string, origin: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  return (
+    parsed.username === '' &&
+    parsed.password === '' &&
+    parsed.origin === origin &&
+    parsed.pathname === '/' &&
+    parsed.search === '' &&
+    parsed.hash === ''
+  );
+}
+
 /** Resolves one sender's switch once, from its configured value, its receiver URL and the runtime. */
 export function resolveServiceSenderAuth(config: {
   auth: string | undefined;
@@ -108,7 +125,7 @@ export function resolveServiceSenderAuth(config: {
   const allowed =
     origin === undefined
       ? urlCarriesToken(config.url, environment)
-      : config.url === origin || config.url === `${origin}/`;
+      : isProductionOriginUrl(config.url, origin);
   if (!allowed) return { kind: 'refused', reason: 'insecure_url' };
   return { kind: 'sts', environment };
 }

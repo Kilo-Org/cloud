@@ -69,6 +69,7 @@ describe('Cloud Agent Next caller transport', () => {
     expect(secretRead).toHaveBeenCalledOnce();
     expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
       method: 'POST',
+      redirect: 'manual',
       headers: {
         'Content-Type': 'application/json',
         ...customerHeaders,
@@ -158,6 +159,7 @@ describe('Cloud Agent Next caller transport', () => {
     });
     expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
       method: 'POST',
+      redirect: 'manual',
       headers: {
         'Content-Type': 'application/json',
         ...customerHeaders,
@@ -225,6 +227,7 @@ describe('Cloud Agent Next caller transport', () => {
       });
       expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           'Content-Type': 'application/json',
           ...customerHeaders,

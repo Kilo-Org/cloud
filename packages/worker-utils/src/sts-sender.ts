@@ -33,7 +33,10 @@ export function honoExecutionCtx<T extends HonoExecutionContext>(c: {
   executionCtx: T;
 }): T | undefined {
   try {
-    return c.executionCtx;
+    const ctx = c.executionCtx;
+    // A test harness may pass an empty object as the third `fetch` argument; only a context that
+    // can keep work alive is usable, and a missing keep-alive never changes a credential read.
+    return typeof ctx?.waitUntil === 'function' ? ctx : undefined;
   } catch {
     return undefined;
   }

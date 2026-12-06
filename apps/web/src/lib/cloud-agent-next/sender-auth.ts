@@ -91,10 +91,12 @@ async function mint(
   resolved: ResolvedSender
 ): Promise<string> {
   if (resolved === 'local-sts') {
+    const issuer = localStsIssuer();
+    if (issuer === null) throw new Error(`No STS service token for ${request.scope}; try again`);
     // Dynamic on purpose: a legacy deployment never loads the token client.
-    const { stsCallerToken } = await import('@kilocode/web-shared/lib/sts-service-tokens');
+    const { stsServiceTokenFrom } = await import('@kilocode/web-shared/lib/sts-service-tokens');
     const token = await withinBudget(
-      stsCallerToken('development', request).catch(() => {
+      stsServiceTokenFrom(issuer, request).catch(() => {
         throw new Error(`No STS service token for ${request.scope}; try again`);
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS

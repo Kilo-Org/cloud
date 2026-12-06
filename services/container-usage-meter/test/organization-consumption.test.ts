@@ -695,7 +695,7 @@ describe('native organization compute accounting', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (!(url instanceof URL)) throw new Error('Expected a resolved alert URL');
       expect(url.href).toBe(
-        'https://local-web.invalid/api/internal/organizations/compute-balance-alert'
+        'https://app.kilo.ai/api/internal/organizations/compute-balance-alert'
       );
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
       expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
@@ -710,7 +710,7 @@ describe('native organization compute accounting', () => {
       } as unknown as ExecutionContext,
       {
         HYPERDRIVE: { connectionString },
-        KILOCODE_BACKEND_BASE_URL: 'https://local-web.invalid',
+        KILOCODE_BACKEND_BASE_URL: 'https://app.kilo.ai',
         INTERNAL_API_SECRET_PROD: { get: async () => 'fixture-secret' },
         WEB_INTERNAL_AUTH: 'sts',
         STS: {

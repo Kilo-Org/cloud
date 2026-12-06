@@ -1,7 +1,10 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  stsCallerToken,
+  stsServiceToken,
+  stsServiceTokenFrom,
   stsTokenFailure,
   type StsTokenFailure,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -28,7 +31,13 @@ export async function serviceSenderToken(
   request: ServiceTokenRequest
 ): Promise<ServiceSenderToken> {
   try {
-    return { kind: 'token', token: await stsCallerToken(environment, request) };
+    if (environment === 'production') {
+      return { kind: 'token', token: await stsServiceToken('production', request) };
+    }
+    if (STS_URL !== LOCAL_STS_ISSUER) {
+      throw new Error('Local service tokens require the loopback STS issuer');
+    }
+    return { kind: 'token', token: await stsServiceTokenFrom(LOCAL_STS_ISSUER, request) };
   } catch (error) {
     return { kind: 'failed', failure: stsTokenFailure(error) };
   }

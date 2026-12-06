@@ -58,7 +58,6 @@ type TestEnv = {
   INTERNAL_API_SECRET?: string;
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
-  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS?: Env['STS'];
 };
@@ -205,10 +204,10 @@ describe('requireInternalApi in production', () => {
     });
   });
 
-  it('advertises the org pending-interactions forward scope when its read mode is enabled', async () => {
+  it('advertises the org pending-interactions forward scope when UTS reads are enabled', async () => {
     const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, {
       ...PRODUCTION,
-      UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({

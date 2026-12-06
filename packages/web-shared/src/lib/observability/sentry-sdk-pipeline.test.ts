@@ -356,6 +356,37 @@ describe('initServerSentry through the real SDK pipeline', () => {
     expect(await sentEvents()).toHaveLength(0);
   });
 
+  test.each([
+    ['BAD_REQUEST', 400],
+    ['FORBIDDEN', 403],
+    ['NOT_FOUND', 404],
+    ['PRECONDITION_FAILED', 412],
+    ['PAYMENT_REQUIRED', 402],
+  ])('sends no error event for a captured worker %s refusal', async (code, httpStatus) => {
+    // The Cloud Agent client captures the worker answer before the web router
+    // turns it into a TRPCError. A TRPCClientError carries its tRPC code in
+    // `data`, not in `.code`, so the 4xx filter must read both shapes.
+    const refusal = Object.assign(new Error('worker refused the request'), {
+      name: 'TRPCClientError',
+      data: { code, httpStatus },
+    });
+
+    captureException(refusal);
+
+    expect(await sentEvents()).toHaveLength(0);
+  });
+
+  test('keeps a captured worker server failure', async () => {
+    captureException(
+      Object.assign(new Error('worker failed'), {
+        name: 'TRPCClientError',
+        data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 },
+      })
+    );
+
+    expect(await sentEvents()).toHaveLength(1);
+  });
+
   test('groups Cloud Agent worker errors by allowlisted procedure and code, not stack or message', async () => {
     const t = initTRPC.create();
     const read = t.procedure

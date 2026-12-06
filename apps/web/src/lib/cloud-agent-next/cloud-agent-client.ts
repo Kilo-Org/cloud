@@ -22,6 +22,7 @@ import type { AgentConfig } from '@kilocode/db/schema-types';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
+import { isValidModelId } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -643,6 +644,20 @@ function isNetworkSecretStoreRejection(err: unknown): boolean {
     readCloudAgentErrorFields(err).code === 'BAD_REQUEST' &&
     isNetworkSecretStoreRejectionMessage(err.message)
   );
+}
+
+/**
+ * A model ID that the worker's `modelIdSchema` refuses is a value the caller
+ * resolved from a stale or free-text source. Refuse it here with a sentence the
+ * user can act on, instead of forwarding it to the worker for a raw schema
+ * error.
+ */
+const INVALID_MODEL_MESSAGE = 'That model is not valid. Choose a model from the list.';
+
+function assertModelId(model: string): void {
+  if (!isValidModelId(model)) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: INVALID_MODEL_MESSAGE });
+  }
 }
 
 /**
@@ -1443,6 +1458,7 @@ export class CloudAgentNextClient {
    * Prepare a new cloud agent session.
    */
   async prepareSession(input: PrepareSessionInput): Promise<PrepareSessionOutput> {
+    assertModelId(input.model);
     console.log('[CloudAgentNextClient.prepareSession] Starting request', {
       githubRepo: input.githubRepo,
       gitUrl: input.gitUrl,

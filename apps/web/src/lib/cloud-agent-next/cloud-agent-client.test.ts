@@ -1190,6 +1190,51 @@ describe('CloudAgentNextClient sensitive error reporting', () => {
   });
 });
 
+describe('CloudAgentNextClient prepareSession model validation', () => {
+  it.each(['Auto Free', 'model high', 'model@2026', ''])(
+    'refuses %j with a clear message before the worker call',
+    async model => {
+      const input = {
+        prompt: 'Initial prompt',
+        mode: 'code',
+        model,
+      } satisfies PrepareSessionInput;
+      const mutate = jest.fn();
+      mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+      await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toEqual(
+        expect.objectContaining({
+          code: 'BAD_REQUEST',
+          message: 'That model is not valid. Choose a model from the list.',
+        })
+      );
+      expect(mutate).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
+
+  it('forwards every character the worker allows in a model ID', async () => {
+    const input = {
+      prompt: 'Initial prompt',
+      mode: 'code',
+      model: '~x-ai/grok-latest:free',
+    } satisfies PrepareSessionInput;
+    const output = {
+      kiloSessionId: 'ses_12345678901234567890123456',
+      cloudAgentSessionId: 'workspace_test',
+    };
+    const mutate = jest
+      .fn<CloudAgentClientModule.CloudAgentNextClient['prepareSession']>()
+      .mockResolvedValue(output);
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+    await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).resolves.toEqual(
+      output
+    );
+    expect(mutate).toHaveBeenCalledWith(input);
+  });
+});
+
 describe('CloudAgentNextClient prepareSession rejections', () => {
   const input = {
     prompt: 'Initial prompt',

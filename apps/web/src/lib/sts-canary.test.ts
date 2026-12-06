@@ -229,6 +229,42 @@ describe('STS canary route handler', () => {
     expect(presented).toEqual([RUN, RUN, RUN]);
   });
 
+  it('presents the verified token, not the whole header, for a case-insensitive bearer scheme', async () => {
+    const seen: string[] = [];
+    const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push(new Headers(init?.headers).get('authorization') ?? '');
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    const verifier = {
+      verify: async () => ({
+        ok: true,
+        credential: 'service',
+        caller: { kind: 'service', workload: 'usage-ingest' },
+      }),
+    } as unknown as Verifier<false>;
+    const own = 'lowercase-bearer-token';
+    const run = handler(
+      fakeTokens(async () => own),
+      fetchFn,
+      undefined,
+      deniedTokens,
+      memoryStore(),
+      null,
+      verifier
+    );
+
+    const response = await run(
+      new Request(ROUTE, {
+        method: 'POST',
+        headers: { authorization: 'bearer a-lowercase-token', 'x-sts-canary-run': RUN },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    // The first presentation is this route's own token; the wrong-audience check is the second.
+    expect(seen[1]).toBe('Bearer a-lowercase-token');
+  });
+
   describe('expired-token check', () => {
     const at = (minutes: number, seconds = 0) => Date.UTC(2026, 10, 26, 12, minutes, seconds);
 

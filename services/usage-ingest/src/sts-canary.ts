@@ -9,6 +9,7 @@ import {
   STS_CANARY_HELD_STORE_TIMEOUT_MS,
   STS_CANARY_VERIFY_CALL_TIMEOUT_MS,
   STS_CANARY_VERIFY_CALLS_MAX,
+  STS_CANARY_VERIFY_PATH,
   STS_CANARY_RUN_HEADER,
   STS_ENVIRONMENTS,
   STS_ISSUERS,
@@ -36,6 +37,7 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { logSafely } from './diagnostics';
 
 /**
@@ -93,15 +95,15 @@ function tokensFor(binding: MintBinding): ServiceTokens {
  */
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
-function verifierFor(stsUrl: string, environment: StsEnvironment, origin: string): Verifier<false> {
-  const key = `${stsUrl}|${environment}|${origin}`;
+function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<false> {
+  const key = `${stsUrl}|${environment}`;
   if (verifier?.key !== key) {
     verifier = {
       key,
       instance: createVerifier({
         audience: USAGE_INGEST_CANARY_TOKEN.audience,
         environment,
-        resourceMetadataUrl: `${origin}/.well-known/oauth-protected-resource`,
+        resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${STS_CANARY_METADATA_PATH}`,
         sts: { issuer: stsUrl, jwks: httpJwksSource(stsUrl) },
       }),
     };
@@ -146,6 +148,34 @@ function verifyEnvironment(
 }
 
 /**
+ * The canary's own protected resource: its RFC 9728 metadata sits at the root metadata path plus
+ * this suffix, and the `resource` it names is the deployment origin plus the same suffix.
+ */
+export const STS_CANARY_RESOURCE_PATH = STS_CANARY_VERIFY_PATH;
+/** `GET` path of the canary's own metadata; the verify route's 401 challenge names it. */
+export const STS_CANARY_METADATA_PATH = `${RESOURCE_METADATA_PATH}${STS_CANARY_RESOURCE_PATH}`;
+
+/**
+ * The canary's own RFC 9728 document, from `STS_URL`/`STS_ENVIRONMENT` and code only. Unlike the
+ * publish routes' metadata it does not depend on `USAGE_INGEST_PUBLISH_AUTH`; null while the
+ * canary's own STS settings are not configured.
+ */
+export function stsCanaryResourceMetadata(env: StsCanaryEnv): Response | null {
+  const configured = verifyEnvironment(env);
+  if (configured === null) return null;
+  const origin = USAGE_INGEST_RESOURCE_ORIGINS[configured.environment];
+  return Response.json(
+    {
+      resource: `${origin}${STS_CANARY_RESOURCE_PATH}`,
+      authorization_servers: [configured.stsUrl],
+      scopes_supported: [USAGE_INGEST_CANARY_TOKEN.scope],
+      bearer_methods_supported: ['header'],
+    },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
+}
+
+/**
  * `POST /sts-canary/verify`: 204 for a valid `usage-ingest:sts.canary` STS token, otherwise the
  * design section 7 refusal. Logs each outcome without the token. Answers 503 while `STS_URL` and
  * `STS_ENVIRONMENT` are missing or disagree (`verifyEnvironment`).
@@ -169,11 +199,11 @@ export async function handleStsCanaryVerify(
     if (ctx === undefined) void promise;
     else ctx.waitUntil(promise);
   };
-  const result = await verifierFor(
-    configured.stsUrl,
-    configured.environment,
-    new URL(request.url).origin
-  ).verify(request, { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope }, { waitUntil });
+  const result = await verifierFor(configured.stsUrl, configured.environment).verify(
+    request,
+    { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope },
+    { waitUntil }
+  );
   const run = runIdOf(request);
   if (!result.ok) {
     logSafely('warn', () => ({

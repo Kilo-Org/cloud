@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -39,9 +38,6 @@ export type GitTokenServiceSecretsEnv = Partial<
   STS?: BundleBinding;
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * The raw dev profile reads its existing bindings. Production and the isolated dev renderer
  * read only STS. The request's `ctx` keeps bundle revalidation alive.
@@ -62,10 +58,5 @@ export async function readGitTokenServiceSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }

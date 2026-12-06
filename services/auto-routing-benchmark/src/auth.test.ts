@@ -215,7 +215,7 @@ describe('POST /internal/case-admit', () => {
     expect(fetches).toEqual([]);
   });
 
-  it('publishes the case scope only in a production STS environment', async () => {
+  it('publishes every scope usable in each STS environment', async () => {
     const production = makeEnv(PRODUCTION);
     const metadata = await call(
       workerApp,
@@ -233,9 +233,10 @@ describe('POST /internal/case-admit', () => {
       staging.env
     );
     await expect(stagingMetadata.json()).resolves.toMatchObject({
+      resource: 'http://localhost:8814',
       scopes_supported: Object.values(ROUTE_CONTRACTS)
-        .filter(contract => contract !== ROUTE_CONTRACTS.caseAdmit)
-        .map(contract => contract.scope),
+        .map(contract => contract.scope)
+        .filter(scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope),
     });
   });
 });
@@ -442,11 +443,11 @@ describe('STS token checks', () => {
     expect(response.status).toBe(status);
     expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
-    // The refusal line alone names the route family and its scope.
-    const refusal = logs.find(line => line.includes('"auto_routing_benchmark_sts_refused"'));
+    // The refusal line alone names the route and the rule.
+    const refusal = logs.find(line => line.includes('"internal_receiver_sts_refused"'));
     expect(JSON.parse(refusal ?? '{}')).toMatchObject({
-      family: 'adminWrite',
-      scope: 'auto-routing-benchmark:admin.write',
+      receiver: 'auto-routing-benchmark',
+      route: 'admin_and_client',
       status,
     });
   });

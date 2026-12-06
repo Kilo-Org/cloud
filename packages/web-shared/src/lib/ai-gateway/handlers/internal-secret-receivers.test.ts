@@ -334,7 +334,11 @@ describe('denied-models service-token admission', () => {
   });
 
   it('refuses another workload, scope, or a repeated bearer before checking the shared secret', async () => {
-    expect((await deniedModels(await bearer('web'))).status).toBe(403);
+    const wrongWorkload = await deniedModels(await bearer('web'));
+    expect(wrongWorkload.status).toBe(403);
+    expect(wrongWorkload.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource${AUTO_ROUTING_DENIED_MODELS_PATH}"`
+    );
     expect((await deniedModels(await bearer('auto-routing', 'ai-gateway:other'))).status).toBe(403);
     expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).not.toHaveBeenCalled();

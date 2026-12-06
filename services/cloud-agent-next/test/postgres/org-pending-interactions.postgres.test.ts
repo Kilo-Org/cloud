@@ -219,6 +219,13 @@ it.each([
   expect(namespace.get).not.toHaveBeenCalled();
 });
 
+it('names the RFC 9728 discovery document when the Web proof is absent', async () => {
+  const response = await read({ transport: null });
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toMatch(/^Bearer resource_metadata=".+"/);
+  expect(namespace.get).not.toHaveBeenCalled();
+});
+
 it('rechecks current direct membership before reading an unchanged grant', async () => {
   await client.db
     .delete(organization_memberships)

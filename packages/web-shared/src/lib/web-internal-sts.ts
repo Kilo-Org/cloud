@@ -1,9 +1,8 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { waitUntil } from '@vercel/functions';
+import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
 import { WEB_INTERNAL_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
-import { ServiceSenderAuthSchema } from '@kilocode/web-shared/lib/service-sender-auth';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
@@ -34,7 +33,7 @@ export const REGION_HANDOFF_TOKEN_WAIT_MS = 5_000;
 export type WebInternalSenderMode = 'sts' | 'legacy';
 
 export function webInternalSenderMode(value: string | undefined): WebInternalSenderMode | null {
-  const parsed = ServiceSenderAuthSchema.safeParse(value);
+  const parsed = SenderAuthSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
@@ -101,24 +100,14 @@ async function webInternalStsCredential(
   } catch {
     return unavailable(target, 'no_sts_environment');
   }
-  const { stsServiceToken, stsTokenFailure } =
+  const { stsServiceTokenWithin, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
-  const mint = stsServiceToken(environment, target);
-  const expired = Promise.withResolvers<null>();
-  const timer = setTimeout(() => expired.resolve(null), tokenWait);
   try {
-    const token = await Promise.race([mint, expired.promise]);
-    if (token === null) {
-      // The caller stopped waiting; the mint still runs, so its outcome must not surface as an
-      // unhandled rejection. `waitUntil` keeps it alive so a later send can find the token.
-      waitUntil(mint.catch(() => undefined));
-      return unavailable(target, 'token_unavailable', { failure: { errorName: 'TimeoutError' } });
-    }
+    const token = await stsServiceTokenWithin(environment, target, { timeoutMs: tokenWait });
     return { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };
   } catch (error) {
+    // A timed-out read leaves the mint running under `waitUntil`, so a later send finds its token.
     return unavailable(target, 'token_unavailable', { failure: stsTokenFailure(error) });
-  } finally {
-    clearTimeout(timer);
   }
 }
 

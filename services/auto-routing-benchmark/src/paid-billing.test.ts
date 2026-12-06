@@ -134,7 +134,7 @@ function refusedPins(
 function env() {
   return {
     BENCH_DB: db,
-    KILO_WEB_API_BASE_URL: 'https://web.test',
+    KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   };

@@ -6,8 +6,9 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { logger } from './logger';
-import { readAiAttributionSecret, requestContext } from '../secrets';
+import { readAiAttributionSecret } from '../secrets';
 import type { HonoContext } from '../ai-attribution.worker';
 import {
   ADMIN_SECRET_HEADER,
@@ -38,7 +39,7 @@ export function validateAdminSecret(
  */
 async function legacyAdminCheck(c: Context<HonoContext>) {
   const secretHeader = c.req.header(ADMIN_SECRET_HEADER);
-  const ctx = requestContext(c);
+  const ctx = honoExecutionCtx(c);
   const expectedSecret = await readAiAttributionSecret(c.env, 'AI_ATTRIBUTION_ADMIN_SECRET', ctx);
 
   const result = validateAdminSecret(secretHeader ?? null, expectedSecret);
@@ -75,7 +76,7 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
         // Hono's `executionCtx` getter throws outside a request context, which is how unit tests
         // call the routes; a missing context only drops the verifier's waitUntil keep-alive.
         waitUntil: promise => {
-          const ctx = requestContext(c);
+          const ctx = honoExecutionCtx(c);
           if (ctx !== undefined) ctx.waitUntil(promise);
           else void promise.catch(() => undefined);
         },

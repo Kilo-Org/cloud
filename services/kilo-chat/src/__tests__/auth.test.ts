@@ -176,6 +176,65 @@ describe('authMiddleware', () => {
     expect(await response.json()).toEqual({ callerId: 'user-xyz-789', callerKind: 'user' });
   });
 
+  it('re-reads the signer for a rotated bundle instead of pinning the first value', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    expect((await request(token)).response.status).toBe(200);
+
+    // The bundle rotates: the same token no longer verifies, so no isolate-lifetime cache may
+    // keep serving the first value.
+    const rotated = {
+      ...defaultEnv,
+      STS: stsBinding({ NEXTAUTH_SECRET: 'rotated-secret-that-is-long-enough-for-hs256' }),
+    };
+    expect((await request(token, rotated)).response.status).toBe(401);
+  });
+
+  it('answers 503 to retry when STS cannot serve the signer', async () => {
+    vi.useFakeTimers();
+    try {
+      const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+      const unavailable = {
+        ...defaultEnv,
+        STS: {
+          getBundle: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 5 }),
+        },
+      };
+      const pending = request(token, unavailable);
+      await vi.advanceTimersByTimeAsync(25_500);
+      const { response, downstreamCalls } = await pending;
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
+      expect(downstreamCalls()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers 401 when the signer is missing rather than waiting for it', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    const missing = {
+      ...defaultEnv,
+      STS: {
+        getBundle: async () => ({
+          status: 'ok' as const,
+          workload: 'kilo-chat',
+          environment: 'production' as const,
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: {},
+          missing: ['NEXTAUTH_SECRET'],
+        }),
+      },
+    };
+    const { response, downstreamCalls } = await request(token, missing);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    expect(downstreamCalls()).toBe(0);
+  });
+
   it.each([
     ['an expired JWT', () => signToken({ audience: KILO_CHAT_AUDIENCE, expiresInSeconds: -60 })],
     ['a malformed bearer', () => 'not-a-jwt'],

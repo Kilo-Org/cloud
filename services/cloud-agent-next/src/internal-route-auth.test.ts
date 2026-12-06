@@ -20,7 +20,10 @@ import {
   type TestSigner,
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
-import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+} from './internal-service-auth.js';
 import type { Env } from './types.js';
 
 const SECRET = 'test-internal-secret';
@@ -137,7 +140,7 @@ describe('requireInternalApi, unset mode', () => {
 describe('requireInternalApi in production', () => {
   const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
 
-  it.each([undefined, 'legacy-only', 'legacy-and-sts', 'disabled', 'bogus'])(
+  it.each([undefined, 'legacy-only', 'legacy-and-sts'])(
     'requires STS with selector %s',
     async selector => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -152,6 +155,28 @@ describe('requireInternalApi in production', () => {
       expect(admitted.status).toBe(200);
     }
   );
+
+  it('keeps an explicit disable and refuses an unknown selector', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    const disabled = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'disabled' };
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, disabled)).status).toBe(
+      401
+    );
+    expect(
+      (
+        await call(
+          'streamsClose',
+          { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
+          disabled
+        )
+      ).status
+    ).toBe(401);
+
+    const bogus = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'bogus' };
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, bogus)).status).toBe(500);
+  });
 
   it('refuses both credentials together', async () => {
     stubKeySet(signer);
@@ -176,6 +201,17 @@ describe('requireInternalApi in production', () => {
       scopes_supported: expect.arrayContaining(
         Object.values(INTERNAL_ROUTES).map(route => route.scope)
       ),
+    });
+  });
+
+  it('advertises the org pending-interactions forward scope when UTS_FEED is bound', async () => {
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, {
+      ...PRODUCTION,
+      UTS_FEED: {} as Env['UTS_FEED'],
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([ORG_PENDING_INTERACTIONS_FORWARD.scope]),
     });
   });
 });

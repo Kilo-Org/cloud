@@ -405,6 +405,30 @@ describe('UTS bearer on the badge routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
+  it('answers 503 with Retry-After when production cannot read the signer, never 401', async () => {
+    const token = await signToken({ audience: NOTIFICATIONS_AUDIENCE, env: 'production' });
+    const unavailable = stsBinding({
+      status: 'unavailable',
+      reason: 'manager_unreachable_no_copy',
+      retryAfterSeconds: 5,
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = utsRequest(token, {
+        env: { STS: unavailable.binding, WORKER_ENV: 'production' },
+      });
+      await vi.advanceTimersByTimeAsync(25_000);
+      const { response, downstreamCalls } = await pending;
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(downstreamCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers 500 for a UTS bearer while the deployment has no UTS configuration', async () => {
     const { response, downstreamCalls } = await utsRequest(await mint(), {
       env: {

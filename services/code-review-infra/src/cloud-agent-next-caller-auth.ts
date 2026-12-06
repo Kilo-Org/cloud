@@ -1,10 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  createWorkerServiceTokens,
-  type InvalidatableServiceTokens,
-  type MintBinding,
-  type ServiceTokenRequest,
-} from '@kilocode/service-token-client';
+import { workerServiceTokensFor, type ServiceTokenRequest } from '@kilocode/service-token-client';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
@@ -48,18 +43,6 @@ export type CloudAgentNextCaller = {
   ): Promise<Record<string, string>>;
 };
 
-/** One token client per binding keeps one held token per scope across requests. */
-const tokensByBinding = new WeakMap<MintBinding, InvalidatableServiceTokens>();
-
-function tokensFor(binding: MintBinding): InvalidatableServiceTokens {
-  let tokens = tokensByBinding.get(binding);
-  if (!tokens) {
-    tokens = createWorkerServiceTokens(binding);
-    tokensByBinding.set(binding, tokens);
-  }
-  return tokens;
-}
-
 /**
  * `CLOUD_AGENT_NEXT_CALLER_AUTH` selects one credential per request (D59):
  * - absent, empty or `legacy`: the URL transport plus `x-internal-api-key`;
@@ -99,11 +82,10 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   if (sts === undefined) {
     throw new Error('The STS service binding is required in sts mode');
   }
-  const tokens = tokensFor(sts);
   return {
     client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL),
     async credential(kind, ctx): Promise<Record<string, string>> {
-      const token = await tokens.get(SCOPES[kind], ctx);
+      const token = await workerServiceTokensFor(sts).get(SCOPES[kind], ctx);
       return { [HEADERS[kind]]: `Bearer ${token}` };
     },
   };

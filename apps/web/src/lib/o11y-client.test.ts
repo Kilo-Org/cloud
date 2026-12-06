@@ -6,7 +6,6 @@ import {
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
 } from '@kilocode/sts-contracts';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { O11yAlertingMethod } from './o11y-alerting-sts';
 import { resolveO11yAlertingSender } from './o11y-client';
 import type * as O11yClient from './o11y-client';
@@ -127,14 +126,14 @@ afterEach(() => {
 });
 
 describe('O11Y_ALERTING_SENDER_AUTH', () => {
-  test.each([undefined, '', 'legacy'])('%j selects the shared secret', auth => {
+  test.each([undefined, '', 'legacy'])('%j is the retired shared-secret switch', auth => {
     expect(
       resolveO11yAlertingSender({
         auth,
         serviceUrl: PRODUCTION_URL,
         runtime: PRODUCTION,
       })
-    ).toEqual({ kind: 'legacy' });
+    ).toEqual({ kind: 'refused', reason: 'invalid_auth' });
   });
 
   test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
@@ -192,61 +191,10 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
   });
 });
 
-describe('o11y alerting client, legacy', () => {
-  test.each([
-    ['GET', `${PRODUCTION_URL}/alerting/config`, { 'X-O11Y-ADMIN-TOKEN': SECRET }, undefined],
-    [
-      'PUT',
-      `${PRODUCTION_URL}/alerting/config`,
-      { 'X-O11Y-ADMIN-TOKEN': SECRET, 'Content-Type': 'application/json' },
-      JSON.stringify({ model: 'm', enabled: true }),
-    ],
-    [
-      'DELETE',
-      `${PRODUCTION_URL}/alerting/ttfb-config?model=m`,
-      { 'X-O11Y-ADMIN-TOKEN': SECRET },
-      undefined,
-    ],
-  ] as const)(
-    '%s sends the shared secret in X-O11Y-ADMIN-TOKEN, as before',
-    async (method, url, headers, body) => {
-      const { client } = await loadClient({});
-      await expect(send(client, method)).resolves.toEqual({ success: true });
-
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(mockFetch.mock.calls[0]).toEqual([url, { method, headers, body, redirect: 'error' }]);
-      expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
-      expect(mockTokenGet).not.toHaveBeenCalled();
-    }
-  );
-
-  test('an unset secret still sends the empty header, as before', async () => {
-    const { client } = await loadClient({ auth: 'legacy', secret: '' });
-    await send(client, 'GET');
-    expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({ 'X-O11Y-ADMIN-TOKEN': '' });
-  });
-
-  test('rejects a malformed selected raw credential before dispatch', async () => {
-    const { client } = await loadClient({});
-    const originalReader = globalThis.__kilocodeServerSecretRead;
-    installServerSecretRead(
-      Object.assign(async () => 'fixture-secret\r\ninvalid', {
-        fromSts: (name: string) => name === 'O11Y_KILO_GATEWAY_CLIENT_SECRET',
-      })
-    );
-    try {
-      await expect(send(client, 'GET')).rejects.toHaveProperty(
-        'message',
-        'Invalid provider credential header'
-      );
-      expect(mockFetch).not.toHaveBeenCalled();
-    } finally {
-      globalThis.__kilocodeServerSecretRead = originalReader;
-    }
-  });
-
+describe('o11y alerting client, request failures', () => {
   test('returns a fixed transport error while retaining the upstream HTTP status when received', async () => {
-    const { client } = await loadClient({});
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({ auth: 'sts' });
     mockFetch.mockRejectedValueOnce(new Error(`transport exposed ${SECRET}`));
     await expect(send(client, 'GET')).rejects.toMatchObject({
       status: 502,
@@ -259,20 +207,11 @@ describe('o11y alerting client, legacy', () => {
     await expect(send(client, 'GET')).rejects.toMatchObject({ status: 403, message: 'Failed' });
   });
 
-  test('loads the legacy secret for each request rather than when the client is imported', async () => {
-    const { client } = await loadClient({});
-    process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = 'rotated-fixture';
-
-    await send(client, 'GET');
-    expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({
-      'X-O11Y-ADMIN-TOKEN': 'rotated-fixture',
-    });
-  });
-
   test.each(['synthetic-o11y-json-marker', '{"success":"synthetic-o11y-schema-marker"}'])(
     'reports a fixed 502 on malformed successful responses',
     async body => {
-      const { client } = await loadClient({});
+      mockTokenGet.mockResolvedValue(TOKEN);
+      const { client } = await loadClient({ auth: 'sts' });
       mockFetch.mockResolvedValueOnce(new Response(body));
 
       const result = send(client, 'GET');
@@ -400,7 +339,7 @@ describe('o11y alerting client, sts', () => {
 
 describe('o11y alerting client, refused', () => {
   test.each([
-    ['an invalid switch', { auth: 'STS' }, 'invalid_auth', 'must be legacy or sts'],
+    ['an invalid switch', { auth: 'STS' }, 'invalid_auth', 'must be sts'],
     ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only', 'production only'],
     [
       'sts on a preview',

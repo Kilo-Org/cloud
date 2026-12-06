@@ -1,8 +1,7 @@
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
@@ -58,9 +57,6 @@ export type NotificationsSecretsSource = 'secrets-store' | 'sts';
 
 /** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
 export type SecretsSourceLabel = NotificationsSecretsSource | 'invalid';
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
@@ -118,12 +114,7 @@ export async function readNotificationsSecret(
   if (binding === undefined) {
     throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(binding).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

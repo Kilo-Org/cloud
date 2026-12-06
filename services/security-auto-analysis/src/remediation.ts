@@ -2446,6 +2446,7 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
     if (recipientUserIds.length === 0) return;
     const backendUrl = params.env.KILOCODE_BACKEND_BASE_URL;
     if (!backendUrl) return;
+    const url = `${backendUrl}/api/internal/security-agent/notifications`;
     // A push is best effort; without a credential it is dropped like any other failed push.
     // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the lifecycle token or the
     // internal secret.
@@ -2455,11 +2456,13 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
       {
         header: 'X-Internal-Secret',
         secret: () => readSecurityAutoAnalysisInternalApiSecret(params.env),
-      }
+      },
+      url
     );
     if (credential.kind === 'unavailable') return;
-    const response = await fetch(`${backendUrl}/api/internal/security-agent/notifications`, {
+    const response = await fetch(url, {
       method: 'POST',
+      redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
       headers: {
         'Content-Type': 'application/json',

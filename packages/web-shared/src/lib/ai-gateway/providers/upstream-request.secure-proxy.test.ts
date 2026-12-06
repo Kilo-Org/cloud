@@ -3,7 +3,11 @@ import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  StsTokenTimeoutError,
+  stsServiceToken,
+  stsServiceTokenWithin,
+} from '@kilocode/web-shared/lib/sts-service-tokens';
 import { buildDirectProvider } from './build-direct-provider';
 import { clearUpstreamConnectionCache } from './upstream-connection';
 import { SECURE_PROXY_COLD_TOKEN_WAIT_MS } from './secure-proxy-sts';
@@ -32,10 +36,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
-  stsServiceToken: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
+  return { ...actual, stsServiceToken: jest.fn(), stsServiceTokenWithin: jest.fn() };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -51,8 +55,36 @@ const mockConfig: { expectedOrigin: string | undefined } = {
   expectedOrigin: undefined,
 };
 const mintedToken = jest.mocked(stsServiceToken);
+const mintedWithin = jest.mocked(stsServiceTokenWithin);
 const PROXY_ORIGIN = 'https://secure-proxy.example.com';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
+
+/** The shared bounded read over the mocked mint: a real timer the fake clock advances. */
+async function withinMock(
+  environment: string,
+  request: { audience: string; scope: string },
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<string> {
+  const env = environment === 'staging' ? 'staging' : 'production';
+  const mint = mintedToken(env, request);
+  if (options.timeoutMs === undefined && options.signal === undefined) return mint;
+  // A mint that loses the race keeps running in production; never let it reject unhandled.
+  void mint.catch(() => undefined);
+  const ended = Promise.withResolvers<never>();
+  const timer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => ended.reject(new StsTokenTimeoutError()), options.timeoutMs);
+  const onAbort = () => ended.reject(new StsTokenTimeoutError());
+  if (options.signal?.aborted === true) onAbort();
+  else options.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([mint, ended.promise]);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 const originalFetch = global.fetch;
 const originalNodeEnv = process.env.NODE_ENV;
@@ -154,6 +186,7 @@ describe('upstreamRequest through the secure proxy', () => {
     Object.assign(process.env, PRODUCTION);
     process.env.KILO_STS_WORKLOAD = 'ai-gateway';
     mintedToken.mockResolvedValue('sts-token');
+    mintedWithin.mockReset().mockImplementation(withinMock);
   });
 
   afterEach(() => {
@@ -256,6 +289,11 @@ describe('secure proxy STS admission', () => {
     expect(JSON.stringify(init)).not.toContain('proxy-secret');
     expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1/chat/completions?trace=1');
     expect(sent).not.toHaveProperty('kilo_secure_proxy');
+    expect(mintedWithin).toHaveBeenCalledWith(
+      'production',
+      STS_SECURE_PROXY_FORWARD,
+      expect.objectContaining({ timeoutMs: SECURE_PROXY_COLD_TOKEN_WAIT_MS })
+    );
     expect(mintedToken).toHaveBeenCalledWith('production', STS_SECURE_PROXY_FORWARD);
   });
 
@@ -303,6 +341,11 @@ describe('secure proxy STS admission', () => {
     const body = await result.response.json();
     expect(body.error_type).toBe('temporarily_unavailable');
     expect(body.error).toMatch(/retry/i);
+    expect(mintedWithin).toHaveBeenCalledWith(
+      'production',
+      STS_SECURE_PROXY_FORWARD,
+      expect.objectContaining({ timeoutMs: SECURE_PROXY_COLD_TOKEN_WAIT_MS })
+    );
   });
 
   it('answers a client disconnect during the cold wait with 499 and no fetch', async () => {

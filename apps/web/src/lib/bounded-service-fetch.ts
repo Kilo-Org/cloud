@@ -29,6 +29,8 @@ export async function withinBudget<T>(
     () => expired.reject(new ServiceFetchTimeoutError(budgetMs, budgetMs, stage)),
     budgetMs
   );
+  // A work that rejects after the deadline won must not surface as an unhandled rejection.
+  void work.catch(() => undefined);
   try {
     return await Promise.race([work, expired.promise]);
   } finally {
@@ -45,6 +47,8 @@ export async function untilAborted<T>(
   const onAbort = () => aborted.reject(reason());
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) onAbort();
+  // A work that rejects after the abort won must not surface as an unhandled rejection.
+  void work.catch(() => undefined);
   try {
     return await Promise.race([work, aborted.promise]);
   } finally {

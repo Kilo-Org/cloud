@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -28,8 +27,6 @@ export type SessionSyncSecretsEnv = Partial<Record<LegacyBindingName, string | S
   STS?: BundleBinding;
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 const localValues = new WeakMap<SecretBinding, string>();
 const encoder = new TextEncoder();
 
@@ -68,10 +65,5 @@ export async function readSessionSyncSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }

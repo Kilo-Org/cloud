@@ -645,7 +645,6 @@ it('advertises exactly the two web service scopes on separate, opt-in metadata',
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}/api`,
       authorization_servers: [ISSUER],
-      bearer_methods_supported: ['header'],
       scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
     });
   }

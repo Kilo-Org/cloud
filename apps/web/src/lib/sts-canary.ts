@@ -97,8 +97,11 @@ function expOf(token: string): number | null {
 async function withinStoreTimeout<T>(operation: () => Promise<T>): Promise<{ value: T } | 'late'> {
   const late = Promise.withResolvers<'late'>();
   const handle = setTimeout(() => late.resolve('late'), STS_CANARY_HELD_STORE_TIMEOUT_MS);
+  const read = operation().then(value => ({ value }));
+  // A read that rejects after `late` won must not surface as an unhandled rejection.
+  void read.catch(() => undefined);
   try {
-    return await Promise.race([operation().then(value => ({ value })), late.promise]);
+    return await Promise.race([read, late.promise]);
   } finally {
     clearTimeout(handle);
   }
@@ -362,7 +365,10 @@ export function createStsCanaryHandler(
       'token' in minted ? check(await present(minted.token, run), 204) : minted.failure;
 
     const authorization = request.headers.get('authorization') ?? '';
-    const wrongAudience = check(await present(authorization.replace(/^Bearer /, ''), run), 403);
+    // RFC 6750's scheme is case-insensitive: a lowercase or mixed-case `Bearer` still presents
+    // the verified token, rather than the whole header string.
+    const scheme = /^Bearer\s+(.+)$/i.exec(authorization);
+    const wrongAudience = check(await present(scheme?.[1] ?? '', run), 403);
     const forged: StsCanaryCheck =
       own === null
         ? { result: 'failed', status: null, detail: 'no token to forge from' }

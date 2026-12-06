@@ -3,10 +3,10 @@ import type { NextRequest } from 'next/server';
 import { getCache } from '@vercel/functions';
 import { STS_CANARY_VERIFY_PATH } from '@kilocode/sts-contracts';
 import { createHttpServiceTokens } from '@kilocode/service-token-client';
-import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { STS_URL, USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { usageIngestSiblingUrl } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import { createStsCanaryHandler } from '@/lib/sts-canary';
 import { resolveStsCanaryDiscovery } from '@/lib/sts-canary-metadata';
@@ -54,11 +54,7 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
   const { environment, metadataUrl } = discovery;
   const waitUntil = (promise: Promise<unknown>) => after(promise);
   try {
-    const getIdentityToken = vercelIdentity({
-      stsAudience: STS_URL,
-      // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-      cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-    });
+    const getIdentityToken = deploymentStsIdentity(STS_URL);
     handler = createStsCanaryHandler({
       verifier: createVerifier({
         audience: 'web',

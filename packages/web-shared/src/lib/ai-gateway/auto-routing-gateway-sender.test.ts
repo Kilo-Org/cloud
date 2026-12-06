@@ -3,10 +3,19 @@
 // call) and the Vercel identity are faked. Do not import `jest` from '@jest/globals': the SWC
 // transform hoists these `jest.mock` calls only with the global `jest`.
 const mockSwitches: Record<string, string | undefined> = {};
+const mockWorkerUrls: Record<string, string | undefined> = {};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  AUTO_ROUTING_WORKER_URL: 'https://auto-routing.kiloapps.io',
-  AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
+  // Read at each call, so a test can point an edge at the local Worker on loopback.
+  get AUTO_ROUTING_WORKER_URL() {
+    return mockWorkerUrls.AUTO_ROUTING_WORKER_URL ?? 'https://auto-routing.kiloapps.io';
+  },
+  get AUTO_ROUTING_BENCHMARK_WORKER_URL() {
+    return (
+      mockWorkerUrls.AUTO_ROUTING_BENCHMARK_WORKER_URL ??
+      'https://auto-routing-benchmark.kiloapps.io'
+    );
+  },
   // Read at each call, so a test sets a switch through `mockSwitches`.
   get AUTO_ROUTING_DECIDE_SENDER_AUTH() {
     return mockSwitches.AUTO_ROUTING_DECIDE_SENDER_AUTH;
@@ -28,6 +37,7 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
+  LOCAL_STS_ISSUER,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_ISSUERS,
@@ -36,6 +46,8 @@ import type { EfficientDecisionParams } from './auto-routing-decision';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const MINT_URL = `${STS_ISSUERS.production}/v1/token`;
+const LOCAL_MINT_URL = `${LOCAL_STS_ISSUER}/v1/token`;
+const isMintUrl = (url: string): boolean => url === MINT_URL || url === LOCAL_MINT_URL;
 const nativeFetch = globalThis.fetch;
 // Every client here calls `fetch` with a string URL.
 const fetchMock = jest.fn<Promise<Response>, [string, RequestInit?]>();
@@ -104,11 +116,13 @@ const params: EfficientDecisionParams = {
 type GatewayClients = { decide: () => Promise<unknown>; routingTable: () => Promise<unknown> };
 
 /** Fresh modules, so each test starts with a cold token client and installs its own sender. */
-async function loadGateway(): Promise<GatewayClients> {
+async function loadGateway(
+  runtime: { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string } = PRODUCTION
+): Promise<GatewayClients> {
   jest.resetModules();
   const sender = await import('./auto-routing-sender');
   const gateway = await import('./auto-routing-gateway-sender');
-  sender.installAutoRoutingSender(gateway.createGatewayAutoRoutingSender(PRODUCTION));
+  sender.installAutoRoutingSender(gateway.createGatewayAutoRoutingSender(runtime));
   const { fetchEfficientAutoDecision } = await import('./auto-routing-decision');
   const { getBenchmarkRoutingTable } = await import('./auto-routing-benchmark-admin-client');
   return {
@@ -143,11 +157,11 @@ const EDGES: Edge[] = [
 ];
 
 function mintCalls() {
-  return fetchMock.mock.calls.filter(([url]) => url === MINT_URL);
+  return fetchMock.mock.calls.filter(([url]) => isMintUrl(url));
 }
 
 function workerCalls() {
-  return fetchMock.mock.calls.filter(([url]) => url !== MINT_URL);
+  return fetchMock.mock.calls.filter(([url]) => !isMintUrl(url));
 }
 
 function sentAuthorization(index = 0): string | null {
@@ -160,11 +174,12 @@ beforeEach(() => {
     INTERNAL_API_SECRET: 'legacy-internal-secret',
   });
   for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];
+  for (const key of Object.keys(mockWorkerUrls)) delete mockWorkerUrls[key];
   mintAnswer = 'issue';
   minted = 0;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (input, init) =>
-    input === MINT_URL ? mintResponse(init) : workerResponse(input)
+    isMintUrl(input) ? mintResponse(init) : workerResponse(input)
   );
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   process.env.KILO_STS_WORKLOAD = 'ai-gateway';
@@ -265,6 +280,24 @@ describe('the gateway sender', () => {
 
     await expect(fetchEfficientAutoDecision(params, { onError: () => {} })).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('mints from the loopback issuer when local development targets the local Worker', async () => {
+    mockSwitches.AUTO_ROUTING_DECIDE_SENDER_AUTH = 'sts';
+    mockWorkerUrls.AUTO_ROUTING_WORKER_URL = 'http://localhost:8810';
+    await loadGateway({});
+    const { fetchEfficientAutoDecision } = await import('./auto-routing-decision');
+
+    await expect(
+      fetchEfficientAutoDecision(params, {
+        workerUrl: 'http://localhost:8810',
+        onError: () => {},
+      })
+    ).resolves.not.toBeNull();
+    expect(mintCalls()).toHaveLength(1);
+    expect(mintCalls()[0]?.[0]).toBe(LOCAL_MINT_URL);
+    expect(workerCalls()[0]?.[0]).toBe('http://localhost:8810/decide');
+    expect(sentAuthorization()).toBe('Bearer minted-token-1');
   });
 
   it('refuses sts to any https host other than the receiver origin', async () => {

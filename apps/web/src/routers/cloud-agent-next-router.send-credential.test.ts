@@ -42,7 +42,7 @@ jest.mock('@kilocode/web-shared/lib/trpc/min-version', () => {
   };
 });
 
-const mockStsServiceToken =
+const mockStsCallerToken =
   jest.fn<(environment: string, request: ServiceTokenRequest) => Promise<string>>();
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   const actual = jest.requireActual<typeof StsTokensModule>(
@@ -50,7 +50,8 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   );
   return {
     ...actual,
-    stsServiceToken: mockStsServiceToken,
+    stsCallerToken: mockStsCallerToken,
+    stsServiceToken: jest.fn(),
     stsServiceTokenFrom: jest.fn(),
   };
 });
@@ -152,7 +153,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   sentEnvelopes.length = 0;
-  mockStsServiceToken.mockReset();
+  mockStsCallerToken.mockReset();
   mockBalanceEligibility.mockResolvedValue({ isFree: true, hasUserByokAvailable: false });
   mockVerifyUserOwnsSession.mockResolvedValue({ kiloSessionId: 'ses_fixture' });
 });
@@ -167,7 +168,7 @@ function send(caller: ReturnType<typeof createCaller>) {
 
 describe('cloudAgentNextRouter.sendMessage credential failures', () => {
   it('answers a failed mint as retryable, never calls the Worker, and sends no Sentry event', async () => {
-    mockStsServiceToken.mockImplementation(async () => {
+    mockStsCallerToken.mockImplementation(async () => {
       throw serviceTokenFailure('unavailable');
     });
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
@@ -182,7 +183,7 @@ describe('cloudAgentNextRouter.sendMessage credential failures', () => {
       });
 
       expect(fetch).not.toHaveBeenCalled();
-      expect(mockStsServiceToken).toHaveBeenCalledTimes(1);
+      expect(mockStsCallerToken).toHaveBeenCalledTimes(1);
       // The real tRPC middleware captured the typed error; the real beforeSend
       // dropped it, so no event leaves the process.
       expect(await sentEvents()).toEqual([]);
@@ -192,7 +193,7 @@ describe('cloudAgentNextRouter.sendMessage credential failures', () => {
   });
 
   it('still reports a refused sender configuration', async () => {
-    mockStsServiceToken.mockImplementation(async () => {
+    mockStsCallerToken.mockImplementation(async () => {
       throw serviceTokenFailure('denied');
     });
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {

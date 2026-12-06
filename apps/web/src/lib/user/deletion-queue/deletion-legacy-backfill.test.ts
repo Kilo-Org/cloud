@@ -315,9 +315,7 @@ describe('historical GDPR user-ID backfill', () => {
       jest.mocked(fetch).mockImplementation(async (input, init) => {
         const url = String(input);
         const method = init?.method ?? 'GET';
-        if (
-          url === `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`
-        ) {
+        if (url === `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`) {
           expect(method).toBe('POST');
           expect(init?.body).toBeUndefined();
           return new Response(null, { status: 202 });

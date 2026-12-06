@@ -20,9 +20,7 @@ global.fetch = mockFetch;
 let submitManualSecuritySync: typeof Client.submitManualSecuritySync;
 
 const deploymentEnv = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
-const savedDeploymentEnv = Object.fromEntries(
-  deploymentEnv.map(name => [name, process.env[name]])
-);
+const savedDeploymentEnv = Object.fromEntries(deploymentEnv.map(name => [name, process.env[name]]));
 
 beforeAll(async () => {
   // `resolveServiceSenderAuth` reads the runtime once, when the module loads; only the local
@@ -41,8 +39,7 @@ afterAll(() => {
 
 function mockMint() {
   return jest.mocked(
-    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
-      .stsCallerToken
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
   );
 }
 

@@ -22,19 +22,14 @@ let submitManualRemediationStart: typeof Client.submitManualRemediationStart;
 let submitRemediationCancellation: typeof Client.submitRemediationCancellation;
 
 const deploymentEnv = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
-const savedDeploymentEnv = Object.fromEntries(
-  deploymentEnv.map(name => [name, process.env[name]])
-);
+const savedDeploymentEnv = Object.fromEntries(deploymentEnv.map(name => [name, process.env[name]]));
 
 beforeAll(async () => {
   // `resolveServiceSenderAuth` reads the runtime once, when the module loads; only the local
   // development pair (no Vercel deployment) selects the loopback STS issuer.
   for (const name of deploymentEnv) delete process.env[name];
-  ({
-    submitApplyAutoRemediation,
-    submitManualRemediationStart,
-    submitRemediationCancellation,
-  } = await import('./manual-remediation-client'));
+  ({ submitApplyAutoRemediation, submitManualRemediationStart, submitRemediationCancellation } =
+    await import('./manual-remediation-client'));
 });
 
 afterAll(() => {
@@ -47,8 +42,7 @@ afterAll(() => {
 
 function mockMint() {
   return jest.mocked(
-    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
-      .stsCallerToken
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
   );
 }
 

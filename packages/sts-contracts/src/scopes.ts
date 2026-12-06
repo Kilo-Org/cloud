@@ -1001,6 +1001,26 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
     ],
   },
+  // One scope per caller of the GitHub egress, `<audience>:<caller>`. These are the v1
+  // installation-token callers; a workload may mint one only after its STS policy grants it.
+  'github-egress-rest': {
+    scopes: [
+      'github-egress-rest:git-token-service',
+      'github-egress-rest:cloud-agent-next',
+      'github-egress-rest:web',
+      'github-egress-rest:cloudflare-security-sync',
+      'github-egress-rest:security-auto-analysis',
+    ],
+  },
+  'github-egress-git': {
+    scopes: [
+      'github-egress-git:git-token-service',
+      'github-egress-git:cloud-agent-next',
+      'github-egress-git:web',
+      'github-egress-git:cloudflare-security-sync',
+      'github-egress-git:security-auto-analysis',
+    ],
+  },
   [STS_BOUNCER_DECIDE.audience]: {
     scopes: [
       STS_BOUNCER_DECIDE.scope,

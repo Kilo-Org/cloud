@@ -1,6 +1,7 @@
 // Phase 4 surface inventory. SURFACES below is design section 9.6 (decision Q1,
 // updated 2026-11-28), in its order: 26 entries, without the retired
-// `services/images-mcp` and `services/db-proxy`. The scan (verifier-inventory.mjs)
+// `services/images-mcp` and `services/db-proxy`, plus `services/github-egress`,
+// whose verifier this change adds to the surface list. The scan (verifier-inventory.mjs)
 // reads the tracked production source of every workspace; a credential check outside the
 // listed surfaces fails the test until a decision lists it or an exact file
 // exception below records why it is not a Kilo verifier.
@@ -112,6 +113,16 @@ const SURFACES = [
     evidence: [
       ['services/github-relay/src/main.ts', 'verify-library'],
       ['services/github-relay/src/relay.ts', 'verify-library'],
+    ],
+  },
+  {
+    entry: 'services/github-egress',
+    dir: 'services/github-egress',
+    // Verifies the caller's STS service token for the github-egress audiences; it
+    // holds no GitHub credential of its own.
+    evidence: [
+      ['services/github-egress/src/main.ts', 'verify-library'],
+      ['services/github-egress/src/egress.ts', 'verify-library'],
     ],
   },
   {

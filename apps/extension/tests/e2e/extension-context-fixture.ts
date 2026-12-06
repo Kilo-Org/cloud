@@ -754,6 +754,7 @@ export const holdConversationScrolledUp = (
  * panel's authorization window opens.
  */
 const devMailSchema = z.object({ link: z.string().min(1) });
+const devMailErrorSchema = z.object({ error: z.literal('not_found') });
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const SYNTHETIC_MAILBOX = /@(?:[a-z0-9-]+\.)*(?:example\.(?:com|test)|kilo\.local)$/i;
 
@@ -766,9 +767,8 @@ function loopbackOrigin(value: string, name: string): URL {
 }
 
 function localMailbox(): string {
-  const seeded = process.env['LOCAL_USER_EMAIL'];
-  const address = seeded ?? 'fl@fl.fl';
-  if (seeded !== address && !SYNTHETIC_MAILBOX.test(address)) {
+  const address = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
+  if (address !== 'fl@fl.fl' && !SYNTHETIC_MAILBOX.test(address)) {
     throw new Error(`The local sign-in mailbox must be synthetic, not ${address}`);
   }
   return address;
@@ -788,12 +788,26 @@ export const establishLocalUtsSession = async (
   const mailUrl = `${issuer.origin}/__dev/mail?to=${encodeURIComponent(address)}`;
   const mailHeaders = { authorization: `Bearer ${fixtureBearer}` };
   /* Probe the authenticated outbox before sending anything; 404 is an empty mailbox. */
-  const probe = await context.request.get(mailUrl, { headers: mailHeaders });
-  if (probe.status() === 401 || probe.status() === 403) {
-    throw new Error('The local fixture bearer was refused');
+  const probe = await context.request.get(mailUrl, {
+    headers: mailHeaders,
+    maxRedirects: 0,
+  });
+  const probeStatus = probe.status();
+  if (probeStatus >= 300 && probeStatus < 400) {
+    throw new Error(`The local sign-in mail redirected to ${probe.headers()['location'] ?? ''}`);
   }
-  if (!probe.ok() && probe.status() !== 404) {
-    throw new Error(`The local sign-in mail answered ${probe.status()}`);
+  if (probeStatus === 404) {
+    let body: unknown = null;
+    try {
+      body = await probe.json();
+    } catch {
+      body = null;
+    }
+    if (!devMailErrorSchema.safeParse(body).success) {
+      throw new Error('The local fixture bearer was refused');
+    }
+  } else if (!probe.ok()) {
+    throw new Error(`The local sign-in mail answered ${probeStatus}`);
   }
   const page = await context.newPage();
   await page.goto(
@@ -816,9 +830,8 @@ export const establishLocalUtsSession = async (
   }
   await page.goto(linkUrl.href);
   const confirmation = page.getByRole('button', { name: /sign in as/i });
-  if ((await confirmation.count()) > 0) {
-    await confirmation.first().click();
-  }
+  await confirmation.first().waitFor({ state: 'visible', timeout: 15_000 });
+  await confirmation.first().click();
   await expect
     .poll(
       async () => {

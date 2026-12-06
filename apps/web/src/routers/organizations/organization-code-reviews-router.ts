@@ -833,7 +833,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               { type: 'org', id: input.organizationId },
               ctx.user.id
             );
-            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
@@ -845,6 +844,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
+          // Enrolment already replaced the forge binding: publish only after it succeeded.
+          await writtenConfigRow?.publishDeferredRetirements();
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -1220,7 +1221,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               { type: 'org', id: input.organizationId },
               ctx.user.id
             );
-            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             // Enrollment failed after the selection committed. Put the previous config and its
             // revision back, fenced by the exact revision this request wrote: a concurrent save
@@ -1235,6 +1235,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
+          // Enrolment already replaced the forge binding: publish only after it succeeded, never
+          // inside the rollback scope.
+          await writtenConfigRow?.publishDeferredRetirements();
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

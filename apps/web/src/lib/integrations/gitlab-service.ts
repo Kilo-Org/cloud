@@ -1211,6 +1211,7 @@ async function provisionGitLabProjectAccessToken(
       try {
         const newExpiresAt = calculateProjectAccessTokenExpiry(365);
 
+        assertLeaseOwned?.();
         rotatedToken = await rotateProjectAccessToken(
           userToken,
           projectId,

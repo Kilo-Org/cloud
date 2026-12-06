@@ -438,7 +438,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
         if (platform === PLATFORM.GITLAB) {
           try {
             await enrollSelectedGitLabProjects(owner, ctx.user.id);
-            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,
@@ -450,6 +449,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
+          await writtenConfigRow?.publishDeferredRetirements();
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -708,7 +708,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
         ) {
           try {
             await enrollSelectedGitLabProjects(owner, ctx.user.id);
-            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,
@@ -720,6 +719,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
             throw error;
           }
+          await writtenConfigRow?.publishDeferredRetirements();
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

@@ -41,7 +41,6 @@ export async function setCodeReviewEnabled(params: {
     if (params.platform === 'gitlab' && params.isEnabled) {
       try {
         await enrollSelectedGitLabProjects(params.owner, params.createdBy);
-        await written.publishDeferredRetirements?.();
       } catch (error) {
         await settleFailedCodeReviewWrite({
           owner: params.owner,
@@ -56,6 +55,7 @@ export async function setCodeReviewEnabled(params: {
         });
         throw error;
       }
+      await written.publishDeferredRetirements?.();
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }

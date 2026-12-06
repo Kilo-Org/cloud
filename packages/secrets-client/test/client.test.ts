@@ -8,7 +8,7 @@ const ETAG_2 = '"fedcba9876543210"';
 const ETAG_3 = '"0011223344556677"';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
 
-function ok(etag = ETAG_1, value = 'ae-token'): BundleResult {
+function ok(etag = ETAG_1, value = 'ae-token'): Extract<BundleResult, { status: 'ok' }> {
   return {
     status: 'ok',
     workload: 'o11y',

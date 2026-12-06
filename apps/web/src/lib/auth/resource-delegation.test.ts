@@ -367,6 +367,33 @@ describe('resource delegation authority', () => {
     }
   );
 
+  test('does not widen Cloud Agent control-token organization authorization to an inherited membership', async () => {
+    shared.enabled = true;
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    const parent = await organizationFor(current.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: current.id,
+      role: 'owner',
+    });
+
+    await expect(
+      createControlTokenForRequest(current, 'cloud-agent-next', {
+        headers: bearer(
+          await kiloTokenSigning.generateApiToken(current, undefined, {
+            expiresIn: 30 * 24 * 60 * 60,
+          })
+        ),
+        organizationId: organization.id,
+      })
+    ).rejects.toThrow('Unauthorized resource delegation request');
+  });
+
   test('accepts an exchangeable modern human API credential and preserves its provenance', async () => {
     const current = await user();
     const authority = await getResourceDelegationAuthority(current, {

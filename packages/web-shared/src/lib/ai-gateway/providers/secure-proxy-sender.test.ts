@@ -38,7 +38,7 @@ const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }
 
 /** The shared bounded read over the mocked mint: a real timer the fake clock advances. */
 async function withinMock(
-  environment: 'production' | 'staging',
+  environment: string,
   request: { audience: string; scope: string },
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<string> {

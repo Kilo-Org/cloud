@@ -235,7 +235,8 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     // and the 404 of an unmatched path. None reads a credential.
     const family = routeFamily(c.req.method, c.req.path);
     if (family === null) return next();
-    if (family === 'caseAdmit' && c.env.STS_ENVIRONMENT !== 'production') {
+    const env: Env & AdminCredentialEnv = c.env;
+    if (family === 'caseAdmit' && env.STS_ENVIRONMENT !== 'production') {
       console.error(
         JSON.stringify({
           event: 'auto_routing_benchmark_admin_auth_misconfigured',
@@ -248,7 +249,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
       );
     }
     const ctx = requestContext(c);
-    const refused = await receiver.admitSts(c.req.raw, c.env, RECEIVER_ROUTES[family], {
+    const refused = await receiver.admitSts(c.req.raw, env, RECEIVER_ROUTES[family], {
       waitUntil: promise => ctx?.waitUntil(promise),
     });
     if (refused !== null) return refused;

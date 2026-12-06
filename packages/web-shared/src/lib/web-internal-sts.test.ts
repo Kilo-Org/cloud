@@ -57,7 +57,7 @@ function slowMint(): Promise<string> {
 
 /** The shared bounded read, over the mocked mint: a real timer that `expireTokenWait` can fire. */
 async function withinMock(
-  environment: 'production' | 'staging',
+  environment: string,
   request: { audience: string; scope: string },
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<string> {

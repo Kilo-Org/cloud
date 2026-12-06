@@ -90,7 +90,7 @@ type InternalEnv = { Bindings: Env; Variables: AuthContext };
 type InternalContext = Context<InternalEnv>;
 
 /** The RFC 9728 document for the internal STS route, separate from the user resource. */
-export function postAsUserResourceMetadata(c: InternalContext): Response {
+export function postAsUserResourceMetadata(c: InternalContext): Response | Promise<Response> {
   const env = c.env as Env & PostAsUserCredentialEnv;
   return postAsUserReceiver.protectedResourceMetadata(receiverEnv(env)) ?? c.notFound();
 }

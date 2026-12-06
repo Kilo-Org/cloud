@@ -142,7 +142,7 @@ export async function writeClassifierUsage(
     ClassifierUsageEnv,
     'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'
   > &
-    WebInternalAuthEnv,
+    Omit<WebInternalAuthEnv, 'STS'> & { STS?: Parameters<typeof readAutoRoutingSecret>[0]['STS'] },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {

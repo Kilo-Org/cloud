@@ -120,8 +120,9 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     // custom-router decide routes, and the 404 of an unmatched path. None reads a credential.
     const family = routeFamily(c.req.method, c.req.path);
     if (family === null) return next();
+    const env: Env & InternalCredentialEnv = c.env;
     const ctx = requestContext(c);
-    const refused = await receiver.admitSts(c.req.raw, c.env, RECEIVER_ROUTES[family], {
+    const refused = await receiver.admitSts(c.req.raw, env, RECEIVER_ROUTES[family], {
       waitUntil: promise => ctx?.waitUntil(promise),
     });
     if (refused !== null) return refused;

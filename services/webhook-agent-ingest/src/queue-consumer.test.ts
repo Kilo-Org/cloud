@@ -1770,7 +1770,7 @@ describe('queue consumer secrets source', () => {
         expect(h.calls).toHaveLength(0);
         expect(h.internalGet).not.toHaveBeenCalled();
         expect(h.callbackGet).not.toHaveBeenCalled();
-        if (environment !== 'production') expect(h.getBundle).not.toHaveBeenCalled();
+        expect(h.getBundle).not.toHaveBeenCalled();
         expect(h.ack).toHaveBeenCalledOnce();
       } finally {
         log.mockRestore();

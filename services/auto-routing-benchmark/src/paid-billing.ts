@@ -41,7 +41,8 @@ import { readAutoRoutingBenchmarkSecret } from './secrets';
 
 const DELIVERY_TIMEOUT_MS = 10_000;
 
-export type PaidBillingEnv = WebInternalAuthEnv & {
+export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> & {
+  STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;

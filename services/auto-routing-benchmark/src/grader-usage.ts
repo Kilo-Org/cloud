@@ -89,7 +89,10 @@ export async function buildGraderUsage(
 
 export async function writeGraderUsage(
   env: Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'> &
-    WebInternalAuthEnv & { STS_ENVIRONMENT?: string },
+    Omit<WebInternalAuthEnv, 'STS'> & {
+      STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
+      STS_ENVIRONMENT?: string;
+    },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {

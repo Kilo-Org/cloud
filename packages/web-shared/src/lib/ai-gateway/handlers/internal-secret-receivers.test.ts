@@ -478,4 +478,14 @@ describe('denied-models service-token admission', () => {
     expect((await deniedModels(await bearer())).status).toBe(500);
     expect(installedRead).not.toHaveBeenCalled();
   });
+
+  it('publishes the benchmark metadata with a public cache lifetime', () => {
+    const metadata = handleBenchmarkCaseInferenceMetadata();
+    expect(metadata.status).toBe(200);
+    expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
+    process.env.VERCEL_ENV = 'preview';
+    const off = handleBenchmarkCaseInferenceMetadata();
+    expect(off.status).toBe(404);
+    expect(off.headers.get('cache-control')).toBeNull();
+  });
 });

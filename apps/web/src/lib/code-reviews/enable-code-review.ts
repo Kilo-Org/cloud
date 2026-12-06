@@ -5,6 +5,7 @@ import {
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import { TRPCError } from '@trpc/server';
+import type { StagedWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
@@ -42,15 +43,18 @@ export async function setCodeReviewEnabled(params: {
       { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
-      // Settle the reviewer work grants before enrolment replaces the durable forge
-      // binding. A failed deferred settlement leaves `runtime_state` matching the
-      // previous enable state with no retry record. Restore only the flag under the
-      // same fence as an enrolment failure and fail retryably: the forge binding still
-      // names the previous revision, so toggling again re-runs settlement and
-      // enrolment from the previous state instead of reporting a success that stranded
-      // stale work grants.
+      // Stage the reviewer work-grant settlement first, without revoking the previous
+      // grants. A staging failure leaves `runtime_state` matching the previous enable
+      // state with no retry record. Restore only the flag under the same fence as an
+      // enrolment failure and fail retryably: the forge binding still names the
+      // previous revision. Publish the staged retirements only after enrolment also
+      // commits the new forge binding; an enrolment failure restores the flag and the
+      // previous work-grant state and drops the staged outbox rows, so toggling again
+      // re-runs staging and enrolment from the previous state instead of reporting a
+      // success that stranded stale work grants.
+      let staged: StagedWorkGrantSettlement = { outcome: 'dropped', retirements: [] };
       try {
-        await written.publishDeferredRetirements?.();
+        staged = await written.stageDeferredRetirements();
       } catch (error) {
         await settleFailedCodeReviewWrite({
           owner: params.owner,
@@ -76,15 +80,26 @@ export async function setCodeReviewEnabled(params: {
           owner: params.owner,
           platform: params.platform,
           previousConfig: written?.predecessor ?? existingConfig,
-          writtenConfigRevision: written?.config_revision,
-          writtenUpdatedAt: written?.updated_at,
+          writtenConfigRevision:
+            staged.outcome === 'staged' ? staged.configRevision : written?.config_revision,
+          writtenUpdatedAt: staged.outcome === 'staged' ? staged.updatedAt : written?.updated_at,
           inserted: false,
           // A failed enable restores only the flag: the rest of the row is this toggle's own
           // write and must not be rolled back with it.
           restore: 'is_enabled',
+          ...(staged.outcome === 'staged'
+            ? {
+                stagedWorkGrantSettlement: {
+                  previousRuntimeState:
+                    (written?.predecessor ?? existingConfig)?.runtime_state ?? null,
+                  retirementGrantIds: staged.retirements.map(retirement => retirement.grant_id),
+                },
+              }
+            : {}),
         });
         throw error;
       }
+      await written.publishStagedRetirements(staged.retirements);
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }

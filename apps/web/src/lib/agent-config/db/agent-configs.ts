@@ -20,6 +20,21 @@ export type AgentConfigOwner = { type: 'org'; id: string } | { type: 'user'; id:
 /** One stored agent configuration row, as the reader below returns it. */
 export type AgentConfigRow = typeof agent_configs.$inferSelect;
 
+/**
+ * The result of staging a deferred reviewer work-grant settlement. `staged` carries the row
+ * identity after staging — the swap bumps `updated_at` — so a caller rolling the write back
+ * fences on it instead of the pre-staging timestamp. `dropped` means a later save replaced
+ * the row (or nothing was deferred) and this write staged nothing.
+ */
+export type StagedWorkGrantSettlement =
+  | {
+      outcome: 'staged';
+      retirements: WorkGrantRetirement[];
+      configRevision: number;
+      updatedAt: string;
+    }
+  | { outcome: 'dropped'; retirements: [] };
+
 /** Returns the owner column values, where exactly one of the two columns is set. */
 export function agentConfigOwnerValues(
   owner: AgentConfigOwner
@@ -337,7 +352,7 @@ export async function upsertAgentConfigForOwner(
     created_by: data.createdBy,
   };
 
-  let deferredSettlement: (() => Promise<void>) | undefined;
+  let deferredSettlement: (() => Promise<StagedWorkGrantSettlement>) | undefined;
   const written = await db.transaction(async tx => {
     const ownerKey = `agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`;
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerKey}, 0))`);
@@ -380,15 +395,16 @@ export async function upsertAgentConfigForOwner(
     if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
       return { retirements: [], row: { ...row, inserted }, predecessor };
     }
-    // A deferred write must not swap `runtime_state` or insert outbox retirements before the
-    // caller's grant enrolment succeeds, so the whole settlement is captured and held.
+    // A deferred write holds the settlement so the caller can stage it (swap `runtime_state`,
+    // insert outbox retirements) before forge enrolment, then publish the retirements only
+    // after enrolment also succeeds.
     if (data.deferRetirements) {
       const heldRow = row;
       const heldPrevious = previous;
       const consent = data.workGrantConsent;
       const owner = data.owner;
-      deferredSettlement = async () => {
-        const retirements = await db.transaction(async heldTx => {
+      deferredSettlement = async () =>
+        db.transaction(async heldTx => {
           await heldTx.execute(
             sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${data.platform}:${data.agentType}`}, 0))`
           );
@@ -405,13 +421,30 @@ export async function upsertAgentConfigForOwner(
             current.config_revision !== heldRow.config_revision ||
             new Date(current.updated_at).getTime() !== new Date(heldRow.updated_at).getTime()
           ) {
-            return [];
+            return { outcome: 'dropped', retirements: [] } as const;
           }
           const freshApply = await consent?.(heldTx);
-          return completeReviewConfigWrite(heldTx, heldRow, freshApply, heldPrevious);
+          const retirements = await completeReviewConfigWrite(
+            heldTx,
+            heldRow,
+            freshApply,
+            heldPrevious
+          );
+          const [stagedRow] = await heldTx
+            .select({
+              config_revision: agent_configs.config_revision,
+              updated_at: agent_configs.updated_at,
+            })
+            .from(agent_configs)
+            .where(eq(agent_configs.id, heldRow.id))
+            .limit(1);
+          return {
+            outcome: 'staged',
+            retirements,
+            configRevision: stagedRow?.config_revision ?? heldRow.config_revision,
+            updatedAt: stagedRow?.updated_at ?? heldRow.updated_at,
+          } as const;
         });
-        await publishWorkGrantRetirements(retirements);
-      };
       return { retirements: undefined, row: { ...row, inserted }, predecessor };
     }
     return {
@@ -427,11 +460,19 @@ export async function upsertAgentConfigForOwner(
     ...written.row,
     predecessor: written.predecessor,
     /**
-     * Run the held settlement — `runtime_state` swap, outbox insertion and publication — after the
-     * caller's grant enrolment succeeds.
+     * Stage the held settlement — enrol the new reviewer grants, swap `runtime_state` and
+     * insert the outbox retirements — without revoking the previous grants yet. Returns the
+     * staged retirements for `publishStagedRetirements`.
      */
-    publishDeferredRetirements: async () => {
-      await deferredSettlement?.();
+    stageDeferredRetirements: async (): Promise<StagedWorkGrantSettlement> =>
+      (await deferredSettlement?.()) ?? { outcome: 'dropped', retirements: [] },
+    /**
+     * Revoke the previous reviewer grants staged by `stageDeferredRetirements`. Call only
+     * after every other binding for the new config commits; failures stay in the outbox for
+     * the drain to retry.
+     */
+    publishStagedRetirements: async (retirements: readonly WorkGrantRetirement[]) => {
+      await publishWorkGrantRetirements(retirements);
     },
   };
 }
@@ -528,7 +569,7 @@ export async function setAgentEnabledForOwner(
   workGrantConsent?: ReviewWorkGrantConsent,
   options: { deferRetirements?: boolean } = {}
 ) {
-  let deferredSettlement: (() => Promise<void>) | undefined;
+  let deferredSettlement: (() => Promise<StagedWorkGrantSettlement>) | undefined;
   const written = await db.transaction(async tx => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${platform}:${agentType}`}, 0))`
@@ -564,8 +605,8 @@ export async function setAgentEnabledForOwner(
       const heldOwner = owner;
       const heldAgentType = agentType;
       const heldPlatform = platform;
-      deferredSettlement = async () => {
-        const retirements = await db.transaction(async heldTx => {
+      deferredSettlement = async () =>
+        db.transaction(async heldTx => {
           await heldTx.execute(
             sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${heldOwner.type}:${heldOwner.id}:${heldPlatform}:${heldAgentType}`}, 0))`
           );
@@ -580,13 +621,25 @@ export async function setAgentEnabledForOwner(
             current.config_revision !== heldRow.config_revision ||
             new Date(current.updated_at).getTime() !== new Date(heldRow.updated_at).getTime()
           ) {
-            return [];
+            return { outcome: 'dropped', retirements: [] } as const;
           }
           const freshApply = await consent?.(heldTx);
-          return completeReviewConfigWrite(heldTx, heldRow, freshApply);
+          const retirements = await completeReviewConfigWrite(heldTx, heldRow, freshApply);
+          const [stagedRow] = await heldTx
+            .select({
+              config_revision: agent_configs.config_revision,
+              updated_at: agent_configs.updated_at,
+            })
+            .from(agent_configs)
+            .where(eq(agent_configs.id, heldRow.id))
+            .limit(1);
+          return {
+            outcome: 'staged',
+            retirements,
+            configRevision: stagedRow?.config_revision ?? heldRow.config_revision,
+            updatedAt: stagedRow?.updated_at ?? heldRow.updated_at,
+          } as const;
         });
-        await publishWorkGrantRetirements(retirements);
-      };
       return { retirements: undefined, row, predecessor };
     }
     return { retirements: await completeReviewConfigWrite(tx, row, apply), row, predecessor };
@@ -595,8 +648,10 @@ export async function setAgentEnabledForOwner(
   return {
     ...written.row,
     predecessor: written.predecessor,
-    publishDeferredRetirements: async () => {
-      await deferredSettlement?.();
+    stageDeferredRetirements: async (): Promise<StagedWorkGrantSettlement> =>
+      (await deferredSettlement?.()) ?? { outcome: 'dropped', retirements: [] },
+    publishStagedRetirements: async (retirements: readonly WorkGrantRetirement[]) => {
+      await publishWorkGrantRetirements(retirements);
     },
   };
 }

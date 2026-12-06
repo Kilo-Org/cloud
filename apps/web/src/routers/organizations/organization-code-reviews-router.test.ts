@@ -2,6 +2,7 @@ const mockSyncWebhooksForRepositories = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
+const mockEnrollSelectedGitLabProjects = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
@@ -10,7 +11,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
-  enrollSelectedGitLabProjects: jest.fn(),
+  enrollSelectedGitLabProjects: (...args: unknown[]) => mockEnrollSelectedGitLabProjects(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
@@ -24,6 +25,7 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
 // that hoist, so the mocks below would register AFTER `createCallerForUser`
 // pulls in the real gitlab-service. Using global `jest` keeps the mocks hoisted.
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { createCallerForUser } from '@/routers/test-utils';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -36,6 +38,7 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 const createdOrganizationIds: string[] = [];
@@ -833,6 +836,61 @@ describe('organization review agent router: patchReviewConfig', () => {
     const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
     expect(stored?.config).toEqual(before?.config);
     expect(stored?.config_revision).toBe(before?.config_revision);
+  });
+
+  it('keeps the previous reviewer grant active when GitLab enrolment fails after staging', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const grantId = crypto.randomUUID();
+    const target = `review-installation:${crypto.randomUUID()}`;
+    const runtimeState = {
+      uts_work_grants: { [target]: grantId },
+      uts_work_grant_integrations: { [target]: crypto.randomUUID() },
+      uts_work_grant_authorizers: { [target]: owner.id },
+    };
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      runtime_state: runtimeState,
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'CONFLICT',
+        message: 'GitLab authorization changed. Reload the integration and try again.',
+      })
+    );
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryDelta: { add: [303], remove: [101] },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(before?.config);
+    expect(stored?.config_revision).toBe(before?.config_revision);
+    // The staged settlement swapped the grant state and inserted the old grant's outbox
+    // retirement; the enrolment rollback must undo both, keeping the previous grant active.
+    expect(stored?.runtime_state).toEqual(runtimeState);
+    expect(
+      await db
+        .select()
+        .from(work_grant_root_retirements)
+        .where(eq(work_grant_root_retirements.grant_id, grantId))
+    ).toEqual([]);
   });
 
   // A webhook sync can fail after the selection is already stored. The form

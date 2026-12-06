@@ -1,7 +1,8 @@
 import 'server-only';
 
-import { and, eq } from 'drizzle-orm';
-import { agent_configs } from '@kilocode/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { agent_configs, work_grant_root_retirements } from '@kilocode/db/schema';
+import { workGrantRuntimeKeys } from '@kilocode/db/unattended-work-grants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 
@@ -25,7 +26,35 @@ export type SettleFailedCodeReviewWriteInput = {
   inserted: boolean;
   /** Restore the whole row (a config save) or only the enable flag (an enable toggle). */
   restore?: 'all' | 'is_enabled';
+  /**
+   * A reviewer work-grant settlement this request staged before enrolment failed. The rollback
+   * puts the previous work-grant `runtime_state` keys back and deletes the staged outbox
+   * retirements, so the previous reviewer grants stay active and the drain never revokes them.
+   */
+  stagedWorkGrantSettlement?: {
+    /** The predecessor row's `runtime_state`, or null when it had none. */
+    previousRuntimeState: unknown;
+    retirementGrantIds: readonly string[];
+  };
 };
+
+const WORK_GRANT_RUNTIME_KEYS = Object.values(workGrantRuntimeKeys);
+
+function restoredWorkGrantRuntimeState(previousRuntimeState: unknown) {
+  const previous =
+    typeof previousRuntimeState === 'object' && previousRuntimeState !== null
+      ? (previousRuntimeState as Record<string, unknown>)
+      : {};
+  const subset: Record<string, unknown> = {};
+  for (const key of WORK_GRANT_RUNTIME_KEYS) {
+    if (key in previous) subset[key] = previous[key];
+  }
+  let restored = sql`COALESCE(${agent_configs.runtime_state}, '{}'::jsonb)`;
+  for (const key of WORK_GRANT_RUNTIME_KEYS) {
+    restored = sql`${restored} - ${key}`;
+  }
+  return sql`${restored} || ${JSON.stringify(subset)}::jsonb`;
+}
 
 /**
  * The settlement boundary of a code-review write that triggers GitLab grant enrolment: when the
@@ -48,20 +77,31 @@ export async function settleFailedCodeReviewWrite(
     eq(agent_configs.config_revision, input.writtenConfigRevision),
     eq(agent_configs.updated_at, input.writtenUpdatedAt)
   );
-  if (input.previousConfig === null || input.previousConfig === undefined) {
-    if (input.inserted) await db.delete(agent_configs).where(fence);
-    return;
-  }
-  await db
-    .update(agent_configs)
-    .set({
-      ...(input.restore === 'is_enabled'
-        ? { is_enabled: input.previousConfig.is_enabled }
-        : {
-            config: input.previousConfig.config as Record<string, unknown>,
-            config_revision: input.previousConfig.config_revision,
-            is_enabled: input.previousConfig.is_enabled,
-          }),
-    })
-    .where(and(eq(agent_configs.id, input.previousConfig.id), fence));
+  await db.transaction(async tx => {
+    const staged = input.stagedWorkGrantSettlement;
+    if (staged && staged.retirementGrantIds.length > 0) {
+      await tx
+        .delete(work_grant_root_retirements)
+        .where(inArray(work_grant_root_retirements.grant_id, [...staged.retirementGrantIds]));
+    }
+    if (input.previousConfig === null || input.previousConfig === undefined) {
+      if (input.inserted) await tx.delete(agent_configs).where(fence);
+      return;
+    }
+    await tx
+      .update(agent_configs)
+      .set({
+        ...(input.restore === 'is_enabled'
+          ? { is_enabled: input.previousConfig.is_enabled }
+          : {
+              config: input.previousConfig.config as Record<string, unknown>,
+              config_revision: input.previousConfig.config_revision,
+              is_enabled: input.previousConfig.is_enabled,
+            }),
+        ...(staged
+          ? { runtime_state: restoredWorkGrantRuntimeState(staged.previousRuntimeState) }
+          : {}),
+      })
+      .where(and(eq(agent_configs.id, input.previousConfig.id), fence));
+  });
 }

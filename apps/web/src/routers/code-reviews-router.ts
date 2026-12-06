@@ -1,5 +1,6 @@
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
+import type { StagedWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
 import {
   getGitHubConnectionStatusForOwner,
@@ -436,15 +437,17 @@ export const personalReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          // Settle the reviewer work grants before enrolment replaces the durable forge
-          // binding. A failed deferred settlement leaves `runtime_state` matching the
-          // previous config with no retry record, and a repeat save of this selection
-          // would short-circuit consent and never recompute it. Roll this write back
-          // under the same fence as an enrolment failure and fail retryably: the forge
-          // binding still names the previous revision, so saving again re-runs
-          // settlement and enrolment from the previous state.
+          // Stage the reviewer work-grant settlement first, without revoking the previous
+          // grants. A staging failure leaves `runtime_state` matching the previous config
+          // with no retry record, and a repeat save of this selection would short-circuit
+          // consent and never recompute it. Roll this write back under the same fence as
+          // an enrolment failure and fail retryably: the forge binding still names the
+          // previous revision. Publish the staged retirements only after enrolment also
+          // commits the new forge binding; an enrolment failure restores the previous
+          // config and work-grant state and drops the staged outbox rows.
+          let staged: StagedWorkGrantSettlement = { outcome: 'dropped', retirements: [] };
           try {
-            await writtenConfigRow?.publishDeferredRetirements();
+            staged = (await writtenConfigRow?.stageDeferredRetirements()) ?? staged;
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,
@@ -469,12 +472,26 @@ export const personalReviewAgentRouter = createTRPCRouter({
               owner,
               platform,
               previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              writtenConfigRevision:
+                staged.outcome === 'staged'
+                  ? staged.configRevision
+                  : writtenConfigRow?.config_revision,
+              writtenUpdatedAt:
+                staged.outcome === 'staged' ? staged.updatedAt : writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
+              ...(staged.outcome === 'staged'
+                ? {
+                    stagedWorkGrantSettlement: {
+                      previousRuntimeState:
+                        (writtenConfigRow?.predecessor ?? previousConfig)?.runtime_state ?? null,
+                      retirementGrantIds: staged.retirements.map(retirement => retirement.grant_id),
+                    },
+                  }
+                : {}),
             });
             throw error;
           }
+          await writtenConfigRow?.publishStagedRetirements(staged.retirements);
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -728,15 +745,17 @@ export const personalReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (isGitLab) {
-          // Settle the reviewer work grants before enrolment replaces the durable forge
-          // binding. A failed deferred settlement leaves `runtime_state` matching the
-          // previous config with no retry record, and a repeat save of this selection
-          // would short-circuit consent and never recompute it. Roll this write back
-          // under the same fence as an enrolment failure and fail retryably: the forge
-          // binding still names the previous revision, so saving again re-runs
-          // settlement and enrolment from the previous state.
+          // Stage the reviewer work-grant settlement first, without revoking the previous
+          // grants. A staging failure leaves `runtime_state` matching the previous config
+          // with no retry record, and a repeat save of this selection would short-circuit
+          // consent and never recompute it. Roll this write back under the same fence as
+          // an enrolment failure and fail retryably: the forge binding still names the
+          // previous revision. Publish the staged retirements only after enrolment also
+          // commits the new forge binding; an enrolment failure restores the previous
+          // config and work-grant state and drops the staged outbox rows.
+          let staged: StagedWorkGrantSettlement = { outcome: 'dropped', retirements: [] };
           try {
-            await writtenConfigRow?.publishDeferredRetirements();
+            staged = (await writtenConfigRow?.stageDeferredRetirements()) ?? staged;
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,
@@ -765,13 +784,29 @@ export const personalReviewAgentRouter = createTRPCRouter({
                 owner,
                 platform,
                 previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
-                writtenConfigRevision: writtenConfigRow?.config_revision,
-                writtenUpdatedAt: writtenConfigRow?.updated_at,
+                writtenConfigRevision:
+                  staged.outcome === 'staged'
+                    ? staged.configRevision
+                    : writtenConfigRow?.config_revision,
+                writtenUpdatedAt:
+                  staged.outcome === 'staged' ? staged.updatedAt : writtenConfigRow?.updated_at,
                 inserted: writtenConfigRow?.inserted ?? false,
+                ...(staged.outcome === 'staged'
+                  ? {
+                      stagedWorkGrantSettlement: {
+                        previousRuntimeState:
+                          (writtenConfigRow?.predecessor ?? previousConfig)?.runtime_state ?? null,
+                        retirementGrantIds: staged.retirements.map(
+                          retirement => retirement.grant_id
+                        ),
+                      },
+                    }
+                  : {}),
               });
               throw error;
             }
           }
+          await writtenConfigRow?.publishStagedRetirements(staged.retirements);
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

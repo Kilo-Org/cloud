@@ -196,8 +196,10 @@ describe('signed key-set snapshot', () => {
       () => undefined
     );
     const cold = await runInDurableObject(keySet(), (_instance, state) =>
-      new TokenKeySetDO(state, { ...bootstrap, JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: undefined })
-        .signSnapshot(KEY_VERSION, revoked)
+      new TokenKeySetDO(state, {
+        ...bootstrap,
+        JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: undefined,
+      }).signSnapshot(KEY_VERSION, revoked)
     );
     expect(cold.jws).not.toBeNull();
     expect((await payloadOf(cold.jws ?? '')).payload.key_version).toBe(KEY_VERSION);

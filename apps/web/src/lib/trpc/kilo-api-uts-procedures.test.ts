@@ -580,7 +580,8 @@ describe('policy table against the router', () => {
         !ratchet.some(other => other.startsWith(`${path}.`))
     );
     expect(missing).toEqual([]);
-    expect(ratchet.length).toBeGreaterThanOrEqual(393);
+    // The mobile link routes every call path now, so the ratchet is empty.
+    expect(ratchet).toEqual([]);
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

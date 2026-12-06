@@ -217,7 +217,6 @@ describe('legacy bearer admission', () => {
 });
 
 describe('UTS bearer admission', () => {
-
   test('a UTS token with the route scope authenticates its subject', async () => {
     const user = await insertTestUser();
     bearer(await utsToken({ sub: user.id }));
@@ -749,7 +748,6 @@ describe('requests needing more than one scope', () => {
 });
 
 describe('a verified UTS token whose account is refused', () => {
-
   test('a missing account gets a typed 401 with the token challenge', async () => {
     bearer(await utsToken({ sub: crypto.randomUUID() }));
 
@@ -858,24 +856,27 @@ describe('a legacy bearer on an opted-in route (design 9.1)', () => {
       ['an opted-in route', ROUTE],
       ['a request needing more than one scope', MIXED],
       ['a route that did not opt in', { adminOnly: false }],
-    ])('%s keeps the untyped legacy 401 for an audience the policy refuses', async (_label, route) => {
-      const user = await legacyUser();
-      for (const aud of ['kilo-gateway', ['kilo-api', 'kilo-api']]) {
-        bearer(legacyTokenWithClaims(user, { aud }));
+    ])(
+      '%s keeps the untyped legacy 401 for an audience the policy refuses',
+      async (_label, route) => {
+        const user = await legacyUser();
+        for (const aud of ['kilo-gateway', ['kilo-api', 'kilo-api']]) {
+          bearer(legacyTokenWithClaims(user, { aud }));
 
-        const result = await getUserFromAuth(route);
+          const result = await getUserFromAuth(route);
 
-        expect(result.user).toBeNull();
-        expect(result.authFailedResponse?.status).toBe(401);
-        expect(result.credentialsRejected).toBe(true);
-        expect(result.utsRefusal).toBeUndefined();
-        expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
-        expect(await result.authFailedResponse?.json()).toEqual({
-          success: false,
-          error: expect.stringMatching(/^Invalid token \(/),
-        });
+          expect(result.user).toBeNull();
+          expect(result.authFailedResponse?.status).toBe(401);
+          expect(result.credentialsRejected).toBe(true);
+          expect(result.utsRefusal).toBeUndefined();
+          expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+          expect(await result.authFailedResponse?.json()).toEqual({
+            success: false,
+            error: expect.stringMatching(/^Invalid token \(/),
+          });
+        }
       }
-    });
+    );
   });
 
   describe('signed organization', () => {
@@ -901,17 +902,17 @@ describe('a legacy bearer on an opted-in route (design 9.1)', () => {
     });
 
     test('refuses a token bound to an organization the caller does not belong to', async () => {
-        const user = await legacyUser();
-        const owner = await insertTestUser();
-        const foreign = await createTestOrganization(`legacy-${crypto.randomUUID()}`, owner.id, 0);
-        bearer(boundToken(user, foreign.id));
+      const user = await legacyUser();
+      const owner = await insertTestUser();
+      const foreign = await createTestOrganization(`legacy-${crypto.randomUUID()}`, owner.id, 0);
+      bearer(boundToken(user, foreign.id));
 
-        const result = await getUserFromAuth(orgRoute(foreign.id));
+      const result = await getUserFromAuth(orgRoute(foreign.id));
 
-        expect(result.user).toBeNull();
-        expect(result.authFailedResponse?.status).toBe(403);
-        expect(result.authorizationRefused).toBe(true);
-        expect(result.utsRefusal).toBeUndefined();
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(403);
+      expect(result.authorizationRefused).toBe(true);
+      expect(result.utsRefusal).toBeUndefined();
     });
 
     test('a UTS token bound to another organization is still refused on the route', async () => {
@@ -961,13 +962,13 @@ describe('a legacy bearer on an opted-in route (design 9.1)', () => {
     });
 
     test('leaves a bound token on another organization route as before', async () => {
-        const { user, bound, other } = await memberOfTwo();
-        bearer(boundToken(user, bound));
+      const { user, bound, other } = await memberOfTwo();
+      bearer(boundToken(user, bound));
 
-        const result = await getUserFromAuth(orgRoute(other));
+      const result = await getUserFromAuth(orgRoute(other));
 
-        expect(result.user?.id).toBe(user.id);
-        expect(result.organizationId).toBe(bound);
+      expect(result.user?.id).toBe(user.id);
+      expect(result.organizationId).toBe(bound);
     });
   });
 });

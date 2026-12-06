@@ -378,7 +378,7 @@ describe('organization pending interactions with a scoped bearer', () => {
     ['mobile user', mobile, 'true', 200],
     ['MCP delegate', mcp, 'true', 200],
     ['unrelated delegate', { ...mcp, act: { sub: 'other-workload' } }, 'true', 403],
-    ['disabled organization read', mobile, undefined, 401],
+    ['disabled organization read', mobile, undefined, 200],
   ] as const)(
     'admits only the exact organization pending read for %s',
     async (_label, claims, enabled, status) => {
@@ -1012,10 +1012,10 @@ describe('/api/trpc with an MCP exchange token', () => {
     );
   });
 
-  test('default mode refuses the exchange token and preserves legacy response bytes in additive mode', async () => {
+  test('admits the exchange token and preserves legacy response bytes', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-    expect((await query('models.preferred', await mcpToken(user))).status).toBe(401);
+    expect((await query('models.preferred', await mcpToken(user))).status).toBe(200);
     const before = await Promise.all(paths.map(path => query(path, legacy)));
     const after = await Promise.all(paths.map(path => query(path, legacy)));
 
@@ -1024,7 +1024,6 @@ describe('/api/trpc with an MCP exchange token', () => {
     expect(await Promise.all(after.map(response => response.text()))).toEqual(
       await Promise.all(before.map(response => response.text()))
     );
-    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 
@@ -1340,10 +1339,10 @@ describe('/api/trpc with a Kilo MCP read token', () => {
     );
   });
 
-  test('the default mode refuses the token and leaves legacy responses unchanged', async () => {
+  test('admits the token and leaves legacy responses unchanged', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-    expect((await query('models.preferred', await mcpToken(user))).status).toBe(401);
+    expect((await query('models.preferred', await mcpToken(user))).status).toBe(200);
     const before = await Promise.all(paths.map(path => query(path, legacy)));
     const after = await Promise.all(paths.map(path => query(path, legacy)));
 
@@ -1449,7 +1448,9 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
     const response = await trpcBatch(
       ['modelPreferences.get'],
-      await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+      await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+      {},
+      { 0: {} }
     );
 
     expect(response.status).toBe(200);
@@ -1461,7 +1462,14 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
     const response = await trpcBatch(
       ['modelPreferences.get'],
-      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+      await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        sid: 'synthetic-live-sid',
+      }),
+      {},
+      { 0: {} }
     );
 
     expect(response.status).toBe(200);
@@ -1709,19 +1717,6 @@ describe('GET /api/users/notifications without any credential', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     const body: unknown = await response.json();
     expect(body).not.toHaveProperty('notifications');
-  });
-
-  test('the default mode keeps the ordinary re-sign-in notice', async () => {
-
-    const response = await notificationsGet(anonymousRequest());
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('www-authenticate')).toBeNull();
-    const body: unknown = await response.json();
-    expect(body).toEqual({
-      notifications: [expect.objectContaining({ id: expect.stringMatching(/^reauthenticate-/) })],
-    });
-    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 
@@ -2152,54 +2147,19 @@ describe('a legacy token with an audience the route does not accept', () => {
     });
   });
 
-  test('the default mode still admits a multi-audience token', async () => {
+  test.each(FORMATS)('%s: a multi-audience token keeps the legacy path', async (_label, format) => {
     const user = await legacyUser();
 
     const response = await trpcBatch(
       ['user.getMe'],
-      legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway'])
+      legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway']),
+      format
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('www-authenticate')).toBeNull();
     expect(await response.text()).toContain(user.id);
-  });
-
-  test.each(FORMATS)(
-    '%s: legacy-and-uts refuses a multi-audience token with a typed 401, no sign-out',
-    async (_label, format) => {
-      const user = await legacyUser();
-
-      const response = await trpcBatch(
-        ['user.getMe'],
-        legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway']),
-        format
-      );
-
-      expect(response.status).toBe(401);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
-      const { text, errors } = await contextRefusal(response, format);
-      expect(errors[0]?.data?.authRequired).toBeUndefined();
-      expect(errors[0]?.data?.bearerRefusal).toEqual({ error: 'invalid_token' });
-      expect(text).not.toContain(user.id);
-      expect(mockVerifierState).not.toHaveBeenCalled();
-    }
-  );
-
-  test('notifications send the typed 401 for a multi-audience token under legacy-and-uts', async () => {
-    const user = await legacyUser();
-    const token = legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway']);
-    const request = new NextRequest('http://localhost:3000/api/users/notifications', {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    mockHeaders.mockResolvedValue(request.headers);
-
-    const response = await notificationsGet(request);
-
-    expect(response.status).toBe(401);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    const body: unknown = await response.json();
-    expect(body).not.toHaveProperty('notifications');
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 

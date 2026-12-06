@@ -6,11 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  createUtsUserGate,
-  userBearerFamily,
-  type UtsUserRoute,
-} from '@kilocode/worker-uts-auth';
+import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import { requestContext } from '../request-context.js';

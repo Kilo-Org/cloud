@@ -130,6 +130,9 @@ async function link(
 }
 
 beforeEach(async () => {
+  // Discovery now runs on every bearer 401 (no mode gate): an unconfigured verifier is the
+  // neutral state for tests that do not exercise UTS.
+  mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'test' });
   owner = await createUser();
   member = await createUser();
   organizationId = await createOrganization();

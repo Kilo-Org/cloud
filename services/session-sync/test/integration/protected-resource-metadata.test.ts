@@ -70,8 +70,8 @@ describe('protected-resource metadata', () => {
     });
   });
 
-  it('advertises internal STS without enabling the UTS user resource', async () => {
-    const { feed } = await createUtsFixture();
+  it('advertises the UTS user resource and internal STS together', async () => {
+    const { feed, issuer } = await createUtsFixture();
     const stsOnly = {
       ...testEnv,
       ENVIRONMENT: 'development',
@@ -79,7 +79,13 @@ describe('protected-resource metadata', () => {
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
-    expect((await app.request(METADATA_URL, {}, stsOnly)).status).toBe(404);
+    const metadata = await app.request(METADATA_URL, {}, stsOnly);
+    expect(metadata.status).toBe(200);
+    const document = (await metadata.json()) as {
+      resource: string;
+      authorization_servers: string[];
+    };
+    expect(document.authorization_servers).toContain(issuer);
     expect((await app.request(INTERNAL_METADATA_URL, {}, stsOnly)).status).toBe(200);
 
     const missingOrigin = { ...stsOnly, STS_RESOURCE_ORIGIN: undefined };

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { forwardedAuthFromProps, ORGANIZATION_ID_HEADER, verifyKiloSessionToken } from './auth';
 import type { GrantProps } from './types';
 

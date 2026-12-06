@@ -25,7 +25,11 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-const { default: worker, KiloMcpOAuthStore } = await import('../index');
+const {
+  default: worker,
+  KiloMcpOAuthStore,
+  providerOptions: shippedProviderOptions,
+} = await import('../index');
 
 // Test support, inlined: a fake `DurableObjectStorage` whose `sql.exec`
 // delegates to a real `node:sqlite` database, so these tests run the REAL
@@ -927,30 +931,20 @@ describe('production token routing (real provider + DO SQLite)', () => {
       scopesSupported: ['mcp'],
     };
     const helpers = getOAuthApi(providerOptions, env);
-    // Register through the worker's real `/register` route (not the helpers),
-    // so the client record's lifetime is the one `providerOptions` in
-    // `src/index.ts` actually writes.
-    const registered = await worker.fetch(
-      new Request('https://kilo-mcp.test/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          redirect_uris: ['https://client.test/cb'],
-          token_endpoint_auth_method: 'none',
-        }),
-      }),
-      env,
-      context as unknown as ExecutionContext
-    );
-    expect(registered.status).toBe(201);
-    const client = (await registered.json()) as { client_id: string };
+    // DCR is not served: the Worker answers `/register` with 404 and UTS owns
+    // authorization. Seed the client through the provider API of the SAME
+    // options `src/index.ts` ships, so the record's lifetime is the one the
+    // Worker writes.
+    const client = await getOAuthApi(shippedProviderOptions, env).createClient({
+      redirectUris: ['https://client.test/cb'],
+    });
     const verifier = 'v'.repeat(43);
     const challenge = Buffer.from(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
     ).toString('base64url');
     const { redirectTo } = await helpers.completeAuthorization({
       request: {
-        clientId: client.client_id,
+        clientId: client.clientId,
         redirectUri: 'https://client.test/cb',
         responseType: 'code',
         scope: ['mcp'],
@@ -966,7 +960,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
         kiloUserId: 'user',
         kiloToken: 'kilo-token',
         organizationId: null,
-        clientId: client.client_id,
+        clientId: client.clientId,
       },
     });
     const postForm = (body: URLSearchParams) =>
@@ -980,7 +974,13 @@ describe('production token routing (real provider + DO SQLite)', () => {
         context as unknown as ExecutionContext
       );
     const post = (body: Record<string, string>) =>
-      postForm(new URLSearchParams({ client_id: client.client_id, ...body }));
+      postForm(
+        new URLSearchParams({
+          client_id: client.clientId,
+          ...(client.clientSecret !== undefined && { client_secret: client.clientSecret }),
+          ...body,
+        })
+      );
     const exchange = (code: string) =>
       post({
         grant_type: 'authorization_code',
@@ -1009,7 +1009,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
               code: 'PAIR-1',
               user_code: 'SHOW-CODE',
               requestingClient: {
-                clientId: client.client_id,
+                clientId: client.clientId,
                 clientName: 'Test Client',
                 redirectOrigin: 'https://client.test',
               },
@@ -1021,7 +1021,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
               token: 'kilo-token-2',
               userId: 'user-2',
               requestingClient: {
-                clientId: client.client_id,
+                clientId: client.clientId,
                 clientName: 'Test Client',
                 redirectOrigin: 'https://client.test',
               },
@@ -1032,7 +1032,7 @@ describe('production token routing (real provider + DO SQLite)', () => {
         })
       );
       const url = new URL('https://kilo-mcp.test/authorize');
-      url.searchParams.set('client_id', client.client_id);
+      url.searchParams.set('client_id', client.clientId);
       url.searchParams.set('redirect_uri', 'https://client.test/cb');
       url.searchParams.set('response_type', 'code');
       url.searchParams.set('code_challenge', challenge);
@@ -1081,7 +1081,8 @@ describe('production token routing (real provider + DO SQLite)', () => {
       db,
       env,
       getByName,
-      clientId: client.client_id,
+      clientId: client.clientId,
+      clientSecret: client.clientSecret,
       initial,
       refresh,
       exchange,
@@ -1266,58 +1267,6 @@ describe('production token routing (real provider + DO SQLite)', () => {
         h.db.close();
       }
     });
-
-    it('re-anchors the client record to a session that starts after registration, so it lasts its full month', async () => {
-      // The DCR record is written at registration (day 0) with the
-      // session+margin TTL; its lifetime cannot be anchored there, or a session
-      // that starts later outlives its own record and dies with `401
-      // invalid_client` instead of `invalid_grant`.
-      const h = await harness();
-      try {
-        // The user signs in through the real consent flow 40 days after the
-        // client registered. The grant minted now runs to day 70, while the
-        // day-0 record would expire at day 60.
-        vi.setSystemTime(atDay(40));
-        const exchanged = await h.exchange(await h.signIn());
-        expect(exchanged.status).toBe(200);
-        const session = (await exchanged.json()) as {
-          refresh_token: string;
-          access_token: string;
-        };
-
-        // Day 65 is past the day-0 record but inside the grant: the renewal at
-        // authorization is what keeps this a live session.
-        vi.setSystemTime(atDay(65));
-        const refreshed = await h.refresh(session.refresh_token);
-        expect(refreshed.status).toBe(200);
-        const rotated = (await refreshed.json()) as { access_token: string; refresh_token: string };
-        expect((await h.mcp(rotated.access_token)).status).toBe(200);
-
-        // The re-anchored record still lets the session end at its own bound.
-        vi.setSystemTime(atDay(71));
-        const lapsed = await h.refresh(rotated.refresh_token);
-        expect(lapsed.status).toBe(400);
-        expect(await lapsed.json()).toMatchObject({ error: 'invalid_grant' });
-
-        // The margin is anchored to this grant too: 20 days after the session
-        // bound the record is still there, so the lapsed session reads as
-        // `invalid_grant` (re-authorize) rather than `invalid_client`. A record
-        // left anchored at day 0 would have expired at day 60.
-        vi.setSystemTime(atDay(90));
-        const reauthorize = await h.refresh(rotated.refresh_token);
-        expect(reauthorize.status).toBe(400);
-        expect(await reauthorize.json()).toMatchObject({ error: 'invalid_grant' });
-
-        // Past the margin (day 100) the record is gone: only then does a
-        // re-authorization need a fresh client registration.
-        vi.setSystemTime(atDay(101));
-        const reregister = await h.refresh(rotated.refresh_token);
-        expect(reregister.status).toBe(401);
-        expect(await reregister.json()).toMatchObject({ error: 'invalid_client' });
-      } finally {
-        h.db.close();
-      }
-    });
   });
 
   describe('bounded refresh-history memory (one global DO)', () => {
@@ -1461,16 +1410,18 @@ describe('production token routing (real provider + DO SQLite)', () => {
     it('rotates a refresh carrying extension parameters and repeated resources', async () => {
       const h = await harness();
       try {
-        const form = (token: string) =>
-          new URLSearchParams([
-            ['client_id', h.clientId],
-            ['grant_type', 'refresh_token'],
-            ['refresh_token', token],
-            ['resource', 'https://kilo-mcp.test/mcp'],
-            ['resource', 'https://kilo-mcp.test/mcp'],
-            ['scope', 'mcp'],
-            ['unknown_extension', 'value'],
-          ]);
+        const form = (token: string) => {
+          const params = new URLSearchParams();
+          params.set('client_id', h.clientId);
+          if (h.clientSecret !== undefined) params.set('client_secret', h.clientSecret);
+          params.set('grant_type', 'refresh_token');
+          params.set('refresh_token', token);
+          params.append('resource', 'https://kilo-mcp.test/mcp');
+          params.append('resource', 'https://kilo-mcp.test/mcp');
+          params.set('scope', 'mcp');
+          params.set('unknown_extension', 'value');
+          return params;
+        };
         const rotated = await h.postForm(form(h.initial.refresh_token));
         expect(rotated.status).toBe(200);
         const next = (await rotated.json()) as { refresh_token: string; access_token: string };

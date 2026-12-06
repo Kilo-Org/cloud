@@ -48,6 +48,11 @@ function configureVerifier(): Verifier<true> | null {
 
 let state: Verifier<true> | null | undefined;
 
+/** Test seam: forget the isolate's verifier so the next call re-reads the mocked transport. */
+export function __resetGatewayUtsVerifierForTests(): void {
+  state = undefined;
+}
+
 export type GatewayUtsBearerContext = GatewayChatContext & {
   bearer: string;
   proof: string | null;

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from '@jest/globals';
+import { expect, test } from '@jest/globals';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -50,18 +50,15 @@ import {
 let mockHeaders = new Headers();
 const mockVerifierState = jest.fn<KiloApiUserVerifierState, []>();
 
-jest.mock(
-  '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client',
-  () => ({
-    ...jest.requireActual<Record<string, unknown>>(
-      '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'
-    ),
-    getPlatformMeasurements: jest.fn(async () => ({
-      status: 200,
-      body: { baseRouter: 'efficient', models: [] },
-    })),
-  })
-);
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'
+  ),
+  getPlatformMeasurements: jest.fn(async () => ({
+    status: 200,
+    body: { baseRouter: 'efficient', models: [] },
+  })),
+}));
 jest.mock('next/headers', () => ({ headers: async () => mockHeaders }));
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -110,9 +107,12 @@ test('admits the signed org-bound benchmark bearer on the router list, not sibli
   const list = await listRouters(request('GET', routers, token, search, DEFAULT_BENCHMARK_ORG_ID));
   expect(list.status).toBe(200);
   await expect(list.json()).resolves.toEqual({ routers: [], canCreate: true });
-  expect(
-    (await listRouters(request('GET', routers, token, '', DEFAULT_BENCHMARK_ORG_ID))).status
-  ).toBe(403);
+  // The organization header is a supported selector for the same signed organization.
+  const headerOnly = await listRouters(
+    request('GET', routers, token, '', DEFAULT_BENCHMARK_ORG_ID)
+  );
+  expect(headerOnly.status).toBe(200);
+  await expect(headerOnly.json()).resolves.toEqual({ routers: [], canCreate: true });
   expect(
     (await listRouters(request('GET', routers, token, search, crypto.randomUUID()))).status
   ).toBe(403);
@@ -186,7 +186,8 @@ test('admits a human kilo-cli UTS token on the router reads and writes', async (
   expect((await deleteRouter(request('DELETE', item, writeToken), context)).status).toBe(404);
   const entries = `${item}/client-entries`;
   expect((await registerEntry(request('POST', entries, writeToken), context)).status).toBe(400);
-  expect((await removeEntry(request('DELETE', entries, writeToken), context)).status).toBe(404);
+  // The delete handler validates its entry body before any router lookup.
+  expect((await removeEntry(request('DELETE', entries, writeToken), context)).status).toBe(400);
 });
 
 test('keeps the unsplit multi-audience Web bot token working on chat and the router list', async () => {

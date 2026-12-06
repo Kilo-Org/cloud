@@ -390,21 +390,34 @@ describe('UTS bearer on the badge routes', () => {
     expect(response.headers.get('www-authenticate')).toBeNull();
   });
 
-  it('keeps the closed-stage refusal with no signer and no UTS configuration, before any database read', async () => {
-    for (const token of [null, await mint()]) {
-      const { response, downstreamCalls } = await utsRequest(token, {
-        env: {
-          WORKER_ENV: 'staging',
-          NEXTAUTH_SECRET: undefined,
-          UTS_FEED: undefined,
-        },
-      });
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: 'Unauthorized' });
-      expect(response.headers.get('www-authenticate')).toBeNull();
-      expect(dbState.lookupCount).toBe(0);
-      expect(downstreamCalls).toBe(0);
-    }
+  it('keeps the legacy refusal for a missing bearer with no signer, before any database read', async () => {
+    const { response, downstreamCalls } = await utsRequest(null, {
+      env: {
+        WORKER_ENV: 'staging',
+        NEXTAUTH_SECRET: undefined,
+        UTS_FEED: undefined,
+      },
+    });
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('answers 500 for a UTS bearer while the deployment has no UTS configuration', async () => {
+    const { response, downstreamCalls } = await utsRequest(await mint(), {
+      env: {
+        WORKER_ENV: 'staging',
+        NEXTAUTH_SECRET: undefined,
+        UTS_FEED: undefined,
+      },
+    });
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
   });
 
   it('refuses a UTS token on a path with no registered UTS route', async () => {

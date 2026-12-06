@@ -9,11 +9,7 @@ import {
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import { forwardedAuthFromProps, verifyKiloSessionToken } from './auth';
 import { callCatalogEndpoint, executeProtectedCall, requestProtectedCall } from './call';
-import {
-  apiHandler,
-  canUseProtectedActions,
-  createMcpHandler,
-} from './index';
+import { apiHandler, canUseProtectedActions, createMcpHandler } from './index';
 import { CHILD_SESSION_TOOL_NAMES } from './child-session-tools';
 import { JsonRpcFailure, type Catalog, type ForwardedAuth, type GrantProps } from './types';
 

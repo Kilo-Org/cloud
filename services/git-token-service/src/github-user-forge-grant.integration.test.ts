@@ -442,7 +442,6 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         sql`ALTER TABLE user_github_forge_grants_hidden RENAME TO user_github_forge_grants`
       );
     }
-
   });
 
   it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {

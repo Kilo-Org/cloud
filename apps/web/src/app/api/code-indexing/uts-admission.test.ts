@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
@@ -517,9 +517,8 @@ describe('code-indexing UTS admission', () => {
   });
 });
 
-describe('code-indexing UTS admission is off by default', () => {
-  test('legacy-only mode never verifies the indexing scopes', async () => {
-
+describe('code-indexing UTS admission with no selector', () => {
+  test('verifies the indexing scopes on the route', async () => {
     const response = await enabledGet(
       enabledRequest(
         `?organizationId=${organization.id}`,
@@ -527,7 +526,7 @@ describe('code-indexing UTS admission is off by default', () => {
       )
     );
 
-    expect(response.status).toBe(401);
-    expect(mockVerifierState).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(mockVerifierState).toHaveBeenCalled();
   });
 });

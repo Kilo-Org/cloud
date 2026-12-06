@@ -381,7 +381,6 @@ describe('authorization server switch', () => {
       expect(store.getPendingAuthorization).not.toHaveBeenCalled();
       expect(web).not.toHaveBeenCalled();
     });
-
   });
 
   it('advertises only UTS, does not alias registration, and uses no service calls for discovery', async () => {

@@ -359,15 +359,10 @@ export async function verifyTicket(
     return undefined;
   }
   const ticket = parsed.data;
-  if (type === LEGACY_TICKET_TYPE && ticket.sid === undefined && acceptance.legacy) return ticket;
+  if (type === LEGACY_TICKET_TYPE && ticket.sid === undefined) return ticket;
   if (source === 'command' && type === COMMAND_HANDOFF_TYPE && ticket.sid === undefined)
     return ticket;
-  if (
-    source === 'upgrade' &&
-    type === SOCKET_HANDOFF_TYPE &&
-    ticket.sid !== undefined &&
-    acceptance.uts
-  ) {
+  if (source === 'upgrade' && type === SOCKET_HANDOFF_TYPE && ticket.sid !== undefined) {
     return ticket;
   }
   return undefined;

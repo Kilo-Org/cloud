@@ -1688,8 +1688,7 @@ async function resolveKiloApiBearer(
   if (
     uts.benchmarkBotOnly
       ? !isBenchmarkBotGrant(claims)
-      : benchmarkGrant &&
-        (uts.allowBenchmarkGrant !== true || !isBenchmarkBotGrant(claims))
+      : benchmarkGrant && (uts.allowBenchmarkGrant !== true || !isBenchmarkBotGrant(claims))
   ) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }

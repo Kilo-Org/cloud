@@ -608,14 +608,15 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
   expect(notifySessionRenamed).not.toHaveBeenCalled();
 });
 
-
 it('grants no access to adjacent routes or to invalidation', async () => {
   const mode = 'legacy-and-sts';
   const service = await serviceBearer(ACTIVE_SCOPE);
   expect(
     (await request(ACTIVE_PATH, { mode, method: 'HEAD', service, bearer: userBearer })).status
   ).toBe(401);
-  expect((await request('/api/instances/active', { mode, bearer: service })).status).toBe(401);
+  // A UTS-shaped bearer on a deployment without a UTS binding answers the gate's 500, and the
+  // adjacent route still grants no access.
+  expect((await request('/api/instances/active', { mode, bearer: service })).status).toBe(500);
   expect(
     (
       await request('/internal/session-access/invalidate', {

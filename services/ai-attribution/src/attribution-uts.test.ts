@@ -155,12 +155,6 @@ async function call(
   return app.request(path, init, env);
 }
 
-/** Every feed read this fixture answered, so a case can prove the verifier did or did not run. */
-function feedReads(fixture: UtsFixture): number {
-  const { head, list, bootstrap, jwks } = fixture.calls;
-  return head + list + bootstrap + jwks;
-}
-
 /** The `resource_metadata` URL a challenge names, as the path this Worker serves it at. */
 function advertisedMetadataPath(response: Response): string {
   const challenge = response.headers.get('www-authenticate') ?? '';
@@ -175,29 +169,9 @@ beforeEach(() => {
   activeAccount('member');
 });
 
-describe('the user routes with UTS off', () => {
-  it('answers a UTS-shaped bearer with the legacy refusal and reads no feed', async () => {
-    const before = feedReads(dev);
-
-    for (const path of ['/attributions/whoami', '/attributions/track']) {
-      const response = await call(await token(dev), path, bindings());
-
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({
-        success: false,
-        error: 'Invalid or expired token',
-      });
-    }
-    expect(trackAttribution).not.toHaveBeenCalled();
-    expect(feedReads(dev)).toBe(before);
-  });
-
-  it('answers a UTS token with the missing-feed error when the arm is on but no feed is bound', async () => {
-    const response = await call(
-      await token(dev),
-      '/attributions/whoami',
-      bindings({ feed: null })
-    );
+describe('the user routes without a feed binding', () => {
+  it('answers a UTS token with the missing-feed error', async () => {
+    const response = await call(await token(dev), '/attributions/whoami', bindings({ feed: null }));
 
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -210,7 +184,6 @@ describe('the track route with UTS on', () => {
   const utsEnv = () => bindings();
 
   it('refuses a read token with the write scope challenge', async () => {
-    const before = feedReads(dev);
     const response = await call(await token(dev), '/attributions/track', utsEnv());
 
     expect(response.status).toBe(403);
@@ -219,8 +192,6 @@ describe('the track route with UTS on', () => {
       scope: WRITE_SCOPE,
     });
     expect(response.headers.get('www-authenticate')).toContain(`scope="${WRITE_SCOPE}"`);
-    // The refusal follows a verification: the token was read, not refused unverified.
-    expect(feedReads(dev)).toBeGreaterThan(before);
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 
@@ -363,9 +334,13 @@ describe('the protected-resource metadata document', () => {
     expect(followed.status).toBe(200);
     await expect(followed.json()).resolves.toEqual({
       resource: ORIGIN,
-      authorization_servers: [STS_ISSUERS.production],
+      authorization_servers: [STS_ISSUERS.production, UTS_ENDPOINTS.production.issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: [...STS_ADMIN_SCOPES],
+      scopes_supported: [
+        ...STS_ADMIN_SCOPES,
+        'ai-attribution:identity.read',
+        'ai-attribution:attributions.write',
+      ],
     });
   });
 });

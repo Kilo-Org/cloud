@@ -245,5 +245,4 @@ describe('user-data-export authentication', () => {
       expect(result.response.headers.get('retry-after')).not.toBeNull();
     }
   });
-
 });

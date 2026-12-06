@@ -174,8 +174,5 @@ export async function verifyKiloToken(
     assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
   }
 
-  const verified = kiloTokenPayload.parse(payload);
-  if (options?.audience !== undefined) {
-  }
-  return verified;
+  return kiloTokenPayload.parse(payload);
 }

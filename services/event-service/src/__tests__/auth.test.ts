@@ -299,10 +299,7 @@ describe('authenticateBearer', () => {
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
 
-  async function authenticate(
-    token: string | null,
-    lookup: typeof getUserPepper = getUserPepper
-  ) {
+  async function authenticate(token: string | null, lookup: typeof getUserPepper = getUserPepper) {
     const { feed } = await fixture;
     const pending: Promise<unknown>[] = [];
     const result = await authenticateBearer(

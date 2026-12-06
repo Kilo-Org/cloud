@@ -33,9 +33,14 @@ export type McpUtsEnv = {
 };
 
 export function usesOrgPendingInteractions(
-  env: Pick<McpUtsEnv, 'KILO_MCP_ORG_PENDING_INTERACTIONS'>
+  env: Pick<McpUtsEnv, 'KILO_MCP_ORG_PENDING_INTERACTIONS' | 'WEB_BASE_URL'>
 ): boolean {
   return env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
+}
+
+/** Whether this deployment can verify a UTS credential: environment, feed and STS are bound. */
+export function utsConfigured(env: McpUtsEnv): boolean {
+  return configuration(env) !== null;
 }
 
 function configuration(env: McpUtsEnv) {

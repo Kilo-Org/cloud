@@ -479,12 +479,20 @@ describe('authorize with a UTS access token', () => {
   it('routes each bearer family to its own verifier', async () => {
     // A signed legacy grant runs the grant verifier, never the UTS verifier.
     await expect(
-      authorize(dataRequest(await grant()), env({ UTS_FEED: (await fixture).feed }), undefined, gate)
+      authorize(
+        dataRequest(await grant()),
+        env({ UTS_FEED: (await fixture).feed }),
+        undefined,
+        gate
+      )
     ).resolves.toEqual({ userID: USER, tenant: { type: 'user', id: USER } });
     // A UTS token is verified by the gate; the only database here is unreachable, so reaching it
     // proves the token passed the gate.
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(await errorCode(await utsAuthorize())).toEqual({ status: 503, code: 'auth_unavailable' });
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
+    });
   });
 
   it('requires a bearer', async () => {

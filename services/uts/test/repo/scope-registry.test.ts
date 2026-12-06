@@ -146,7 +146,7 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it('admits the browser extension to the profile, organization, gateway, preference, search and Cloud Agent scopes', () => {
+  it('admits the browser extension to the profile, organization, gateway, preference, search, Cloud Agent and latency scopes', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
@@ -159,6 +159,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
+      'latency-ingest:telemetry.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
     const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;

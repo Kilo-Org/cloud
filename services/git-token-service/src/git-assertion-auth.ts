@@ -272,11 +272,8 @@ export async function admitGitAssertion(
   if (!assertion) return refused(401, 'unauthorized');
   if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
     if (utsRoute === undefined) return refused(401, 'unauthorized');
-    const decision = await utsGate.decide(
-      assertion,
-      utsGateEnv(env),
-      utsRoute.gate,
-      promise => ctx?.waitUntil(promise)
+    const decision = await utsGate.decide(assertion, utsGateEnv(env), utsRoute.gate, promise =>
+      ctx?.waitUntil(promise)
     );
     if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
     // `legacy` here is a row that does not accept UTS assertions yet.

@@ -389,7 +389,7 @@ describe('export service and user credentials', () => {
       send('dispatch', 'sts-only', undefined, user, { legacy: true }),
       send('dispatch', 'legacy-and-sts', webDispatch, user, { legacy: true }),
     ]);
-    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 401, 401, 400]);
+    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 500, 401, 400]);
     expect(legacyRead).not.toHaveBeenCalled();
   });
 

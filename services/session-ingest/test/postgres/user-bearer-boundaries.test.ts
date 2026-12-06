@@ -2430,14 +2430,8 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(internalRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
     expect(
-      (
-        await request(
-          '/api/user/web?ticket=object.secret',
-          readBearer,
-          webUpgrade,
-          makeEnv()
-        )
-      ).status
+      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, makeEnv()))
+        .status
     ).toBe(204);
     expect(consumeTicket).toHaveBeenCalledOnce();
   });

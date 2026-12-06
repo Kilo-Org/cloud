@@ -782,18 +782,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
-        (acceptance === null || acceptance.uts) &&
-        (kiloApiRoute !== null ||
-          personalDelete !== null ||
-          scopedDelete ||
-          (c.req.method === 'GET' &&
-            (readRoute !== null ||
-              pendingInteractionsReadRoute ||
-              previewOptionsReadRoute ||
-              offersRead ||
-              messageResultRead ||
-              personalRoute !== null ||
-              environmentBuildRead !== undefined)))
+        kiloApiRoute !== null ||
+        personalDelete !== null ||
+        scopedDelete ||
+        (c.req.method === 'GET' &&
+          (readRoute !== null ||
+            pendingInteractionsReadRoute ||
+            previewOptionsReadRoute ||
+            offersRead ||
+            messageResultRead ||
+            personalRoute !== null ||
+            environmentBuildRead !== undefined))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -928,10 +927,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
 
-      // Once this deployment accepts UTS, a UTS credential is accepted only by a route in the gate:
-      // never read the legacy secret or run the legacy verifier for one. `uts-only` refuses every
-      // other bearer the same way. `legacy-only` keeps its byte-identical legacy path.
-      if (acceptance !== null && ((acceptance.uts && family === 'uts') || !acceptance.legacy)) {
+      // A UTS credential is accepted only by a route in the gate above: never read the legacy
+      // secret or run the legacy verifier for one.
+      if (family === 'uts') {
         logger.withFields({ reason: 'not_admitted' }).warn('Scoped token refused');
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }

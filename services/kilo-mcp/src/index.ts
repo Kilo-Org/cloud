@@ -75,6 +75,7 @@ import {
   readUtsRequest,
   delegationRefusalResponse,
   usesOrgPendingInteractions,
+  utsConfigured,
   utsChallenge,
   type McpUtsEnv,
 } from './uts/runtime';
@@ -1080,7 +1081,7 @@ const defaultHandler: ExportedHandler<Env> = {
  * `resource`/`authorization_servers` unset makes the library derive the issuer
  * from the request origin, matching this worker's dynamic dev/prod issuer.
  */
-const providerOptions: OAuthProviderOptions<Env> = {
+export const providerOptions: OAuthProviderOptions<Env> = {
   apiRoute: '/mcp',
   apiHandler,
   defaultHandler,
@@ -1173,7 +1174,7 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       return handler(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
-    return response.status === 401
+    return response.status === 401 && utsConfigured(utsEnv)
       ? withCorsHeaders(utsChallenge(request, utsEnv, response))
       : response;
   }

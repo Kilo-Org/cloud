@@ -2367,9 +2367,7 @@ describe('custom router user bearer acceptance', () => {
     expect(getBundle).toHaveBeenCalledOnce();
 
     getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
-    vi.spyOn(Date, 'now').mockReturnValue(
-      Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1
-    );
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1);
     await readAutoRoutingSecret(target, 'AUTO_ROUTING_DECISION_SECRET', executionCtx);
     await drainBackgroundTasks();
     expect(getBundle).toHaveBeenCalledTimes(2);

@@ -585,7 +585,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   expect((await send(noWorkload)).status).toBe(401);
   const wrongRoute = new Headers(captured);
   wrongRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(ghToken)}`);
-  expect((await send(wrongRoute, expected, ghToken)).status).toBe(401);
+  expect((await send(wrongRoute, expected, ghToken)).status).toBe(403);
   const revoked = new Headers(captured);
   revoked.set(
     GIT_TOKEN_USER_ASSERTION_HEADER,
@@ -702,7 +702,7 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   expect(await send(noWorkload)).toBe(401);
   const otherRoute = new Headers(captured);
   otherRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(bbToken)}`);
-  expect(await send(otherRoute, bbToken)).toBe(401);
+  expect(await send(otherRoute, bbToken)).toBe(403);
   expect(await send(await withProof({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }))).toBe(401);
   expect(await send(await withProof({ ...claims, org: undefined }))).toBe(403);
   expect(await send(await withProof({ ...claims, sid: undefined }))).not.toBe(200);
@@ -724,6 +724,7 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   if (!longest || longest.length < 2045) throw new Error('Missing proof near the bound');
   const nearBound = new Headers(captured);
   nearBound.set(GIT_TOKEN_USER_ASSERTION_HEADER, longest);
+  mockList.mockClear();
   expect(await send(nearBound)).toBe(200);
   expect(mockList).toHaveBeenCalledTimes(1);
   mockList.mockClear();
@@ -777,6 +778,11 @@ it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound
   const payload = decodeJwt(proof);
   mockDisconnect.mockClear();
   resetInternalAuthObservation();
+  // The Worker binds the feed in production; without it every UTS-shaped proof would answer the
+  // gate's 500 configuration refusal instead of the token refusal under test.
+  const uts = await utsFixture();
+  env.UTS_FEED = uts.feed;
+  env.WORKER_ENV = uts.environment;
   async function send({
     path = disconnect,
     headers = captured,
@@ -1060,7 +1066,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
 
 it('keeps a not-connected GitHub credential off grants and provider mints', async () => {
   process.env[senderFlag] = 'sts';
-  const { env, sent } = await fixture('legacy-and-sts');
+  const { sent } = await fixture('legacy-and-sts');
   mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
   await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
     status: 'disconnected',

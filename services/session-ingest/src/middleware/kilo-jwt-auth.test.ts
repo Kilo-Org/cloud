@@ -294,13 +294,11 @@ describe('kiloJwtAuthMiddleware', () => {
     getWorkerDbMock.mockClear();
   });
 
-  it('continues to use only the legacy verifier while the route is dormant', async () => {
+  it('keeps the legacy verifier for a legacy bearer on the active-sessions read', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     const env: TestEnv = {
       ...makeEnv(TEST_JWT_SECRET),
-      get UTS_FEED(): UtsFeedBinding {
-        throw new Error('dormant routes must not read the feed binding');
-      },
+      UTS_FEED: {} as unknown as UtsFeedBinding,
     };
     const response = await request(await signUserToken('pepper-current'), { env }).response;
     expect(response.status).toBe(200);

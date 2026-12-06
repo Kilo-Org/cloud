@@ -128,7 +128,6 @@ describe('authorization length', () => {
     const refused = await refusal(decide(overLimit));
     expect([refused.status, refused.reason]).toEqual([401, 'oversized']);
   });
-
 });
 
 describe('each bearer family routes to its own path', () => {
@@ -150,7 +149,7 @@ describe('each bearer family routes to its own path', () => {
   it('refuses a UTS-shaped bearer that does not verify, with a challenge', async () => {
     const { decide } = await setup();
     const refused = await refusal(decide(`kilo_pat_${'A'.repeat(49)}`));
-    expect([refused.status, refused.reason]).toEqual([401, 'invalid_token']);
+    expect([refused.status, refused.reason]).toEqual([401, 'pat_not_accepted']);
     expect(refused.headers.get('cache-control')).toBe('no-store');
     expect(refused.headers.get('www-authenticate')).toBe(
       'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'

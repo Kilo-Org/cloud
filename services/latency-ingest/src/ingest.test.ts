@@ -5,8 +5,8 @@ import { fileURLToPath, URL } from 'node:url';
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
-import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   handleLatencyIngest,
   MAX_BATCH_SAMPLES,
@@ -605,7 +605,10 @@ describe('handleLatencyIngest bearer admission', () => {
   const SCOPE = 'latency-ingest:telemetry.write';
   // One fixture per environment: the handler's module-level gate keeps one verifier per
   // environment for the isolate, so a second key set under the same environment is unknown.
-  const fixture = await createUtsFixture('development');
+  let fixture: UtsFixture;
+  beforeAll(async () => {
+    fixture = await createUtsFixture('development');
+  });
   const utsToken = (claims: Record<string, unknown> = {}) =>
     fixture.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts', ...claims });
 
@@ -663,10 +666,14 @@ describe('handleLatencyIngest bearer admission', () => {
   });
 
   it('answers 503 while the revocation feed is unavailable', async () => {
-    const { deps } = makeDeps({ environment: 'development', feed: fixture.feed });
-    const token = await utsToken();
+    // A production fixture: no other test in this file builds that environment's verifier, so
+    // this request is the cold one that must observe the unavailable feed. Staging has no
+    // latency-ingest resource origin, so the gate would refuse the configuration instead.
+    const unavailable = await createUtsFixture('production');
+    const { deps } = makeDeps({ environment: 'production', feed: unavailable.feed });
+    const token = await unavailable.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts' });
 
-    fixture.setAvailable(false);
+    unavailable.setAvailable(false);
     const response = await handleLatencyIngest(
       post({ samples: [sample()] }, { authorization: `Bearer ${token}` }),
       deps
@@ -695,6 +702,11 @@ describe('handleLatencyIngest bearer admission', () => {
   });
 });
 
+const TEST_CTX = {
+  waitUntil: () => {},
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
 describe('worker entrypoint', () => {
   function env(overrides: Partial<CloudflareEnv> = {}): CloudflareEnv {
     return {
@@ -706,7 +718,11 @@ describe('worker entrypoint', () => {
   }
 
   it('answers GET /health', async () => {
-    const response = await worker.fetch(new Request('https://latency.kiloapps.io/health'), env());
+    const response = await worker.fetch(
+      new Request('https://latency.kiloapps.io/health'),
+      env(),
+      TEST_CTX
+    );
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -718,7 +734,7 @@ describe('worker entrypoint', () => {
   it('wires the env bindings and logs through the worker', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
-    const response = await worker.fetch(post({ samples: [sample()] }), env());
+    const response = await worker.fetch(post({ samples: [sample()] }), env(), TEST_CTX);
 
     expect(response.status).toBe(204);
     // One sample line plus the one per-request duration line.

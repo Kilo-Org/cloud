@@ -179,7 +179,10 @@ function clientKey(request: Request): string {
  * `503` means the check could not run, so the client may retry; every other refusal is a plain
  * `401`.
  */
-async function authenticateBearer(request: Request, deps: LatencyIngestDeps): Promise<number | null> {
+async function authenticateBearer(
+  request: Request,
+  deps: LatencyIngestDeps
+): Promise<number | null> {
   const token = extractBearerToken(request.headers.get('authorization'));
   if (token === null) return 401;
   if (userBearerFamily(token) === 'uts') {
@@ -187,7 +190,7 @@ async function authenticateBearer(request: Request, deps: LatencyIngestDeps): Pr
       token,
       { environment: deps.environment, feed: deps.feed },
       'telemetryWrite',
-      deps.waitUntil
+      promise => deps.waitUntil(promise)
     );
     if (decision.kind === 'uts') return null;
     if (decision.kind === 'refused') {

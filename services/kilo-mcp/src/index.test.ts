@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, {
-  apiHandler,
-  canUseProtectedActions,
-  clientRegistrationCallback,
-  createMcpHandler,
-} from './index';
+import worker, { apiHandler, canUseProtectedActions, createMcpHandler } from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { MAX_SEARCH_QUERY_LENGTH } from './search';
@@ -1973,11 +1968,8 @@ describe('OAuthProvider transport (library auth)', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('accepts the signed-in app session token as the MCP credential', async () => {
-    const upstream = vi.fn(async (input: string | URL, _init?: RequestInit) => {
-      if (String(input).includes('/api/user')) return Response.json({ id: 'user-session' });
-      return new Response('unexpected', { status: 500 });
-    });
+  it('refuses the signed-in app session token: UTS owns the MCP credential', async () => {
+    const upstream = vi.fn(async () => Response.json({}));
     vi.stubGlobal('fetch', upstream);
     const response = await worker.fetch(
       new Request('https://kilo-mcp.test/mcp', {
@@ -1992,16 +1984,9 @@ describe('OAuthProvider transport (library auth)', () => {
       { ...TEST_CTX }
     );
 
-    expect(response.status).toBe(200);
-    const json = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(json.result.tools.map(tool => tool.name)).toEqual(['search', 'call']);
-
-    // apps/web is the trust anchor: the verification request carried the bearer.
-    const verification = upstream.mock.calls.find(call => String(call[0]).includes('/api/user'));
-    expect(verification).toBeDefined();
-    expect(new Headers(verification?.[1]?.headers).get('Authorization')).toBe(
-      'Bearer kilo-session-token'
-    );
+    expect(response.status).toBe(401);
+    // The legacy resolver is gone: no apps/web session verification is attempted.
+    expect(upstream).not.toHaveBeenCalled();
   });
 
   it('OPTIONS /mcp preflight is answered by the library with CORS headers', async () => {
@@ -2310,43 +2295,6 @@ describe('api handler (props-based auth)', () => {
     const properties = rejected[0]!['properties'] as Record<string, unknown>;
     expect(properties).toMatchObject({ reason: 'auth_failure', $process_person_profile: false });
     expect(properties).not.toHaveProperty('userId');
-  });
-});
-
-/** DCR guard: untrusted metadata is validated and out-of-scope is refused. */
-describe('client registration metadata validation', () => {
-  const request = new Request('https://kilo-mcp.test/register');
-
-  it('accepts metadata with no scope and with only the mcp scope', () => {
-    expect(
-      clientRegistrationCallback({
-        clientMetadata: { redirect_uris: ['https://client.test/cb'] },
-        request,
-      })
-    ).toBeUndefined();
-    expect(
-      clientRegistrationCallback({
-        clientMetadata: { redirect_uris: ['https://client.test/cb'], scope: 'mcp' },
-        request,
-      })
-    ).toBeUndefined();
-  });
-
-  it('rejects a declared scope outside mcp instead of broadening', () => {
-    const result = clientRegistrationCallback({
-      clientMetadata: { redirect_uris: ['https://client.test/cb'], scope: 'mcp admin' },
-      request,
-    });
-    expect(result).toMatchObject({ code: 'invalid_client_metadata' });
-    expect(result?.description).toContain('admin');
-  });
-
-  it('rejects malformed metadata with the library invalid_client_metadata error', () => {
-    const result = clientRegistrationCallback({
-      clientMetadata: { redirect_uris: 'not-an-array' },
-      request,
-    });
-    expect(result).toMatchObject({ code: 'invalid_client_metadata' });
   });
 });
 

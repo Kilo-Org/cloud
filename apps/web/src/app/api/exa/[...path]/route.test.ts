@@ -222,28 +222,6 @@ describe('POST /api/exa/[...path]', () => {
       });
     });
 
-    it('routes a bearer to the UTS gate while the mode refuses the legacy family', async () => {
-      setUserAuth();
-      mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
-
-      await postExaRequest(
-        makeRequest(
-          '/search',
-          { query: 'test' },
-          {
-            Authorization: `Bearer ${legacyBearerToken()}`,
-          }
-        ) as never
-      );
-
-      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
-        expect.objectContaining({
-          adminOnly: false,
-          uts: expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch }),
-        })
-      );
-    });
-
     it('sends a malformed UTS bearer to the gate in additive mode, never the gateway audience', async () => {
       const authFailedResponse = NextResponse.json(failureResult('invalid_token'), {
         status: 401,

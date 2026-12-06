@@ -25,9 +25,7 @@ describe('the kilo-api bearer policy', () => {
         });
       }
       const policy = await import('./kilo-api-bearer');
-      expect(policy.KILO_API_RESOURCE_METADATA_PATH).toBe(
-        '/.well-known/oauth-protected-resource'
-      );
+      expect(policy.KILO_API_RESOURCE_METADATA_PATH).toBe('/.well-known/oauth-protected-resource');
       expect(policy.KILO_API_UTS_SCOPES.profileRead).toBe('kilo-api:profile.read');
     });
   });

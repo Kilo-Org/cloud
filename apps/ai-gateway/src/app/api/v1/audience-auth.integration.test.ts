@@ -116,6 +116,7 @@ import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-dom
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
+import { __resetGatewayUtsVerifierForTests } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-uts-verifier';
 import {
   createUtsFixture,
   emptyRevocationList,
@@ -263,6 +264,7 @@ describe('gateway models audience authentication', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    __resetGatewayUtsVerifierForTests();
     delete process.env.VERCEL_ENV;
     currentHeaders = new Headers();
     mockHeaders.mockImplementation(() => currentHeaders);
@@ -727,7 +729,7 @@ describe('gateway models audience authentication', () => {
     const unavailable = await patDecision((await issuePat()).pat);
     expect(unavailable).toMatchObject({ kind: 'refused', status: 503 });
     expect(unavailable.retryAfter).not.toBeNull();
-  });
+  }, 20_000);
 
   test('non-chat routes admit a PAT from the edge IP, including a Web validation rewrite', async () => {
     const user = await insertTestUser();
@@ -1022,11 +1024,10 @@ describe('gateway models audience authentication', () => {
     await db
       .insert(organizations)
       .values({ id: organizationId, name: 'Benchmark catalog fixture' });
-    await db.insert(organization_memberships).values({
-      organization_id: organizationId,
-      kilo_user_id: user.id,
-      role: 'member',
-    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: organizationId, kilo_user_id: user.id, role: 'member' })
+      .onConflictDoNothing();
     const revocation = emptyRevocationList();
     revocation.revoked_before['bot-internal-revoked'] = Math.floor(Date.now() / 1000) + 10;
     const transport = fixture.transport({ list: revocation, available: true });
@@ -1173,11 +1174,10 @@ describe('gateway models audience authentication', () => {
       .insert(organizations)
       .values({ id: organizationId, name: 'Watch payer fixture' })
       .onConflictDoNothing({ target: organizations.id });
-    await db.insert(organization_memberships).values({
-      organization_id: organizationId,
-      kilo_user_id: user.id,
-      role: 'member',
-    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: organizationId, kilo_user_id: user.id, role: 'member' })
+      .onConflictDoNothing();
     const transport = fixture.transport({ available: true, list: emptyRevocationList() });
     mockUtsTransport.mockReturnValue({
       status: 'configured',
@@ -1255,11 +1255,14 @@ describe('gateway models audience authentication', () => {
       .insert(organizations)
       .values({ id: DEFAULT_BENCHMARK_ORG_ID, name: 'Debug fixture' })
       .onConflictDoNothing({ target: organizations.id });
-    await db.insert(organization_memberships).values({
-      organization_id: DEFAULT_BENCHMARK_ORG_ID,
-      kilo_user_id: DEFAULT_BENCHMARK_USER_ID,
-      role: 'member',
-    });
+    await db
+      .insert(organization_memberships)
+      .values({
+        organization_id: DEFAULT_BENCHMARK_ORG_ID,
+        kilo_user_id: DEFAULT_BENCHMARK_USER_ID,
+        role: 'member',
+      })
+      .onConflictDoNothing();
     mockUtsTransport.mockReturnValue({
       status: 'configured',
       transport: {

@@ -29,7 +29,7 @@ import {
   SessionIngestRootSessionIdSchema,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
-import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
+import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
@@ -522,7 +522,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       auth = deletionAuth;
       deletionAudience = true;
-    } else if (!strictAccountDeletion) {
+    } else {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
         nextAuthSecret,

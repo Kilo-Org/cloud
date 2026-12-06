@@ -164,24 +164,32 @@ The stack creates the denial metric filter from a pattern that must match the Cl
 journald envelope. The repository test only simulates that JSON filter, so check the real
 evaluator once the stack runs and the public host name points at the load balancer:
 
-1. Send two requests through the public host name:
+1. Record a start time before the probes, and note the request ID of each response:
+
+   ```sh
+   START=$(( $(date +%s) - 60 ))000
+   ```
+
+   Send two requests through the public host name:
    - one to a destination outside the allow list, for example
      `POST https://egress.example.com/example-caller/not-allowed.example/`. The service refuses it
      before authentication and writes a `github_egress_denied` line.
-   - one normal request from a configured caller with a valid STS token.
+   - one normal request from a configured caller whose STS grant is already deployed, with a valid
+     STS token. Without that grant the request is refused and writes no `github_egress_request`
+     line.
 
-   The service writes both lines to the stack's `/kilo/github-egress` log group; the agent flushes
-   the journal every 5 seconds.
-2. Read the two events as the collector published them:
+   Each response carries the request ID in `kilo-egress-request-id`; the service logs it as
+   `egress_request_id`. Note both values, or send your own UUID in that header. The service writes
+   both lines to the stack's `/kilo/github-egress` log group; the agent flushes the journal every
+   5 seconds.
+2. Read the events since the start time:
 
    ```sh
    aws logs filter-log-events --region us-east-1 --log-group-name /kilo/github-egress \
-     --filter-pattern 'github_egress' --limit 5 \
-     --query 'events[].message' --output json
+     --start-time "$START" --query 'events[].message' --output json
    ```
 
-   `filter-log-events` uses a different pattern syntax from a metric filter; the plain term
-   `github_egress` returns both lines.
+   Pick the two messages that contain the two noted request IDs.
 3. Run the CloudWatch evaluator with the pattern from `DenialMetricFilter` in
    `template.egress.json`:
 

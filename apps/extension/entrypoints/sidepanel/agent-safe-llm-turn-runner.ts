@@ -11,7 +11,7 @@ import { createSafeToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { runLlmTurn } from '@/src/shared/agent-llm-turn-runner-core';
 import type { OnTurnUsage } from '@/src/shared/agent-llm-turn-runner-core';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type {
   KiloGatewayToolCallRequest,

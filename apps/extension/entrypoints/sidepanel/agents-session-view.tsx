@@ -7,9 +7,10 @@ import type { JSX } from 'react';
 import type { KiloSessionId, SdkStatusMessageCode } from '@kilocode/cloud-agent-sdk';
 import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
+import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import { displayRepoName } from './agents-format';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
 import { useExtensionAgents } from './agents-provider';
 import { AgentsMessageList } from './agents-message-list';
@@ -324,11 +325,11 @@ export const AgentsSessionView = ({
 
   const credential = useAccountCredential();
   const auth = useMemo(
-    () => ({ token: credential.identity, userEmail: undefined }),
+    (): SignedInAccount => ({ email: undefined, identity: credential.identity }),
     [credential.identity]
   );
   const { modelOptions } = useGatewayModels({
-    auth: auth ?? { token: '', userEmail: undefined },
+    auth,
     organizationId: organizationId ?? undefined,
   });
   const contextWindow = useMemo(

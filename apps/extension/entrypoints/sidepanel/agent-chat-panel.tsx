@@ -46,7 +46,7 @@ import {
   CONVERSATION_CREATED_EVENT,
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import {
   closeStoredConversationTab,
   createNextStoredConversation,
@@ -290,7 +290,7 @@ export const AgentChatPanel = ({
   onHeaderBeforeSettingsChange,
   organizationId,
 }: {
-  auth: StoredAuth;
+  auth: SignedInAccount;
   readonly isVisible?: boolean;
   onHeaderBeforeSettingsChange?: (node?: ReactNode) => void;
   organizationId: string | undefined;

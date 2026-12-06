@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { z } from 'zod';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import { fetchKiloOrganizations } from '@/src/shared/kilo-api-client';
 import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { getSelectableOrganizationId } from '@/src/shared/organization-selection';

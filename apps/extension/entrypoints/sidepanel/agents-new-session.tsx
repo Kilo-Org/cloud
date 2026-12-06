@@ -27,7 +27,7 @@ import {
 import type { CreateRemoteSessionInput } from '@kilocode/cloud-agent-sdk';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { CONVERSATION_CREATED_EVENT, captureEvent } from '@/src/shared/analytics';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
+import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { fetchModelPreferences } from '@/src/shared/model-preferences-client';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
@@ -42,6 +42,7 @@ import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { useExtensionAgents } from './agents-provider';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
 import { ModelPicker } from './model-picker';
 import { useGatewayModels } from './use-gateway-models';
@@ -228,7 +229,7 @@ export const AgentsNewSession = ({
   const credential = useAccountCredential();
 
   const auth = useMemo(
-    () => ({ token: credential.identity, userEmail: undefined }),
+    (): SignedInAccount => ({ email: undefined, identity: credential.identity }),
     [credential.identity]
   );
 
@@ -238,14 +239,14 @@ export const AgentsNewSession = ({
     modelOptions,
     refetchModels,
   } = useGatewayModels({
-    auth: auth ?? { token: '', userEmail: undefined },
+    auth,
     organizationId: organizationId ?? undefined,
   });
 
   // Same key and fetcher as the embedded ModelPicker's `useModelPreferences`,
   // So favorites and lastSelected arrive on one request.
   const { data: modelPrefsData } = useQuery({
-    enabled: auth !== undefined && auth.token !== '',
+    enabled: auth.identity !== '',
     queryFn: async ({ signal }) =>
       fetchModelPreferences({
         apiBaseUrl: credential.apiBaseUrl,
@@ -256,7 +257,7 @@ export const AgentsNewSession = ({
       }),
     queryKey: getModelPreferencesQueryKey({
       organizationId: organizationId ?? undefined,
-      token: auth.token,
+      token: auth.identity,
     }),
   });
 
@@ -280,7 +281,7 @@ export const AgentsNewSession = ({
     refetch: refetchRepos,
     isRefetching: isRepoRefetching,
   } = useQuery({
-    enabled: auth !== undefined && auth.token !== '',
+    enabled: auth.identity !== '',
     queryFn: () =>
       organizationId === null
         ? // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- personal endpoint is untyped
@@ -308,7 +309,7 @@ export const AgentsNewSession = ({
 
   // A failed query degrades to cloud-only; the form never blocks on this.
   const { data: instancesData } = useQuery({
-    enabled: auth !== undefined && auth.token !== '',
+    enabled: auth.identity !== '',
     queryFn: () => trpcClient.activeSessions.listInstances.query(),
     queryKey: cliInstancesQueryKey({ token }),
     retry: 1,

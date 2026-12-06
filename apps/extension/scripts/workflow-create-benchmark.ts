@@ -9,12 +9,13 @@
  * `workflow-create-benchmark.md` in this directory.
  *
  * Security contract:
- * - The Kilo CLI token lives only inside the throwaway browser profile, which
- *   is deleted and its absence verified after every attempt. It is never
- *   printed or persisted in an artifact. When cleanup cannot confirm the
- *   directory is gone, the blocker leads with the operator action and names
- *   the directory: blocker.json keeps the capped reason, stderr prints the
- *   full path.
+ * - The panel signs in with UTS, so the run never writes a credential into the
+ *   browser profile: the launched profile must already carry a signed-in
+ *   session, and a batch without one stops as an `auth` blocker. The throwaway
+ *   profile is deleted and its absence verified after every attempt. When
+ *   cleanup cannot confirm the directory is gone, the blocker leads with the
+ *   operator action and names the directory: blocker.json keeps the capped
+ *   reason, stderr prints the full path.
  * - Chat-completions traffic must have the exact `https://app.kilo.ai`
  *   origin (parsed, not prefix-matched); the first URL with any other
  *   origin aborts the batch as a blocker.
@@ -27,7 +28,7 @@ import type { BrowserContext, Page, Request } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
@@ -547,63 +548,6 @@ const runBuild = async (): Promise<void> => {
   }
 };
 
-const loadToken = async (): Promise<{ token: string; userEmail: string | undefined }> => {
-  const authPath = join(homedir(), '.local/share/kilo/auth.json');
-  let raw: string;
-  try {
-    raw = await readFile(authPath, 'utf8');
-  } catch {
-    throw new BatchBlockerError('auth', `missing kilo CLI auth file at ${authPath}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file is not valid JSON');
-  }
-  if (!isRecord(parsed)) {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file has an invalid shape');
-  }
-  const kilo = parsed['kilo'];
-  if (!isRecord(kilo)) {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file has no "kilo" section');
-  }
-  const candidate = kilo['access'] ?? kilo['.kilo.access'];
-  if (typeof candidate !== 'string' || candidate.length === 0) {
-    throw new BatchBlockerError('auth', 'no Kilo access token found in the kilo CLI auth file');
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(`${gatewayBase}/api/user`, {
-      headers: { Authorization: `Bearer ${candidate}` },
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    throw new BatchBlockerError(
-      'auth',
-      'token validation request to the production gateway failed'
-    );
-  }
-  if (!response.ok) {
-    throw new BatchBlockerError('auth', 'token validation rejected by the gateway', {
-      httpStatus: response.status,
-    });
-  }
-
-  let userEmail: string | undefined;
-  try {
-    const data = (await response.json()) as { google_user_email?: unknown };
-    if (typeof data.google_user_email === 'string') {
-      userEmail = data.google_user_email;
-    }
-  } catch {
-    userEmail = undefined;
-  }
-
-  return { token: candidate, userEmail };
-};
-
 const makeBlockerRecord = (input: {
   stage: BlockerStage;
   reason: string;
@@ -908,49 +852,32 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
 
 const ensureSignedInPanel = async (
   sidePanel: Page,
-  token: string,
-  userEmail: string | undefined,
   budget: SetupBudget
 ): Promise<void> => {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (budget.isExhausted()) {
-      break;
-    }
-    if (attempt > 0) {
-      try {
-        await setExtensionStorage(sidePanel, { kiloAuth: { token, userEmail } });
-        await sidePanel.reload();
-      } catch (error) {
-        lastError = error;
-        break;
-      }
-    }
-    try {
-      await sidePanel
-        .getByLabel('Settings')
-        .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
-      return;
-    } catch (error) {
-      lastError = error;
-    }
+  try {
+    await sidePanel
+      .getByLabel('Settings')
+      .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
+  } catch {
+    throw new BatchBlockerError(
+      'auth',
+      'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
+    );
   }
-  const failure = lastError instanceof Error ? lastError : new Error(String(lastError));
-  throw failure;
 };
 
+/*
+ * The panel signs in with UTS, so its grant cannot be seeded from a token: the launched profile
+ * must carry a signed-in session, and this run never writes a credential into it.
+ */
 const openAuthenticatedSidePanel = async (
   context: BrowserContext,
   extensionId: string,
-  token: string,
-  userEmail: string | undefined,
   budget: SetupBudget
 ): Promise<Page> => {
   const sidePanel = await context.newPage();
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await setExtensionStorage(sidePanel, { kiloAuth: { token, userEmail } });
-  await sidePanel.reload();
-  await ensureSignedInPanel(sidePanel, token, userEmail, budget);
+  await ensureSignedInPanel(sidePanel, budget);
   return sidePanel;
 };
 
@@ -2152,8 +2079,6 @@ const runAttempt = async (input: {
   isFirstAttemptOfBatch: boolean;
   scenario: AnyBenchScenario;
   gitHead: string;
-  token: string;
-  userEmail: string | undefined;
   followUpDate: string;
   timeoutMs: number;
   batchStartedAtMs: number;
@@ -2164,8 +2089,6 @@ const runAttempt = async (input: {
     isFirstAttemptOfBatch,
     scenario,
     gitHead,
-    token,
-    userEmail,
     followUpDate,
     timeoutMs,
     batchStartedAtMs,
@@ -2243,7 +2166,7 @@ const runAttempt = async (input: {
     // remaining budget, so the stage stops itself before cleanup starts.
     const setupBudget = makeSetupBudget(30_000);
     const sidePanel = await runSetupStep(setupBudget, 'side panel setup', () =>
-      openAuthenticatedSidePanel(attemptContext, extensionId, token, userEmail, setupBudget)
+      openAuthenticatedSidePanel(attemptContext, extensionId, setupBudget)
     );
     checkGatewayBlocker();
     await runSetupStep(setupBudget, 'workflow settings setup', () =>
@@ -2637,8 +2560,6 @@ const main = async (): Promise<number> => {
       );
     }
 
-    const { token, userEmail } = await loadToken();
-
     gatewayBlockerReason = null;
 
     for (let offset = 0; offset < parsed.attempts; offset += 1) {
@@ -2648,8 +2569,6 @@ const main = async (): Promise<number> => {
         isFirstAttemptOfBatch: offset === 0,
         scenario: parsed.scenario,
         gitHead,
-        token,
-        userEmail,
         followUpDate,
         timeoutMs: parsed.timeoutMs,
         batchStartedAtMs,

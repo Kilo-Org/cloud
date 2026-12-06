@@ -52,7 +52,6 @@ function configFor(environment: UtsEnvironment): UtsConfig {
     endpoints: UTS_ENDPOINTS[environment],
     jurisdiction: environment === 'development' ? 'none' : 'eu',
     relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
-    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };

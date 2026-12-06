@@ -4,15 +4,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { utsCredential } from '@/src/shared/account-credential';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import {
   ACCOUNT_OWNER_KEY,
   claimGrant,
   clearCleanupMarker,
-  clearLegacyRetirementMarker,
-  legacyOwnership,
   markCleanup,
-  markLegacyRetirementPending,
-  readLegacyRetirementPending,
   readOwner,
   readPendingCleanup,
 } from '@/src/shared/account-lifecycle';
@@ -23,9 +20,7 @@ import type {
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
 import { setAccountScope } from '@/src/shared/account-scope';
-import { isolateAccountStorage, migrateAccountStorage } from '@/src/shared/account-storage';
-import { clearStoredAuth, loadStoredAuth } from '@/src/shared/auth';
-import type { StoredAuth } from '@/src/shared/auth';
+import { migrateAccountStorage } from '@/src/shared/account-storage';
 import { readSession, sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
@@ -86,24 +81,6 @@ async function operate(
 const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
   status.kind === 'signedIn' ? { grantId: status.grantId, subject: status.subject } : null;
 
-function classifyOwnership({
-  grant,
-  legacyToken,
-  owner,
-}: {
-  grant: AccountGrant;
-  legacyToken: string | undefined;
-  owner: AccountGrant | null;
-}): 'different' | 'fresh' | 'same' | 'unknown' {
-  if (owner !== null) {
-    return owner.grantId === grant.grantId ? 'same' : 'different';
-  }
-  if (legacyToken === undefined) {
-    return 'fresh';
-  }
-  return legacyOwnership(legacyToken, grant.subject);
-}
-
 const endedState = (status: UtsSessionStatus): AccountState => {
   switch (status.kind) {
     case 'signedOut': {
@@ -157,13 +134,8 @@ function ActionButton({ children, onClick }: ActionButtonProps): JSX.Element {
   );
 }
 
-function signedOutDetail(reason: string | undefined, legacyDetected: boolean): string | undefined {
-  if (reason !== undefined) {
-    return failureText(reason);
-  }
-  return legacyDetected
-    ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
-    : undefined;
+function signedOutDetail(reason: string | undefined): string | undefined {
+  return reason === undefined ? undefined : failureText(reason);
 }
 
 function cleaningHeading(reason: CleanupReason): string {
@@ -173,7 +145,6 @@ function cleaningHeading(reason: CleanupReason): string {
     case 'absent': {
       return 'Signing out of Kilo';
     }
-    case 'legacy-different':
     case 'switch': {
       return 'Switching Kilo accounts';
     }
@@ -188,7 +159,6 @@ interface Content {
 
 function phaseContent({
   state,
-  legacyDetected,
   resume,
   retryCleanup,
   retrySignOut,
@@ -196,7 +166,6 @@ function phaseContent({
   signOut,
 }: {
   state: ViewState;
-  legacyDetected: boolean;
   resume: () => void;
   retryCleanup: () => void;
   retrySignOut: (grantId: string | null) => void;
@@ -229,11 +198,11 @@ function phaseContent({
               run('authorizing');
             }}
           >
-            {legacyDetected ? 'Reconnect to Kilo' : 'Sign in'}
+            Sign in
           </ActionButton>
         ),
-        detail: signedOutDetail(state.reason, legacyDetected),
-        heading: legacyDetected ? 'Reconnect to Kilo' : 'Sign in to Kilo',
+        detail: signedOutDetail(state.reason),
+        heading: 'Sign in to Kilo',
       };
     }
     case 'revocationPending': {
@@ -289,13 +258,7 @@ function phaseContent({
   }
 }
 
-export function UtsApp({
-  target,
-  legacyDetected = false,
-}: {
-  readonly target: UtsTarget;
-  readonly legacyDetected?: boolean;
-}): JSX.Element {
+export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element {
   const [state, setState] = useState<ViewState>({ kind: 'checking' });
   const queryClient = useQueryClient();
   const mounted = useRef(false);
@@ -308,11 +271,11 @@ export function UtsApp({
     setState(next);
   }, []);
 
-  const auth = useMemo((): StoredAuth | undefined => {
+  const auth = useMemo((): SignedInAccount | undefined => {
     if (state.kind !== 'signedIn') {
       return undefined;
     }
-    return { token: `uts:${state.grant.grantId}`, userEmail: state.email };
+    return { email: state.email, identity: `uts:${state.grant.grantId}` };
   }, [state]);
 
   /*
@@ -324,16 +287,6 @@ export function UtsApp({
       navigator.locks.request(ACCOUNT_STORES_LOCK, work),
     []
   );
-
-  /* Removal is idempotent and survives a storage outage through its own marker. */
-  const retireLegacy = useCallback(async (): Promise<void> => {
-    try {
-      await clearStoredAuth(storage);
-      await clearLegacyRetirementMarker(storage);
-    } catch {
-      await Promise.resolve(markLegacyRetirementPending(storage)).catch(() => {});
-    }
-  }, []);
 
   /**
    * The barrier. Its caller holds the stores lock. It re-reads the durable intent and the owner
@@ -360,13 +313,7 @@ export function UtsApp({
           update({ kind: 'signedOut' });
           return true;
         }
-        if (active.mode === 'isolate') {
-          await isolateAccountStorage(storage, active.label ?? active.grant ?? 'unknown');
-          /* Third-party secrets were deleted, the legacy credential included; retire the rest. */
-          await retireLegacy();
-        } else {
-          await clearAccountScopedState(queryClient, active.subject ?? null);
-        }
+        await clearAccountScopedState(queryClient, active.subject ?? null);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
         /* The cleaning state stays; Retry resumes the same intent and nothing may mount. */
@@ -405,7 +352,7 @@ export function UtsApp({
       update(next ?? { kind: 'signedOut' });
       return true;
     },
-    [queryClient, retireLegacy, target, update]
+    [queryClient, target, update]
   );
 
   /* Retry is single-flight: the operation latch refuses a second attempt while one runs. */
@@ -504,9 +451,6 @@ export function UtsApp({
               await runBarrier(pending, signedInState(status));
               return;
             }
-            if (await readLegacyRetirementPending(storage)) {
-              await retireLegacy();
-            }
             setAccountScope(grant.subject);
             update(signedInState(status));
             return;
@@ -522,33 +466,26 @@ export function UtsApp({
             );
             return;
           }
-          const reads = await Promise.all([readOwner(storage), loadStoredAuth(storage)]).catch(
-            () => null
+          const ownerRead = await readOwner(storage).then(
+            (owner): OwnerRead => ({ kind: 'grant', owner }),
+            (): OwnerRead => ({ kind: 'unreadable' })
           );
-          if (reads === null) {
-            /* Neither an unreadable owner nor an unreadable credential may mount a panel. */
+          if (ownerRead.kind === 'unreadable') {
+            /* An unreadable owner may not mount a panel: nothing proves whose stores these are. */
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
             return;
           }
-          const [owner, legacyAuth] = reads;
-          const ownership = classifyOwnership({ grant, legacyToken: legacyAuth?.token, owner });
-          if (ownership === 'different' || ownership === 'unknown') {
-            const intent: CleanupIntent =
-              ownership === 'different'
-                ? {
-                    grant: owner?.grantId ?? null,
-                    mode: 'clear',
-                    reason: 'switch',
-                    subject: owner?.subject ?? null,
-                  }
-                : {
-                    grant: owner?.grantId ?? null,
-                    label: grant.subject,
-                    mode: 'isolate',
-                    reason: 'switch',
-                    subject: null,
-                  };
-            await runBarrier(intent, signedInState(status));
+          const owner = ownerRead.owner;
+          if (owner !== null && owner.grantId !== grant.grantId) {
+            /* A different account's stores: remove them before this grant's panel may mount. */
+            await runBarrier(
+              {
+                grant: owner.grantId,
+                reason: 'switch',
+                subject: owner.subject,
+              },
+              signedInState(status)
+            );
             return;
           }
           try {
@@ -558,7 +495,6 @@ export function UtsApp({
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
             return;
           }
-          await retireLegacy();
           setAccountScope(grant.subject);
           update(signedInState(status));
         });
@@ -614,7 +550,6 @@ export function UtsApp({
           await runBarrier(
             {
               grant: storedOwner?.grantId ?? previousGrant?.grantId ?? null,
-              mode: 'clear',
               reason,
               subject: previousGrant?.subject ?? storedOwner?.subject ?? null,
             },
@@ -708,7 +643,7 @@ export function UtsApp({
         try {
           await withStoresLock(() =>
             runBarrier(
-              { grant: grant.grantId, mode: 'clear', reason: 'signout', subject: grant.subject },
+              { grant: grant.grantId, reason: 'signout', subject: grant.subject },
               null
             )
           );
@@ -809,7 +744,6 @@ export function UtsApp({
   }
 
   const { action, detail, heading } = phaseContent({
-    legacyDetected,
     resume,
     retryCleanup,
     retrySignOut,

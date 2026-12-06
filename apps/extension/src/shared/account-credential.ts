@@ -1,9 +1,17 @@
-import { getKiloApiBaseUrl } from './auth';
-import type { StoredAuth } from './auth';
+import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { utsAccessToken } from './uts-session';
 import type { UtsAccount } from './uts-session';
 import type { UtsTarget } from './uts-target';
+
+/**
+ * The signed-in account as the panel shows and keys it: a display address and the credential
+ * identity, never a bearer (`auth.identity` is the grant id, not a token).
+ */
+export interface SignedInAccount {
+  readonly email: string | undefined;
+  readonly identity: string;
+}
 
 /**
  * What the shipped panel needs from its account: the origin every product request goes to, a
@@ -15,12 +23,6 @@ export interface AccountCredential {
   readonly identity: string;
   readonly tokenFor: (scope: ExtensionUtsScope) => Promise<string>;
 }
-
-export const legacyCredential = (auth: StoredAuth): AccountCredential => ({
-  apiBaseUrl: getKiloApiBaseUrl(),
-  identity: auth.token,
-  tokenFor: () => Promise.resolve(auth.token),
-});
 
 /**
  * The UTS credential of one confirmed grant. The grant id is part of the cache identity, so a
@@ -72,9 +74,14 @@ const MODEL_PREFERENCE_WRITE_PROCEDURES = {
 } as const;
 
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
+  // The personal transcript page may import stored history, so its receiver asks for the
+  // hydration scope; the organization transcript page is a passive member read.
+  if (path === 'cloudAgentNext.getSessionMessagesPage') {
+    return EXTENSION_UTS_SCOPES.cloudAgentHistoryHydrate;
+  }
   return Object.hasOwn(CLOUD_AGENT_READ_PROCEDURES, path.replace(/^organizations\./, ''))
-    ? 'kilo-api:cloud-agent.sessions.read'
-    : 'kilo-api:cloud-agent.sessions.write';
+    ? EXTENSION_UTS_SCOPES.cloudAgentRead
+    : EXTENSION_UTS_SCOPES.cloudAgentWrite;
 }
 
 /** The scope of one `/api/trpc` procedure the extension calls. */

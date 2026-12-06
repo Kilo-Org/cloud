@@ -430,7 +430,6 @@ describe('clients', () => {
     const config = {
       environment: 'development' as const,
       extensionRedirectUris,
-      extensionReleaseClient: false,
     };
     expect(identity.client).toMatchObject({ clientClass: 'desktop', deviceGrant: false });
     for (const redirect of extensionRedirectUris) {
@@ -462,20 +461,17 @@ describe('clients', () => {
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
-            extensionReleaseClient: false,
           })
         ).toBe(false);
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
-            extensionReleaseClient: true,
           })
         ).toBe(environment === 'production');
         // The local identity is separate: enrolling the released callback never admits it.
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
-            extensionReleaseClient: false,
             extensionRedirectUris: KILO_EXTENSION_RELEASE_REDIRECT_URIS,
           })
         ).toBe(false);
@@ -488,7 +484,6 @@ describe('clients', () => {
       expect(
         isRegisteredRedirect(identity.client, near, {
           environment: 'production',
-          extensionReleaseClient: true,
         })
       ).toBe(false);
     }

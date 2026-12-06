@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
   addModelFavorite,
@@ -40,14 +40,14 @@ export const useModelPreferences = ({
   auth,
   organizationId,
 }: {
-  readonly auth: StoredAuth;
+  readonly auth: SignedInAccount;
   readonly organizationId: string | undefined;
 }): UseModelPreferencesResult => {
   const queryClient = useQueryClient();
   const credential = useAccountCredential();
   const queryKey = useMemo(
-    () => getModelPreferencesQueryKey({ organizationId, token: auth.token }),
-    [auth.token, organizationId]
+    () => getModelPreferencesQueryKey({ organizationId, token: auth.identity }),
+    [auth.identity, organizationId]
   );
   const keyFingerprint = queryKeyFingerprint(queryKey);
   const previousKeyRef = useRef(keyFingerprint);

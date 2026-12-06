@@ -7,17 +7,17 @@ import { UTS_TARGETS } from '@/src/shared/uts-target';
 import { ProductionEntry } from './production-entry';
 
 const state = vi.hoisted(() => ({
-  legacyAuth: undefined as unknown,
+  removed: [] as string[],
   session: undefined as unknown,
   sessionError: undefined as Error | undefined,
 }));
 
 vi.mock('#imports', () => ({
-  storage: { getItem: vi.fn(), removeItem: vi.fn(), setItem: vi.fn() },
-}));
-
-vi.mock('@/src/shared/auth', () => ({
-  loadStoredAuth: async () => state.legacyAuth,
+  storage: {
+    removeItem: async (key: string) => {
+      state.removed.push(key);
+    },
+  },
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
@@ -35,51 +35,40 @@ vi.mock('./auth-shell', () => ({
 }));
 
 vi.mock('./uts-app', () => ({
-  UtsApp: ({ legacyDetected }: { legacyDetected?: boolean }) => (
-    <div>{legacyDetected === true ? 'reconnect panel' : 'UTS panel'}</div>
-  ),
+  UtsApp: () => <div>UTS panel</div>,
 }));
 
 beforeEach(() => {
-  state.legacyAuth = undefined;
+  state.removed = [];
   state.session = undefined;
   state.sessionError = undefined;
 });
 
-describe('release side-panel entry', () => {
-  it('uses UTS when the install never signed in with the legacy device code', async () => {
+describe('side-panel entry', () => {
+  it('mounts the UTS panel and removes the retired device-code credential', async () => {
+    render(<ProductionEntry target={UTS_TARGETS.production} />);
+
+    expect(await screen.findByText('UTS panel')).toBeTruthy();
+    expect(state.removed).toStrictEqual(['local:kiloAuth']);
+  });
+
+  it('mounts the UTS panel for a stored grant', async () => {
+    state.session = { kind: 'revoking', refreshToken: 'refresh-token' };
+
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('UTS panel')).toBeTruthy();
   });
 
-  it('offers a reconnect on UTS to an install that still holds a legacy token', async () => {
-    state.legacyAuth = { token: 'token-1', userEmail: 'user@kilo.ai' };
-
-    render(<ProductionEntry target={UTS_TARGETS.production} />);
-
-    expect(await screen.findByText('reconnect panel')).toBeTruthy();
-  });
-
-  it('still detects the legacy token while a UTS record exists', async () => {
-    state.legacyAuth = { token: 'token-1', userEmail: 'user@kilo.ai' };
-    state.session = { kind: 'revoking', refreshToken: 'refresh-token' };
-
-    render(<ProductionEntry target={UTS_TARGETS.production} />);
-
-    expect(await screen.findByText('reconnect panel')).toBeTruthy();
-  });
-
-  it('shows a retryable error for an unreadable UTS store and never the legacy panel', async () => {
-    state.legacyAuth = { token: 'token-1', userEmail: 'user@kilo.ai' };
+  it('shows a retryable error for an unreadable UTS store', async () => {
     state.sessionError = new Error('IndexedDB is unavailable');
 
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('Session unavailable')).toBeTruthy();
-    expect(screen.queryByText('reconnect panel')).toBeNull();
+    expect(screen.queryByText('UTS panel')).toBeNull();
     state.sessionError = undefined;
     fireEvent.click(screen.getByText('Retry'));
-    expect(await screen.findByText('reconnect panel')).toBeTruthy();
+    expect(await screen.findByText('UTS panel')).toBeTruthy();
   });
 });

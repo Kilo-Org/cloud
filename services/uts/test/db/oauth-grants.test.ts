@@ -791,7 +791,6 @@ describe('first-party refresh', () => {
         endpoints: UTS_ENDPOINTS.development,
         jurisdiction: 'none',
         relyingParty: { rpId: 'localhost', origins: ['http://localhost'] },
-        extensionReleaseClient: false,
         managerBaseUrl: null,
         loginRotation: { status: 'off' },
       },

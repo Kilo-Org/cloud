@@ -1036,7 +1036,7 @@ describe('authorization endpoint', () => {
       scope: KILO_EXTENSION_ORG_AGENT_SCOPES.join(' '),
       org: orgId,
     };
-    const depsFor = (approvedOrg: string | null, enabled = true) => ({
+    const depsFor = (approvedOrg: string | null) => ({
       ...oauthDeps(grants.access, {
         handoff: async () => ({
           status: 'approved',
@@ -1053,12 +1053,8 @@ describe('authorization endpoint', () => {
       config: {
         ...config,
         environment: 'production' as const,
-        extensionReleaseClient: true,
-        ...(enabled ? { extensionSelectedOrg: true as const } : {}),
       },
     });
-    const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
-    expect(off.searchParams.get('error')).toBe('invalid_request');
     const uncorrelated = redirectOf(
       await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId))
     );

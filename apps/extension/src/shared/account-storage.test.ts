@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  clearAccountStorage,
-  isolateAccountStorage,
-  migrateAccountStorage,
-} from './account-storage';
+import { clearAccountStorage, migrateAccountStorage } from './account-storage';
 import type { AccountStorageArea } from './account-storage';
 
 /* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
@@ -36,7 +32,7 @@ describe('account storage on sign-out', () => {
     const endpoints = { endpoints: [{ hubId: 'hub', key: 'key', ws: 'ws://127.0.0.1:1' }] };
     const { local, storage } = createLocalStorage({
       analyticsLastActiveDay: '2026-11-19:marker',
-      kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
+      kiloAccountCleanup: { grant: 'grant-1', reason: 'signout' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloAgentConversation: { events: [] },
       kiloAgentConversations: { conversations: [] },
@@ -44,7 +40,6 @@ describe('account storage on sign-out', () => {
       kiloAgentMemories: [],
       kiloAgentWorkflows: [],
       kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' },
-      kiloLegacyRetirement: true,
       kiloLocalAgentEndpoints: endpoints,
       kiloLocalAgentSettings: { enabled: true },
       kiloMemorySettings: { autoApprove: true },
@@ -53,7 +48,6 @@ describe('account storage on sign-out', () => {
       kiloRemoteMcpServers: { servers: [] },
       kiloSelectedOrganizationId: 'org-1',
       kiloSidePanelMode: 'agents',
-      'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
       kiloWebMcpSettings: { enabled: true },
       kiloWorkflowSettings: { autoApproveChanges: true },
       laterAccountKey: 'unlisted keys count as account data',
@@ -62,37 +56,10 @@ describe('account storage on sign-out', () => {
     await clearAccountStorage(storage, null);
 
     expect(Object.fromEntries(local)).toStrictEqual({
-      kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
+      kiloAccountCleanup: { grant: 'grant-1', reason: 'signout' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
-      kiloLegacyRetirement: true,
       kiloLocalAgentEndpoints: endpoints,
       kiloLocalAgentSettings: { enabled: true },
-      'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
-    });
-  });
-
-  it('isolates recoverable data and deletes credentials, markers and the archive copy', async () => {
-    const secrets = {
-      servers: [{ auth: { token: 'secret-bearer', type: 'bearer' }, url: 'https://mcp.test' }],
-    };
-    const { local, storage } = createLocalStorage({
-      kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
-      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
-      kiloAgentConversations: { conversations: [] },
-      kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' },
-      kiloLegacyRetirement: true,
-      kiloRemoteMcpServers: secrets,
-      'kiloUnclaimed:user-0:old': { kept: true },
-    });
-
-    await isolateAccountStorage(storage, 'user-1');
-
-    expect(Object.fromEntries(local)).toStrictEqual({
-      kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
-      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
-      kiloLegacyRetirement: true,
-      'kiloUnclaimed:user-0:old': { kept: true },
-      'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
     });
   });
 

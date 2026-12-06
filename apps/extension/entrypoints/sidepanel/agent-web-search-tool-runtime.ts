@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 interface WebSearchToolCall {

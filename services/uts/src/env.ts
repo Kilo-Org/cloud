@@ -48,10 +48,6 @@ const EnvVarsSchema = z
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
-    /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
-    UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
-    /** Admits the extension's selected-organization Cloud Agent grant. Off unless `on`. */
-    UTS_EXTENSION_SELECTED_ORG: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -80,10 +76,6 @@ const EnvVarsSchema = z
     vars =>
       vars.UTS_ENVIRONMENT === 'development' || vars.UTS_EXTENSION_REDIRECT_URIS === undefined,
     'only development may enroll browser extension redirects'
-  )
-  .refine(
-    vars => vars.UTS_EXTENSION_RELEASE_CLIENT !== 'on' || vars.UTS_ENVIRONMENT === 'production',
-    'only production registers the released browser extension client; staging has no separate identity and development keeps its own'
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
@@ -129,10 +121,6 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
-  extensionReleaseClient: boolean;
-  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
-  extensionSelectedOrg?: true;
   /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
   webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -156,10 +144,6 @@ export type Env = {
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
-  /** `on` registers the released extension builds' callbacks; absent is off. */
-  UTS_EXTENSION_RELEASE_CLIENT?: string;
-  /** `on` admits the extension's selected-organization Cloud Agent grant; absent is off. */
-  UTS_EXTENSION_SELECTED_ORG?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -314,8 +298,6 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
-    extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
-    ...(vars.UTS_EXTENSION_SELECTED_ORG === 'on' ? { extensionSelectedOrg: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

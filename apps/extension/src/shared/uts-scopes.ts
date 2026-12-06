@@ -7,6 +7,7 @@ import { KILO_API_PROFILE_READ_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilo
  * contract; the rest are registered for `kilo-extension` in the UTS scope registry.
  */
 export const EXTENSION_UTS_SCOPES = {
+  cloudAgentHistoryHydrate: 'kilo-api:cloud-agent.session-history.hydrate',
   cloudAgentRead: 'kilo-api:cloud-agent.sessions.read',
   cloudAgentWrite: 'kilo-api:cloud-agent.sessions.write',
   exaSearch: 'kilo-api:exa.search',

@@ -6,18 +6,12 @@ export interface AccountGrant {
   readonly subject: string;
 }
 
-export type CleanupReason = 'absent' | 'expired' | 'signout' | 'switch' | 'legacy-different';
+export type CleanupReason = 'absent' | 'expired' | 'signout' | 'switch';
 
-/**
- * What a barrier must do with the stores of the account it ends: delete them, or move them to the
- * isolation archive when their owner cannot be named.
- */
+/** What a barrier must delete: the stores of the one account it ends. */
 export interface CleanupIntent {
   /** The grant that started the transition; `null` when no grant was established for it. */
   readonly grant: string | null;
-  /** The subject whose data is being isolated; only read for `isolate`. */
-  readonly label?: string | undefined;
-  readonly mode: 'clear' | 'isolate';
   readonly reason: CleanupReason;
   /** The account whose data this transition removes; `null` when it cannot be named. */
   readonly subject?: string | null | undefined;
@@ -44,7 +38,6 @@ export type AccountState =
 /** Extension-storage markers survive failures and restarts, so unkeyed stores stay hidden. */
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
 export const ACCOUNT_CLEANUP_KEY = 'local:kiloAccountCleanup';
-export const LEGACY_RETIREMENT_KEY = 'local:kiloLegacyRetirement';
 
 /** Every marker this module writes is a string or a boolean; an absent key reads as null or undefined. */
 export type StoredMarker = boolean | string | null | undefined;
@@ -59,19 +52,9 @@ const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
 const markerTextSchema = z.string().min(1);
 const cleanupIntentSchema = z.object({
   grant: markerTextSchema.nullable(),
-  label: markerTextSchema.optional(),
-  mode: z.enum(['clear', 'isolate']),
-  reason: z.enum(['absent', 'expired', 'signout', 'switch', 'legacy-different']),
+  reason: z.enum(['absent', 'expired', 'signout', 'switch']),
   subject: markerTextSchema.nullable().optional(),
 });
-const legacyTokenSchema = z.object({
-  /** The claim a device-code token from `generateApiToken` carries. */
-  kiloUserId: z.string().min(1).optional(),
-  sub: z.string().min(1).optional(),
-  userId: z.string().min(1).optional(),
-  user_id: z.string().min(1).optional(),
-});
-const jsonObjectSchema = z.record(z.string(), z.unknown());
 
 /**
  * The grant this browser last claimed. A marker that cannot be read is an error, not an absence:
@@ -131,55 +114,4 @@ export const readPendingCleanup = async (
     throw new Error('The cleanup marker is not an intent.');
   }
   return parsed.data;
-};
-
-/** Whether a legacy credential still needs removing. */
-export const readLegacyRetirementPending = async (storage: MarkerStorageArea): Promise<boolean> =>
-  (await storage.getItem(LEGACY_RETIREMENT_KEY)) === true;
-
-export const markLegacyRetirementPending = (storage: MarkerStorageArea): Promise<void> =>
-  Promise.resolve(storage.setItem(LEGACY_RETIREMENT_KEY, true));
-
-export const clearLegacyRetirementMarker = (storage: MarkerStorageArea): Promise<void> =>
-  Promise.resolve(storage.removeItem(LEGACY_RETIREMENT_KEY));
-
-const decodeSegment = (encoded: string): Record<string, unknown> | undefined => {
-  try {
-    const normalized = encoded.replaceAll('-', '+').replaceAll('_', '/');
-    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-    const bytes = Uint8Array.from(atob(padded), character => character.codePointAt(0) ?? 0);
-    return jsonObjectSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * The Kilo account id a legacy device-code token names, decoded without sending the token. The
- * UTS subject is the same Kilo user id, so equality proves the reconnect is the same account.
- */
-export const legacyAccountId = (token: string): string | undefined => {
-  const [, payload] = token.split('.');
-  if (payload === undefined) {
-    return undefined;
-  }
-  const decoded = decodeSegment(payload);
-  if (decoded === undefined) {
-    return undefined;
-  }
-  const claims = legacyTokenSchema.safeParse(decoded);
-  if (!claims.success) {
-    return undefined;
-  }
-  return claims.data.kiloUserId ?? claims.data.sub ?? claims.data.user_id ?? claims.data.userId;
-};
-
-export type LegacyOwnership = 'different' | 'same' | 'unknown';
-
-export const legacyOwnership = (legacyToken: string, utsSubject: string): LegacyOwnership => {
-  const accountId = legacyAccountId(legacyToken);
-  if (accountId === undefined) {
-    return 'unknown';
-  }
-  return accountId === utsSubject ? 'same' : 'different';
 };

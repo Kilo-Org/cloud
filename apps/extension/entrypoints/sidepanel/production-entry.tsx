@@ -1,50 +1,34 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useState } from 'react';
 import type { JSX } from 'react';
-import { loadStoredAuth } from '@/src/shared/auth';
+import { RETIRED_AUTH_STORAGE_KEY } from '@/src/shared/account-storage';
 import { readSession } from '@/src/shared/uts-session-store';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
 import { UtsApp } from './uts-app';
 
-type Entry =
-  | { readonly kind: 'checking' }
-  | { readonly kind: 'unreadable' }
-  | { readonly kind: 'next'; readonly legacyDetected: boolean };
+type Entry = { readonly kind: 'checking' } | { readonly kind: 'unreadable' } | { readonly kind: 'next' };
 
 const retryButtonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 
 /**
- * The release side-panel entry. It signs in with production UTS and never sends a legacy
- * device-code token: an install that still holds one sees a one-tap reconnect, and a successful
- * UTS session removes it. A store that cannot be read is a retryable error, never a reason to
- * choose another account.
+ * The side-panel entry. It signs in with UTS and never sends a device-code token: a store that
+ * cannot be read is a retryable error, never a reason to choose another account.
  */
 export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX.Element {
   const [entry, setEntry] = useState<Entry>({ kind: 'checking' });
 
   const evaluate = useCallback(
     async (active: { current: boolean }): Promise<void> => {
-      const hasUtsSession = await readSession(target.environment).then(
-        (session): boolean | 'unreadable' => session !== undefined,
+      /* The device-code credential of an older build is removed, never read. */
+      await Promise.resolve(storage.removeItem(RETIRED_AUTH_STORAGE_KEY)).catch(() => {});
+      const session = await readSession(target.environment).then(
+        (stored): boolean | 'unreadable' => stored !== undefined,
         (): 'unreadable' => 'unreadable'
       );
-      if (hasUtsSession === 'unreadable') {
-        if (active.current) {
-          setEntry({ kind: 'unreadable' });
-        }
-        return;
-      }
-      /*
-       * The legacy token is never read for a decision about the account; only its presence
-       * changes the reconnect copy. It is detected independently of a UTS record: a grant may be
-       * stored while an earlier account's credential is still on disk. An unreadable key is
-       * treated as absent for the copy, never as permission to mount.
-       */
-      const legacyAuth = await loadStoredAuth(storage).catch(() => null);
       if (active.current) {
-        setEntry({ kind: 'next', legacyDetected: legacyAuth !== null && legacyAuth !== undefined });
+        setEntry(session === 'unreadable' ? { kind: 'unreadable' } : { kind: 'next' });
       }
     },
     [target.environment]
@@ -93,5 +77,5 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
     );
   }
 
-  return <UtsApp legacyDetected={entry.legacyDetected} target={target} />;
+  return <UtsApp target={target} />;
 }

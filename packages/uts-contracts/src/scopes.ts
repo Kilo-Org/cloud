@@ -277,6 +277,10 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  // The organization transcript read is a passive member read (`assertOrganizationOwnsSession`):
+  // it takes the organization-bound read scope the extension's organization grant already holds.
+  'organizations.cloudAgentNext.getSessionMessagesPage':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 
@@ -576,12 +580,17 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
   }),
-  // The mobile app's personal Cloud Agent history hydration. Separate from the passive read
-  // scope, and account-only so an organization grant is refused at issuance.
-  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
-    requiresSession: true,
-    accountOnly: true,
-  }),
+  // The personal Cloud Agent history hydration of the mobile app and the browser extension.
+  // Separate from the passive read scope, and account-only so an organization grant is refused at
+  // issuance; the organization transcript read takes the organization-bound read scope instead.
+  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(
+    KILO_API_AUDIENCE,
+    [EXTENSION, MOBILE],
+    {
+      requiresSession: true,
+      accountOnly: true,
+    }
+  ),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,

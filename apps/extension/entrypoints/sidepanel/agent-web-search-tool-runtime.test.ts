@@ -1,6 +1,6 @@
 /* eslint-disable sort-keys -- each context mirrors the executor's documented fields */
 import { describe, expect, it, vi } from 'vitest';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import {
   createWebSearchExecutor,
   executeWebSearchToolCall,

@@ -1011,9 +1011,8 @@ organization a request names against the subject itself.
   private-use redirect, device attestation required) and `kilo-extension` (public native whose
   redirect is a browser-owned HTTPS URL). A development run admits only the exact callbacks the
   installed opt-in extension reports, enrolled with `UTS_EXTENSION_REDIRECT_URIS`; staging registers
-  none. Production registers the released Chrome and Firefox callbacks pinned in
-  `KILO_EXTENSION_RELEASE_REDIRECT_URIS` only with `UTS_EXTENSION_RELEASE_CLIENT=on` (default off),
-  and a development run never admits them. `kilo-web` authenticates with a private-key
+  none. Production always registers the released Chrome and Firefox callbacks pinned in
+  `KILO_EXTENSION_RELEASE_REDIRECT_URIS`, and a development run never admits them. `kilo-web` authenticates with a private-key
   JWT under one of the at most two Ed25519 keys of the var `KILO_WEB_CLIENT_JWKS` (`src/bff/`);
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange

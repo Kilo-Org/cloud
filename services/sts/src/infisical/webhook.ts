@@ -131,8 +131,6 @@ export class WebhookGate {
   private loadSeq = 0;
   /** Sequence number of the currently installed `loaded` key. */
   private loadedSeq = 0;
-  /** Count of all loads currently awaiting `loadSecret()`. */
-  private loadsInFlight = 0;
   constructor(private readonly options: { now: () => number }) {}
 
   /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
@@ -159,10 +157,11 @@ export class WebhookGate {
       outcome = await this.check(body, signature, key, now, request);
       if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
     }
-    // A load is in flight, a load newer than `loaded` failed, or the held key is past its TTL:
-    // the refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
+    // A load newer than `loaded` is in flight, cancelled in-flight (heals on next reload window),
+    // or failed, or the held key is past its TTL: the refusal cannot prove the signature is wrong,
+    // so answer 503 for retry instead of 401.
     const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
-    if (this.loadsInFlight > 0 || this.failedSeq > this.loadedSeq || stale) {
+    if (this.loadSeq > this.loadedSeq || stale) {
       throw this.reloadError ?? new Error('webhook secret reload is in progress or cooling down');
     }
     if (reloaded) {
@@ -210,7 +209,6 @@ export class WebhookGate {
   private async load(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
     const seq = ++this.loadSeq;
     this.lastLoadAt = Math.max(this.lastLoadAt ?? now, now);
-    this.loadsInFlight += 1;
     let key: CryptoKey;
     try {
       key = await importWebhookKey(await loadSecret());
@@ -228,8 +226,6 @@ export class WebhookGate {
         return this.loaded.key;
       }
       throw error;
-    } finally {
-      this.loadsInFlight -= 1;
     }
     if (seq > this.loadedSeq) {
       this.loaded = { key, at: now };

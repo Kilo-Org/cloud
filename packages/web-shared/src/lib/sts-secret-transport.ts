@@ -125,7 +125,8 @@ export function createStsSecretReader(options: {
         }
         checkedEtag = read.etag;
       }
-      if (Object.hasOwn(read.values, name)) return read.values[name];
+      const value = read.values[name];
+      if (Object.hasOwn(read.values, name) && value !== undefined) return value;
       // The checked bundle omits this name. A rotation may complete it before this call, but the
       // value would come from another bundle version, so it refuses as missing instead.
       await secrets.get(name, ctx);

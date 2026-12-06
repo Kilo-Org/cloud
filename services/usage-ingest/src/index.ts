@@ -12,7 +12,7 @@ import {
 type Env = PublishEnv & StsCanaryEnv;
 
 export default {
-  fetch(request: Request, env: Env, ctx?: ExecutionContext) {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const pathname = new URL(request.url).pathname;
     // The canary's own metadata sits before the publish routes and their 404 guard, and only the
     // canary's own STS settings decide whether it exists.

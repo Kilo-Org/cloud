@@ -335,8 +335,14 @@ export class IdentityVerifier {
       await response.body?.cancel();
       throw new ProviderUnavailableError();
     }
-    // Preserve Fly and GitHub's rejection on a body-stream TypeError after 200 headers.
-    return providerJsonResponse(await response.text());
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
+      throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+    }
+    return providerJsonResponse(text);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {

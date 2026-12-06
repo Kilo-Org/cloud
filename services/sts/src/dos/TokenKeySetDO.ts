@@ -4,7 +4,9 @@ import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { CompactSign, compactVerify, importJWK, importPKCS8 } from 'jose';
 import { z } from 'zod';
+import { scheduleAlarmAt } from '../audit/log';
 import {
+  JWKS_SNAPSHOT_CACHE_MS,
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_REFRESH_AHEAD_MS,
   TOKEN_KEY_SET_RETRY_MS,
@@ -131,6 +133,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #changes: number[] = Array.from({ length: TOKEN_SIGNER_SHARDS }, () => 0);
   /** The highest store order this instance gave or loaded. */
   #lastStored = 0;
+  /** `invalidate` calls: a read that overlaps one answers stale, whatever its document says. */
+  #invalidations = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -163,6 +167,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
       document = (await this.#rebuildOnce(revokedKids)) ?? this.#documents.get(revokedKids);
       if (!this.#serves(document, Date.now(), true)) return { status: 'unavailable' };
     }
+    // Capture after any rebuild so cold shard notifications inside getJwks() do not taint a fresh
+    // document, while any invalidation overlapping the read-mark store still forces stale: true.
+    const invalidations = this.#invalidations;
     // Only a document this object still keeps gets its read mark and refresh: a rebuild this read
     // joined may have finished after a newer list pushed its own list out.
     if (!document.stale && this.#documents.get(revokedKids) === document) {
@@ -170,13 +177,17 @@ export class TokenKeySetDO extends DurableObject<Env> {
         // Stored, so an eviction before the refresh alarm does not lose it.
         document = await this.#store({ ...document, read: true });
       }
-      await this.#scheduleAlarm(this.#nextRefresh(document));
+      await scheduleAlarmAt(this.ctx.storage, this.#nextRefresh(document));
     }
     return {
       status: 'ok',
       keys: document.keys.map(key => ({ ...key })),
       builtAt: document.builtAt,
-      stale: document.stale,
+      // The live copy, and never `false` for a read that overlapped an invalidation, however the
+      // store it waited on raced it.
+      stale:
+        this.#invalidations !== invalidations ||
+        (this.#documents.get(revokedKids) ?? document).stale,
     };
   }
 
@@ -216,7 +227,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
         version,
         revokedKids: revoked,
         jws,
-        expiresAt: Math.min(issuedAt + 5_000, keySet.builtAt + TOKEN_JWKS_CACHE_MS),
+        expiresAt: Math.min(issuedAt + JWKS_SNAPSHOT_CACHE_MS, keySet.builtAt + TOKEN_JWKS_CACHE_MS),
       };
       return { jws, cacheUntil: this.#snapshot.expiresAt };
     }
@@ -267,13 +278,24 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const shard = ShardSchema.parse(shardInput);
     this.#snapshot = null;
     this.#changes[shard] += 1;
-    // A change starts a new run of retries for every list.
-    for (const document of [...this.#documents.values()]) {
-      if (document.stale && document.retry === null) continue;
-      await this.#store({ ...document, stale: true, retry: null });
+    this.#invalidations += 1;
+    // Mark every held document stale BEFORE the first await, so no read served meanwhile answers
+    // from the old key set; a change starts a new run of retries for every list.
+    const marked: { previous: KeySetDocument; next: KeySetDocument }[] = [];
+    for (const previous of [...this.#documents.values()]) {
+      // A revision number taken now wins over any store already in flight for the old copy.
+      this.#lastStored += 1;
+      const next = { ...previous, stale: true, retry: null, stored: this.#lastStored };
+      this.#documents.set(previous.revokedKids, next);
+      marked.push({ previous, next });
+    }
+    // A document already marked with no retry run needs no stored rewrite.
+    for (const { previous, next } of marked) {
+      if (previous.stale && previous.retry === null) continue;
+      await this.#store(next);
     }
     // A previous attempt may have marked the lists stale before it set the alarm.
-    if (this.#documents.size > 0) await this.#scheduleAlarm(Date.now());
+    if (this.#documents.size > 0) await scheduleAlarmAt(this.ctx.storage, Date.now());
   }
 
   async alarm(): Promise<void> {
@@ -294,11 +316,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
       // An idle document is left to expire.
       if (!document.read) return;
       if (now < this.#nextRefresh(document)) {
-        await this.#scheduleAlarm(this.#nextRefresh(document));
+        await scheduleAlarmAt(this.ctx.storage, this.#nextRefresh(document));
         return;
       }
     } else if (now < (document.retry?.next ?? now)) {
-      await this.#scheduleAlarm(document.retry?.next ?? now);
+      await scheduleAlarmAt(this.ctx.storage, document.retry?.next ?? now);
       return;
     }
     const { revokedKids } = document;
@@ -313,7 +335,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     // expires; a later change note starts a new run of retries, and a read rebuilds once expired.
     const next = retryAt < until ? retryAt : until;
     await this.#update({ ...current, retry: { until, next } });
-    if (retryAt < until) await this.#scheduleAlarm(retryAt);
+    if (retryAt < until) await scheduleAlarmAt(this.ctx.storage, retryAt);
   }
 
   /** The earliest time a refresh of `document` may run: ahead of its expiry, after any backoff. */
@@ -372,6 +394,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
             ),
           TOKEN_SIGNER_DEADLINE_MS
         );
+        // TokenSignerDO.getJwks() awaits any in-flight invalidate(shard) before returning its keys,
+        // so sampling here captures changes already reflected in `outcome` while still catching
+        // later invalidations that arrive while waiting on the other shards.
         return { outcome, changes: this.#changes[shard] };
       })
     );
@@ -431,18 +456,31 @@ export class TokenKeySetDO extends DurableObject<Env> {
    * documents in store order, and `stored` records it for a restart.
    */
   async #store(document: KeySetDocument): Promise<KeySetDocument> {
+    const { revokedKids } = document;
+    // The revision this store becomes, taken before the digest is awaited: a store that started
+    // later holds a higher number and wins, whichever write reaches the map first.
     this.#lastStored += 1;
-    const kept = { ...document, stored: this.#lastStored };
-    this.#documents.delete(kept.revokedKids);
-    this.#documents.set(kept.revokedKids, kept);
-    await this.ctx.storage.put(await documentName(kept.revokedKids), kept);
+    const stored = this.#lastStored;
+    const name = await documentName(revokedKids);
+    const current = this.#documents.get(revokedKids);
+    // A newer revision (an invalidation mark, a later store) already landed: keep its copy.
+    if (current !== undefined && current.stored > stored) return current;
+    const kept = { ...document, stored };
+    this.#documents.delete(revokedKids);
+    this.#documents.set(revokedKids, kept);
+    // No await between the revision check and this write: a newer revision enqueues its own
+    // write after it, and storage applies them in that order.
+    await this.ctx.storage.put(name, kept);
     return kept;
   }
 
   /** Rewrites a kept document in place: its store order (and so its place in the map) stays. */
   async #update(document: KeySetDocument): Promise<void> {
+    const name = await documentName(document.revokedKids);
+    // A build or invalidation stored a newer revision meanwhile: its copy wins.
+    if (this.#documents.get(document.revokedKids)?.stored !== document.stored) return;
     this.#documents.set(document.revokedKids, document);
-    await this.ctx.storage.put(await documentName(document.revokedKids), document);
+    await this.ctx.storage.put(name, document);
   }
 
   /** Deletes the documents of all but the `KEPT_LISTS` most recently stored lists. */
@@ -452,11 +490,5 @@ export class TokenKeySetDO extends DurableObject<Env> {
       this.#documents.delete(document.revokedKids);
       await this.ctx.storage.delete(await documentName(document.revokedKids));
     }
-  }
-
-  /** Brings the alarm forward without postponing an already due refresh. */
-  async #scheduleAlarm(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 }

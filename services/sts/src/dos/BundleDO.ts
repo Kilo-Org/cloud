@@ -12,7 +12,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
 import { bundleDeliveredEvent } from '../audit/events';
-import { AuditLog } from '../audit/log';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
@@ -23,7 +23,6 @@ import {
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
-  RELAY_RETRY_MS,
 } from '../constants';
 import { createEncryptionKey, openJson, sealJson } from '../crypto/aes';
 import { loadOrCreateKey } from '../crypto/key-store';
@@ -33,6 +32,7 @@ import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
+import { plainCopy } from '../rpc';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
@@ -41,6 +41,7 @@ import {
   type PutBundleResult,
   type VersionedWorkloadBundle,
 } from '../types';
+import { errorName } from './common';
 import { getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -71,10 +72,6 @@ type ServedBundle =
 type BundleWrite =
   | { status: 'stored'; row: BundleRow; changed: boolean }
   | { status: 'superseded'; row: BundleRow };
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
-}
 
 function utcMinute(time: number): string {
   return new Date(time).toISOString().slice(0, 16);
@@ -333,16 +330,12 @@ export class BundleDO extends DurableObject<Env> {
         async stub => {
           const replay = attempted;
           attempted = true;
-          const result = await stub.buildBundleV2(request);
-          try {
-            if (result.status === 'built') return result.bundle;
-            // Older receivers return bare unavailable when a replay finds only the claim.
-            return result.status === 'retry_soon' || (replay && result.status === 'unavailable')
-              ? 'retry_soon'
-              : null;
-          } finally {
-            (result as Partial<Disposable>)[Symbol.dispose]?.();
-          }
+          const result = plainCopy(await stub.buildBundleV2(request));
+          if (result.status === 'built') return result.bundle;
+          // Older receivers return bare unavailable when a replay finds only the claim.
+          return result.status === 'retry_soon' || (replay && result.status === 'unavailable')
+            ? 'retry_soon'
+            : null;
         },
         'sts.bundle.fill',
         {
@@ -533,7 +526,7 @@ export class BundleDO extends DurableObject<Env> {
     if (result?.count === 1) {
       // A bundle that serves only 304s still needs an alarm to prune its counters.
       try {
-        await this.#scheduleAt(Math.max(now + 1_000, this.#audit.nextPruneAt()));
+        await scheduleAlarmAt(this.ctx.storage, Math.max(now + 1_000, this.#audit.nextPruneAt()));
       } catch (error) {
         console.warn('sts: delivery counter prune alarm could not be set', {
           reason: errorName(error),
@@ -544,7 +537,7 @@ export class BundleDO extends DurableObject<Env> {
 
   async #scheduleRelay(): Promise<void> {
     try {
-      await this.#scheduleAt(Date.now() + RELAY_DELAY_MS);
+      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
@@ -552,24 +545,16 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   async #scheduleNextAlarm(now: number, relayFailed: boolean): Promise<void> {
-    const audit = this.#audit;
-    if (audit.hasUnrelayed()) {
-      await this.#scheduleAt(now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
-      return;
-    }
     const counters =
       this.#db
         .select({ minute: schema.deliveryCounter.minute })
         .from(schema.deliveryCounter)
         .limit(1)
         .get() !== undefined;
-    if (audit.hasRows() || counters) {
-      await this.#scheduleAt(Math.max(now + 1_000, audit.nextPruneAt()));
-    }
-  }
-
-  async #scheduleAt(target: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    await scheduleAlarmAt(
+      this.ctx.storage,
+      this.#audit.nextAlarmAt(now, relayFailed) ??
+        (counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null)
+    );
   }
 }

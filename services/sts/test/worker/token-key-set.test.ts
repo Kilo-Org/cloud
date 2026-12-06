@@ -236,6 +236,77 @@ describe('token key-set object', () => {
     expect(reads).toHaveBeenCalledTimes(2);
   });
 
+  it('marks every kept list stale before it awaits the first store', async () => {
+    const first = [unusedKid()];
+    const second = [unusedKid()];
+    await read(first);
+    await read(second);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Every shard is down: a read can answer only from a document already marked stale.
+    vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
+    const during = await runInDurableObject(keySet(), async instance => {
+      const invalidation = instance.invalidate(0);
+      const outcome = await instance.read(second);
+      await invalidation;
+      return outcome;
+    });
+    expect(during).toMatchObject({ status: 'ok', stale: true });
+  });
+
+  it('answers stale for a read whose rebuild an invalidation overlaps', async () => {
+    const list = [unusedKid()];
+    await read(list);
+    await keySet().invalidate(0);
+    await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+
+    const getJwks = TokenSignerDO.prototype.getJwks;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(async function (
+      this: TokenSignerDO
+    ) {
+      if (!held) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return await getJwks.call(this);
+    });
+
+    const outcome = await runInDurableObject(keySet(), async instance => {
+      const pendingRead = instance.read(list);
+      await entered.promise;
+      const invalidation = instance.invalidate(1);
+      release.resolve();
+      const result = await pendingRead;
+      await invalidation;
+      return result;
+    });
+    expect(outcome).toMatchObject({ status: 'ok', stale: true });
+  });
+
+  it('never answers fresh for a read invalidated while its read mark was stored', async () => {
+    const list = [unusedKid()];
+    await read(list);
+    // A stale document, rebuilt by the alarm: it is clean again, and no read has marked it.
+    await keySet().invalidate(0);
+    await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+    await runInDurableObject(keySet(), instance => instance.alarm());
+
+    const outcome = await runInDurableObject(keySet(), async instance => {
+      // The read pauses in `#store` awaiting the document digest; the invalidation marks the
+      // document stale in that window.
+      const pendingRead = instance.read(list);
+      const invalidation = instance.invalidate(0);
+      const result = await pendingRead;
+      await invalidation;
+      return result;
+    });
+    expect(outcome).toMatchObject({ status: 'ok', stale: true });
+    expect((await storedDocument(list))?.stale).toBe(true);
+  });
+
   it('shows a publication at the next read', async () => {
     const before = kids(await read());
     // Shard 1's current key is 24 days old: its next key is due for publication.

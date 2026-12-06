@@ -647,6 +647,54 @@ describe('mint', () => {
     expect(result).toEqual({ status: 'denied', reason: 'not_configured' });
   });
 
+  it('drops the cached App key when GitHub refuses it on installation lookup', async () => {
+    const installed = fake();
+    installed.faults.installationStatus = 401;
+    const refused = await mint();
+    expect(refused.status).toBe(403);
+    expect(refused.result).toEqual({ status: 'denied', reason: 'not_configured' });
+    expect(installed.manager.reads).toHaveLength(1);
+
+    installed.faults.installationStatus = 200;
+    issued((await mint()).result);
+    // The refused key was dropped: the next mint read it from /ci/minting again.
+    expect(installed.manager.reads).toHaveLength(2);
+  });
+
+  it('drops the cached App key when GitHub refuses the installation token', async () => {
+    const installed = fake();
+    issued((await mint()).result);
+    expect(installed.manager.reads).toHaveLength(1);
+
+    installed.faults.createStatus = 401;
+    const refused = await mint();
+    expect(refused.status).toBe(403);
+    expect(refused.result).toEqual({ status: 'denied', reason: 'not_configured' });
+
+    installed.faults.createStatus = 200;
+    issued((await mint()).result);
+    expect(installed.manager.reads).toHaveLength(2);
+  });
+
+  it('resolves the installation again when GitHub answers 404 for a token', async () => {
+    const installed = fake();
+    const lookups = () =>
+      installed.calls.filter(
+        call => call.method === 'GET' && call.path === '/orgs/Kilo-Org/installation'
+      ).length;
+    issued((await mint()).result);
+    expect(lookups()).toBe(1);
+
+    installed.faults.createStatus = 404;
+    const refused = await mint();
+    expect(refused.status).toBe(403);
+    expect(refused.result).toEqual({ status: 'denied', reason: 'not_configured' });
+
+    installed.faults.createStatus = 200;
+    issued((await mint()).result);
+    expect(lookups()).toBe(2);
+  });
+
   it('answers unavailable with Retry-After when GitHub is unreachable', async () => {
     const installed = fake();
     installed.faults.createStatus = 503;

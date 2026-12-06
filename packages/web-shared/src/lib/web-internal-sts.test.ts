@@ -15,12 +15,17 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
   stsServiceToken: jest.fn(),
 }));
+jest.mock('@vercel/functions', () => ({
+  ...jest.requireActual<object>('@vercel/functions'),
+  waitUntil: jest.fn(),
+}));
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { waitUntil } from '@vercel/functions';
 import { randomUUID } from 'crypto';
 import { ServiceTokenError } from '@kilocode/service-token-client';
 import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage-contracts';
@@ -37,6 +42,7 @@ import {
 
 const mockSenderAuth: { value: string | undefined } = { value: undefined };
 const mintedToken = jest.mocked(stsServiceToken);
+const waitUntilMock = jest.mocked(waitUntil);
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
 const secretRead = jest.fn<Promise<string>, []>();
@@ -74,6 +80,7 @@ function sentHeaders(): Headers {
 beforeEach(() => {
   mockSenderAuth.value = undefined;
   mintedToken.mockReset();
+  waitUntilMock.mockClear();
   fetchMock.mockReset();
   secretRead.mockReset().mockResolvedValue('installed-internal-secret');
   installServerSecretRead(secretRead);
@@ -163,6 +170,25 @@ describe('webInternalSenderCredential', () => {
       reason: 'token_unavailable',
       failure: { errorName: 'TimeoutError' },
     });
+  });
+
+  it('hands a cold mint that fails after the deadline to waitUntil', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const doomed = Promise.withResolvers<string>();
+    mintedToken.mockImplementation(() => doomed.promise);
+    expireTokenWait(1_000);
+    await expect(
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+        legacySecret: secretRead,
+        auth: 'sts',
+        tokenWait: 1_000,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'token_unavailable' });
+
+    expect(waitUntilMock).toHaveBeenCalledTimes(1);
+    const handed = waitUntilMock.mock.calls[0]?.[0];
+    doomed.reject(new Error('cold mint failed'));
+    await expect(Promise.resolve(handed)).resolves.toBeUndefined();
   });
 
   it('sends nothing under sts outside the ai-gateway build, never asking for a self-audience token', async () => {

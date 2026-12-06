@@ -207,6 +207,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   // needs attention rather than retries.
   if (sessionSyncSender.kind === 'refused') {
     console.error('session sync user erase: invalid sender configuration; request refused', {
+      variable: 'SESSION_SYNC_SENDER_AUTH',
       reason: sessionSyncSender.reason,
     });
     return configurationMissing();

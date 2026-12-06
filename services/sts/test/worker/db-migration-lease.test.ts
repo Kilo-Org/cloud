@@ -9,15 +9,22 @@ import {
 } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
-import { DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET, MINTING_FOLDER } from '../../src/constants';
 import {
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_LEASE_DROP_CLEANUP_MS,
+  DB_MIGRATION_LEASE_ISSUE_BUDGET_MS,
+  DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
+  MINTING_FOLDER,
+} from '../../src/constants';
+import {
+  PgDbMigrationClient,
   classifyDbError,
   type CreateLeaseOutcome,
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
   type DropLeaseOutcome,
 } from '../../src/db-migration-leases/postgres';
-import { SCRAM_VERIFIER_PATTERN } from '../../src/db-migration-leases/scram';
+import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '../../src/db-migration-leases/scram';
 import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub, getDenialStub } from '../../src/dos/stubs';
 import { readConfig, type Env } from '../../src/env';
@@ -143,6 +150,34 @@ class FakePostgresClient implements DbMigrationPostgresClient {
   ): Promise<DropLeaseOutcome> {
     this.dropped.push(roleName);
     return this.dropResult;
+  }
+}
+
+/** A drop that stays in flight until the test releases it, for concurrent-revoke tests. */
+class GatedPostgresClient extends FakePostgresClient {
+  readonly dropEntered = Promise.withResolvers<void>();
+  readonly dropRelease = Promise.withResolvers<void>();
+
+  override async dropLease(
+    connection: DbMigrationIssuerConnection,
+    roleName: string
+  ): Promise<DropLeaseOutcome> {
+    this.dropEntered.resolve();
+    await this.dropRelease.promise;
+    return await super.dropLease(connection, roleName);
+  }
+}
+
+/** Records the alarm state when Postgres is reached, before the create answers. */
+class ObservedCreateClient extends FakePostgresClient {
+  observer: (() => Promise<void>) | null = null;
+
+  override async createLease(
+    connection: DbMigrationIssuerConnection,
+    params: { roleName: string; passwordVerifier: string; validUntil: Date }
+  ): Promise<CreateLeaseOutcome> {
+    await this.observer?.();
+    return await super.createLease(connection, params);
   }
 }
 
@@ -1071,5 +1106,203 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         }),
       })
     ).not.toThrow();
+  });
+});
+
+describe('db migration lease drop and create races', () => {
+  const directCaller = (runId: string) => ({
+    workload: 'ci-db-migrate-app-staging',
+    identity: 'github' as const,
+    channel: 'http' as const,
+    run: { jobWorkflowRef: STAGING_APP_WF, runId, runAttempt: '1' },
+  });
+  const grant = {
+    grant: 'db-migration-lease' as const,
+    target: 'app' as const,
+    ttlSeconds: 900,
+    maxPerRun: 2,
+    maxPerHour: 6,
+  };
+
+  it('retries the drop of an unconfirmed lease and answers revoked only once Postgres confirms it', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+
+    const claims = makeClaims({ run_id: '889001' });
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      claims
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    // The drop keeps failing; 24 hours past expiry the alarm gives up and marks the lease
+    // unconfirmed, which is not a confirmed drop.
+    fakePg.dropResult = { status: 'unavailable', detail: 'SQLSTATE 08006' };
+    vi.setSystemTime(start + 301_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    vi.setSystemTime(start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    const unconfirmed = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ state: string }>('SELECT state FROM db_migration_lease')
+          .one().state
+    );
+    expect(unconfirmed).toBe('unconfirmed');
+
+    // Still failing: no idempotent success for a lease whose role may exist.
+    const dropsBefore = fakePg.dropped.length;
+    const failed = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    expect(failed.status).toBe(503);
+    expect(failed.body).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
+    });
+    expect(fakePg.dropped.length).toBe(dropsBefore + 1);
+
+    // Postgres confirms the drop: now the lease answers revoked, once.
+    fakePg.dropResult = { status: 'dropped' };
+    const revoked = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    expect(revoked.status).toBe(200);
+    expect(revoked.body).toEqual({ status: 'revoked', leaseId: issued.body.leaseId });
+    expect(fakePg.dropped.length).toBe(dropsBefore + 2);
+
+    const dropped = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ state: string; drop_cause: string | null }>(
+            'SELECT state, drop_cause FROM db_migration_lease'
+          )
+          .one()
+    );
+    expect(dropped).toEqual({ state: 'dropped', drop_cause: null });
+  });
+
+  it('shares one Postgres drop between concurrent revokes of the same lease', async () => {
+    const gated = new GatedPostgresClient();
+    DbMigrationLeaseDO.postgresClient = gated;
+    const claims = makeClaims({ run_id: '889101' });
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      claims
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    const outcomes = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      async instance => {
+        const request = {
+          environment: config.environment,
+          caller: directCaller('889101'),
+          leaseId: issued.body.status === 'ok' ? issued.body.leaseId : '',
+        };
+        const first = instance.revoke(request);
+        await gated.dropEntered.promise;
+        const second = instance.revoke(request);
+        gated.dropRelease.resolve();
+        return await Promise.all([first, second]);
+      }
+    );
+    expect(outcomes).toEqual([{ status: 'revoked' }, { status: 'revoked' }]);
+    expect(gated.dropped).toEqual([issued.body.status === 'ok' ? issued.body.roleName : '']);
+  });
+
+  it('arms the recovery alarm before the Postgres create and keeps the creating slot out of the alarm', async () => {
+    const observed = new ObservedCreateClient();
+    DbMigrationLeaseDO.postgresClient = observed;
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+
+    let armedAt: number | null = null;
+    let stateDuringAlarm = '';
+    const result = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      async (instance, state) => {
+        observed.observer = async () => {
+          armedAt = await state.storage.getAlarm();
+          // The alarm fires at the pending row's budget while the create is still running.
+          vi.setSystemTime(start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + 1);
+          await instance.alarm();
+          stateDuringAlarm = state.storage.sql
+            .exec<{ state: string }>('SELECT state FROM db_migration_lease')
+            .one().state;
+          vi.setSystemTime(start);
+          observed.observer = null;
+        };
+        return await instance.issue({
+          environment: config.environment,
+          caller: directCaller('990001'),
+          grant,
+          ttlSeconds: grant.ttlSeconds,
+          requestedAt: start,
+        });
+      }
+    );
+
+    expect(armedAt).toBe(start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS);
+    expect(stateDuringAlarm).toBe('pending');
+    expect(result.status).toBe('issued');
+    expect(observed.created).toHaveLength(1);
+  });
+});
+
+describe('PgDbMigrationClient error classification', () => {
+  it('classifies a socket EPIPE as an ambiguous outcome, not a refusal', () => {
+    const pipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    expect(classifyDbError(pipe)).toEqual({
+      status: 'unavailable',
+      errorClass: 'Error',
+      errno: 'EPIPE',
+      detail: 'Error EPIPE: socket closed',
+    });
+  });
+
+  it('closes the socket when the connect is refused', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const ended: string[] = [];
+    PgDbMigrationClient.createClient = async () =>
+      ({
+        connect: async () => {
+          throw new Error('connection refused');
+        },
+        end: async () => {
+          ended.push('end');
+        },
+      }) as unknown as Awaited<ReturnType<typeof PgDbMigrationClient.createClient>>;
+    try {
+      const outcome = await new PgDbMigrationClient().createLease(
+        {
+          mode: 'direct',
+          host: '127.0.0.1',
+          port: 5432,
+          database: 'postgres',
+          user: 'kilo_lease_issuer',
+          password: 'issuer-password',
+        },
+        {
+          roleName: 'kilo_mig_test',
+          passwordVerifier: await scramVerifier('issuer-password'),
+          validUntil: new Date(),
+        }
+      );
+      expect(outcome.status).toBe('unavailable');
+      expect(ended).toEqual(['end']);
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
   });
 });

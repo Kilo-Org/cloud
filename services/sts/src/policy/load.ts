@@ -36,10 +36,11 @@ export type PolicySnapshotEntry = {
   /**
    * One `<grant>:<maxTtlSeconds>:<defaultTtlSeconds>:<maxActive>` per lease grant, and one
    * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>` with
-   * the first 8 characters of each sorted id, so a changed group or zone shows, followed by
-   * `:run<maxPerRun>` when the grant sets it. Absent when the policy has none, so the snapshot and
-   * its hash stay what a reader without leases expects (a rollback to it then parses the stored
-   * snapshot).
+   * the first 8 characters of each sorted id, then the sorted `intendedScripts` and
+   * `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the grant sets it. Every
+   * field that changes what the policy grants or reviews moves the hash. Absent when the policy has
+   * none, so the snapshot and its hash stay what a reader without leases expects (a rollback to it
+   * then parses the stored snapshot).
    */
   dynamic?: string[];
 };
@@ -64,7 +65,11 @@ function dynamicKey(entry: DynamicGrant): string {
       .join('+');
   const groups = short(entry.permissionGroups.map(group => group.id));
   const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${short(entry.zones)}${perRun}`;
+  // The deploy monitoring lists are review-only for Cloudflare, so they must still move the hash:
+  // an edit to them changes what the review compares, and the policy-change event names it.
+  const scripts = JSON.stringify([...entry.intendedScripts].sort());
+  const routes = JSON.stringify([...entry.intendedRoutes].sort());
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${short(entry.zones)}:${scripts}:${routes}${perRun}`;
 }
 
 /**

@@ -583,7 +583,7 @@ describe('provider outages', () => {
     { issuer: GITHUB_ISSUER, claims: GITHUB_CLAIMS, workload: 'ci-release' },
   ])('$workload', ({ issuer, claims, workload }) => {
     it.each(['openid-configuration', 'jwks'])(
-      'rejects an interrupted 200 %s body without retrying',
+      'answers unavailable for an interrupted 200 %s body without retrying',
       async endpoint => {
         const provider = await createProvider(issuer, STS_ISSUER);
         const token = await signToken(provider, claims);
@@ -615,8 +615,9 @@ describe('provider outages', () => {
           },
         });
         expect(await verifier.verify(token)).toEqual({
-          status: 'denied',
-          reason: 'identity_rejected',
+          status: 'unavailable',
+          stage: endpoint === 'openid-configuration' ? 'discovery' : 'jwks',
+          outcome: 'unavailable',
         });
         expect(interruptedRequests).toBe(1);
         expect(readFailures).toBe(1);

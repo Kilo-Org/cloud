@@ -10,7 +10,7 @@ import {
   managerReferenceRefusedEvent,
   policyChangedEvent,
 } from '../audit/events';
-import { AuditLog } from '../audit/log';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { scanDuplicateValues } from '../bundle/duplicate-values';
 import {
   acceptFolderRead,
@@ -25,8 +25,6 @@ import {
   BUNDLE_OBJECT_DEADLINE_MS,
   POLICY_CHANGE_REFRESH_DELAY_MS,
   REFRESH_INTERVAL_MS,
-  RELAY_DELAY_MS,
-  RELAY_RETRY_MS,
   SNAPSHOT_FILL_MAX_AGE_MS,
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
@@ -44,12 +42,14 @@ import {
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
+import { plainCopy } from '../rpc';
 import {
   BuildBundleRequestSchema,
   type BuildBundleRequest,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
 } from '../types';
+import { errorName } from './common';
 import * as snapshots from './refresher/snapshots';
 import { getBundleStub } from './stubs';
 
@@ -131,10 +131,6 @@ export function backoffDelayMs(failures: number, retryAfterMs: number | null): n
 
 function dueAt(state: RefresherState): number {
   return Math.min(state.nextRefreshAt, state.webhookRefreshAt ?? Number.POSITIVE_INFINITY);
-}
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
 }
 
 /**
@@ -590,9 +586,7 @@ export class RefresherDO extends DurableObject<Env> {
           const status = await withDORetry(
             () => getBundleStub(this.env, this.#config, policy.workload),
             async stub => {
-              const result = await stub.putBundleV2(bundle);
-              const status = result.status;
-              (result as Partial<Disposable>)[Symbol.dispose]?.();
+              const { status } = plainCopy(await stub.putBundleV2(bundle));
               return status;
             },
             'sts.bundle.put',
@@ -849,14 +843,9 @@ export class RefresherDO extends DurableObject<Env> {
 
   /** Sets the alarm to the earliest of the refresh and the audit work, unless it is already earlier. */
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
-    let target = dueAt(this.#state(now));
-    if (this.#audit.hasUnrelayed()) {
-      target = Math.min(target, now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
-    } else if (this.#audit.hasRows()) {
-      target = Math.min(target, this.#audit.nextPruneAt());
-    }
-    target = Math.max(target, now);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const due = dueAt(this.#state(now));
+    const target = auditAt === null ? due : Math.min(due, auditAt);
+    await scheduleAlarmAt(this.ctx.storage, Math.max(target, now));
   }
 }

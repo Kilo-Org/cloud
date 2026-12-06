@@ -6,7 +6,7 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { tokenDeniedEvent, tokenIssuedEvent, tokenKeyRotatedEvent } from '../../src/audit/events';
+import { deniedEvent, tokenIssuedEvent, tokenKeyRotatedEvent } from '../../src/audit/events';
 
 // The token events as STS builds them, at their largest: they must pass the producer-side check
 // before every append, and travel alone and in full batches. The audit relay's own tests decode,
@@ -39,9 +39,14 @@ function issued(): AuditEvent {
 }
 
 function denied(): AuditEvent {
-  return tokenDeniedEvent({
-    environment: 'production',
-    denial: {
+  return deniedEvent(
+    {
+      environment: 'production',
+      count: 1_000,
+      windowStart: '2026-11-26T12:00:00.000Z',
+      overflow: false,
+    },
+    {
       kind: 'token',
       channel: 'http',
       reason: 'environment_mismatch',
@@ -50,11 +55,8 @@ function denied(): AuditEvent {
       claims: Object.fromEntries(
         Array.from({ length: 16 }, (_unused, index) => [`claim_${index}`, 'v'.repeat(256)])
       ),
-    },
-    count: 1_000,
-    windowStart: '2026-11-26T12:00:00.000Z',
-    overflow: false,
-  });
+    }
+  );
 }
 
 function rotated(): AuditEvent {

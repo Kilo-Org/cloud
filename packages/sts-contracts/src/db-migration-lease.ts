@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  CI_CALLER_DENIED_REASONS,
+  InvalidRequestSchema,
+  RetryAfterSchema,
+  UnavailableSchema,
+  ciIssueResultHttpStatus,
+  ciRevokeResultHttpStatus,
+} from './ci-route';
 
 /**
  * CI database migration lease contracts: a GitHub Actions migration job posts its GitHub OIDC
@@ -52,11 +60,7 @@ export const DbMigrationLeaseRevokeRequestSchema = z.strictObject({
 export type DbMigrationLeaseRevokeRequest = z.infer<typeof DbMigrationLeaseRevokeRequestSchema>;
 
 /** Non-retryable refusals of the caller itself, on both routes. */
-export const DB_MIGRATION_LEASE_CALLER_DENIED_REASONS = [
-  'identity_rejected',
-  'environment_mismatch',
-  'unknown_workload',
-] as const;
+export const DB_MIGRATION_LEASE_CALLER_DENIED_REASONS = CI_CALLER_DENIED_REASONS;
 export type DbMigrationLeaseCallerDeniedReason =
   (typeof DB_MIGRATION_LEASE_CALLER_DENIED_REASONS)[number];
 
@@ -85,15 +89,6 @@ export const DB_MIGRATION_LEASE_LIMITED_REASONS = [
   'failure_limit',
 ] as const;
 export type DbMigrationLeaseLimitedReason = (typeof DB_MIGRATION_LEASE_LIMITED_REASONS)[number];
-
-const RetryAfterSchema = z.number().int().positive().max(3600);
-
-const InvalidRequestSchema = z.strictObject({ status: z.literal('invalid_request') });
-
-const UnavailableSchema = z.strictObject({
-  status: z.literal('unavailable'),
-  retryAfterSeconds: RetryAfterSchema,
-});
 
 const IssuedDbMigrationLeaseSchema = z.strictObject({
   status: z.literal('ok'),
@@ -150,34 +145,12 @@ export type DbMigrationLeaseRevokeResult = z.infer<typeof DbMigrationLeaseRevoke
 export function dbMigrationLeaseResultHttpStatus(
   result: DbMigrationLeaseResult
 ): 200 | 400 | 401 | 403 | 429 | 503 {
-  switch (result.status) {
-    case 'ok':
-      return 200;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'limited':
-      return 429;
-    case 'unavailable':
-      return 503;
-  }
+  return ciIssueResultHttpStatus(result);
 }
 
 /** HTTP status of a revoke answer: revoked 200, not_found 404, the rest as for an issue. */
 export function dbMigrationLeaseRevokeResultHttpStatus(
   result: DbMigrationLeaseRevokeResult
 ): 200 | 400 | 401 | 403 | 404 | 503 {
-  switch (result.status) {
-    case 'revoked':
-      return 200;
-    case 'not_found':
-      return 404;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'unavailable':
-      return 503;
-  }
+  return ciRevokeResultHttpStatus(result);
 }

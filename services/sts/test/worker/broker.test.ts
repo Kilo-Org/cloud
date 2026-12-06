@@ -4,7 +4,7 @@ import { SecretsBroker } from '../../src/broker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { BundleDO } from '../../src/dos/BundleDO';
 import { getBundleStub } from '../../src/dos/stubs';
-import { workloadPolicyHash } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import { stubOfflineNetwork } from './manager';
 import { resetBundleObject } from './reset';
 import { config, env } from './test-env';
@@ -58,7 +58,7 @@ describe('SecretsBroker', () => {
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await workloadPolicyHash('staging', 'o11y'),
+      policyHash: await policyIndex.workloadHash('staging', 'o11y'),
       stale: false,
       generation: 1,
     });

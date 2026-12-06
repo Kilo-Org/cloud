@@ -1,4 +1,3 @@
-import type { AuditEvent, StsEnvironment } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { and, asc, eq, lt, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -13,25 +12,19 @@ import {
   type Denial,
   type DenialCount,
 } from '../audit/denials';
-import {
-  bundleDeniedEvent,
-  dbMigrationLeaseDeniedEvent,
-  deployTokenDeniedEvent,
-  githubAppTokenDeniedEvent,
-  tokenDeniedEvent,
-} from '../audit/events';
-import { AuditLog } from '../audit/log';
-import { RELAY_DELAY_MS, RELAY_RETRY_MS } from '../constants';
+import { deniedEvent } from '../audit/events';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /**
  * Distinct denials kept per minute. Further distinct ones in that minute only add to one overflow
- * row per kind and reason (3 bundle reasons, 7 token reasons, 11 deploy-token reasons, 8 GitHub
- * App token reasons), so a flood of varied valid tokens writes at most `MAX_DISTINCT_PER_MINUTE +
- * 29` audit events per minute.
+ * row per channel, kind and reason, so a flood of varied valid tokens writes at most
+ * `MAX_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS` audit events per minute.
  */
 export const MAX_DISTINCT_PER_MINUTE = 100;
 
@@ -52,36 +45,13 @@ function acceptedMinute(claimed: string, now: number): string {
   return claimed;
 }
 
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
-}
-
-/** The audit event for one merged denial row, by the denial's kind. */
-function deniedEvent(
-  window: { environment: StsEnvironment; count: number; windowStart: string; overflow: boolean },
-  denial: Denial
-): AuditEvent {
-  switch (denial.kind) {
-    case 'token':
-      return tokenDeniedEvent({ ...window, denial });
-    case 'deploy_token':
-      return deployTokenDeniedEvent({ ...window, denial });
-    case 'github_app_token':
-      return githubAppTokenDeniedEvent({ ...window, denial });
-    case 'db_migration_lease':
-      return dbMigrationLeaseDeniedEvent({ ...window, denial });
-    default:
-      return bundleDeniedEvent({ ...window, denial });
-  }
-}
-
 /**
  * One object per environment: the `sts:<environment>:denials` audit stream. Refused bundle reads,
- * tokens, deploy tokens, GitHub App tokens and revokes from identified callers arrive here, at
- * most one call per request; identical denials merge per minute into one event with a count,
- * written by the alarm after the minute ends (`ai.kilo.sts.bundle.denied`,
+ * tokens, deploy tokens, GitHub App tokens, DB migration leases and revokes from identified callers
+ * arrive here, at most one call per request; identical denials merge per minute into one event with
+ * a count, written by the alarm after the minute ends (`ai.kilo.sts.bundle.denied`,
  * `ai.kilo.sts.token.denied`, `ai.kilo.sts.deploy_token.denied`,
- * `ai.kilo.sts.github_app_token.denied`). A stub can
+ * `ai.kilo.sts.github_app_token.denied`, `ai.kilo.sts.db_migration_lease.denied`). A stub can
  * call every prototype method, so everything but `record` and `alarm` is ECMAScript-private: no
  * caller writes a count past `record`'s validation.
  */
@@ -238,20 +208,13 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
-    let target = Number.POSITIVE_INFINITY;
+    let target = this.#audit.nextAlarmAt(now, failed);
     const oldest = this.#oldestWindow();
     if (oldest !== null) {
       const windowEnd = Date.parse(`${oldest}:00.000Z`) + MINUTE_MS + 1_000;
-      target = windowEnd > now ? windowEnd : now + (failed ? RELAY_RETRY_MS : 1_000);
+      const windowTarget = windowEnd > now ? windowEnd : now + (failed ? RELAY_RETRY_MS : 1_000);
+      target = target === null ? windowTarget : Math.min(target, windowTarget);
     }
-    if (this.#audit.hasUnrelayed()) {
-      target = Math.min(target, now + (failed ? RELAY_RETRY_MS : RELAY_DELAY_MS));
-    } else if (this.#audit.hasRows()) {
-      target = Math.min(target, Math.max(now + 1_000, this.#audit.nextPruneAt()));
-    }
-    if (target === Number.POSITIVE_INFINITY) return;
-    target = Math.max(target, now + 1_000);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    await scheduleAlarmAt(this.ctx.storage, target);
   }
 }

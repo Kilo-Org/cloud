@@ -43,6 +43,17 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    */
   static readonly mintAuthority: MintAuthority = defaultMintAuthority;
 
+  /**
+   * The policies and scope registry this instance was constructed with: the shipped one, or a
+   * test fixture subclass's own. Read once here, so no cast to `this.constructor` is needed.
+   */
+  readonly #authority: MintAuthority;
+
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, env);
+    this.#authority = new.target.mintAuthority;
+  }
+
   async getBundle(request: BundleRequest): Promise<BundleResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
@@ -58,7 +69,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       request,
       promise => this.ctx.waitUntil(promise),
       'worker_rpc',
-      (this.constructor as typeof SecretsBroker).mintAuthority.policies
+      this.#authority.policies
     );
   }
 
@@ -79,7 +90,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       props.data.caller,
       request,
       promise => this.ctx.waitUntil(promise),
-      (this.constructor as typeof SecretsBroker).mintAuthority
+      this.#authority
     );
   }
 }
@@ -152,6 +163,7 @@ export async function serveWorkerCall(
   const reason = workerRefusal(policies, config, caller);
   if (reason !== null) {
     const hop = recordDenial(env, config, {
+      kind: 'bundle',
       channel: 'worker-binding',
       reason,
       actor: caller,
@@ -178,7 +190,7 @@ export async function serveBundle(
   env: Env,
   config: StsConfig,
   workload: string,
-  request: BundleRequest,
+  request: unknown,
   options: {
     channel: BundleChannel;
     deadlineMs?: number;

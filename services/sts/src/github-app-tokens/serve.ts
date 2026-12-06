@@ -4,29 +4,18 @@ import {
   type GithubAppPermissionLevel,
 } from '@kilocode/sts-contracts';
 import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
+import type { WaitUntil } from '../broker';
+import type { CiCaller } from '../ci-serve';
+import { githubAuditCaller } from '../ci-serve';
 import {
   GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
 } from '../constants';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { GithubRun } from '../identity/verify';
 import type { PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
-
-/**
- * A verified HTTP caller of the GitHub App token route: the audit fields, plus the stable claims
- * its denial rows carry. `run` is null for a provider token that names no GitHub run.
- */
-export type GithubAppTokenCaller = {
-  workload: string;
-  identity: string;
-  run: GithubRun | null;
-  claims: Record<string, string>;
-};
-
-type WaitUntil = (promise: Promise<unknown>) => void;
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -37,7 +26,7 @@ const UNAVAILABLE = {
 export function recordGithubAppTokenDenial(
   env: Env,
   config: StsConfig,
-  caller: Pick<GithubAppTokenCaller, 'workload' | 'claims'>,
+  caller: Pick<CiCaller, 'workload' | 'claims'>,
   waitUntil: WaitUntil,
   reason: GithubAppTokenDenialReason
 ): void {
@@ -121,7 +110,7 @@ export async function serveGithubAppToken(
   env: Env,
   config: StsConfig,
   input: {
-    caller: GithubAppTokenCaller;
+    caller: CiCaller;
     request: unknown;
     policies: PolicyIndex;
     waitUntil: WaitUntil;
@@ -138,7 +127,8 @@ export async function serveGithubAppToken(
     return { status: 'denied', reason };
   }
   // The loader admits the grant on GitHub policies only; a token without a run cannot own one.
-  if (caller.identity !== 'github' || caller.run === null) {
+  const auditCaller = githubAuditCaller(caller);
+  if (auditCaller === null) {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
     return { status: 'denied', reason: 'identity_rejected' };
   }
@@ -148,12 +138,6 @@ export async function serveGithubAppToken(
     return { status: 'denied', reason: 'request_exceeds_grant' };
   }
 
-  const auditCaller = {
-    workload: caller.workload,
-    identity: 'github',
-    channel: 'http' as const,
-    run: caller.run,
-  };
   const requestedAt = Date.now();
   const outcome = await callWithDeadline(
     async () =>

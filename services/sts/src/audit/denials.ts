@@ -212,11 +212,12 @@ export function denialKey(denial: Denial): string {
   return JSON.stringify([denial.channel, denial.reason, denial.actor, claims]);
 }
 
-/** The row that counts a reason's denials past the per-minute distinct limit. */
+/** The row that counts a reason's denials past the per-minute distinct limit, per channel. */
 export function overflowKey(denial: Denial): string {
+  const channel = denial.channel;
   return denial.kind === undefined || denial.kind === 'bundle'
-    ? `overflow:${denial.reason}`
-    : `overflow:${denial.kind}:${denial.reason}`;
+    ? `overflow:${channel}:${denial.reason}`
+    : `overflow:${channel}:${denial.kind}:${denial.reason}`;
 }
 
 /** What an overflow row records: the kind, channel and reason, no actor details. */
@@ -238,6 +239,19 @@ export function overflowDenial(denial: Denial): Denial {
 
 /** Distinct denials one isolate sends per minute before it counts the rest as overflow. */
 export const MAX_ISOLATE_DISTINCT_PER_MINUTE = 100;
+
+/**
+ * Overflow rows one minute can hold: one per kind and reason per channel. DenialBuffer's per-minute
+ * cap lets a batch hold this many overflow entries past the distinct ones, so the denial object's
+ * validation accepts every batch the buffer can build.
+ */
+export const MAX_OVERFLOW_KEYS =
+  (BUNDLE_DENIED_REASONS.length +
+    TOKEN_DENIED_REASONS.length +
+    DEPLOY_TOKEN_DENIAL_REASONS.length +
+    GITHUB_APP_TOKEN_DENIAL_REASONS.length +
+    DB_MIGRATION_LEASE_DENIAL_REASONS.length) *
+  2;
 
 /**
  * Denials sent in one record call: `count` occurrences of `denial` (or of its reason when
@@ -262,7 +276,7 @@ export const DenialCountsSchema: z.ZodType<DenialCount[]> = z
     })
   )
   .min(1)
-  .max(MAX_RETRY_ENTRIES + MAX_ISOLATE_DISTINCT_PER_MINUTE + 8);
+  .max(MAX_RETRY_ENTRIES + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS);
 
 export function utcMinute(time: number): string {
   return new Date(time).toISOString().slice(0, 16);
@@ -284,6 +298,9 @@ type Pending = {
   sent: boolean;
 };
 
+/** One denial-object hop: the counts of this batch, sent to the denial object of the caller's env. */
+type DenialSend = (counts: DenialCount[]) => Promise<void>;
+
 /**
  * Merges identical denials in one isolate per minute before the denial object hop. The first
  * occurrence of a denial in a minute is sent at once; repeats are only counted, and the counts of
@@ -294,8 +311,8 @@ type Pending = {
  * starts a backoff (10 s, doubling to 60 s, reset by a success) during which every denial is only
  * counted; the first denial after it sends everything held. So an isolate makes at most one hop
  * per backoff period while the denial object fails. Past `MAX_ISOLATE_DISTINCT_PER_MINUTE` distinct
- * denials a minute, further ones are counted per kind and reason as overflow. Counts still pending
- * when the isolate ends are lost.
+ * denials a minute, further ones are counted per channel, kind and reason as overflow. Counts still
+ * pending when the isolate ends are lost.
  */
 export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
@@ -305,16 +322,16 @@ export class DenialBuffer {
   private holdUntil = 0;
 
   constructor(
-    private readonly send: (counts: DenialCount[]) => Promise<void>,
     private readonly now: () => number,
     private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {}
   ) {}
 
   /**
    * Returns the hop to run after the response, or null when these denials only add to counts.
-   * While a backoff after a failed send runs, every denial is only counted.
+   * While a backoff after a failed send runs, every denial is only counted. `send` is the calling
+   * request's hop, never captured: the buffer outlives the request that first used it.
    */
-  add(...denials: Denial[]): Promise<void> | null {
+  add(send: DenialSend, ...denials: Denial[]): Promise<void> | null {
     const now = this.now();
     const minute = utcMinute(now);
     for (const [key, entry] of this.pending) {
@@ -346,7 +363,7 @@ export class DenialBuffer {
       batch.push(this.countOf(waiting));
       waiting.sent = true;
     }
-    return batch.length > 0 ? this.dispatch(batch) : null;
+    return batch.length > 0 ? this.dispatch(send, batch) : null;
   }
 
   /** Moves an entry's unsent occurrences into a count for the batch. */
@@ -361,9 +378,9 @@ export class DenialBuffer {
     return count;
   }
 
-  private async dispatch(batch: DenialCount[]): Promise<void> {
+  private async dispatch(send: DenialSend, batch: DenialCount[]): Promise<void> {
     try {
-      await this.send(batch);
+      await send(batch);
       this.failures = 0;
       this.holdUntil = 0;
     } catch (error) {
@@ -420,7 +437,6 @@ export function recordDenial(
   let buffer = buffers.get(config.environment);
   if (buffer === undefined) {
     buffer = new DenialBuffer(
-      counts => getDenialStub(env, config).record(counts),
       () => Date.now(),
       (error, counts) => {
         console.error('sts: denials could not be recorded; kept for the next hop', {
@@ -431,7 +447,7 @@ export function recordDenial(
     );
     buffers.set(config.environment, buffer);
   }
-  return buffer.add(...recordable);
+  return buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
 }
 
 /** Test seam: forgets every isolate buffer, so a test's first denial is sent again. */

@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  CI_CALLER_DENIED_REASONS,
+  InvalidRequestSchema,
+  RetryAfterSchema,
+  UnavailableSchema,
+  ciIssueResultHttpStatus,
+} from './ci-route';
 
 /**
  * GitHub App installation-token contracts: a GitHub Actions job posts to
@@ -143,11 +150,7 @@ export const GithubAppTokenRequestSchema = z.strictObject({
 export type GithubAppTokenRequest = z.infer<typeof GithubAppTokenRequestSchema>;
 
 /** Non-retryable refusals of the caller itself, before its policy's grant is read. */
-export const GITHUB_APP_TOKEN_CALLER_DENIED_REASONS = [
-  'identity_rejected',
-  'unknown_workload',
-  'environment_mismatch',
-] as const;
+export const GITHUB_APP_TOKEN_CALLER_DENIED_REASONS = CI_CALLER_DENIED_REASONS;
 export type GithubAppTokenCallerDeniedReason =
   (typeof GITHUB_APP_TOKEN_CALLER_DENIED_REASONS)[number];
 
@@ -170,15 +173,6 @@ export type GithubAppTokenDeniedReason = (typeof GITHUB_APP_TOKEN_DENIED_REASONS
  */
 export const GITHUB_APP_TOKEN_LIMITED_REASONS = ['rate_limited', 'run_limit'] as const;
 export type GithubAppTokenLimitedReason = (typeof GITHUB_APP_TOKEN_LIMITED_REASONS)[number];
-
-const RetryAfterSchema = z.number().int().positive().max(3600);
-
-const InvalidRequestSchema = z.strictObject({ status: z.literal('invalid_request') });
-
-const UnavailableSchema = z.strictObject({
-  status: z.literal('unavailable'),
-  retryAfterSeconds: RetryAfterSchema,
-});
 
 const IssuedGithubAppTokenSchema = z.strictObject({
   status: z.literal('ok'),
@@ -212,16 +206,5 @@ export type GithubAppTokenResult = z.infer<typeof GithubAppTokenResultSchema>;
 export function githubAppTokenResultHttpStatus(
   result: GithubAppTokenResult
 ): 200 | 400 | 401 | 403 | 429 | 503 {
-  switch (result.status) {
-    case 'ok':
-      return 200;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'limited':
-      return 429;
-    case 'unavailable':
-      return 503;
-  }
+  return ciIssueResultHttpStatus(result);
 }

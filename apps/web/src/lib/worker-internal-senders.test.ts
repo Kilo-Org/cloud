@@ -522,7 +522,7 @@ describe.each(EDGES)('$name', edge => {
       expect(mockMint).not.toHaveBeenCalled();
       expect(consoleError).toHaveBeenCalledWith(
         expect.stringContaining('invalid sender configuration; request refused'),
-        { reason: 'invalid_auth' }
+        { variable: edge.variable, reason: 'invalid_auth' }
       );
     });
   } else {
@@ -549,7 +549,7 @@ describe.each(EDGES)('$name', edge => {
       expect(mockMint).not.toHaveBeenCalled();
       expect(consoleError).toHaveBeenCalledWith(
         expect.stringContaining('invalid sender configuration; request refused'),
-        { reason: 'invalid_auth' }
+        { variable: edge.variable, reason: 'invalid_auth' }
       );
     });
   }
@@ -595,7 +595,7 @@ describe.each(EDGES)('$name', edge => {
     expect(mockMint).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       expect.stringContaining('invalid sender configuration; request refused'),
-      { reason: 'sts_production_only' }
+      { variable: edge.variable, reason: 'sts_production_only' }
     );
   });
 
@@ -705,7 +705,7 @@ describe.each(
     expect(mockFetch).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       expect.stringContaining('invalid sender configuration; request refused'),
-      { reason: 'insecure_url' }
+      { variable: edge.variable, reason: 'insecure_url' }
     );
   });
 
@@ -792,6 +792,6 @@ test('notifications under sts in an ai-gateway build sends nothing and mints not
   expect(mockMint).not.toHaveBeenCalled();
   expect(consoleError).toHaveBeenCalledWith(
     expect.stringContaining('invalid sender configuration; request refused'),
-    { reason: 'not_web_workload' }
+    { variable: notifications.variable, reason: 'not_web_workload' }
   );
 });

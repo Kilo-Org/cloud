@@ -5,7 +5,6 @@ import {
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_INTERNAL_WORKLOAD,
   StsEnvironmentSchema,
-  WorkloadNameSchema,
   type GithubAppTokenLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
@@ -19,7 +18,7 @@ import {
   githubAppTokenMintedEvent,
   type GithubAppTokenAuditCaller,
 } from '../audit/events';
-import { AuditLog } from '../audit/log';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import {
   GITHUB_APP_INSTALLATIONS,
   GITHUB_APP_PRIVATE_KEY_SECRET,
@@ -27,8 +26,6 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   MINTING_CREDENTIAL_CACHE_MS,
-  RELAY_DELAY_MS,
-  RELAY_RETRY_MS,
   TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
@@ -40,23 +37,17 @@ import {
   GithubAppTokens,
   type GithubAppTokenFailureCause,
 } from '../github/app-tokens';
-import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
+import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { GithubAppTokenGrantSchema, type GithubAppTokenGrant } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
+import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 const HOUR_MS = 60 * 60 * 1000;
-
-const CallerSchema = z.strictObject({
-  workload: WorkloadNameSchema,
-  identity: z.literal('github'),
-  channel: z.literal('http'),
-  run: GithubRunSchema,
-});
 
 /** What STS asks the GitHub App token object for, after its policy check allowed the grant. */
 export type GithubAppTokenMintRequest = {
@@ -73,7 +64,7 @@ export type GithubAppTokenMintRequest = {
 
 const GithubAppTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
-  caller: CallerSchema,
+  caller: GithubHttpCallerSchema,
   grant: GithubAppTokenGrantSchema,
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
@@ -102,18 +93,6 @@ const UNAVAILABLE = {
   retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
 } as const;
 
-function retryAfterSeconds(ms: number): number {
-  return Math.min(3600, Math.max(1, Math.ceil(ms / 1000)));
-}
-
-function runKey(runId: string, runAttempt: string | null | undefined): string {
-  return `${runId}:${runAttempt ?? '1'}`;
-}
-
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : 'unknown';
-}
-
 /**
  * One object per environment (design 6.1 job 3, 4.4): it mints GitHub App installation tokens for
  * GitHub jobs with the App's private key from `MINTING_FOLDER`, signs the App JWT itself, enforces
@@ -130,9 +109,17 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   readonly #stream: string;
   readonly #manager: InfisicalClient;
   readonly #github: GithubAppTokens;
-  /** The imported App key; memory only, never storage. */
-  #privateKey: { key: CryptoKey; readAt: number } | null = null;
-  #pendingKey: Promise<PrivateKeyRead> | null = null;
+  /** The imported App key, read through the manager at most once per cache period. */
+  readonly #privateKey = new MintingSecretCache<CryptoKey>(async () => {
+    const read = await this.#manager.readMintingSecret(GITHUB_APP_PRIVATE_KEY_SECRET);
+    if (read.status === 'missing') {
+      return { status: 'missing', detail: `${GITHUB_APP_PRIVATE_KEY_SECRET} is missing` };
+    }
+    if (read.status !== 'ok') return { status: 'unavailable', detail: read.detail };
+    const key = await importAppPrivateKey(read.value);
+    if (key === null) return { status: 'missing', detail: 'the app key is not an RSA private key' };
+    return { status: 'ok', value: key };
+  });
   /** The installation id resolved from the App JWT; memory only. */
   #installation: { name: string; id: number; readAt: number } | null = null;
   /** Cached STS service token for `services/github-app-relay`; memory only. */
@@ -309,6 +296,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       Date.now()
     );
     if (created.status === 'refused') {
+      this.#noteGithubRefusal(created.httpStatus);
       console.error('sts: github refused the github app installation token', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -339,6 +327,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     if (created.status === 'unavailable') {
+      this.#noteGithubRefusal(created.httpStatus);
       console.error('sts: github app installation token creation unavailable', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -445,34 +434,19 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
   }
 
-  /** The App private key from `MINTING_FOLDER`, cached like a deploy token's credential. */
-  async #privateKeyForMint(): Promise<PrivateKeyRead> {
-    const cached = this.#privateKey;
-    if (cached !== null && Date.now() - cached.readAt < MINTING_CREDENTIAL_CACHE_MS) {
-      return { status: 'ok', key: cached.key };
-    }
-    this.#pendingKey ??= this.#readPrivateKey().finally(() => {
-      this.#pendingKey = null;
-    });
-    return await this.#pendingKey;
+  /**
+   * GitHub refused the App JWT (401) or no longer knows the installation (404): drop what was
+   * cached, so the next mint reads a rotated key or resolves the installation again.
+   */
+  #noteGithubRefusal(httpStatus: number | null): void {
+    if (httpStatus === 401) this.#privateKey.invalidate();
+    if (httpStatus === 404) this.#installation = null;
   }
 
-  async #readPrivateKey(): Promise<PrivateKeyRead> {
-    const read = await this.#manager.readMintingSecret(GITHUB_APP_PRIVATE_KEY_SECRET);
-    if (read.status === 'missing') {
-      this.#privateKey = null;
-      return { status: 'missing', detail: `${GITHUB_APP_PRIVATE_KEY_SECRET} is missing` };
-    }
-    if (read.status !== 'ok') {
-      return { status: 'unavailable', detail: read.detail };
-    }
-    const key = await importAppPrivateKey(read.value);
-    if (key === null) {
-      this.#privateKey = null;
-      return { status: 'missing', detail: 'the app key is not an RSA private key' };
-    }
-    this.#privateKey = { key, readAt: Date.now() };
-    return { status: 'ok', key };
+  /** The App private key from `MINTING_FOLDER`, cached like a deploy token's credential. */
+  async #privateKeyForMint(): Promise<PrivateKeyRead> {
+    const read = await this.#privateKey.get();
+    return read.status === 'ok' ? { status: 'ok', key: read.value } : read;
   }
 
   /** Mints and caches STS's own short-lived service token for `services/github-app-relay`. */
@@ -552,7 +526,10 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       installationConfig.owner,
       installationConfig.slug
     );
-    if (lookup.status !== 'ok') return lookup;
+    if (lookup.status !== 'ok') {
+      this.#noteGithubRefusal(lookup.httpStatus);
+      return lookup;
+    }
     this.#installation = { name, id: lookup.installation.installationId, readAt: Date.now() };
     return { status: 'ok', installationId: lookup.installation.installationId };
   }
@@ -594,8 +571,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
       return null;
     }
-    const ownKey = runKey(caller.run.runId, caller.run.runAttempt);
-    const own = rows.filter(row => runKey(row.runId, row.runAttempt) === ownKey);
+    const ownKey = runKey(caller.run.runId, caller.run.runAttempt ?? '1');
+    const own = rows.filter(row => runKey(row.runId, row.runAttempt ?? '1') === ownKey);
     if (own.length >= grant.maxPerRun) {
       const freeing = own[own.length - grant.maxPerRun];
       return {
@@ -606,7 +583,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
     const others = new Map<string, number>();
     for (const row of rows) {
-      const key = runKey(row.runId, row.runAttempt);
+      const key = runKey(row.runId, row.runAttempt ?? '1');
       if (key === ownKey) continue;
       others.set(key, row.createdAt);
     }
@@ -642,15 +619,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   }
 
   async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
-    let target = Number.POSITIVE_INFINITY;
-    if (this.#audit.hasUnrelayed()) {
-      target = now + (failed ? RELAY_RETRY_MS : RELAY_DELAY_MS);
-    } else if (this.#audit.hasRows()) {
-      target = Math.max(now + 1_000, this.#audit.nextPruneAt());
-    }
-    if (target === Number.POSITIVE_INFINITY) return;
-    target = Math.max(target, now + 1_000);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > target) await this.ctx.storage.setAlarm(target);
+    const at = this.#audit.nextAlarmAt(now, failed);
+    if (at === null) return;
+    await scheduleAlarmAt(this.ctx.storage, Math.max(at, now + 1_000));
   }
 }

@@ -72,6 +72,13 @@ const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_E
 /** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
 export const GITHUB_PRODUCTION_REF = 'refs/heads/main';
 
+/** Kilo-Org/cloud's stable identity: every pinned policy and carve-out names these exact ids. */
+export const KILO_ORG_CLOUD_REPOSITORY = {
+  repository: 'Kilo-Org/cloud',
+  repositoryId: '1145038391',
+  repositoryOwnerId: '201822503',
+} as const;
+
 /**
  * The production GitHub policies that may accept a ref other than `GITHUB_PRODUCTION_REF`, each
  * pinned to the whole policy: its workload, repository and ids, GitHub environment, one ref, one
@@ -290,9 +297,7 @@ function hasDuplicates(values: readonly string[]): boolean {
  * here makes its policy fail to load.
  */
 export const D53_M112_CI_BUNDLE_CARVE_OUT = {
-  repository: 'Kilo-Org/cloud',
-  repositoryId: '1145038391',
-  repositoryOwnerId: '201822503',
+  ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/stage-vercel-deployment.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main',
@@ -351,37 +356,6 @@ const KILO_MCP_RELEASE_APP_GRANT = {
   permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
 } as const;
 
-/** M64: only the protected Cloud MCP release workflow called by deploy-production may use this exception. */
-function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
-  const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
-  const grantsMatch =
-    policy.secrets.length === 0 && matchesPinnedGithubAppGrant(policy, KILO_MCP_RELEASE_APP_GRANT);
-  return (
-    policy.workload === 'ci-kilo-mcp-release' &&
-    identity.repository === cloud.repository &&
-    identity.repositoryId === cloud.repositoryId &&
-    identity.repositoryOwnerId === cloud.repositoryOwnerId &&
-    identity.environment === 'release-kilo-mcp' &&
-    identity.refs.length === 1 &&
-    identity.refs[0] === GITHUB_PRODUCTION_REF &&
-    identity.jobWorkflowRefs.length === 1 &&
-    identity.jobWorkflowRefs[0] ===
-      'Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main' &&
-    identity.callerWorkflowRefs !== undefined &&
-    sameList(identity.callerWorkflowRefs, [
-      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
-    ]) &&
-    sameList(identity.events, CARVE_OUT_EVENTS) &&
-    identity.jobWorkflowEvents === undefined &&
-    policy.environments.length === 1 &&
-    policy.environments[0] === 'production' &&
-    grantsMatch &&
-    policy.audiences.length === 0 &&
-    policy.scopes.length === 0 &&
-    Object.keys(policy.environmentGrants).length === 0
-  );
-}
-
 /**
  * M64 (Igor, 2026-11-28): the Vercel decision job reads both projects' tokens to compare each
  * serving deployment against the candidate, so it accepts `workflow_run` with `schedule` and
@@ -402,9 +376,7 @@ function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdent
 export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
   {
     workload: 'ci-vercel-decision',
-    repository: 'Kilo-Org/cloud',
-    repositoryId: '1145038391',
-    repositoryOwnerId: '201822503',
+    ...KILO_ORG_CLOUD_REPOSITORY,
     environment: 'production-vercel-decision',
     refs: ['refs/heads/main'],
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
@@ -426,14 +398,13 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
 export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
   {
     workload: 'ci-meta-janitor-approve',
-    repository: 'Kilo-Org/cloud',
-    repositoryId: '1145038391',
-    repositoryOwnerId: '201822503',
+    ...KILO_ORG_CLOUD_REPOSITORY,
     environment: 'meta-janitor-approve',
     refs: ['refs/heads/main'],
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
     events: ['issue_comment'],
     environments: ['production'],
+    secrets: [],
     githubAppToken: {
       installation: 'kilo-maintainer',
       repositories: ['Kilo-Org/cloud'],
@@ -442,48 +413,80 @@ export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
   },
 ] as const;
 
-/** True for the policy inside one `CI_META_JANITOR_BUNDLE_EXCEPTION` entry. */
-function usesMetaJanitorException(policy: Policy, identity: GithubIdentity): boolean {
-  return CI_META_JANITOR_BUNDLE_EXCEPTION.some(exception => {
-    const grantsMatch =
-      policy.secrets.length === 0 && matchesPinnedGithubAppGrant(policy, exception.githubAppToken);
-    return (
-      policy.workload === exception.workload &&
-      identity.repository === exception.repository &&
-      identity.repositoryId === exception.repositoryId &&
-      identity.repositoryOwnerId === exception.repositoryOwnerId &&
-      identity.environment === exception.environment &&
-      sameList(identity.refs, exception.refs) &&
-      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
-      sameList(identity.events, exception.events) &&
-      identity.jobWorkflowEvents === undefined &&
-      sameList(policy.environments, exception.environments) &&
-      grantsMatch &&
-      policy.audiences.length === 0 &&
-      policy.scopes.length === 0 &&
-      Object.keys(policy.environmentGrants).length === 0
-    );
-  });
-}
+/** One policy pin: every listed field must match, and nothing may add a grant outside `secrets`. */
+type PinnedPolicy = {
+  workload: string;
+  repository: string;
+  repositoryId: string;
+  repositoryOwnerId: string;
+  environment: string;
+  refs: readonly string[];
+  jobWorkflowRefs: readonly string[];
+  events: readonly string[];
+  /** Absent: `identity.callerWorkflowRefs` is not pinned. */
+  callerWorkflowRefs?: readonly string[];
+  environments: readonly string[];
+  secrets: readonly string[];
+  /** Absent: the policy must list no dynamic grant. */
+  githubAppToken?: {
+    installation: GithubAppInstallationName;
+    repositories: readonly string[];
+    permissions: Readonly<Record<string, 'read' | 'write'>>;
+  };
+};
 
-/** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
-function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): boolean {
-  return CI_VERCEL_DECISION_BUNDLE_EXCEPTION.some(
-    exception =>
-      policy.workload === exception.workload &&
-      identity.repository === exception.repository &&
-      identity.repositoryId === exception.repositoryId &&
-      identity.repositoryOwnerId === exception.repositoryOwnerId &&
-      identity.environment === exception.environment &&
-      sameList(identity.refs, exception.refs) &&
-      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
-      sameList(identity.events, exception.events) &&
+/**
+ * Every policy the loader admits by exact match alone: one whose events or ref no other policy may
+ * use. A later exception is one more entry here, pinned to the whole policy; it must not widen an
+ * existing entry.
+ */
+const PINNED_POLICIES: readonly PinnedPolicy[] = [
+  ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
+  ...CI_VERCEL_DECISION_BUNDLE_EXCEPTION,
+  ...CI_META_JANITOR_BUNDLE_EXCEPTION,
+  {
+    ...KILO_ORG_CLOUD_REPOSITORY,
+    workload: 'ci-kilo-mcp-release',
+    environment: 'release-kilo-mcp',
+    refs: [GITHUB_PRODUCTION_REF],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
+    callerWorkflowRefs: [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+    ],
+    events: CARVE_OUT_EVENTS,
+    environments: ['production'],
+    secrets: [],
+    githubAppToken: KILO_MCP_RELEASE_APP_GRANT,
+  },
+];
+
+/**
+ * True when the policy is exactly one pin: the same workload, repository and ids, GitHub
+ * environment, refs, workflow files, events, manager environments and secrets, with its one pinned
+ * `github-app-token` grant (or no dynamic grant), and no audience, scope or environment grant.
+ */
+function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean {
+  return PINNED_POLICIES.some(
+    pin =>
+      policy.workload === pin.workload &&
+      identity.repository === pin.repository &&
+      identity.repositoryId === pin.repositoryId &&
+      identity.repositoryOwnerId === pin.repositoryOwnerId &&
+      identity.environment === pin.environment &&
+      sameList(identity.refs, pin.refs) &&
+      sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
+      sameList(identity.events, pin.events) &&
       identity.jobWorkflowEvents === undefined &&
-      sameList(policy.environments, exception.environments) &&
-      sameList(policy.secrets, exception.secrets) &&
+      (pin.callerWorkflowRefs === undefined ||
+        (identity.callerWorkflowRefs !== undefined &&
+          sameList(identity.callerWorkflowRefs, pin.callerWorkflowRefs))) &&
+      sameList(policy.environments, pin.environments) &&
+      sameList(policy.secrets, pin.secrets) &&
+      (pin.githubAppToken === undefined
+        ? policy.dynamic.length === 0
+        : matchesPinnedGithubAppGrant(policy, pin.githubAppToken)) &&
       policy.audiences.length === 0 &&
       policy.scopes.length === 0 &&
-      policy.dynamic.length === 0 &&
       Object.keys(policy.environmentGrants).length === 0
   );
 }
@@ -513,9 +516,7 @@ export const CLOUDFLARE_DEPLOY_MAX_PER_RUN_CEILING = 64;
  * names only these files and holds nothing but its `cloudflare-deploy` grant.
  */
 export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
-  repository: 'Kilo-Org/cloud',
-  repositoryId: '1145038391',
-  repositoryOwnerId: '201822503',
+  ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
@@ -595,8 +596,15 @@ export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
 /** The most disjoint `github-app-token` entries one policy may list. */
 export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
 /** The GitHub App installations STS signs for, by the name a policy uses. */
-export const GITHUB_APP_INSTALLATION_NAMES = ['kilo-maintainer'] as const;
-export type GithubAppInstallationName = (typeof GITHUB_APP_INSTALLATION_NAMES)[number];
+export type GithubAppInstallationName = keyof typeof GITHUB_APP_INSTALLATIONS;
+/**
+ * The keys of the installation table are exactly its name union; the tuple type keeps `z.enum`'s
+ * non-empty contract.
+ */
+export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATIONS) as [
+  GithubAppInstallationName,
+  ...GithubAppInstallationName[],
+];
 
 /**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
@@ -656,9 +664,7 @@ export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
  * the `db-migration-lease` grant for that entry's target.
  */
 export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
-  repository: 'Kilo-Org/cloud',
-  repositoryId: '1145038391',
-  repositoryOwnerId: '201822503',
+  ...KILO_ORG_CLOUD_REPOSITORY,
   entries: [
     {
       environment: 'production',
@@ -998,7 +1004,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     }
     if (
       (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) &&
-      !matchesProductionRefException(policy, identity)
+      !matchesPinnedPolicy(policy, identity)
     ) {
       problems.push(
         `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
@@ -1020,7 +1026,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   }
   if (
     identity.kind === 'github-oidc' &&
-    !usesKiloMcpReleaseBundleException(policy, identity) &&
+    !matchesPinnedPolicy(policy, identity) &&
     (identity.events.includes('workflow_run') ||
       Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
         events.includes('workflow_run')
@@ -1214,34 +1220,6 @@ function usesCloudflareDeployCarveOut(policy: Policy, identity: GithubIdentity):
 
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
-/**
- * True when the policy is exactly one `GITHUB_PRODUCTION_REF_EXCEPTIONS` entry: the same workload,
- * repository and ids, GitHub environment, refs, job workflow files, events, manager environments,
- * secrets, and (where the entry pins one) its one exact `github-app-token` grant.
- */
-function matchesProductionRefException(policy: Policy, identity: GithubIdentity): boolean {
-  return GITHUB_PRODUCTION_REF_EXCEPTIONS.some(
-    exception =>
-      policy.workload === exception.workload &&
-      identity.repository === exception.repository &&
-      identity.repositoryId === exception.repositoryId &&
-      identity.repositoryOwnerId === exception.repositoryOwnerId &&
-      identity.environment === exception.environment &&
-      sameList(identity.refs, exception.refs) &&
-      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
-      sameList(identity.events, exception.events) &&
-      identity.jobWorkflowEvents === undefined &&
-      sameList(policy.environments, exception.environments) &&
-      sameList(policy.secrets, exception.secrets) &&
-      ('githubAppToken' in exception
-        ? matchesPinnedGithubAppGrant(policy, exception.githubAppToken)
-        : policy.dynamic.length === 0) &&
-      policy.audiences.length === 0 &&
-      policy.scopes.length === 0 &&
-      Object.keys(policy.environmentGrants).length === 0
-  );
-}
-
 function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   const problems: string[] = [];
   if (!policy.workload.startsWith(GITHUB_WORKLOAD_PREFIX)) {
@@ -1293,8 +1271,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     usesCloudflareDeployCarveOut(policy, identity) ||
     usesDbMigrationLeaseCarveOut(policy, identity) ||
     usesCiBundleCarveOut(policy, identity) ||
-    usesKiloMcpReleaseBundleException(policy, identity) ||
-    usesVercelDecisionException(policy, identity);
+    matchesPinnedPolicy(policy, identity);
   // `issue_comment` is startable by anyone who can comment on a public pull request, so only the
   // pinned meta-janitor approval policy lists it; every other policy that lists it, in `events` or
   // in a `jobWorkflowEvents` override, fails to load.
@@ -1303,7 +1280,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
       events.includes('issue_comment')
     );
-  if (listsIssueComment && !usesMetaJanitorException(policy, identity)) {
+  if (listsIssueComment && !matchesPinnedPolicy(policy, identity)) {
     problems.push(
       'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
     );
@@ -1381,7 +1358,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     if (identity.environment === undefined) {
       problems.push('a github-oidc policy that grants production must bind identity.environment');
     }
-    const pinnedException = matchesProductionRefException(policy, identity);
+    const pinnedException = matchesPinnedPolicy(policy, identity);
     if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {
       problems.push(
         `a github-oidc policy that grants production accepts only ${GITHUB_PRODUCTION_REF}`
@@ -1460,6 +1437,12 @@ function appliedPolicyProblems(
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
   if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
   if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
+  const distinctSecrets = new Set(policy.secrets);
+  if (distinctSecrets.size > 256) {
+    problems.push(
+      `secrets holds ${String(distinctSecrets.size)} distinct names, above the 256 a bundle can carry`
+    );
+  }
   if (hasDuplicates(policy.localOnlySecrets ?? [])) {
     problems.push('localOnlySecrets contains a duplicate');
   }

@@ -1,9 +1,4 @@
 import {
-  DEFAULT_DO_RETRY_CONFIG,
-  isDurableObjectRetryDeadline,
-  withDORetry,
-} from '@kilocode/worker-utils';
-import {
   DbMigrationLeaseRequestSchema,
   DbMigrationLeaseRevokeRequestSchema,
   type DbMigrationLeaseResult,
@@ -11,7 +6,9 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { recordDenial, type DbMigrationLeaseDenialReason } from '../audit/denials';
-import type { DbMigrationLeaseAuditCaller } from '../audit/events';
+import type { WaitUntil } from '../broker';
+import type { CiCaller } from '../ci-serve';
+import { githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import {
   DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
@@ -19,19 +16,9 @@ import {
 import type { DbMigrationLeaseRevokeOutcome } from '../dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { GithubRun } from '../identity/verify';
 import type { PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
-
-export type DbMigrationLeaseCaller = {
-  workload: string;
-  identity: string;
-  run: GithubRun | null;
-  claims: Record<string, string>;
-};
-
-type WaitUntil = (promise: Promise<unknown>) => void;
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -42,7 +29,7 @@ const UNAVAILABLE = {
 export function recordDbMigrationLeaseDenial(
   env: Env,
   config: StsConfig,
-  caller: Pick<DbMigrationLeaseCaller, 'workload' | 'claims'>,
+  caller: Pick<CiCaller, 'workload' | 'claims'>,
   waitUntil: WaitUntil,
   reason: DbMigrationLeaseDenialReason,
   detail: { target?: DbMigrationLeaseTarget; leaseId?: string } = {}
@@ -59,11 +46,6 @@ export function recordDbMigrationLeaseDenial(
   if (hop !== null) waitUntil(hop);
 }
 
-function githubCaller(caller: DbMigrationLeaseCaller): DbMigrationLeaseAuditCaller | null {
-  if (caller.identity !== 'github' || caller.run === null) return null;
-  return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
-}
-
 /**
  * Issues one short-lived Postgres migration login for a verified GitHub Actions job. The policy
  * must list a `db-migration-lease` grant; if the request names `target`, it must match the grant's
@@ -73,7 +55,7 @@ export async function serveDbMigrationLease(
   env: Env,
   config: StsConfig,
   input: {
-    caller: DbMigrationLeaseCaller;
+    caller: CiCaller;
     request: unknown;
     policies: PolicyIndex;
     waitUntil: WaitUntil;
@@ -100,7 +82,7 @@ export async function serveDbMigrationLease(
     return { status: 'denied', reason: 'target_mismatch' };
   }
 
-  const auditCaller = githubCaller(caller);
+  const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
     recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'identity_rejected', {
       target: grant.target,
@@ -158,50 +140,29 @@ export async function serveDbMigrationLease(
 export async function serveDbMigrationLeaseRevoke(
   env: Env,
   config: StsConfig,
-  input: { caller: DbMigrationLeaseCaller; request: unknown; waitUntil: WaitUntil }
+  input: { caller: CiCaller; request: unknown; waitUntil: WaitUntil }
 ): Promise<DbMigrationLeaseRevokeResult> {
   const { caller, waitUntil } = input;
   const parsed = DbMigrationLeaseRevokeRequestSchema.safeParse(input.request);
   if (!parsed.success) return { status: 'invalid_request' };
 
   const { leaseId } = parsed.data;
-  const auditCaller = githubCaller(caller);
+  const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
     recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'not_owner', { leaseId });
     return { status: 'not_found' };
   }
 
-  let result: DbMigrationLeaseRevokeOutcome;
-  try {
-    result = await withDORetry(
-      () => getDbMigrationLeaseStub(env, config),
-      async stub => {
-        const reply = await stub.revoke({
-          environment: config.environment,
-          caller: auditCaller,
-          leaseId,
-        });
-        try {
-          return { ...reply };
-        } finally {
-          reply[Symbol.dispose]?.();
-        }
-      },
-      'sts.revokeDbMigrationLease',
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt: Date.now() + DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS },
-      }
-    );
-  } catch (error) {
-    const deadline = isDurableObjectRetryDeadline(error);
-    console.error('sts: db migration lease revoke call failed', {
-      workload: caller.workload,
-      outcome: deadline ? 'deadline' : 'failed',
-      reason: !deadline && error instanceof Error ? error.name : 'none',
-    });
-    return UNAVAILABLE;
-  }
+  const result = await revokeThroughObject({
+    getStub: () => getDbMigrationLeaseStub(env, config),
+    revoke: async (stub): Promise<DbMigrationLeaseRevokeOutcome> =>
+      stub.revoke({ environment: config.environment, caller: auditCaller, leaseId }),
+    operationName: 'sts.revokeDbMigrationLease',
+    label: 'db migration lease',
+    workload: caller.workload,
+    deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
+  });
+  if (result === null) return UNAVAILABLE;
 
   if (result.status === 'unavailable') return result;
   if (result.status === 'not_found') {

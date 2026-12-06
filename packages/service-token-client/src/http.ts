@@ -1,5 +1,6 @@
 import {
   MintResultSchema,
+  STS_TOKEN_HTTP_PATH,
   mintResultHttpStatus,
   type MintRequest,
   type MintResult,
@@ -7,8 +8,7 @@ import {
 import { createServiceTokens } from './client';
 import type { ServiceTokens } from './types';
 
-/** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
-export const STS_TOKEN_HTTP_PATH = '/v1/token';
+export { STS_TOKEN_HTTP_PATH };
 /** One mint request: STS's 5 s signer deadline plus transit. */
 const REQUEST_TIMEOUT_MS = 10_000;
 /**

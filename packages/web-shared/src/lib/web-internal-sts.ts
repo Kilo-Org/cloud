@@ -1,7 +1,9 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { waitUntil } from '@vercel/functions';
 import { WEB_INTERNAL_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
+import { ServiceSenderAuthSchema } from '@kilocode/web-shared/lib/service-sender-auth';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
@@ -23,10 +25,7 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  */
 
 /** The US-region usage writes handed to the Frankfurt app: usage record and Enkrypt record. */
-export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
-  audience: 'web',
-  scope: 'web:usage.region-handoff.record',
-} as const satisfies ServiceTokenRequest;
+export { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
 
 /**
  * The longest a region handoff waits for a cold mint. The handoffs count it inside their own
@@ -38,8 +37,8 @@ export const REGION_HANDOFF_TOKEN_WAIT_MS = 5_000;
 export type WebInternalSenderMode = 'sts' | 'legacy';
 
 export function webInternalSenderMode(value: string | undefined): WebInternalSenderMode | null {
-  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
-  return value === 'sts' ? 'sts' : null;
+  const parsed = ServiceSenderAuthSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 export type WebInternalSenderFailure =
@@ -107,13 +106,18 @@ async function webInternalStsCredential(
   }
   const { stsServiceToken, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
+  const mint = stsServiceToken(environment, target);
   const expired = Promise.withResolvers<null>();
   const timer = setTimeout(() => expired.resolve(null), tokenWait);
   try {
-    const token = await Promise.race([stsServiceToken(environment, target), expired.promise]);
-    return token === null
-      ? unavailable(target, 'token_unavailable', { failure: { errorName: 'TimeoutError' } })
-      : { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };
+    const token = await Promise.race([mint, expired.promise]);
+    if (token === null) {
+      // The caller stopped waiting; the mint still runs, so its outcome must not surface as an
+      // unhandled rejection. `waitUntil` keeps it alive so a later send can find the token.
+      waitUntil(mint.catch(() => undefined));
+      return unavailable(target, 'token_unavailable', { failure: { errorName: 'TimeoutError' } });
+    }
+    return { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };
   } catch (error) {
     return unavailable(target, 'token_unavailable', { failure: stsTokenFailure(error) });
   } finally {

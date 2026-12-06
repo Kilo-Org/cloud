@@ -1,6 +1,21 @@
 /** What the deadline settles with when the callee has not answered in time. */
 const DEADLINE = Symbol('deadline');
 
+/**
+ * A plain copy of an RPC result, with the result disposed. workerd gives every object an RPC call
+ * returns a disposer, and a method that returns an object with a disposer keeps its own context
+ * open until its caller disposes that object: STS would end only when the calling Worker
+ * remembered to. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/ The
+ * disposer is non-enumerable, so the spread leaves it behind; nested values are plain data.
+ */
+export function plainCopy<T extends object>(result: T & Partial<Disposable>): T {
+  try {
+    return { ...result };
+  } finally {
+    result[Symbol.dispose]?.();
+  }
+}
+
 export type DeadlineOutcome<T> =
   | { status: 'answered'; value: T }
   | { status: 'failed'; error: unknown }
@@ -43,10 +58,5 @@ export async function callWithDeadline<T extends object>(
     );
     return { status: 'deadline' };
   }
-  try {
-    // The disposer is non-enumerable, so the spread leaves it behind; nested values are plain data.
-    return { status: 'answered', value: { ...result } };
-  } finally {
-    result[Symbol.dispose]?.();
-  }
+  return { status: 'answered', value: plainCopy(result) };
 }

@@ -206,6 +206,7 @@ describe('sts', () => {
     expect(consoleError).toHaveBeenCalledWith(
       'ai attribution admin: no STS token; request refused',
       {
+        variable: 'AI_ATTRIBUTION_ADMIN_SENDER_AUTH',
         errorName: 'Error',
         reason: 'mint_failed',
       }

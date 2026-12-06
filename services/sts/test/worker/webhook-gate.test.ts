@@ -7,7 +7,7 @@ const SECRET = 'webhook-secret-from-the-refresher';
 function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
   let clock = Date.now();
   let loads = 0;
-  const instance = new WebhookGate({
+  const request = {
     loadSecret: async () => {
       loads += 1;
       if (options?.failLoads?.()) throw new Error('refresher unavailable');
@@ -15,10 +15,10 @@ function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
     },
     projectId: 'test-project-id',
     environmentSlug: 'staging',
-    now: () => clock,
-  });
+  };
+  const instance = new WebhookGate({ now: () => clock });
   return {
-    verify: (body: string, signature: string | null) => instance.verify(body, signature),
+    verify: (body: string, signature: string | null) => instance.verify(body, signature, request),
     loads: () => loads,
     advance: (ms: number) => {
       clock += ms;

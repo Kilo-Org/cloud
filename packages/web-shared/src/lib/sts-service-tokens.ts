@@ -1,14 +1,13 @@
 import 'server-only';
-import { getCache, waitUntil } from '@vercel/functions';
+import { waitUntil } from '@vercel/functions';
 import {
   createHttpServiceTokens,
   ServiceTokenError,
   type ServiceTokenRequest,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
-import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
-import { localStsIdentity } from './sts-local-identity';
+import { deploymentStsIdentity } from './sts-deployment-identity';
 
 /**
  * The STS service tokens `apps/web` and `apps/ai-gateway` present to other Kilo services. One token
@@ -25,13 +24,7 @@ function clientFor(issuer: string): ServiceTokens {
   if (held !== undefined) return held;
   const client = createHttpServiceTokens({
     stsUrl: issuer,
-    getIdentityToken:
-      localStsIdentity(issuer) ??
-      vercelIdentity({
-        stsAudience: issuer,
-        // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-        cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-      }),
+    getIdentityToken: deploymentStsIdentity(issuer),
   });
   clients.set(issuer, client);
   return client;
@@ -98,17 +91,9 @@ const waiting = new Map<string, Promise<unknown>>();
  * answered within the current turn of the event loop. Otherwise `not_held` at once: the read, and
  * the mint it started, run on under `waitUntil`, so a later send finds the token. One such read
  * waits per issuer and scope; others answer `not_held` without a read of their own.
- */
-export async function stsServiceTokenIfHeld(
-  environment: StsEnvironment,
-  request: ServiceTokenRequest
-): Promise<HeldTokenRead> {
-  return stsServiceTokenIfHeldFrom(STS_ISSUERS[environment], request);
-}
-
-/**
- * `stsServiceTokenIfHeld` from one explicit issuer: the loopback issuer a local run's `sts-local`
- * serves, which a local web build names in its own `STS_URL`.
+ *
+ * It takes one explicit issuer: the loopback issuer a local run's `sts-local` serves, which a local
+ * web build names in its own `STS_URL`, or an `STS_ISSUERS` entry.
  */
 export async function stsServiceTokenIfHeldFrom(
   issuer: string,

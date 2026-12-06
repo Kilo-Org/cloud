@@ -88,6 +88,16 @@ export async function verifyWebhook(input: {
 }
 
 /**
+ * Per-request inputs: the caller's own secret reader and scope. They are never captured, so a
+ * request that first filled the gate leaves no env or config bound to a later request.
+ */
+export type WebhookRequest = {
+  loadSecret: () => Promise<string>;
+  projectId: string;
+  environmentSlug: string;
+};
+
+/**
  * Verifies webhooks in the Worker, so only a verified `secrets.modified` costs a refresher hop.
  * Only plain data crosses requests (the imported key and load times), never a promise: workerd
  * ties a promise to the request that created it, so a request awaiting another request's pending
@@ -105,32 +115,30 @@ export class WebhookGate {
   /** When the latest failed load started while no key was loaded; null once one is. */
   private failedAt: number | null = null;
 
-  constructor(
-    private readonly options: {
-      loadSecret: () => Promise<string>;
-      projectId: string;
-      environmentSlug: string;
-      now: () => number;
-    }
-  ) {}
+  constructor(private readonly options: { now: () => number }) {}
 
   /** Throws when the secret cannot be loaded; the caller answers 503. */
-  async verify(body: string, signature: string | null): Promise<WebhookOutcome> {
+  async verify(
+    body: string,
+    signature: string | null,
+    request: WebhookRequest
+  ): Promise<WebhookOutcome> {
     const now = this.options.now();
-    const key = this.loaded?.key ?? (await this.firstKey(now));
-    const outcome = await this.check(body, signature, key, now);
+    const key = this.loaded?.key ?? (await this.firstKey(now, request.loadSecret));
+    const outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
     if (!this.mayReload(now)) return outcome;
-    const retried = await this.check(body, signature, await this.load(now), now);
+    const reloaded = await this.load(now, request.loadSecret);
+    const retried = await this.check(body, signature, reloaded, now, request);
     if (retried.status === 'rejected') {
       console.warn('sts: manager webhook signature does not match the current secret', {
-        environment: this.options.environmentSlug,
+        environment: request.environmentSlug,
       });
     }
     return retried;
   }
 
-  private async firstKey(now: number): Promise<CryptoKey> {
+  private async firstKey(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
     // Measured from the latest load start, which `load` sets before it awaits: once a retry has
     // started, requests arriving alongside it answer 503 instead of each making their own load.
     if (
@@ -139,7 +147,7 @@ export class WebhookGate {
     ) {
       throw new Error('webhook secret load failed less than a reload interval ago');
     }
-    return await this.load(now);
+    return await this.load(now, loadSecret);
   }
 
   private mayReload(now: number): boolean {
@@ -147,11 +155,11 @@ export class WebhookGate {
   }
 
   /** Loads in the calling request and stores the outcome from that request's own continuation. */
-  private async load(now: number): Promise<CryptoKey> {
+  private async load(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
     this.lastLoadAt = now;
     let key: CryptoKey;
     try {
-      key = await importWebhookKey(await this.options.loadSecret());
+      key = await importWebhookKey(await loadSecret());
     } catch (error) {
       if (this.loaded === null) this.failedAt = Math.max(this.failedAt ?? now, now);
       throw error;
@@ -165,15 +173,16 @@ export class WebhookGate {
     body: string,
     signature: string | null,
     key: CryptoKey,
-    now: number
+    now: number,
+    request: WebhookRequest
   ): Promise<WebhookOutcome> {
     return verifyWebhook({
       body,
       signature,
       key,
       now,
-      projectId: this.options.projectId,
-      environmentSlug: this.options.environmentSlug,
+      projectId: request.projectId,
+      environmentSlug: request.environmentSlug,
     });
   }
 }

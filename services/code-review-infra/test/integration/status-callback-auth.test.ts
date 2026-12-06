@@ -25,7 +25,7 @@ function binding(answer: (request: MintRequest) => MintResult) {
       etag: '"fixture"',
       stale: false,
       fetchedAt: '2026-11-27T00:00:00.000Z',
-      secrets: { CALLBACK_TOKEN_SECRET: { value: SECRET, version: 1 } },
+      secrets: { CODE_REVIEW_CALLBACK_TOKEN_SECRET: { value: SECRET, version: 1 } },
       missing: [],
     })),
   };

@@ -78,6 +78,13 @@ afterEach(() => {
 describe('handleCliV2Sessions', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      SESSION_SYNC_WORKER_URL_FOR_TEST: undefined,
+    });
     // Every run mints; a test asserting a refusal resets this itself.
     jest.mocked(stsCallerToken).mockReset().mockResolvedValue('session-sync-token');
     mockDeletionFetch();

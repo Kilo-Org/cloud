@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@kilocode/app-shared": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "zod": "catalog:"

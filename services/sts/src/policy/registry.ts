@@ -64,6 +64,7 @@ export const POLICY_FILES = [
   'community-contributions-dashboard.yaml',
   'kiloclaw-billing.yaml',
   'kiloclaw-inbound-email.yaml',
+  'latency-ingest.yaml',
   'models-health-check.yaml',
   'pages-dev.yaml',
   'security-auto-analysis.yaml',

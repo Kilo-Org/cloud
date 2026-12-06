@@ -37,7 +37,7 @@ const fixtureKey = 'fixture-user-assertion-hmac-key';
 const activeSession = { id: SESSION_ID, title: 'Heartbeat title' };
 const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
-const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
+const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
@@ -132,7 +132,7 @@ beforeEach(() => {
   } as unknown as WorkerDb);
   vi.mocked(getUserConnectionDO).mockReturnValue({
     getActiveSessions,
-    notifySessionRenamed,
+    notifyPersonalSessionRenamed,
     notifyPersonalSessionRenamed,
     notifyOrganizationSessionRenamed,
   } as unknown as DurableObjectStub<UserConnectionDO>);
@@ -457,7 +457,7 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
       kiloUserId: USER_ID,
     });
     expect(sessionAccess).toHaveBeenCalledWith(SESSION_ID);
-    expect(notifySessionRenamed).not.toHaveBeenCalled();
+    expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
     authorizedSessions = [
       { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
@@ -466,7 +466,11 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ delivered: true });
     expect(getUserConnectionDO).toHaveBeenCalledWith(expect.anything(), { kiloUserId: USER_ID });
-    expect(notifySessionRenamed).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'Fixture title');
+    expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+      USER_ID,
+      SESSION_ID,
+      'Fixture title'
+    );
   }
 );
 
@@ -496,7 +500,7 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
     SESSION_ID,
     'Fixture title'
   );
-  expect(notifySessionRenamed).not.toHaveBeenCalled();
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
   // No secondary proof at all.
   expect((await request(RENAME_PATH, selected)).status).toBe(401);
@@ -572,7 +576,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     SESSION_ID,
     'Fixture title'
   );
-  expect(notifySessionRenamed).not.toHaveBeenCalled();
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
   // An organization session keeps the legacy workload path, held by the tenant lock; a mixed
   // receiver never forces that legacy sender to present the STS proof.
@@ -604,7 +608,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     ).status
   ).toBe(200);
   expect(notifyOrganizationSessionRenamed).toHaveBeenCalledTimes(2);
-  expect(notifySessionRenamed).not.toHaveBeenCalled();
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 });
 
 it('grants no access to adjacent routes or to invalidation', async () => {

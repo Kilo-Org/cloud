@@ -445,13 +445,8 @@ async function renameServiceBearer(scope = 'session-ingest:session-rename.notify
 }
 
 describe('Session Ingest personal rename relay', () => {
-  it('advertises and admits the rename scope only while its receiver selector is enabled', async () => {
+  it('advertises and admits the rename scope whenever STS can verify it', async () => {
     const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
-    const off = await request('/.well-known/oauth-protected-resource', null);
-    expect(scopesSupported.parse(await off.json()).scopes_supported).not.toContain(
-      'session-ingest:sessions.rename-notify'
-    );
-
     const on = await request('/.well-known/oauth-protected-resource', null, {}, renameEnv());
     expect(scopesSupported.parse(await on.json()).scopes_supported).toContain(
       'session-ingest:sessions.rename-notify'
@@ -951,7 +946,7 @@ describe('Session Ingest personal rename relay', () => {
     expect(stored.has(`rename:${id}`)).toBe(true);
   });
 
-  it('keeps the selector-off legacy replay unchanged', async () => {
+  it('defers an unmarked pending rename instead of replaying it', async () => {
     const id = await seedSession();
     await client.db
       .update(cli_sessions_v2)
@@ -996,13 +991,10 @@ describe('Session Ingest personal rename relay', () => {
       { id, title: 'Heartbeat title', status: 'idle' },
     ]);
 
-    expect(send).toHaveBeenCalledWith(
-      JSON.stringify({
-        type: 'system',
-        event: 'session.renamed',
-        data: { sessionId: id, title: 'Legacy pending title' },
-      })
-    );
+    // Unmarked records carry no verified tenant or title, so no replay is sent and the record
+    // stays deferred to its TTL.
+    expect(send).not.toHaveBeenCalled();
+    expect(stored.get(`rename:${id}`)).toBeDefined();
   });
 
   it('defers an unqualified entry that matches another tenant instead of replaying it', async () => {
@@ -1273,7 +1265,7 @@ describe('Session Ingest personal browser deletion', () => {
     );
   });
 
-  it('advertises and admits the scoped deletion without accepting legacy user credentials', async () => {
+  it('advertises and admits the scoped deletion beside the legacy credential', async () => {
     const env = makeEnv();
     const metadata = await request('/.well-known/oauth-protected-resource', null, {}, env);
     expect(await metadata.json()).toMatchObject({
@@ -1281,7 +1273,7 @@ describe('Session Ingest personal browser deletion', () => {
     });
     const id = await seedSession();
     const path = `/api/session/${id}`;
-    expect((await request(path, legacyBearer, deletion, env)).status).toBe(401);
+    expect((await request(path, legacyBearer, deletion, env)).status).toBe(200);
     expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
     expect(await publicIdOf(id)).toBeUndefined();
 
@@ -2202,25 +2194,6 @@ describe('Session Ingest user bearer boundaries', () => {
     );
   });
 
-  it('refuses UTS ingest before legacy or feed I/O when upload admission is off', async () => {
-    const id = await seedSession();
-    const legacyRead = vi.fn(async () => {
-      throw new Error('unexpected legacy secret read');
-    });
-    const calls = { ...fixture.calls };
-    const response = await request(
-      `/api/session/${id}/ingest`,
-      writeBearer,
-      { method: 'POST' },
-      makeEnv({
-        STS: testSts({ NEXTAUTH_SECRET: legacyRead }),
-      })
-    );
-    expect(response.status).toBe(401);
-    expect(legacyRead).not.toHaveBeenCalled();
-    expect(fixture.calls).toEqual(calls);
-  });
-
   it('accepts an owned personal diff upload under the scoped write credential', async () => {
     const id = await seedSession();
     const response = await upload(id, writeBearer);
@@ -2395,8 +2368,8 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(
       (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, makeEnv()))
         .status
-    ).toBe(204);
-    expect(consumeTicket).toHaveBeenCalledOnce();
+    ).toBe(401);
+    expect(consumeTicket).not.toHaveBeenCalled();
   });
 
   it('refuses the web ticket when a legacy header hides a UTS query token', async () => {

@@ -152,7 +152,7 @@ const isSignInPageUrl = (url: string): boolean => {
   try {
     const { pathname } = new URL(url);
 
-    return pathname.includes('sign_in') || pathname.includes('device-auth');
+    return pathname.includes('sign_in');
   } catch {
     return false;
   }
@@ -169,8 +169,8 @@ export const getInitialInspectableTabId = ({
     activeTabId === undefined ? undefined : inspectableTabs.find(tab => tab.id === activeTabId);
 
   /*
-   * Kilo's own sign-in and device-auth pages are leftovers, not pages to read: prefer the first
-   * real page and fall back to them only when nothing else is open.
+   * Kilo's own sign-in pages are leftovers, not pages to read: prefer the first real page and
+   * fall back to them only when nothing else is open.
    */
   if (activeTab !== undefined && !isSignInPageUrl(activeTab.url)) {
     return activeTab.id;

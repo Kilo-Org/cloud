@@ -6,6 +6,7 @@ const devCallback = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/ki
 const release = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
 
 describe('build target', () => {
+  // eslint-disable-next-line vitest/no-hooks -- every test stubs env, so one reset protects the next
   afterEach(() => {
     vi.unstubAllEnvs();
   });

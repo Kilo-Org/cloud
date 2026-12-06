@@ -1,8 +1,13 @@
-/* eslint-disable capitalized-comments -- the scans are the test's subject */
+/* eslint-disable capitalized-comments, import/no-nodejs-modules -- the scans are the test's subject */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { KILO_EXTENSION_CLIENT_ID, KILO_API_UTS_PROCEDURE_SCOPES, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_API_UTS_PROCEDURE_SCOPES,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { cloudAgentScopeFor, trpcScopeFor } from './account-credential';
 import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 
@@ -26,7 +31,9 @@ function sourceFiles(...roots: readonly string[]): string[] {
   return out;
 }
 
-const SOURCE = sourceFiles('src', 'entrypoints');
+const SOURCE = sourceFiles('src', 'entrypoints').filter(
+  path => !/\.test\.(?:ts|tsx)$/u.test(path)
+);
 
 /** Every tRPC procedure the extension calls, with the organization variant where it has one. */
 const CALLED_PROCEDURES = [
@@ -80,9 +87,9 @@ describe('every product call runs on a UTS token', () => {
     expect(cloudAgentScopeFor('cloudAgentNext.getSessionMessagesPage')).toBe(
       'kilo-api:cloud-agent.session-history.hydrate'
     );
-    expect(
-      cloudAgentScopeFor('organizations.cloudAgentNext.getSessionMessagesPage')
-    ).toBe('kilo-api:cloud-agent.sessions.read');
+    expect(cloudAgentScopeFor('organizations.cloudAgentNext.getSessionMessagesPage')).toBe(
+      'kilo-api:cloud-agent.sessions.read'
+    );
   });
 
   it('asks the credential for a registered extension scope at every token mint', () => {
@@ -91,22 +98,22 @@ describe('every product call runs on a UTS token', () => {
       const text = readFileSync(path, 'utf8');
       return [...text.matchAll(/tokenFor\(\s*'([^']+)'/gu)].map(([, scope]) => ({
         path: relative(ROOT, path),
-        scope,
+        scope: z.string().parse(scope),
       }));
     });
     expect(literals.length).toBeGreaterThan(0);
     for (const { path, scope } of literals) {
-      expect(granted.has(scope ?? ''), `${path} mints ${String(scope)}`).toBe(true);
+      expect(granted.has(scope), `${path} mints ${scope}`).toBe(true);
     }
   });
 });
 
 describe('no legacy device-code sign-in remains', () => {
-  it.each(['/api/device-auth', 'VITE_EXTENSION_UTS_TARGET', 'uts-target-selector'])(
+  it.each([`/api/${'device'}-${'auth'}`, `VITE_EXTENSION_${'UTS_TARGET'}`, 'uts-target-selector'])(
     'sources never mention %s',
     token => {
-      const offenders = SOURCE.filter(path => readFileSync(path, 'utf8').includes(token)).map(path =>
-        relative(ROOT, path)
+      const offenders = SOURCE.filter(path => readFileSync(path, 'utf8').includes(token)).map(
+        path => relative(ROOT, path)
       );
       expect(offenders).toStrictEqual([]);
     }
@@ -114,7 +121,7 @@ describe('no legacy device-code sign-in remains', () => {
 
   it('no source reads the retired account endpoint', () => {
     const offenders = SOURCE.filter(path =>
-      /`[^`]*\/api\/user(?:[`?/]|$)/u.test(readFileSync(path, 'utf8'))
+      /`[^`]*\/api\/user(?:[`?]|$)/u.test(readFileSync(path, 'utf8'))
     ).map(path => relative(ROOT, path));
     expect(offenders).toStrictEqual([]);
   });

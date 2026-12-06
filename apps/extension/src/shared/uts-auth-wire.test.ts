@@ -17,6 +17,7 @@ import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { UTS_TARGETS } from './uts-target';
 
+const REQUESTED_SCOPES = EXTENSION_UTS_SCOPE_LIST.slice(0, 8);
 const { dev, production } = UTS_TARGETS;
 const state = 'local-state';
 const code = 'A'.repeat(43);
@@ -79,7 +80,7 @@ function accessToken(
 }
 
 function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
-  const issued = EXTENSION_UTS_SCOPE_LIST.map(scope => {
+  const issued = REQUESTED_SCOPES.map(scope => {
     const token = accessToken(target, target.environment, {}, scope);
     return {
       access_token: token,
@@ -284,15 +285,15 @@ describe('token exchange per environment', () => {
         grant_type: 'authorization_code',
         redirect_uri: chrome,
       },
-      scopes: EXTENSION_UTS_SCOPE_LIST,
+      scopes: REQUESTED_SCOPES,
     });
     expect(minted.account.subject).toBe(subject);
-    expect([...minted.tokens.keys()]).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST]);
+    expect([...minted.tokens.keys()]).toStrictEqual([...REQUESTED_SCOPES]);
     expect(issuer.requests.map(request => request.url)).toStrictEqual([`${dev.issuer}/token`]);
     expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([
-      ...targetResources(dev, EXTENSION_UTS_SCOPE_LIST),
+      ...targetResources(dev, REQUESTED_SCOPES),
     ]);
-    expect(issuer.requests[0]?.body.get('scope')).toBe(EXTENSION_UTS_SCOPE_LIST.join(' '));
+    expect(issuer.requests[0]?.body.get('scope')).toBe(REQUESTED_SCOPES.join(' '));
   });
 
   it.each([
@@ -305,7 +306,7 @@ describe('token exchange per environment', () => {
     await expect(
       mintTokens(production, await generateDeviceKey(), {
         fields: { grant_type: 'refresh_token', refresh_token: canonical },
-        scopes: EXTENSION_UTS_SCOPE_LIST,
+        scopes: REQUESTED_SCOPES,
       })
     ).rejects.toMatchObject({ reason: 'issuer' });
   });
@@ -318,7 +319,7 @@ describe('token exchange per environment', () => {
     await expect(
       mintTokens(production, await generateDeviceKey(), {
         fields: { grant_type: 'refresh_token', refresh_token: canonical },
-        scopes: EXTENSION_UTS_SCOPE_LIST,
+        scopes: REQUESTED_SCOPES,
       })
     ).rejects.toMatchObject({ reason: 'issuer' });
   });
@@ -327,7 +328,7 @@ describe('token exchange per environment', () => {
     const issuer = installIssuer();
     await mintTokens(production, await generateDeviceKey(), {
       fields: { grant_type: 'refresh_token', refresh_token: canonical },
-      scopes: EXTENSION_UTS_SCOPE_LIST,
+      scopes: REQUESTED_SCOPES,
     });
     await revokeGrant(production, canonical);
     await revokeGrant(dev, canonical);

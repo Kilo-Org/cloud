@@ -75,7 +75,7 @@ const MODEL_PREFERENCE_WRITE_PROCEDURES = {
 
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
   // The personal transcript page may import stored history, so its receiver asks for the
-  // hydration scope; the organization transcript page is a passive member read.
+  // Hydration scope; the organization transcript page is a passive member read.
   if (path === 'cloudAgentNext.getSessionMessagesPage') {
     return EXTENSION_UTS_SCOPES.cloudAgentHistoryHydrate;
   }

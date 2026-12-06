@@ -2,8 +2,7 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
-import type { SignedInAccount } from '@/src/shared/account-credential';
-import type { AccountCredential } from '@/src/shared/account-credential';
+import type { AccountCredential, SignedInAccount } from '@/src/shared/account-credential';
 import { normalizeOrganizationId } from '@/src/shared/organization-normalization';
 import { loadSidePanelMode, saveSidePanelMode } from '@/src/shared/side-panel-mode';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';

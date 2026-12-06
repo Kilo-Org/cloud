@@ -542,7 +542,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
           return;
         }
-        const storedOwner = ownerRead.owner;
+        const { owner: storedOwner } = ownerRead;
         const hadGrant = previousGrant !== null || storedOwner !== null;
         const reason: CleanupReason =
           status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
@@ -560,7 +560,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         update(status as AccountState);
       });
     },
-    [retireLegacy, runBarrier, target, update, withStoresLock]
+    [runBarrier, target, update, withStoresLock]
   );
 
   const run = useCallback(

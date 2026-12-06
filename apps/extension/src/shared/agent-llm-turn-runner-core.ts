@@ -8,7 +8,7 @@ import {
 import type { AgentConversationEvent } from './agent-conversation';
 import { createTurnErrorEvent } from './agent-turn-error';
 import { runToolCalls } from './agent-tool-results';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { buildGatewayMessagesFromEvents } from './agent-llm-harness';
 import type { KiloGatewayToolCallRequest, KiloGatewayToolDefinition } from './kilo-api-client';
 import {

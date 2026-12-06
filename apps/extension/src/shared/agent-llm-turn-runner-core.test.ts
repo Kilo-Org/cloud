@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createToolCall, createToolResult, createUserMessage } from './agent-conversation';
 import type { AgentConversationEvent } from './agent-conversation';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { maxAgentToolRounds } from './agent-tool-round-limit';
 import type {
   KiloGatewayChatCompletion,

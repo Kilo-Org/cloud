@@ -321,7 +321,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect
-      .poll(() => readExtensionLocalStorage(sidePanel, 'kiloAuth'), { timeout: 5000 })
+      .poll(() => readExtensionLocalStorage(sidePanel, 'kiloAccountOwner'), { timeout: 5000 })
       .toBeUndefined();
     await expect
       .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })

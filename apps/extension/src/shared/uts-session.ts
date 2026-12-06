@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one session module owns commit, refresh, per-scope mint and sign-out */
 import type { UtsTarget } from './uts-target';
 import {
   authorize,
@@ -9,8 +10,15 @@ import {
 } from './uts-auth-wire';
 import type { AccessToken, UtsAuthFailure } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
-import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
+import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { readSession, utsSessionStore, writeSession } from './uts-session-store';
+
+/*
+ * Sign-in and the stored-grant check need the account's email, nothing else. One mint carries at
+ * most eight scopes, so the grant is created with every authorized scope and each receiver's
+ * token is minted on demand by `utsAccessToken`.
+ */
+const CHECK_IN_SCOPES = [EXTENSION_UTS_SCOPES.profileRead] as const;
 
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
@@ -60,7 +68,7 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
   try {
     const minted = await mintTokens(target, keys, {
       fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
-      scopes: EXTENSION_UTS_SCOPE_LIST,
+      scopes: CHECK_IN_SCOPES,
     });
     if (
       minted.account.grantId !== current.account.grantId ||
@@ -129,7 +137,7 @@ export function signInUts(
       // Let the bounded exchange finish so we can revoke a grant the issuer already created.
       const minted = await mintTokens(target, keys, {
         fields: { grant_type: 'authorization_code', ...code },
-        scopes: EXTENSION_UTS_SCOPE_LIST,
+        scopes: CHECK_IN_SCOPES,
       });
       const { account, refreshToken } = minted;
       if (refreshToken === undefined) {

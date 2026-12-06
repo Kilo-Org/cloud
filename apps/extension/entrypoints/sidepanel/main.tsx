@@ -20,8 +20,8 @@ const queryClient = new QueryClient({
   },
 });
 
-// Every build signs in with UTS: a local build with the local issuer, a release build with
-// production. There is no legacy device-code entry and no build-time switch.
+// Every build signs in with UTS: local builds use the local issuer, release builds use production.
+// There is no legacy device-code entry and no build-time switch.
 createRoot(root).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>

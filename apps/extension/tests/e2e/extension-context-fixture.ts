@@ -272,6 +272,132 @@ export const launchExtensionContext = async (
   };
 };
 
+const UTS_PRODUCTION_ORIGIN = 'https://uts.kiloapps.io';
+const KILO_API_PRODUCTION_ORIGIN = 'https://app.kilo.ai';
+const UTS_ACCOUNT_DATABASE = 'kilo-uts-account-production';
+const EXTENSION_CLIENT_ID = 'kilo-extension';
+
+/** The scope every Agents read asks for, and the one a spec keys its per-account fixtures by. */
+export const EXTENSION_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
+
+/** One seeded UTS account: the grant the panel stores and the profile it reads back. */
+export interface ExtensionUtsIdentity {
+  readonly email: string;
+  readonly grantId: string;
+  readonly subject: string;
+}
+
+export const DEFAULT_UTS_IDENTITY: ExtensionUtsIdentity = {
+  email: 'user@kilo.ai',
+  grantId: '6f9619ff-8b86-4d01-b42d-00cf4fc964ff',
+  subject: 'user-1',
+};
+
+/* A refresh credential of the shape `FirstPartyRefreshTokenSchema` accepts. Nothing rotates it. */
+const SEEDED_REFRESH_TOKEN = `kilo_rt_${'A'.repeat(21)}A${'A'.repeat(42)}A`;
+
+/**
+ * One claim-valid UTS access token for an identity and scope. Fixed claims make the token stable
+ * across mints, so a spec can key its per-account API fixture by the bearer the panel sends.
+ */
+export const extensionUtsAccessToken = (identity: ExtensionUtsIdentity, scope: string): string =>
+  [
+    Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'at+jwt' }), 'utf8').toString('base64url'),
+    Buffer.from(
+      JSON.stringify({
+        aud: scope.slice(0, scope.indexOf(':')),
+        client_id: EXTENSION_CLIENT_ID,
+        env: 'production',
+        exp: 4_102_444_800,
+        iat: 1,
+        iss: UTS_PRODUCTION_ORIGIN,
+        jti: identity.grantId,
+        scope,
+        sid: identity.grantId,
+        sub: identity.subject,
+      }),
+      'utf8'
+    ).toString('base64url'),
+    'fixture-signature',
+  ].join('.');
+
+interface UtsRouteState {
+  identity: ExtensionUtsIdentity;
+}
+
+const utsRouteStates = new WeakMap<BrowserContext, UtsRouteState>();
+
+const issuedTokens = (
+  identity: ExtensionUtsIdentity,
+  scopes: readonly string[]
+): {
+  access_token: string;
+  audience: string;
+  expires_in: number;
+  scope: string;
+  token_type: string;
+}[] =>
+  scopes.map(scope => ({
+    access_token: extensionUtsAccessToken(identity, scope),
+    audience: scope.slice(0, scope.indexOf(':')),
+    expires_in: 3600,
+    scope,
+    token_type: 'Bearer',
+  }));
+
+/**
+ * The token, revoke and profile endpoints a seeded grant needs. Routes are installed once per
+ * context; later seeds only move the identity the handlers answer with.
+ */
+const installUtsRoutes = (context: BrowserContext, identity: ExtensionUtsIdentity): void => {
+  const existing = utsRouteStates.get(context);
+
+  if (existing !== undefined) {
+    existing.identity = identity;
+    return;
+  }
+
+  const state: UtsRouteState = { identity };
+  utsRouteStates.set(context, state);
+
+  void context.route(`${UTS_PRODUCTION_ORIGIN}/token`, async route => {
+    const fields = new URLSearchParams(route.request().postData() ?? '');
+    const scopes = (fields.get('scope') ?? '').split(' ').filter(Boolean);
+    const tokens = issuedTokens(state.identity, scopes);
+    const [first] = tokens;
+
+    if (first === undefined) {
+      await route.fulfill({ json: { error: 'invalid_request' }, status: 400 });
+      return;
+    }
+
+    await route.fulfill({
+      json: {
+        access_token: first.access_token,
+        expires_in: first.expires_in,
+        issued_tokens: tokens,
+        ...(fields.get('grant_type') === 'authorization_code'
+          ? { refresh_token: SEEDED_REFRESH_TOKEN, refresh_token_expires_in: 3600 }
+          : {}),
+        scope: first.scope,
+        token_type: first.token_type,
+      },
+      status: 200,
+    });
+  });
+
+  void context.route(`${UTS_PRODUCTION_ORIGIN}/revoke`, route =>
+    route.fulfill({ body: '', status: 200 })
+  );
+
+  void context.route(`${KILO_API_PRODUCTION_ORIGIN}/api/profile`, route =>
+    route.fulfill({
+      json: { user: { email: state.identity.email, id: state.identity.subject } },
+      status: 200,
+    })
+  );
+};
+
 export const setExtensionStorage = async (
   page: Page,
   items: Record<string, unknown>
@@ -315,8 +441,86 @@ export const setExtensionStorage = async (
   );
 };
 
-export const seedExtensionAuth = (page: Page): Promise<void> =>
-  setExtensionStorage(page, { kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' } });
+/**
+ * Seed the UTS account the panel checks on load: one active grant in the environment's
+ * IndexedDB, a non-extractable device key pair the token call signs DPoP with, and the token,
+ * revoke and profile endpoints that answer for it.
+ */
+export const seedExtensionAuth = async (
+  page: Page,
+  identity: ExtensionUtsIdentity = DEFAULT_UTS_IDENTITY
+): Promise<void> => {
+  installUtsRoutes(page.context(), identity);
+  await page.evaluate(
+    async ({
+      account,
+      database,
+      refreshToken,
+    }: {
+      account: { grantId: string; subject: string };
+      database: string;
+      refreshToken: string;
+    }) => {
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+        'sign',
+        'verify',
+      ]);
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const request = indexedDB.open(database, 1);
+      request.addEventListener(
+        'upgradeneeded',
+        () => {
+          request.result.createObjectStore('session');
+        },
+        { once: true }
+      );
+      request.addEventListener(
+        'error',
+        () => {
+          opened.reject(request.error);
+        },
+        { once: true }
+      );
+      request.addEventListener(
+        'success',
+        () => {
+          opened.resolve(request.result);
+        },
+        { once: true }
+      );
+      const databaseHandle = await opened.promise;
+      try {
+        const written = Promise.withResolvers<void>();
+        const transaction = databaseHandle.transaction('session', 'readwrite');
+        transaction.addEventListener(
+          'complete',
+          () => {
+            written.resolve();
+          },
+          { once: true }
+        );
+        transaction.addEventListener(
+          'error',
+          () => {
+            written.reject(transaction.error);
+          },
+          { once: true }
+        );
+        transaction
+          .objectStore('session')
+          .put({ account, keys, kind: 'active', refreshToken }, 'account');
+        await written.promise;
+      } finally {
+        databaseHandle.close();
+      }
+    },
+    {
+      account: { grantId: identity.grantId, subject: identity.subject },
+      database: UTS_ACCOUNT_DATABASE,
+      refreshToken: SEEDED_REFRESH_TOKEN,
+    }
+  );
+};
 
 export const setExtensionSyncStorage = async (
   page: Page,

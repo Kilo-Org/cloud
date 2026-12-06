@@ -11,7 +11,6 @@ import { checkUtsSession, signInUts, signOutUts, utsAccessToken } from './uts-se
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
 import type { readSession, writeSession } from './uts-session-store';
-import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import { UTS_TARGETS } from './uts-target';
 
 const store = vi.hoisted(() => ({
@@ -64,13 +63,15 @@ function tokenResponse(
   refreshToken: string | undefined,
   sid: string = crypto.randomUUID()
 ): Response {
-  const issued = EXTENSION_UTS_SCOPE_LIST.map(tokenScope => ({
-    access_token: accessToken('development', sid, tokenScope),
-    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
-    expires_in: 600,
-    scope: tokenScope,
-    token_type: 'Bearer' as const,
-  }));
+  const issued = [
+    {
+      access_token: accessToken('development', sid, scope),
+      audience: scope.slice(0, scope.indexOf(':')),
+      expires_in: 600,
+      scope,
+      token_type: 'Bearer' as const,
+    },
+  ];
   const [first] = issued;
   if (first === undefined) {
     throw new Error('the extension requests at least one scope');
@@ -240,7 +241,7 @@ describe('extension account session commitment', () => {
     expect(sessions.has('production')).toBe(false);
   });
 
-  it('serves each receiver the scope token the sign-in minted', async context => {
+  it('serves the profile read the sign-in minted', async context => {
     setup(context);
     const network = installNetwork();
     const signingIn = signInUts(dev, identity, new AbortController().signal);
@@ -253,7 +254,7 @@ describe('extension account session commitment', () => {
     }
     const requestsAfterSignIn = network.urls.length;
 
-    const gateway = await utsAccessToken(dev, 'kilo-gateway:inference', {
+    const profile = await utsAccessToken(dev, 'kilo-api:profile.read', {
       account: { grantId: signed.grantId, subject },
       signal: new AbortController().signal,
     });
@@ -261,13 +262,13 @@ describe('extension account session commitment', () => {
     expect(network.urls).toHaveLength(requestsAfterSignIn);
     const [, encoded] = z
       .tuple([z.literal('header'), z.string(), z.literal('signature')])
-      .parse(gateway.split('.'));
+      .parse(profile.split('.'));
     const payload = attributesSchema.parse(
       JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
     );
     expect(payload).toMatchObject({
-      aud: 'kilo-gateway',
-      scope: 'kilo-gateway:inference',
+      aud: 'kilo-api',
+      scope: 'kilo-api:profile.read',
     });
   });
 

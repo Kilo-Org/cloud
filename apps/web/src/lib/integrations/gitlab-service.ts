@@ -25,7 +25,10 @@ import {
   resetCodeReviewConfigForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
-import { enrollGitLabForgeGrant } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import {
+  enrollGitLabForgeGrant,
+  gitLabForgeBearer,
+} from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -1066,32 +1069,19 @@ async function provisionGitLabProjectAccessToken(
     });
   }
 
-  // A runtime call answers only for a project this connection may administer. The check runs on
-  // the credential that would mint the bot token, so a caller can never widen the connection to a
-  // project it does not hold Maintainer on, and a refusal never falls back to provisioning.
+  // A runtime call answers only for a project the caller's live `git-forge` grant authorizes. The
+  // grant check is separate from the credential release below, so a stored credential that is
+  // missing or broken can still recover while the grant is live, and a healthy read never resolves
+  // the project credential twice.
   if (!enrollment) {
-    // A runtime caller must hold the live project grant before anything is minted or returned:
-    // the grant is what binds this connection to the caller's consent for this project.
-    const grant = await readGitLabProjectAccessToken(integration, projectIdStr, actor, false).catch(
-      error => {
-        if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') return null;
-        throw error;
-      }
-    );
-    if (grant === null) {
+    const bearer = await gitLabForgeBearer(actor, integration.id, projectIdStr);
+    if (bearer.kind === 'refused') {
       throw new TRPCError({ code: 'UNAUTHORIZED', message: GITLAB_RECONNECT_REQUIRED_MESSAGE });
     }
-
-    const authorityToken = await getValidGitLabToken(integration, actor);
-    const accessLevel = await fetchGitLabProjectAccessLevel(
-      authorityToken,
-      projectIdStr,
-      instanceUrl
-    );
-    if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
+    if (bearer.kind === 'unavailable') {
       throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: `Cannot use a bot token for project ${projectId}. You need Maintainer role or higher.`,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'GitLab project authorization is temporarily unavailable.',
       });
     }
   }
@@ -1265,6 +1255,15 @@ async function provisionGitLabProjectAccessToken(
   });
 
   const userToken = await getValidGitLabToken(integration, actor);
+  // Minting needs the connection's own credential to hold Maintainer on the project, so a caller
+  // can never widen the connection to a project it does not administer.
+  const accessLevel = await fetchGitLabProjectAccessLevel(userToken, projectIdStr, instanceUrl);
+  if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `Cannot use a bot token for project ${projectId}. You need Maintainer role or higher.`,
+    });
+  }
   const expiresAt = calculateProjectAccessTokenExpiry(365);
 
   try {

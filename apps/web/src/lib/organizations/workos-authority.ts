@@ -47,5 +47,9 @@ export async function lookupRequiredSso(
   const policy = await resolveEffectiveOrganizationSsoPolicy(appOrganizationId);
   if (policy.status === 'not_required') return null;
   if (policy.status === 'misconfigured') throw new Error('SSO policy is unavailable');
-  return lookupSso(policy.sourceOrganizationId);
+  const authority = await lookupSso(policy.sourceOrganizationId);
+  // A required policy whose WorkOS organization cannot be resolved refuses instead of silently
+  // skipping the SSO check.
+  if (authority === null) throw new Error('SSO authority is unavailable');
+  return authority;
 }

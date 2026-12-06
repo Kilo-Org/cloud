@@ -123,9 +123,9 @@ it('retains legacy session issuance while the family gate is false', async () =>
   expect(createDelegatedResourceToken).not.toHaveBeenCalled();
 });
 
-it.each(['pages', 'pages-dev'])('refuses %s tokens for organizations', async resource => {
+it.each(['pages', 'pages-dev'])('refuses %s tokens for organizations', async scope => {
   jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
-  const response = await post(JSON.stringify({ resource }));
+  const response = await post(JSON.stringify({ scope }));
   expect(response.status).toBe(403);
   expect(createDelegatedResourceToken).not.toHaveBeenCalled();
   expect(generateOrganizationApiToken).not.toHaveBeenCalled();

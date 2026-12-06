@@ -102,7 +102,6 @@
       "uts:preview-session.issue",
       "uts:preview-session.verify",
       "uts:token-exchange",
-      "uts:workflow-token.mint",
       "uts:delegation-renew",
       "uts:sandbox-grant.issue",
       "uts:sandbox-token.mint"
@@ -125,6 +124,7 @@
       "uts:accounts.import",
       "uts:accounts.read",
       "uts:token-exchange",
+      "uts:workflow-token.mint",
       "uts:discord-stream.issue",
       "user-data-export:internal.dispatch",
       "user-data-export:internal.download",

@@ -67,6 +67,17 @@ jest.mock('@/lib/integrations/platforms/gitlab/credential-broker-client', () => 
   fetchGitLabCredential: mockFetchGitLabCredential,
 }));
 
+jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({
+  ...jest.requireActual<typeof import('@/lib/integrations/platforms/gitlab/forge-grant')>(
+    '@/lib/integrations/platforms/gitlab/forge-grant'
+  ),
+  gitLabForgeBearer: jest.fn(async () => ({
+    kind: 'token',
+    token: 'grant-proof',
+    actor: { userId: 'fixture-user' },
+  })),
+}));
+
 const KEY_ID = 'gitlab-service-test-key';
 const keyPair = generateKeyPairSync('rsa', {
   modulusLength: 2048,

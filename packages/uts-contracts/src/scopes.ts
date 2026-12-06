@@ -1207,6 +1207,7 @@ export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
+  'kilo-api:organizations.mcp-guardrails.write',
   // Managed code indexing: the receiver admits each exact operation scope only under
   // KILO_API_BEARER_ACCEPT, and binds the signed org before any index read or write.
   'kilo-api:indexing.enabled',

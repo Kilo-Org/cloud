@@ -715,13 +715,9 @@ async function settleIdentity(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const settled = await deps.methods.store(async store => {
-      // The account resolution can fail retryably (a transient resolver outage). Read it before
-      // the code is consumed, so that answer leaves the code still redeemable.
-      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
-      if (expectedAccount instanceof Response) return expectedAccount;
-      if (expectedAccount === undefined) {
-        return refusal('link_required', 'no account holds this address');
-      }
+      // Proof of mailbox possession comes first: no account state is read or enrolled for an
+      // unproved address. A retryable resolution failure after a valid code returns 503 and the
+      // app asks for a new code; the proof is never checked before this statement consumes it.
       const verified = await store.verifyEmailCode({
         environment: deps.config.environment,
         emailHash,
@@ -747,6 +743,11 @@ async function settleIdentity(
         return refusal('invalid_grant', 'the sign-in was refused');
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
+      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
+      if (expectedAccount instanceof Response) return expectedAccount;
+      if (expectedAccount === undefined) {
+        return refusal('link_required', 'no account holds this address');
+      }
       return await store.finishResolvedEmail({
         environment: deps.config.environment,
         sessionTokenHash,

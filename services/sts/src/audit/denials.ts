@@ -113,8 +113,8 @@ export type DeployTokenDenial = DenialBase & {
   kind: 'deploy_token';
   reason: DeployTokenDenialReason;
   /**
-   * What the caller asked for. Absent on rows in flight from a version before the field existed;
-   * those were all creations, so every reader treats absent as `create`.
+   * What the caller asked for. Absent on rows from before the field existed; `denialOperation`
+   * infers it from the revoke id.
    */
   operation?: CiCredentialOperation;
   tokenId?: string;
@@ -130,7 +130,10 @@ export type GithubAppTokenDenial = DenialBase & {
 export type DbMigrationLeaseDenial = DenialBase & {
   kind: 'db_migration_lease';
   reason: DbMigrationLeaseDenialReason;
-  /** As on a deploy-token denial: absent means an in-flight creation. */
+  /**
+   * What the caller asked for. Absent on rows from before the field existed; `denialOperation`
+   * infers it from the revoke id.
+   */
   operation?: CiCredentialOperation;
   target?: DbMigrationLeaseTarget;
   leaseId?: string;

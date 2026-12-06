@@ -62,9 +62,29 @@ const HOUR_MS = 60 * 60 * 1000;
 /**
  * DO KV key holding the caller that started a lease's drop, by row slot. A later run attempt may
  * revoke the lease an earlier one issued, and the alarm may finish that drop after the caller is
- * gone; the key is what lets the audit name the revoker without a SQLite column.
+ * gone; the key is what lets the audit name the revoker without a SQLite column. Only the caller
+ * that starts the drop writes it: one joining a drop already in flight is not its revoker.
  */
 const REVOKER_KEY_PREFIX = 'db-migration-lease:revoker:';
+
+/**
+ * DO KV key holding a drop Postgres confirmed whose audit row could not commit, by row slot. The
+ * role is gone, so the row must end `dropped` with that audit row whenever it can commit, even
+ * after an `unconfirmed` lease would normally owe nothing: the entry is retried by the alarm and
+ * cleared only by the commit that records it.
+ */
+const PENDING_DROP_KEY_PREFIX = 'db-migration-lease:pending-drop:';
+
+/** What a confirmed drop still owes: the audit row, and the row state that commits with it. */
+const PendingDropSchema = z.strictObject({
+  result: z.enum(['dropped', 'gone']),
+  caller: GithubHttpCallerSchema,
+  cause: z.enum(['caller', 'expired', 'late', 'audit_failed']),
+  attempts: z.number().int().nonnegative(),
+  retryAt: z.number().int(),
+});
+
+type PendingDrop = z.infer<typeof PendingDropSchema>;
 
 const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) });
 
@@ -291,8 +311,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         .run();
     }
     // The alarm may finish this drop: the row keeps whoever asked for it, so the audit names the
-    // run attempt that revoked rather than the one that issued the lease.
-    this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
+    // run attempt that revoked rather than the one that issued the lease. A caller whose drop
+    // joins one already in flight started nothing, so the initiating attempt's caller stays.
+    if (!this.#dropping.has(row.leaseId)) {
+      this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
+    }
 
     try {
       const outcome = await this.#dropOnce(row.slot, row.leaseId);
@@ -304,9 +327,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
   /**
    * Alarm loop:
-   * 1. Drops active leases whose `expiresAt <= now` and retries owed drops past `dropRetryAt`.
-   * 2. Marks drops older than `expiresAt + 24h` as `unconfirmed` and audits them.
-   * 3. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
+   * 1. Retries confirmed drops whose audit row could not commit, so the row ends `dropped` with
+   *    its audit rather than falling into `unconfirmed`.
+   * 2. Drops active leases whose `expiresAt <= now` and retries owed drops past `dropRetryAt`.
+   * 3. Marks drops older than `expiresAt + 24h` as `unconfirmed` and audits them.
+   * 4. Relays audit events to `AUDIT_QUEUE` and prunes rows past retention.
    */
   override async alarm(): Promise<void> {
     const now = Date.now();
@@ -356,15 +381,27 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .limit(DB_MIGRATION_LEASE_DROPS_PER_ALARM)
       .all();
 
+    // A drop Postgres confirmed retries its audit before the give-up below: the role is gone, so a
+    // row past the cleanup window must commit `dropped`, not `unconfirmed`.
+    for (const { slot, entry } of this.#pendingDrops()) {
+      if (entry.retryAt > now) continue;
+      const row = this.#rowForSlot(slot);
+      if (row !== undefined && this.#dropping.has(row.leaseId)) continue;
+      await this.#recordDropped(slot, entry.caller, entry.cause, entry.result);
+    }
+
     for (const row of owed) {
       if (row.dropCause === null) continue;
+      // Its confirmed drop retries above: giving up would report a role that is gone, and a drop
+      // now would only repeat the write that already succeeded.
+      if (this.#pendingDropFor(row.slot) !== null) continue;
       if (now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS) {
         // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
         // drop, and that no drop in flight owns, may be given up on.
         if (this.#dropping.has(row.leaseId)) continue;
         const current = this.#rowForSlot(row.slot);
         if (current === undefined || current.dropCause === null) continue;
-        const caller = parseStoredCaller(current.caller);
+        const caller = this.#dropCaller(current);
         if (!(await this.#markUnconfirmed(current, caller, now))) continue;
         console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {
           workload: current.workload,
@@ -609,22 +646,27 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const row = this.#rowForSlot(slot);
     if (row === undefined || row.state === 'dropped') {
       this.#clearRevoker(slot);
+      this.#clearPendingDrop(slot);
       return 'done';
     }
     // A creation that never made a role owes no drop; an unconfirmed lease may still own one.
     if (row.dropCause === null && row.state !== 'unconfirmed') {
       this.#clearRevoker(slot);
+      this.#clearPendingDrop(slot);
       return 'done';
     }
     // Only a caller revokes an unconfirmed lease (the alarm gives up on it), so its drop is theirs.
     const cause = row.dropCause ?? 'caller';
     // The caller that asked for this drop may differ from the one that issued the lease, and the
-    // alarm may finish a caller's drop: whoever asked is kept in KV until the drop ends.
-    const caller = this.#revokerFor(row.slot) ?? parseStoredCaller(row.caller);
+    // alarm may finish a caller's drop: whichever attempt started the drop is the one named.
+    const caller = this.#dropCaller(row);
     const resolved = await this.#resolveConnection(row.target);
     if (resolved.status !== 'ok') {
       return await this.#recordDropFailure(slot, caller, cause, now, resolved.detail);
     }
+    // The instant this attempt asks Postgres, not the instant it answers: a `gone` proves nothing
+    // for a create still in flight, and this attempt's own wait says nothing about that create.
+    const dropStartedAt = Date.now();
     const { outcome: dropped } = await this.#withConnectionRetry(() =>
       DbMigrationLeaseDO.postgresClient.dropLease(resolved.connection, row.roleName)
     );
@@ -633,7 +675,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // was created before that window and cannot be one.
     const provisionalUntil =
       row.createdAt + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_LEASE_QUERY_TIMEOUT_MS;
-    if (dropped.status === 'gone' && row.state !== 'active' && Date.now() < provisionalUntil) {
+    if (
+      dropped.status === 'gone' &&
+      row.state !== 'active' &&
+      dropStartedAt < provisionalUntil
+    ) {
       this.#db
         .update(schema.dbMigrationLease)
         .set({ dropCause: cause, dropRetryAt: provisionalUntil })
@@ -696,8 +742,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
   /**
    * Ends a lease Postgres confirmed dropped, its audit row committed with the row's state. A
-   * missing audit row leaves the row owed: the drop is idempotent, so the retry finds the role
-   * gone and commits both.
+   * missing audit row records a pending drop: the drop is idempotent and the alarm retries it, so
+   * the row ends `dropped` with its audit even when the lease is already `unconfirmed`.
    */
   async #recordDropped(
     slot: number,
@@ -708,11 +754,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const row = this.#rowForSlot(slot);
     if (row === undefined || row.state === 'dropped') {
       this.#clearRevoker(slot);
+      this.#clearPendingDrop(slot);
       return 'done';
     }
     // An unconfirmed lease owes no drop any more but may still own a role: a caller's drop ends it.
     if (row.dropCause === null && row.state !== 'unconfirmed') {
       this.#clearRevoker(slot);
+      this.#clearPendingDrop(slot);
       return 'done';
     }
     const committed = await this.#commitWithAudit(
@@ -749,12 +797,23 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     );
     if (committed) {
       this.#clearRevoker(slot);
+      this.#clearPendingDrop(slot);
       return 'done';
     }
-    // The drop is confirmed but could not be recorded with its audit row: the row stays owed and
-    // retries on the same backoff as a failed drop. The retry finds the role gone and commits both.
-    const attempts = (this.#rowForSlot(slot)?.dropAttempts ?? 0) + 1;
+    // The drop is confirmed but could not be recorded with its audit row: the row and the KV
+    // entry both keep the retry, so a lease that is already `unconfirmed` (and owes no drop on its
+    // row) still retries its confirmed one.
+    const previous = this.#pendingDropFor(slot);
+    const attempts =
+      Math.max(previous?.attempts ?? 0, this.#rowForSlot(slot)?.dropAttempts ?? 0) + 1;
     const retryAt = Date.now() + dropBackoffMs(attempts);
+    this.ctx.storage.kv.put(this.#pendingDropKey(slot), {
+      result,
+      caller,
+      cause,
+      attempts,
+      retryAt,
+    } satisfies PendingDrop);
     this.#db
       .update(schema.dbMigrationLease)
       .set({ dropRetryAt: retryAt, dropAttempts: attempts })
@@ -840,8 +899,58 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     return raw === undefined ? null : parseStoredCaller(raw);
   }
 
+  /** Who a drop of this row is audited as: the attempt that started it, else the lease's caller. */
+  #dropCaller(row: DbMigrationLeaseRow): DbMigrationLeaseAuditCaller {
+    return this.#revokerFor(row.slot) ?? parseStoredCaller(row.caller);
+  }
+
   #clearRevoker(slot: number): void {
     this.ctx.storage.kv.delete(this.#revokerKey(slot));
+  }
+
+  /** The KV key holding a confirmed drop of this slot that still owes its audit row. */
+  #pendingDropKey(slot: number): string {
+    return `${PENDING_DROP_KEY_PREFIX}${slot}`;
+  }
+
+  /** The confirmed drop this slot still owes, if any; an unreadable entry is dropped. */
+  #pendingDropFor(slot: number): PendingDrop | null {
+    const key = this.#pendingDropKey(slot);
+    const raw: unknown = this.ctx.storage.kv.get(key);
+    if (raw === undefined) return null;
+    const parsed = PendingDropSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.error('sts: db migration lease pending drop is unreadable; it is dropped', {
+        reason: errorName(parsed.error),
+      });
+      this.ctx.storage.kv.delete(key);
+      return null;
+    }
+    return parsed.data;
+  }
+
+  #pendingDrops(): Array<{ slot: number; entry: PendingDrop }> {
+    const pending: Array<{ slot: number; entry: PendingDrop }> = [];
+    for (const [key, raw] of this.ctx.storage.kv.list<unknown>({
+      prefix: PENDING_DROP_KEY_PREFIX,
+    })) {
+      const rawSlot = key.slice(PENDING_DROP_KEY_PREFIX.length);
+      const slot = Number(rawSlot);
+      const parsed = PendingDropSchema.safeParse(raw);
+      if (!/^\d+$/.test(rawSlot) || !parsed.success) {
+        console.error('sts: db migration lease pending drop is unreadable; it is dropped', {
+          reason: 'entry does not parse',
+        });
+        this.ctx.storage.kv.delete(key);
+        continue;
+      }
+      pending.push({ slot, entry: parsed.data });
+    }
+    return pending;
+  }
+
+  #clearPendingDrop(slot: number): void {
+    this.ctx.storage.kv.delete(this.#pendingDropKey(slot));
   }
 
   /**
@@ -1161,13 +1270,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
   #pruneRows(now: number): void {
     const cutoff = now - DB_MIGRATION_LEASE_ROW_RETENTION_MS;
+    const pendingSlots = this.#pendingDrops().map(pending => pending.slot);
     const pruned = this.#db
       .delete(schema.dbMigrationLease)
       .where(
         and(
           isNull(schema.dbMigrationLease.dropCause),
           isNotNull(schema.dbMigrationLease.endedAt),
-          lt(schema.dbMigrationLease.endedAt, cutoff)
+          lt(schema.dbMigrationLease.endedAt, cutoff),
+          // A confirmed drop still owes its audit row: its row outlives retention until it can.
+          pendingSlots.length === 0
+            ? undefined
+            : notInArray(schema.dbMigrationLease.slot, pendingSlots)
         )
       )
       .returning({ slot: schema.dbMigrationLease.slot })
@@ -1200,6 +1314,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .limit(1)
       .get();
     if (nextRetry !== undefined) candidates.push(nextRetry.dropRetryAt ?? now);
+    for (const { entry } of this.#pendingDrops()) candidates.push(entry.retryAt);
     const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
     if (auditAt !== null) candidates.push(auditAt);
 

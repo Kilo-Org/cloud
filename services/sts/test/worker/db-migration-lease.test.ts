@@ -1139,6 +1139,28 @@ const droppedEvents = () =>
       .map(event => `${event.data.outcome}:${event.data.outcomeDetail ?? ''}`)
   );
 
+const droppedEventAttributes = () =>
+  runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+    state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray()
+      .map(
+        row =>
+          JSON.parse(row.event) as {
+            type: string;
+            data: { attributes: Record<string, unknown> };
+          }
+      )
+      .filter(event => event.type === 'ai.kilo.sts.db_migration_lease.dropped')
+      .map(event => event.data.attributes)
+  );
+
+/** The KV keys of confirmed drops still owed an audit row. */
+const pendingDropKeys = () =>
+  runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+    [...state.storage.kv.list({ prefix: 'db-migration-lease:pending-drop:' })].map(([key]) => key)
+  );
+
 describe('db migration lease drop and create races', () => {
   const directCaller = (runId: string) => ({
     workload: 'ci-db-migrate-app-staging',
@@ -1493,6 +1515,89 @@ describe('db migration lease drop ambiguity and audit', () => {
     );
     expect(events).toHaveLength(1);
     expect(events[0]?.data.attributes).toMatchObject({ runId: '889301', runAttempt: '2' });
+  });
+
+  it('commits a confirmed drop whose audit failed even after its lease is unconfirmed', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const claims = makeClaims({ run_id: '889302' });
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      claims
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    // The drops keep failing; past the cleanup window the alarm gives up on the row, which then
+    // owes no drop on its own state.
+    fakePg.dropResult = { status: 'unavailable', detail: 'SQLSTATE 08006' };
+    vi.setSystemTime(start + 301_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    const giveUpAt = start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS;
+    vi.setSystemTime(giveUpAt);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({ state: 'unconfirmed', drop_cause: null });
+
+    // Postgres confirms the drop, but its audit row cannot commit: the pending entry keeps it.
+    fakePg.dropResult = { status: 'gone' };
+    const prepareAppend = vi
+      .spyOn(AuditLog.prototype, 'prepareAppend')
+      .mockRejectedValueOnce(new Error('queue down'));
+    const failed = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    prepareAppend.mockRestore();
+    expect(failed.status).toBe(503);
+    expect(await leaseRow()).toMatchObject({ state: 'unconfirmed', drop_cause: null });
+    expect(await pendingDropKeys()).toHaveLength(1);
+
+    // The alarm retries the confirmed drop and commits its state with the audit row.
+    vi.setSystemTime(giveUpAt + 60_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await pendingDropKeys()).toEqual([]);
+    expect(await droppedEvents()).toEqual([
+      'failure:drop_failed',
+      'failure:unconfirmed',
+      'success:caller',
+    ]);
+  });
+
+  it('audits the attempt that started an owed drop when the alarm gives up on it', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889304', run_attempt: '1' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    // The expiry drop fails; a later attempt of the same run starts the lease's next drop, and
+    // the alarm gives up on that attempt's drop 24 hours past expiry.
+    fakePg.dropResult = { status: 'unavailable', detail: 'SQLSTATE 08006' };
+    vi.setSystemTime(start + 301_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    const revoked = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      makeClaims({ run_id: '889304', run_attempt: '2' })
+    );
+    expect(revoked.status).toBe(503);
+
+    vi.setSystemTime(start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({ state: 'unconfirmed', drop_cause: null });
+    expect((await droppedEventAttributes()).at(-1)).toMatchObject({
+      runId: '889304',
+      runAttempt: '2',
+      cause: 'expired',
+      result: 'unconfirmed',
+    });
   });
 });
 

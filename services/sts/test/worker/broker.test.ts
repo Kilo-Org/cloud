@@ -1,12 +1,14 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { clearDenialBuffers } from '../../src/audit/denials';
 import { SecretsBroker } from '../../src/broker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { BundleDO } from '../../src/dos/BundleDO';
-import { getBundleStub } from '../../src/dos/stubs';
+import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
 import { policyIndex } from '../../src/policy';
 import { stubOfflineNetwork } from './manager';
-import { resetBundleObject } from './reset';
+import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
 
 beforeEach(async () => {
@@ -161,6 +163,44 @@ describe('SecretsBroker', () => {
       caller: 'o11y',
     });
     expect(errors).not.toHaveBeenCalledWith('sts: bundle object call failed', expect.anything());
+  });
+
+  it('denies and audits an unauthorized caller before reading its malformed body', async () => {
+    clearDenialBuffers();
+    await resetDenialObject(getDenialStub(env, config));
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+    const hops: Promise<unknown>[] = [];
+    const ctx = {
+      props: { caller: 'not-a-workload' },
+      waitUntil: (hop: Promise<unknown>) => hops.push(hop),
+      passThroughOnException: () => undefined,
+    } as unknown as ExecutionContext;
+
+    // The policy refusal comes first, so the malformed body is never read and still costs no hop.
+    const result = await new SecretsBroker(ctx, env).getBundle({ ifNoneMatch: 'not-an-etag' });
+    await Promise.all(hops);
+
+    expect(result).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(getByName).not.toHaveBeenCalled();
+    expect(warns).not.toHaveBeenCalledWith(
+      'sts: bundle request refused: it is not a bundle request',
+      expect.anything()
+    );
+    const rows = await runInDurableObject(getDenialStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ denial: string }>('SELECT denial FROM denial_window')
+        .toArray()
+        .map(row => JSON.parse(row.denial))
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        channel: 'worker-binding',
+        reason: 'unknown_workload',
+        actor: 'not-a-workload',
+        claims: {},
+      })
+    );
   });
 
   it('clears the deadline timer when the bundle object answers in time', async () => {

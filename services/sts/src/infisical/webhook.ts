@@ -113,7 +113,8 @@ export type WebhookRequest = {
  * the others keep the key already loaded. A signature that fails is checked again against a
  * freshly loaded secret, and a failed first load is retried by one request, each at most once per
  * `WEBHOOK_KEY_RELOAD_MS`; requests meanwhile answer 503. A failed reload keeps the key already
- * loaded.
+ * loaded and is remembered for that interval: a delivery the held key cannot prove answers 503,
+ * so a rotated secret is retried rather than dropped, while one the held key does prove verifies.
  */
 export class WebhookGate {
   /** The newest loaded key, by the time its load started. */
@@ -122,6 +123,10 @@ export class WebhookGate {
   private lastLoadAt: number | null = null;
   /** When the latest failed load started while no key was loaded; null once one is. */
   private failedAt: number | null = null;
+  /** Whether the latest reload failed while another key stayed loaded; cleared by any load. */
+  private reloadFailed = false;
+  /** The error that latest reload threw, answered as 503 until the reload cooldown ends. */
+  private reloadError: unknown = null;
 
   constructor(private readonly options: { now: () => number }) {}
 
@@ -132,13 +137,19 @@ export class WebhookGate {
     request: WebhookRequest
   ): Promise<WebhookOutcome> {
     const now = this.options.now();
-    const { key, reloadError } = await this.currentKey(now, request.loadSecret);
+    const key = await this.currentKey(now, request.loadSecret);
     const outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
-    // The key is past its TTL and its one reload just failed: the secret may have rotated, so the
-    // signature's refusal proves nothing. Answer 503 so the sender retries instead of dropping it.
-    if (reloadError !== undefined) throw reloadError;
-    if (!this.mayReload(now)) return outcome;
+    if (!this.mayReload(now)) {
+      // The held key is past its TTL and its one reload failed: the secret may have rotated, so
+      // the signature's refusal proves nothing. Answer 503 so the sender retries instead of
+      // dropping it, without spending another refresher call during the cooldown.
+      const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
+      if (this.reloadFailed || stale) {
+        throw this.reloadError ?? new Error('webhook secret reload is cooling down');
+      }
+      return outcome;
+    }
     const reloaded = await this.load(now, request.loadSecret);
     const retried = await this.check(body, signature, reloaded, now, request);
     if (retried.status === 'rejected') {
@@ -153,19 +164,19 @@ export class WebhookGate {
    * The key to check with: the loaded one while it is fresh, otherwise a freshly loaded one. Past
    * the TTL, one request per reload interval loads again; the others keep the loaded key, and a
    * failed load does too, so a refresher outage does not stop a webhook the current secret signs.
-   * A failed reload comes back as `reloadError`, which only a bad signature reads.
+   * A failed reload is remembered for the bad-signature path, which only a refusal reads.
    */
   private async currentKey(
     now: number,
     loadSecret: () => Promise<string>
-  ): Promise<{ key: CryptoKey; reloadError?: unknown }> {
+  ): Promise<CryptoKey> {
     const loaded = this.loaded;
-    if (loaded === null) return { key: await this.firstKey(now, loadSecret) };
-    if (now - loaded.at < WEBHOOK_SECRET_TTL_MS || !this.mayReload(now)) return { key: loaded.key };
+    if (loaded === null) return await this.firstKey(now, loadSecret);
+    if (now - loaded.at < WEBHOOK_SECRET_TTL_MS || !this.mayReload(now)) return loaded.key;
     try {
-      return { key: await this.load(now, loadSecret) };
-    } catch (reloadError) {
-      return { key: loaded.key, reloadError };
+      return await this.load(now, loadSecret);
+    } catch {
+      return loaded.key;
     }
   }
 
@@ -192,11 +203,19 @@ export class WebhookGate {
     try {
       key = await importWebhookKey(await loadSecret());
     } catch (error) {
-      if (this.loaded === null) this.failedAt = Math.max(this.failedAt ?? now, now);
+      if (this.loaded === null) {
+        this.failedAt = Math.max(this.failedAt ?? now, now);
+      } else {
+        // The held key still serves, but the refresh failed: a refusal may be a rotated secret.
+        this.reloadFailed = true;
+        this.reloadError = error;
+      }
       throw error;
     }
     if (this.loaded === null || this.loaded.at <= now) this.loaded = { key, at: now };
     this.failedAt = null;
+    this.reloadFailed = false;
+    this.reloadError = null;
     return key;
   }
 

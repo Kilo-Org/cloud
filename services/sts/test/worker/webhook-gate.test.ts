@@ -170,6 +170,33 @@ describe('webhook gate', () => {
     expect(subject.loads()).toBe(2);
   });
 
+  it('answers 503 to a second rotated delivery during the reload cooldown, without a load', async () => {
+    let current = SECRET;
+    let failing = false;
+    const subject = gate({ secret: () => current, failLoads: () => failing });
+    const first = subject.body();
+    expect((await subject.verify(first, await signWebhook(SECRET, first))).status).toBe('refresh');
+
+    current = 'a-rotated-secret';
+    failing = true;
+    subject.advance(WEBHOOK_SECRET_TTL_MS);
+    const rotated = subject.body();
+    await expect(subject.verify(rotated, await signWebhook(current, rotated))).rejects.toThrow(
+      'refresher unavailable'
+    );
+    expect(subject.loads()).toBe(2);
+
+    // The sender retries 30 seconds later, still inside the one-minute reload cooldown: the held
+    // key can no more prove the rotated secret than before, so it answers 503 again, and the
+    // cooldown spends no second refresher call.
+    subject.advance(30_000);
+    const retried = subject.body();
+    await expect(subject.verify(retried, await signWebhook(current, retried))).rejects.toThrow(
+      'refresher unavailable'
+    );
+    expect(subject.loads()).toBe(2);
+  });
+
   it('retries a failed first load from one request a minute; the others answer 503', async () => {
     let failing = true;
     const subject = gate({ failLoads: () => failing });

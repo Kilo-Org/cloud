@@ -375,15 +375,16 @@ const KILO_MCP_RELEASE_APP_GRANT = {
  * environments and its secret names, with no token, dynamic or environment grant.
  *
  * The decision workflow is reusable, so its token carries its own `job_workflow_ref` whatever
- * caller invoked it; the GitHub environment's `main`-only branch policy is what bounds the caller.
- * That is why the environment is part of this entry and why the calling jobs pass only their own
- * guarded inputs.
+ * caller invoked it; the GitHub environment's `main`-only branch policy bounds the caller's
+ * branch, and `callerWorkflowRefs` pins the two top-level workflows allowed to hand it a
+ * `workflow_run`. That is why both are part of this entry and why the calling jobs pass only
+ * their own guarded inputs.
  *
  * A later exception, with its own workload, environment and secrets, is one more entry here; it
  * must not widen an existing entry.
  *
- * The two caller workflow refs are pinned with the rest: the decision workflow is reusable, and
- * those are the only top-level workflows that hand it a `workflow_run`.
+ * `callerWorkflowRefs` pins the callers alongside the environment bound: the decision workflow is
+ * reusable, and those two are the only top-level workflows that hand it a `workflow_run`.
  */
 export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
   {
@@ -392,7 +393,8 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
     environment: 'production-vercel-decision',
     refs: ['refs/heads/main'],
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
-    // The two deploy jobs call the reusable decision workflow; the environment is the only bound.
+    // The two deploy jobs call the reusable decision workflow; these refs pin the callers with
+    // the environment that bounds their branch.
     callerWorkflowRefs: [
       'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
       'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',

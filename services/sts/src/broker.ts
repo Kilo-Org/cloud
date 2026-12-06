@@ -63,23 +63,13 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    // A Worker binding's request crosses RPC unchecked: refuse it here, before the bundle hop.
-    const parsed = BundleRequestSchema.safeParse(request);
-    if (!parsed.success) {
-      console.warn('sts: bundle request refused: it is not a bundle request', {
-        caller: props.data.caller,
-      });
-      return {
-        status: 'unavailable',
-        reason: 'internal',
-        retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
-      };
-    }
+    // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
+    // refusal, so an unauthorized caller's malformed body is still a denial, audited as one.
     return await serveWorkerCall(
       this.env,
       config,
       props.data.caller,
-      parsed.data,
+      request,
       promise => this.ctx.waitUntil(promise),
       'worker_rpc',
       this.#authority.policies
@@ -161,14 +151,15 @@ function workerRefusal(
 }
 
 /**
- * Refuses a caller without a worker-binding policy here, and audits the refusal. `channel` is how
- * the call reached STS: a Worker binding, or the local probe's HTTP route through this helper.
+ * Refuses a caller without a worker-binding policy here, and audits the refusal, before its
+ * request is read. `channel` is how the call reached STS: a Worker binding, or the local probe's
+ * HTTP route through this helper.
  */
 export async function serveWorkerCall(
   env: Env,
   config: StsConfig,
   caller: string,
-  request: BundleRequest,
+  request: unknown,
   waitUntil: WaitUntil,
   channel: BundleChannel,
   policies = policyIndex
@@ -185,7 +176,18 @@ export async function serveWorkerCall(
     if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
-  return await serveBundle(env, config, caller, request, { channel });
+  // A Worker binding's request crosses RPC unchecked: after the policy, so a refusal is a denial,
+  // and before the bundle hop, so a malformed body costs none.
+  const parsed = BundleRequestSchema.safeParse(request);
+  if (!parsed.success) {
+    console.warn('sts: bundle request refused: it is not a bundle request', { caller });
+    return {
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    };
+  }
+  return await serveBundle(env, config, caller, parsed.data, { channel });
 }
 
 /**

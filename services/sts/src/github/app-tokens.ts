@@ -232,11 +232,10 @@ export class GithubAppTokens {
     if (this.#relayAuth !== undefined) {
       relayToken = await this.#relayAuth.token();
       if (relayToken === null) throw new GithubRelayAuthError();
-      // The relay's own token can be a mint call: it may spend the rest of this mint's budget.
-      if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new GithubDeadlineError();
       headers.set(RELAY_AUTHORIZATION_HEADER, `Bearer ${relayToken}`);
     }
-    // Nothing may reach GitHub once the budget is spent: the caller would discard the answer.
+    // Nothing may reach GitHub once the budget is spent, and the relay's own token can be a mint
+    // call that spent the rest of it: the caller would discard the answer.
     if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new GithubDeadlineError();
     if (init?.body !== undefined) headers.set('content-type', 'application/json');
     let response: Response;

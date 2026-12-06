@@ -42,6 +42,13 @@ const allocationSchema = z.object({
   captureId: z.uuid().optional(),
   lastMutationAt: z.number().nonnegative().default(0),
   /**
+   * The current busy episode is already fenced. A terminal request also fences
+   * and clears the idle candidate before the first busy heartbeat, so the
+   * episode, not the candidate, decides whether the busy fence is due. The
+   * first heartbeat that is not busy clears it.
+   */
+  busyFenced: z.literal(true).optional(),
+  /**
    * A route for the owner directory reached ready on this allocation. The
    * wrapper stamps the workspace with its allocation before it reports ready,
    * so only a prepared allocation can become the next retained restore source.
@@ -426,9 +433,33 @@ export function fenceWorkspaceSnapshot(
 ): void {
   const disk = readWorkspaceSnapshotAllocation(db);
   if (!disk) return;
+  writeWorkspaceSnapshotFence(db, disk, { reason, sessionId });
+}
+
+/**
+ * Fence a busy workspace once per busy episode. A terminal request fences
+ * before the wrapper reports the terminal as busy, so the idle candidate is
+ * already gone when the first busy heartbeat arrives. The episode marker is the
+ * dedupe: the first busy heartbeat fences and sets it, later heartbeats in the
+ * episode do nothing, and the first heartbeat that is not busy clears it.
+ * Returns whether this heartbeat fenced.
+ */
+export function fenceBusyWorkspaceSnapshot(db: RouteDatabase): boolean {
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (disk === undefined || disk.busyFenced === true) return false;
+  writeWorkspaceSnapshotFence(db, disk, { reason: 'workspace_busy', busyFenced: true });
+  return true;
+}
+
+function writeWorkspaceSnapshotFence(
+  db: RouteDatabase,
+  disk: WorkspaceSnapshotAllocation,
+  fence: { reason: string; sessionId?: string; busyFenced?: true }
+): void {
   const generation = disk.invalidationGeneration + 1;
   writeWorkspaceSnapshotAllocation(db, {
     ...disk,
+    ...(fence.busyFenced === true ? { busyFenced: true } : {}),
     invalidationGeneration: generation,
     idleConnectionId: undefined,
     attemptedIdleAt: undefined,
@@ -437,9 +468,9 @@ export function fenceWorkspaceSnapshot(
   logControlDiagnostic('workspace_snapshot_fenced', {
     sandboxId: disk.owner.sandboxId,
     workspaceId: disk.owner.workspaceId,
-    sessionId,
+    sessionId: fence.sessionId,
     allocationId: disk.allocationId,
-    reason,
+    reason: fence.reason,
     previousGeneration: disk.invalidationGeneration,
     generation,
   });

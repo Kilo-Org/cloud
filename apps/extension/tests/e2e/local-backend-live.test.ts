@@ -4,6 +4,7 @@ import type { BrowserContext, Page, Request } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod';
 import {
+  confirmLocalUtsApp,
   establishLocalUtsSession,
   launchExtensionContext,
   startFixtureServer,
@@ -196,7 +197,9 @@ const signInToUts = async ({
   await establishLocalUtsSession(context, localBackendUrl);
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await expect(async () => {
+    const confirmation = confirmLocalUtsApp(context);
     await sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 });
+    await confirmation;
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 90_000 });
 };

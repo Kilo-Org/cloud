@@ -774,6 +774,19 @@ function localMailbox(): string {
   return address;
 }
 
+/**
+ * The issuer asks a person to continue the app's authorization in a separate window. Wait for
+ * that window and press its same-origin Continue button.
+ */
+export const confirmLocalUtsApp = async (context: BrowserContext): Promise<void> => {
+  const page = await context.waitForEvent('page', { timeout: 15_000 });
+  await page.waitForLoadState('domcontentloaded');
+  const continueButton = page.locator('#confirm-app');
+  if ((await continueButton.count()) > 0) {
+    await continueButton.click({ timeout: 10_000 });
+  }
+};
+
 export const establishLocalUtsSession = async (
   context: BrowserContext,
   webOrigin: string

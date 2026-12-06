@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
+  confirmLocalUtsApp,
   establishLocalUtsSession,
   launchExtensionContext,
   startFixtureServer,
@@ -51,7 +52,9 @@ const signInToUts = async ({
   });
 
   await expect(async () => {
+    const confirmation = confirmLocalUtsApp(context);
     await sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 });
+    await confirmation;
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 90_000 });
 

@@ -24,6 +24,7 @@ export const listPreviewServices = protectedProcedure
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
         });
         return withDORetry(
           () => getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId),
@@ -37,7 +38,7 @@ export const listPreviewServices = protectedProcedure
         env: ctx.env,
         kiloUserId: ctx.userId,
         worktreeId: input.worktreeId,
-        expectedOrganizationId: organizationId,
+        expectedOrganizationId: organizationId ?? ctx.utsSessionReaderOrganizationId ?? null,
       });
       if (target.status === 'ok') {
         return withDORetry(

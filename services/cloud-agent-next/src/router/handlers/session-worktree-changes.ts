@@ -38,6 +38,7 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
           });
           return worktreeChangesFor(
             ctx.env,
@@ -58,6 +59,7 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
           });
           return worktreeChangesFor(
             ctx.env,
@@ -87,6 +89,7 @@ export function createSessionWorktreeChangesHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
           });
           return worktreeChangesFor(
             ctx.env,

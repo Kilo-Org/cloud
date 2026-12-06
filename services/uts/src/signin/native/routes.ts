@@ -744,7 +744,16 @@ async function settleIdentity(
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
       const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
-      if (expectedAccount instanceof Response) return expectedAccount;
+      if (expectedAccount instanceof Response) {
+        // The code is already consumed: a retryable account-read failure cannot be retried with
+        // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
+        return expectedAccount.status === 503
+          ? refusal(
+              'invalid_code',
+              'that code was accepted but the account could not be loaded; request a new email'
+            )
+          : expectedAccount;
+      }
       if (expectedAccount === undefined) {
         return refusal('link_required', 'no account holds this address');
       }

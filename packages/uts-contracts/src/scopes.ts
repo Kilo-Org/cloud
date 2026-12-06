@@ -624,9 +624,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
-  // The mobile app's organization writes and the web BFF's organization resource-token mint.
-  // Account grants can create an organization; every organization write still checks its target.
-  'kilo-api:organizations.write': kiloApiSessionScope(MOBILE, BFF),
+  // The mobile app's organization writes, the web BFF's organization resource-token mint, and the
+  // CLI's existing grants. Account grants can create an organization; every organization write
+  // still checks its target. The CLI keeps this scope so grants issued before the guardrail split
+  // refresh unchanged.
+  'kilo-api:organizations.write': kiloApiSessionScope(CLI, MOBILE, BFF),
   'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),

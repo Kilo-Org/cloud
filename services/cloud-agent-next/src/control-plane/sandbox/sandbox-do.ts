@@ -4730,7 +4730,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async maintainAdoptedScopeHandle(
     grant: SessionCredentialGrant,
-    state: AllocationState
+    state: AllocationState,
+    forceRotation = false
   ): Promise<{ grant: SessionCredentialGrant; adopted: boolean }> {
     const proxy = grant.kilo.runtimeProxy;
     if (proxy === undefined || proxy.members.length === 0) return { grant, adopted: false };
@@ -4759,7 +4760,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const nearExpiry =
       canonical !== null &&
       canonical.exp - now < this.sandboxTimers().credentialGrantReissueBelowMs;
-    if (canonical !== null && !nearExpiry) return { grant, adopted: true };
+    if (canonical !== null && !nearExpiry && !forceRotation) return { grant, adopted: true };
 
     const ownerId = await this.requireOwner();
     if (ownerId === null) return { grant, adopted: true };
@@ -4804,7 +4805,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     // A same-issuer mint returns the same handle/exp, so never claim an
     // extension that did not happen. Recovery has no issuer to compare against.
-    if (canonicalIssuerSessionId !== null && candidate.sessionId === canonicalIssuerSessionId) {
+    if (
+      !forceRotation &&
+      canonicalIssuerSessionId !== null &&
+      candidate.sessionId === canonicalIssuerSessionId
+    ) {
       this.logScopeHandleMaintenance(grant.scopeId, 'not_needed');
       return { grant, adopted: true };
     }
@@ -4829,7 +4834,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
-    if (canonical !== null && minted.exp <= canonical.exp) {
+    if (canonical !== null && minted.exp <= canonical.exp && !forceRotation) {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
@@ -4985,7 +4990,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         fence
       );
       if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
-        const maintained = await this.maintainAdoptedScopeHandle(grant, state);
+        const maintained = await this.maintainAdoptedScopeHandle(grant, state, true);
         if (maintained.grant === grant) return;
         grant = maintained.grant;
       }

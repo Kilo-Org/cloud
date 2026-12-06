@@ -375,8 +375,8 @@ describe('denials', () => {
     const tokens = client(transport);
     expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
     await vi.advanceTimersByTimeAsync(241_000);
-    // The renewal read returns the held token; the denial lands behind it.
-    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    // The blocking renewal read waits for its own answer: the denial drops the held token, so the
+    // read denies instead of serving #1.
     const error = await settleError(tokens.get(WEB));
     expect(error).toMatchObject({ reason: 'denied', deniedReason: 'audience_not_allowed' });
   });

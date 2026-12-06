@@ -296,7 +296,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       installation.installationId,
       repositories,
       permissions,
-      Date.now()
+      Date.now(),
+      deadline
     );
     if (created.status === 'refused') {
       this.#noteGithubRefusal(created.httpStatus);

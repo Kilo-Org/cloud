@@ -12,13 +12,14 @@ import type { PolicySnapshotEntry } from '../policy/load';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubHttpCaller } from '../dos/common';
-import type {
-  BundleDenial,
-  Denial,
-  DbMigrationLeaseDenial,
-  DeployTokenDenial,
-  GithubAppTokenDenial,
-  TokenDenial,
+import {
+  denialOperation,
+  type BundleDenial,
+  type Denial,
+  type DbMigrationLeaseDenial,
+  type DeployTokenDenial,
+  type GithubAppTokenDenial,
+  type TokenDenial,
 } from './denials';
 
 /** Attributes hold at most 256 values; longer lists are cut and flagged. */
@@ -143,7 +144,9 @@ const DENIED_KINDS = {
   deploy_token: {
     type: 'ai.kilo.sts.deploy_token.denied',
     activityId: (denial: DeployTokenDenial) =>
-      denial.operation === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
+      denialOperation(denial) === 'revoke'
+        ? OCSF_API_ACTIVITY.delete
+        : OCSF_API_ACTIVITY.create,
     actorKind: () => 'service',
     attributes: (denial: DeployTokenDenial) => {
       const attributes: AuditEvent['data']['attributes'] = {
@@ -166,7 +169,9 @@ const DENIED_KINDS = {
   db_migration_lease: {
     type: 'ai.kilo.sts.db_migration_lease.denied',
     activityId: (denial: DbMigrationLeaseDenial) =>
-      denial.operation === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
+      denialOperation(denial) === 'revoke'
+        ? OCSF_API_ACTIVITY.delete
+        : OCSF_API_ACTIVITY.create,
     actorKind: () => 'service',
     attributes: (denial: DbMigrationLeaseDenial) => {
       const attributes: AuditEvent['data']['attributes'] = {

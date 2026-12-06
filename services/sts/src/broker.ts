@@ -1,4 +1,5 @@
 import {
+  BundleRequestSchema,
   WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
@@ -54,7 +55,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     this.#authority = new.target.mintAuthority;
   }
 
-  async getBundle(request: BundleRequest): Promise<BundleResult> {
+  async getBundle(request: unknown): Promise<BundleResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
@@ -62,11 +63,23 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
       return { status: 'denied', reason: 'identity_rejected' };
     }
+    // A Worker binding's request crosses RPC unchecked: refuse it here, before the bundle hop.
+    const parsed = BundleRequestSchema.safeParse(request);
+    if (!parsed.success) {
+      console.warn('sts: bundle request refused: it is not a bundle request', {
+        caller: props.data.caller,
+      });
+      return {
+        status: 'unavailable',
+        reason: 'internal',
+        retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+      };
+    }
     return await serveWorkerCall(
       this.env,
       config,
       props.data.caller,
-      request,
+      parsed.data,
       promise => this.ctx.waitUntil(promise),
       'worker_rpc',
       this.#authority.policies

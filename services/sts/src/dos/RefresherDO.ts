@@ -541,7 +541,8 @@ export class RefresherDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.#db
         .update(schema.refresherState)
-        .set({ failures, nextRefreshAt })
+        // A webhook window queued before this failure must not fire inside the backoff.
+        .set({ failures, nextRefreshAt, webhookRefreshAt: null })
         .where(eq(schema.refresherState.id, 1))
         .run();
       this.#advanceGeneration();

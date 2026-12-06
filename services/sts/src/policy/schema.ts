@@ -381,6 +381,9 @@ const KILO_MCP_RELEASE_APP_GRANT = {
  *
  * A later exception, with its own workload, environment and secrets, is one more entry here; it
  * must not widen an existing entry.
+ *
+ * The two caller workflow refs are pinned with the rest: the decision workflow is reusable, and
+ * those are the only top-level workflows that hand it a `workflow_run`.
  */
 export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
   {
@@ -389,6 +392,11 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
     environment: 'production-vercel-decision',
     refs: ['refs/heads/main'],
     jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
+    // The two deploy jobs call the reusable decision workflow; the environment is the only bound.
+    callerWorkflowRefs: [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
+    ],
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     environments: ['production'],
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],

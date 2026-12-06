@@ -54,6 +54,8 @@ export type GithubAppTokenFailureCause =
   | 'forbidden'
   | 'relay_refused'
   | 'transport'
+  /** The mint budget ran out before the request could be sent; GitHub saw nothing. */
+  | 'deadline'
   | 'invalid_response'
   | 'other';
 
@@ -184,6 +186,14 @@ class GithubRelayAuthError extends Error {
   }
 }
 
+/** The mint's deadline passed while the request was prepared: nothing was sent to GitHub. */
+class GithubDeadlineError extends Error {
+  constructor() {
+    super('github request deadline passed');
+    this.name = 'GithubDeadlineError';
+  }
+}
+
 /** The API answers this environment talks to; a test passes its own. */
 export class GithubAppTokens {
   readonly #baseUrl: string;
@@ -206,7 +216,12 @@ export class GithubAppTokens {
     return response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER) !== GITHUB_RELAY_UPSTREAM_VALUE;
   }
 
-  async #request(jwt: string, path: string, init?: { method: 'POST'; body?: unknown }) {
+  async #request(
+    jwt: string,
+    path: string,
+    init?: { method: 'POST'; body?: unknown },
+    deadlineMs?: number
+  ) {
     const headers = new Headers({
       authorization: `Bearer ${jwt}`,
       accept: 'application/vnd.github+json',
@@ -217,8 +232,12 @@ export class GithubAppTokens {
     if (this.#relayAuth !== undefined) {
       relayToken = await this.#relayAuth.token();
       if (relayToken === null) throw new GithubRelayAuthError();
+      // The relay's own token can be a mint call: it may spend the rest of this mint's budget.
+      if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new GithubDeadlineError();
       headers.set(RELAY_AUTHORIZATION_HEADER, `Bearer ${relayToken}`);
     }
+    // Nothing may reach GitHub once the budget is spent: the caller would discard the answer.
+    if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new GithubDeadlineError();
     if (init?.body !== undefined) headers.set('content-type', 'application/json');
     let response: Response;
     try {
@@ -363,18 +382,24 @@ export class GithubAppTokens {
     installationId: number,
     repositories: string[],
     permissions: Record<string, 'read' | 'write'>,
-    now: number
+    now: number,
+    deadlineMs?: number
   ): Promise<GithubTokenCreation> {
     let response: Response;
     try {
-      response = await this.#request(jwt, `/app/installations/${installationId}/access_tokens`, {
-        method: 'POST',
-        // GitHub's body names repositories without the owner: the installation scopes the owner.
-        body: {
-          repositories: repositories.map(name => name.slice(name.indexOf('/') + 1)),
-          permissions,
+      response = await this.#request(
+        jwt,
+        `/app/installations/${installationId}/access_tokens`,
+        {
+          method: 'POST',
+          // GitHub's body names repositories without the owner: the installation scopes the owner.
+          body: {
+            repositories: repositories.map(name => name.slice(name.indexOf('/') + 1)),
+            permissions,
+          },
         },
-      });
+        deadlineMs
+      );
     } catch (error) {
       if (error instanceof GithubRelayAuthError) {
         return {
@@ -383,6 +408,9 @@ export class GithubAppTokens {
           httpStatus: null,
           cause: 'relay_refused',
         };
+      }
+      if (error instanceof GithubDeadlineError) {
+        return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'deadline' };
       }
       if (error instanceof GithubTransportError) {
         return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'transport' };

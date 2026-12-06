@@ -132,9 +132,12 @@ export class WebhookGate {
     request: WebhookRequest
   ): Promise<WebhookOutcome> {
     const now = this.options.now();
-    const key = await this.currentKey(now, request.loadSecret);
+    const { key, reloadError } = await this.currentKey(now, request.loadSecret);
     const outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
+    // The key is past its TTL and its one reload just failed: the secret may have rotated, so the
+    // signature's refusal proves nothing. Answer 503 so the sender retries instead of dropping it.
+    if (reloadError !== undefined) throw reloadError;
     if (!this.mayReload(now)) return outcome;
     const reloaded = await this.load(now, request.loadSecret);
     const retried = await this.check(body, signature, reloaded, now, request);
@@ -150,15 +153,19 @@ export class WebhookGate {
    * The key to check with: the loaded one while it is fresh, otherwise a freshly loaded one. Past
    * the TTL, one request per reload interval loads again; the others keep the loaded key, and a
    * failed load does too, so a refresher outage does not stop a webhook the current secret signs.
+   * A failed reload comes back as `reloadError`, which only a bad signature reads.
    */
-  private async currentKey(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
+  private async currentKey(
+    now: number,
+    loadSecret: () => Promise<string>
+  ): Promise<{ key: CryptoKey; reloadError?: unknown }> {
     const loaded = this.loaded;
-    if (loaded === null) return await this.firstKey(now, loadSecret);
-    if (now - loaded.at < WEBHOOK_SECRET_TTL_MS || !this.mayReload(now)) return loaded.key;
+    if (loaded === null) return { key: await this.firstKey(now, loadSecret) };
+    if (now - loaded.at < WEBHOOK_SECRET_TTL_MS || !this.mayReload(now)) return { key: loaded.key };
     try {
-      return await this.load(now, loadSecret);
-    } catch {
-      return loaded.key;
+      return { key: await this.load(now, loadSecret) };
+    } catch (reloadError) {
+      return { key: loaded.key, reloadError };
     }
   }
 

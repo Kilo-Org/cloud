@@ -142,9 +142,12 @@ describe('SecretsBroker', () => {
     });
   });
 
-  it('answers unavailable when the bundle object refuses the request it was handed', async () => {
+  it('refuses malformed Worker RPC input before the bundle hop', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    // A Worker binding's request crosses RPC unchecked; the object's own schema refuses it.
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+
+    // A Worker binding's request crosses RPC unchecked: the entry point parses it itself.
     const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({
       ifNoneMatch: 'not-an-etag',
     });
@@ -153,10 +156,11 @@ describe('SecretsBroker', () => {
       reason: 'internal',
       retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
     });
-    expect(errors).toHaveBeenCalledWith(
-      'sts: bundle object call failed',
-      expect.objectContaining({ workload: 'o11y', channel: 'worker_rpc' })
-    );
+    expect(getByName).not.toHaveBeenCalled();
+    expect(warns).toHaveBeenCalledWith('sts: bundle request refused: it is not a bundle request', {
+      caller: 'o11y',
+    });
+    expect(errors).not.toHaveBeenCalledWith('sts: bundle object call failed', expect.anything());
   });
 
   it('clears the deadline timer when the bundle object answers in time', async () => {

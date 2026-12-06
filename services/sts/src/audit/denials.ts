@@ -71,6 +71,18 @@ export type DbMigrationLeaseDenialReason = (typeof DB_MIGRATION_LEASE_DENIAL_REA
 /** Whether the caller asked to create a CI credential or revoke it. */
 export type CiCredentialOperation = 'create' | 'revoke';
 
+/**
+ * What a deploy-token or DB migration lease denial asked for. Rows in flight from a version
+ * before `operation` existed carry only the id a revoke names, so that id decides for them.
+ */
+export function denialOperation(
+  denial: DeployTokenDenial | DbMigrationLeaseDenial
+): CiCredentialOperation {
+  if (denial.operation !== undefined) return denial.operation;
+  const id = denial.kind === 'deploy_token' ? denial.tokenId : denial.leaseId;
+  return id === undefined ? 'create' : 'revoke';
+}
+
 type DenialBase = {
   /** `worker-binding` for a Worker's STS binding; `http` for a provider token on a route. */
   channel: 'worker-binding' | 'http';
@@ -198,7 +210,7 @@ export function denialKey(denial: Denial): string {
       denial.channel,
       denial.reason,
       denial.actor,
-      denial.operation ?? 'create',
+      denialOperation(denial),
       denial.tokenId ?? null,
       claims,
     ]);
@@ -218,7 +230,7 @@ export function denialKey(denial: Denial): string {
       denial.channel,
       denial.reason,
       denial.actor,
-      denial.operation ?? 'create',
+      denialOperation(denial),
       denial.target ?? null,
       denial.leaseId ?? null,
       claims,
@@ -231,7 +243,7 @@ export function denialKey(denial: Denial): string {
 export function overflowKey(denial: Denial): string {
   const channel = denial.channel;
   if (denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease') {
-    return `overflow:${channel}:${denial.kind}:${denial.operation ?? 'create'}:${denial.reason}`;
+    return `overflow:${channel}:${denial.kind}:${denialOperation(denial)}:${denial.reason}`;
   }
   return denial.kind === undefined || denial.kind === 'bundle'
     ? `overflow:${channel}:${denial.reason}`
@@ -249,7 +261,7 @@ export function overflowDenial(denial: Denial): Denial {
         ...base,
         kind: 'deploy_token',
         reason: denial.reason,
-        operation: denial.operation ?? 'create',
+        operation: denialOperation(denial),
       };
     case 'github_app_token':
       return { ...base, kind: 'github_app_token', reason: denial.reason };
@@ -258,7 +270,7 @@ export function overflowDenial(denial: Denial): Denial {
         ...base,
         kind: 'db_migration_lease',
         reason: denial.reason,
-        operation: denial.operation ?? 'create',
+        operation: denialOperation(denial),
       };
     default:
       return { ...base, reason: denial.reason };

@@ -20,7 +20,7 @@ import {
 } from '../../src/constants';
 import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
-import { RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
+import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import { githubAppTokenGrant } from '../../src/policy/schema';
@@ -1100,6 +1100,39 @@ describe('mint', () => {
     };
     const result = await getGithubAppTokenStub(env, config).mint(request);
     expect(result).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('sends no token create when the relay token wait spends the mint budget', async () => {
+    const installed = fake();
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const deadline = start + GITHUB_APP_TOKEN_MINT_BUDGET_MS;
+    const tokens = new GithubAppTokens(undefined, undefined, {
+      token: async () => {
+        // The relay's own token mint is slow: the caller's budget is spent while it waits.
+        vi.setSystemTime(deadline);
+        return 'relay-token';
+      },
+      invalidate: () => {},
+    });
+
+    const created = await tokens.createInstallationToken(
+      'app-jwt',
+      INSTALLATION_ID,
+      ['Kilo-Org/widgets'],
+      { contents: 'read' },
+      start,
+      deadline
+    );
+    expect(created).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: null,
+      cause: 'deadline',
+    });
+    // GitHub was never called: a token it might have made is not left behind.
+    expect(installed.calls).toHaveLength(0);
   });
 
   it('enforces maxPerHour', async () => {

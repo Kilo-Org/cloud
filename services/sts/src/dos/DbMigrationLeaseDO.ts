@@ -59,6 +59,13 @@ type DbMigrationLeaseRow = typeof schema.dbMigrationLease.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
 
+/**
+ * DO KV key holding the caller that started a lease's drop, by row slot. A later run attempt may
+ * revoke the lease an earlier one issued, and the alarm may finish that drop after the caller is
+ * gone; the key is what lets the audit name the revoker without a SQLite column.
+ */
+const REVOKER_KEY_PREFIX = 'db-migration-lease:revoker:';
+
 const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) });
 
 /** What STS asks the DB migration lease object for, after its policy check allowed the grant. */
@@ -283,6 +290,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         .where(eq(schema.dbMigrationLease.slot, row.slot))
         .run();
     }
+    // The alarm may finish this drop: the row keeps whoever asked for it, so the audit names the
+    // run attempt that revoked rather than the one that issued the lease.
+    this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
 
     try {
       const outcome = await this.#dropOnce(row.slot, row.leaseId);
@@ -355,15 +365,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         const current = this.#rowForSlot(row.slot);
         if (current === undefined || current.dropCause === null) continue;
         const caller = parseStoredCaller(current.caller);
-        if (!this.#markUnconfirmed(current, now)) continue;
-        await this.#auditDropped(
-          caller,
-          current.target,
-          current.leaseId,
-          current.roleName,
-          current.dropCause,
-          'unconfirmed'
-        );
+        if (!(await this.#markUnconfirmed(current, caller, now))) continue;
         console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {
           workload: current.workload,
           target: current.target,
@@ -605,12 +607,20 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   async #dropNow(slot: number): Promise<'done' | 'retry'> {
     const now = Date.now();
     const row = this.#rowForSlot(slot);
-    if (row === undefined || row.state === 'dropped') return 'done';
+    if (row === undefined || row.state === 'dropped') {
+      this.#clearRevoker(slot);
+      return 'done';
+    }
     // A creation that never made a role owes no drop; an unconfirmed lease may still own one.
-    if (row.dropCause === null && row.state !== 'unconfirmed') return 'done';
+    if (row.dropCause === null && row.state !== 'unconfirmed') {
+      this.#clearRevoker(slot);
+      return 'done';
+    }
     // Only a caller revokes an unconfirmed lease (the alarm gives up on it), so its drop is theirs.
     const cause = row.dropCause ?? 'caller';
-    const caller = parseStoredCaller(row.caller);
+    // The caller that asked for this drop may differ from the one that issued the lease, and the
+    // alarm may finish a caller's drop: whoever asked is kept in KV until the drop ends.
+    const caller = this.#revokerFor(row.slot) ?? parseStoredCaller(row.caller);
     const resolved = await this.#resolveConnection(row.target);
     if (resolved.status !== 'ok') {
       return await this.#recordDropFailure(slot, caller, cause, now, resolved.detail);
@@ -618,12 +628,15 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const { outcome: dropped } = await this.#withConnectionRetry(() =>
       DbMigrationLeaseDO.postgresClient.dropLease(resolved.connection, row.roleName)
     );
-    if (dropped.status === 'gone' && Date.now() < row.createdAt + DB_LEASE_QUERY_TIMEOUT_MS) {
-      // An ambiguous create may still commit on the server: the statement timeout bounds when.
-      // A `gone` inside that window is provisional, so the row stays owed past it.
+    // A create still in flight can commit until its budget plus one statement have run, so a
+    // `gone` inside that window proves nothing for a row that never became active. An active row
+    // was created before that window and cannot be one.
+    const provisionalUntil =
+      row.createdAt + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_LEASE_QUERY_TIMEOUT_MS;
+    if (dropped.status === 'gone' && row.state !== 'active' && Date.now() < provisionalUntil) {
       this.#db
         .update(schema.dbMigrationLease)
-        .set({ dropCause: cause, dropRetryAt: row.createdAt + DB_LEASE_QUERY_TIMEOUT_MS })
+        .set({ dropCause: cause, dropRetryAt: provisionalUntil })
         .where(
           and(
             eq(schema.dbMigrationLease.slot, slot),
@@ -693,9 +706,15 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     result: 'dropped' | 'gone'
   ): Promise<'done' | 'retry'> {
     const row = this.#rowForSlot(slot);
-    if (row === undefined || row.state === 'dropped') return 'done';
+    if (row === undefined || row.state === 'dropped') {
+      this.#clearRevoker(slot);
+      return 'done';
+    }
     // An unconfirmed lease owes no drop any more but may still own a role: a caller's drop ends it.
-    if (row.dropCause === null && row.state !== 'unconfirmed') return 'done';
+    if (row.dropCause === null && row.state !== 'unconfirmed') {
+      this.#clearRevoker(slot);
+      return 'done';
+    }
     const committed = await this.#commitWithAudit(
       dbMigrationLeaseDroppedEvent({
         environment: this.#config.environment,
@@ -728,10 +747,26 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           .run();
       }
     );
-    if (committed) return 'done';
-    console.error('sts: db migration lease dropped but not recorded; the row is left as it was', {
+    if (committed) {
+      this.#clearRevoker(slot);
+      return 'done';
+    }
+    // The drop is confirmed but could not be recorded with its audit row: the row stays owed and
+    // retries on the same backoff as a failed drop. The retry finds the role gone and commits both.
+    const attempts = (this.#rowForSlot(slot)?.dropAttempts ?? 0) + 1;
+    const retryAt = Date.now() + dropBackoffMs(attempts);
+    this.#db
+      .update(schema.dbMigrationLease)
+      .set({ dropRetryAt: retryAt, dropAttempts: attempts })
+      .where(
+        and(eq(schema.dbMigrationLease.slot, slot), isNotNull(schema.dbMigrationLease.dropCause))
+      )
+      .run();
+    console.error('sts: db migration lease dropped but not recorded; it retries with a backoff', {
       workload: row.workload,
       leaseId: row.leaseId,
+      attempts,
+      retryInMs: Math.round(retryAt - Date.now()),
     });
     return 'retry';
   }
@@ -794,26 +829,100 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .get();
   }
 
-  /** Gives up on the row's drop; false when it no longer owed one (another attempt ended it). */
-  #markUnconfirmed(row: DbMigrationLeaseRow, now: number): boolean {
-    const updated = this.#db
+  /** The KV key holding the caller that started this slot's drop. */
+  #revokerKey(slot: number): string {
+    return `${REVOKER_KEY_PREFIX}${slot}`;
+  }
+
+  /** The caller that started this slot's drop, if a revoke did rather than the alarm. */
+  #revokerFor(slot: number): DbMigrationLeaseAuditCaller | null {
+    const raw = this.ctx.storage.kv.get<string>(this.#revokerKey(slot));
+    return raw === undefined ? null : parseStoredCaller(raw);
+  }
+
+  #clearRevoker(slot: number): void {
+    this.ctx.storage.kv.delete(this.#revokerKey(slot));
+  }
+
+  /**
+   * Gives up on a lease that still owes a drop past the cleanup window. The guarded `unconfirmed`
+   * transition commits with its audit row; a caller revoke in this window joins the give-up
+   * instead of dropping the lease under that row. False when the row no longer owes a drop, a drop
+   * already owns it, or the audit row could not be committed: a row left unaudited stays owed and
+   * retries on the drop backoff rather than clearing its cause without an audit row.
+   */
+  async #markUnconfirmed(
+    row: DbMigrationLeaseRow,
+    caller: DbMigrationLeaseAuditCaller,
+    now: number
+  ): Promise<boolean> {
+    if (this.#dropping.has(row.leaseId)) return false;
+    const pending = this.#commitUnconfirmed(row, caller, now).finally(() => {
+      this.#dropping.delete(row.leaseId);
+    });
+    this.#dropping.set(row.leaseId, pending.then((): 'retry' => 'retry'));
+    return await pending;
+  }
+
+  async #commitUnconfirmed(
+    row: DbMigrationLeaseRow,
+    caller: DbMigrationLeaseAuditCaller,
+    now: number
+  ): Promise<boolean> {
+    const committed = await this.#commitWithAudit(
+      dbMigrationLeaseDroppedEvent({
+        environment: this.#config.environment,
+        caller,
+        target: row.target,
+        leaseId: row.leaseId,
+        roleName: row.roleName,
+        cause: row.dropCause ?? 'caller',
+        result: 'unconfirmed',
+      }),
+      audited => {
+        if (!audited) return;
+        this.#db
+          .update(schema.dbMigrationLease)
+          .set({
+            // Any row that owed a drop may own a role: `failed` is reserved for never-created roles.
+            state: row.state === 'active' || row.state === 'failed' ? 'unconfirmed' : row.state,
+            endedAt: now,
+            dropCause: null,
+            dropRetryAt: null,
+          })
+          .where(
+            and(
+              eq(schema.dbMigrationLease.slot, row.slot),
+              isNotNull(schema.dbMigrationLease.dropCause)
+            )
+          )
+          .run();
+      }
+    );
+    if (committed) {
+      this.#clearRevoker(row.slot);
+      return true;
+    }
+    const attempts = (this.#rowForSlot(row.slot)?.dropAttempts ?? 0) + 1;
+    const retryAt = Date.now() + dropBackoffMs(attempts);
+    this.#db
       .update(schema.dbMigrationLease)
-      .set({
-        // Any row that owed a drop may own a role: `failed` is reserved for never-created roles.
-        state: row.state === 'active' || row.state === 'failed' ? 'unconfirmed' : row.state,
-        endedAt: now,
-        dropCause: null,
-        dropRetryAt: null,
-      })
+      .set({ dropRetryAt: retryAt, dropAttempts: attempts })
       .where(
         and(
           eq(schema.dbMigrationLease.slot, row.slot),
           isNotNull(schema.dbMigrationLease.dropCause)
         )
       )
-      .returning({ slot: schema.dbMigrationLease.slot })
-      .get();
-    return updated !== undefined;
+      .run();
+    console.error('sts: db migration lease give-up could not be audited; the row stays owed', {
+      workload: row.workload,
+      target: row.target,
+      leaseId: row.leaseId,
+      roleName: row.roleName,
+      attempts,
+    });
+    return false;
   }
 
   #failWithoutRole(slot: number, now: number): void {
@@ -1047,39 +1156,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     }
   }
 
-  async #auditDropped(
-    caller: DbMigrationLeaseAuditCaller,
-    target: DbMigrationLeaseTarget,
-    leaseId: string,
-    roleName: string,
-    cause: DbMigrationLeaseDropCause,
-    result: 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed'
-  ): Promise<void> {
-    try {
-      await this.#audit.append(
-        this.#stream,
-        dbMigrationLeaseDroppedEvent({
-          environment: this.#config.environment,
-          caller,
-          target,
-          leaseId,
-          roleName,
-          cause,
-          result,
-        })
-      );
-    } catch (error) {
-      console.error('sts: db migration lease dropped audit append failed', {
-        workload: caller.workload,
-        leaseId,
-        reason: errorName(error),
-      });
-    }
-  }
-
   #pruneRows(now: number): void {
     const cutoff = now - DB_MIGRATION_LEASE_ROW_RETENTION_MS;
-    this.#db
+    const pruned = this.#db
       .delete(schema.dbMigrationLease)
       .where(
         and(
@@ -1088,7 +1167,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           lt(schema.dbMigrationLease.endedAt, cutoff)
         )
       )
-      .run();
+      .returning({ slot: schema.dbMigrationLease.slot })
+      .all();
+    for (const { slot } of pruned) this.#clearRevoker(slot);
   }
 
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {

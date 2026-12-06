@@ -145,6 +145,31 @@ describe('webhook gate', () => {
     expect(subject.loads()).toBe(2);
   });
 
+  it('answers 503 instead of rejecting a rotated secret when its reload fails', async () => {
+    let current = SECRET;
+    let failing = false;
+    const subject = gate({ secret: () => current, failLoads: () => failing });
+    const first = subject.body();
+    expect((await subject.verify(first, await signWebhook(SECRET, first))).status).toBe('refresh');
+
+    // The secret rotates while the refresher is down: the only key held is the retired one.
+    current = 'a-rotated-secret';
+    failing = true;
+    subject.advance(WEBHOOK_SECRET_TTL_MS);
+    const rotated = subject.body();
+    await expect(subject.verify(rotated, await signWebhook(current, rotated))).rejects.toThrow(
+      'refresher unavailable'
+    );
+    expect(subject.loads()).toBe(2);
+
+    // A signature the held key proves still verifies: only an unprovable one becomes a 503.
+    const genuine = subject.body();
+    expect(await subject.verify(genuine, await signWebhook(SECRET, genuine))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(2);
+  });
+
   it('retries a failed first load from one request a minute; the others answer 503', async () => {
     let failing = true;
     const subject = gate({ failLoads: () => failing });

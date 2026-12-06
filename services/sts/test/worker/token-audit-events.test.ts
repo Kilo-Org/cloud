@@ -68,7 +68,7 @@ function rotated(): AuditEvent {
 }
 
 describe('STS token audit events', () => {
-  it('takes a CI denial activity from its operation, not its id', () => {
+  it('takes a CI denial activity from its operation, or from its id on a row without one', () => {
     const window = {
       environment: 'production' as const,
       count: 1,
@@ -105,6 +105,15 @@ describe('STS token audit events', () => {
     expect(deniedEvent(window, { ...lease, operation: 'revoke' as const }).data.activityId).toBe(
       OCSF_API_ACTIVITY.delete
     );
+
+    // A row in flight from before `operation` existed names only its id: a revoke names one.
+    expect(deniedEvent(window, { ...deploy, tokenId: 'a'.repeat(32) }).data.activityId).toBe(
+      OCSF_API_ACTIVITY.delete
+    );
+    expect(deniedEvent(window, { ...lease, leaseId: crypto.randomUUID() }).data.activityId).toBe(
+      OCSF_API_ACTIVITY.delete
+    );
+    expect(deniedEvent(window, { ...deploy }).data.activityId).toBe(OCSF_API_ACTIVITY.create);
   });
 
   it('pass the producer-side check at their largest, alone and in a full batch', async () => {

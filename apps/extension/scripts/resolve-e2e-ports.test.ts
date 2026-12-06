@@ -25,6 +25,7 @@ describe('e2e port resolution', () => {
             { name: 'nextjs', port: 3100 },
             { name: 'cloud-agent-next', port: 8894 },
             { name: 'cloudflare-session-ingest', port: 8900 },
+            { name: 'uts', port: 8800 },
           ],
           100
         ),
@@ -35,6 +36,7 @@ describe('e2e port resolution', () => {
       VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8894',
       VITE_KILO_API_BASE_URL: 'http://localhost:3100',
       VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8900',
+      VITE_UTS_ISSUER: 'http://localhost:8800',
     });
   });
 
@@ -46,6 +48,7 @@ describe('e2e port resolution', () => {
             { name: 'nextjs', port: '3000 && echo injected' },
             { name: 'cloud-agent-next', port: 70_000 },
             { name: 'cloudflare-session-ingest', port: -1 },
+            { name: 'uts', port: '8800; rm -rf /' },
           ],
           100
         ),
@@ -56,6 +59,7 @@ describe('e2e port resolution', () => {
       VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8894',
       VITE_KILO_API_BASE_URL: 'http://localhost:3100',
       VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8921',
+      VITE_UTS_ISSUER: 'http://localhost:8900',
     });
   });
 
@@ -67,6 +71,7 @@ describe('e2e port resolution', () => {
       VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8794',
       VITE_KILO_API_BASE_URL: 'http://localhost:3000',
       VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
+      VITE_UTS_ISSUER: 'http://localhost:8800',
     });
   });
 
@@ -75,6 +80,7 @@ describe('e2e port resolution', () => {
       resolveE2ePorts(devStatus([{ name: 'nextjs', port: 3100 }]), {
         VITE_CLOUD_AGENT_WS_URL: 'wss://example.test',
         VITE_KILO_API_BASE_URL: 'https://example.test',
+        VITE_UTS_ISSUER: 'http://localhost:9999',
       })
     ).toStrictEqual({ VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821' });
   });
@@ -94,7 +100,7 @@ describe('resolve-e2e-ports command line', () => {
 
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(
-      "export VITE_KILO_API_BASE_URL='http://localhost:3000' LOCAL_BACKEND_ORIGIN='http://localhost:3000' VITE_CLOUD_AGENT_WS_URL='ws://localhost:8894' VITE_SESSION_INGEST_WS_URL='ws://localhost:8900'\n"
+      "export VITE_KILO_API_BASE_URL='http://localhost:3000' LOCAL_BACKEND_ORIGIN='http://localhost:3000' VITE_UTS_ISSUER='http://localhost:8800' VITE_CLOUD_AGENT_WS_URL='ws://localhost:8894' VITE_SESSION_INGEST_WS_URL='ws://localhost:8900'\n"
     );
     expect(result.stderr).toContain('nextjs reported no usable port');
     expect(result.stdout).not.toContain('should-not-run');

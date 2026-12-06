@@ -111,6 +111,10 @@ const expectRgbEventually = async (
   return settled;
 };
 
+const waitForSignedInPanel = async (sidePanel: Page): Promise<void> => {
+  await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
+};
+
 const openSignedInSidePanel = async (
   context: BrowserContext,
   extensionId: string
@@ -119,6 +123,7 @@ const openSignedInSidePanel = async (
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await seedExtensionAuth(sidePanel);
   await sidePanel.reload();
+  await waitForSignedInPanel(sidePanel);
   await expect(sidePanel.getByLabel('Settings')).toBeVisible();
   return sidePanel;
 };
@@ -305,6 +310,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
 
     const afterReloadBaseline = posthogRequests.length;
     await sidePanel.reload();
+    await waitForSignedInPanel(sidePanel);
     await expect(sidePanel.getByLabel('Settings')).toBeVisible();
     await sidePanel.getByLabel('Settings').click();
     await expect(analyticsSwitch(sidePanel)).toHaveAttribute('aria-checked', 'false');
@@ -330,6 +336,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     await seedExtensionAuth(sidePanel);
     const reseedBaseline = posthogRequests.length;
     await sidePanel.reload();
+    await waitForSignedInPanel(sidePanel);
     await expect(sidePanel.getByLabel('Settings')).toBeVisible();
     await sidePanel.getByLabel('Settings').click();
     await expect(analyticsSwitch(sidePanel)).toHaveAttribute('aria-checked', 'false');

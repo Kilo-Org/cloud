@@ -14,6 +14,7 @@ const DEFAULT_PORTS = {
   'cloud-agent-next': 8794,
   'cloudflare-session-ingest': 8821,
   nextjs: 3000,
+  uts: 8800,
 };
 
 const isRecord = value => typeof value === 'object' && value !== null;
@@ -62,6 +63,9 @@ export const resolveE2ePorts = (payload, env = process.env) => {
     const origin = `http://localhost:${portFor('nextjs')}`;
     vars.VITE_KILO_API_BASE_URL = origin;
     vars.LOCAL_BACKEND_ORIGIN = origin;
+  }
+  if (!env.VITE_UTS_ISSUER) {
+    vars.VITE_UTS_ISSUER = `http://localhost:${portFor('uts')}`;
   }
   if (!env.VITE_CLOUD_AGENT_WS_URL) {
     vars.VITE_CLOUD_AGENT_WS_URL = `ws://localhost:${portFor('cloud-agent-next')}`;

@@ -887,6 +887,25 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
  * The panel signs in with UTS, so its grant cannot be seeded from a token: the launched profile
  * must carry a signed-in session, and this run never writes a credential into it.
  */
+/** Clears the stores one attempt owns, leaving the issuer-backed account session intact. */
+const resetBenchStores = async (sidePanel: Page): Promise<void> => {
+  await sidePanel.evaluate(() => {
+    const stale: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (
+        key !== null &&
+        (key === 'kiloWorkflowSettings' || key.startsWith('kiloAgentConversations'))
+      ) {
+        stale.push(key);
+      }
+    }
+    for (const key of stale) {
+      localStorage.removeItem(key);
+    }
+  });
+};
+
 const openAuthenticatedSidePanel = async (
   context: BrowserContext,
   extensionId: string,
@@ -894,6 +913,8 @@ const openAuthenticatedSidePanel = async (
 ): Promise<Page> => {
   const sidePanel = await context.newPage();
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+  await resetBenchStores(sidePanel);
+  await sidePanel.reload();
   await ensureSignedInPanel(sidePanel, budget);
   return sidePanel;
 };

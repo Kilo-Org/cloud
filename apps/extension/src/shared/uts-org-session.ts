@@ -260,7 +260,7 @@ export async function signInUtsOrg(
         if (existing.kind === 'active') {
           /* Another exchange won while this window was open: keep the winner. */
           await retireMintedGrant(target, recordIdentity, refreshToken, minted.account.grantId);
-          return await checkOrgGrant(target, accountId, organizationId, signal);
+          return await checkUtsOrgSession(target, accountId, organizationId, signal);
         }
         /* A legacy revoking row occupies the slot: finish it or preserve it. */
         try {

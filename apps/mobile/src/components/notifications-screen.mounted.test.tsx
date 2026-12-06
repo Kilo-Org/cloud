@@ -204,6 +204,9 @@ vi.mock('@/lib/notifications', () => ({
   getPlatform: () => 'android',
   registerForPushNotifications,
 }));
+vi.mock('@/lib/auth/logout-reconciliation', () => ({
+  hasPendingPushUnregister: () => Promise.resolve(false),
+}));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     user: {

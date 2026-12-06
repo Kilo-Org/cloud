@@ -46,7 +46,7 @@ const env = {
 } as unknown as Env;
 
 function fetchWorker(request: Request): Promise<Response> | Response {
-  return worker.fetch(request, env, {} as ExecutionContext);
+  return worker.fetch(request, env, { waitUntil: () => {} } as unknown as ExecutionContext);
 }
 
 function getRequest(input?: unknown): Request {

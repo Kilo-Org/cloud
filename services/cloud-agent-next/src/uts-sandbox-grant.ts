@@ -23,12 +23,12 @@ import {
 } from './uts-local-credentials.js';
 
 /**
- * The Cloud Agent side of the sandbox grant (contract C5). With `SANDBOX_GRANT_ISSUER=uts` the
- * Session DO records one UTS grant when an allocation admits its runtime handle, and the broker
- * mints each destination's token from that grant instead of from the backing session token. A
- * destination without a sandbox scope keeps its existing token. Unset or `legacy` changes nothing.
+ * The Cloud Agent side of the sandbox grant (contract C5). The Session DO records one UTS grant
+ * when an allocation admits its runtime handle, and the broker mints each destination's token from
+ * that grant instead of from the backing session token. A destination without a sandbox scope
+ * keeps its existing token.
  */
-export type SandboxGrantEnv = UtsLocalCredentialsEnv & { SANDBOX_GRANT_ISSUER?: string };
+export type SandboxGrantEnv = UtsLocalCredentialsEnv;
 
 export const UTS_SANDBOX_GRANT_KEY = 'uts_sandbox_grant';
 
@@ -129,6 +129,10 @@ async function issue(
     : 'unavailable';
 }
 
+/**
+ * Whether this deployment dispatches the C5 sandbox grant. Production stays off until STS grants
+ * `uts:sandbox-grant.issue`/`uts:sandbox-token.mint` and UTS enables its grant routes.
+ */
 export function sandboxGrantSelected(env: SandboxGrantEnv): boolean {
   return localCredentialIssuer(env.SANDBOX_GRANT_ISSUER) === 'uts';
 }

@@ -332,11 +332,19 @@ export class IdentityVerifier {
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
     if (response.status !== 200) {
-      await response.body?.cancel();
+      // Cancelling an errored body can itself reject; that must not turn a provider outage into a
+      // rejection. Same as `vercelJwksResponse`.
+      void response.body?.cancel().catch(() => undefined);
       throw new ProviderUnavailableError();
     }
-    // Preserve Fly and GitHub's rejection on a body-stream TypeError after 200 headers.
-    return providerJsonResponse(await response.text());
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
+      throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+    }
+    return providerJsonResponse(text);
   }
 
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
@@ -376,10 +384,10 @@ export class IdentityVerifier {
     }, timeoutMs);
     try {
       // Fetch can resolve at headers. Race the full read as well as aborting the outbound request.
-      return await Promise.race([
-        expiry.promise,
-        this.vercelJwksResponse(url, { ...init, signal: controller.signal }),
-      ]);
+      const response = this.vercelJwksResponse(url, { ...init, signal: controller.signal });
+      // The abort after the timeout can still reject the read after the race below settled.
+      void response.catch(() => undefined);
+      return await Promise.race([expiry.promise, response]);
     } finally {
       clearTimeout(timer);
     }

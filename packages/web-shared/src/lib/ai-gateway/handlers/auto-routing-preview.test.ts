@@ -288,6 +288,7 @@ test('applies the org policy before selection and rechecks returned pairs for ta
   expect(deniedForMember).toHaveBeenNthCalledWith(2, {
     userId: 'account-1',
     organizationId,
+    organizationBot: false,
     modelIds: ['fixture/prediction'],
   });
   expect(result).toMatchObject({

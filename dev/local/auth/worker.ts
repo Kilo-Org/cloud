@@ -7,7 +7,13 @@ import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
-import { localGitEnvelopeVars, localIdentityFiles, localWebJwk, privateFile } from './state';
+import {
+  localGitEnvelopeVars,
+  localIdentityFiles,
+  localSharedAppSecret,
+  localWebJwk,
+  privateFile,
+} from './state';
 import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -45,7 +51,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
       AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
@@ -58,22 +63,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
       CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      // Production sends an STS proof for the Web mint; local rewrites the mint URL to
-      // loopback, which that sender refuses, so the dropped switch falls back to the
-      // shared secret.
-      BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
       // Production sends the Gateway's paid case-inference credential from STS; the local
       // STS grant carries only the Web scopes, so the dropped switch keeps the shared
       // capability secret.
       BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-      // Production mints catalog bot tokens at UTS; the local STS grant has no
-      // `uts:bot-token.mint` scope, so local runs keep the Web mint (its sender above is
-      // legacy too).
-      BENCHMARK_BOT_TOKEN_SOURCE: 'legacy',
-      // Production retires the single unsplit debug key; the local STS grant has no UTS
-      // mint scopes, so local runs keep the legacy unsplit Web credential (the source above
-      // is legacy too).
-      BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER: 'legacy',
     },
   },
   'code-review-infra': {
@@ -92,7 +85,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     useDevVars: true,
   },
-  'event-service': { feed: true },
+  'event-service': { caller: 'event-service', feed: true },
   'git-token-service': {
     caller: 'git-token-service-dev',
     profile: 'dev',
@@ -129,18 +122,14 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'session-ingest',
     feed: true,
     vars: {
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
-      // Production accepts the Cloud Agent Next binding props; local has no Cloud Agent Next
-      // caller, so keep the pre-cutover shared-key arm.
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-only',
+      // The local Cloud Agent Next worker sends the same binding props as production; keep the
+      // shared-key arm for the remaining local Web callers.
+      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
       // The shared receiver reads its STS settings as staging here and is given no canonical
       // resource origin, so the strict production value would answer every web-route request
       // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
       SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
-      SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     },
   },
   'session-sync': {
@@ -148,6 +137,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     profile: 'local',
     vars: { SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'false' },
+  },
+  'latency-ingest': {
+    feed: true,
+    profile: 'local',
+    useDevVars: true,
   },
   'user-data-export': {
     caller: 'user-data-export',
@@ -277,10 +271,6 @@ export function renderLocalWorker(
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
   }
-  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
-  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
-  // acceptance so local sessions can export and the Web relay can mint a ticket.
-  if (local.feed && service !== 'session-ingest') vars.USER_BEARER_ACCEPT = 'uts-only';
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;
@@ -384,6 +374,17 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
+  // Event Service reads its legacy signer as a plain development binding (WORKER_ENV below), so
+  // the env file carries the same value apps/web signs with; without it a local legacy bearer
+  // never verifies. The other newly dual-accept Workers read theirs from the STS bundle.
+  if (service === 'event-service') {
+    const secret = localSharedAppSecret('NEXTAUTH_SECRET');
+    if (secret !== undefined) {
+      const existing = readFileSync(varsPath, 'utf8');
+      const without = existing.replace(/^NEXTAUTH_SECRET=.*\n?/gm, '');
+      writeFileSync(varsPath, `${without}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
+    }
+  }
   if (service === 'sts') {
     const identities = Object.fromEntries(
       Object.entries(localIdentityFiles()).map(([caller, file]) => [

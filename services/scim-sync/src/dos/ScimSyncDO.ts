@@ -178,7 +178,8 @@ export class ScimSyncDO extends DurableObject<Env> {
             {
               header: 'x-internal-api-key',
               secret: () => this.secret('INTERNAL_API_SECRET'),
-            }
+            },
+            this.env.BACKEND_API_URL
           ),
         // A plain Worker secret rather than a Secrets Store binding, because
         // only the protected origin needs one: a `secrets_store_secrets` entry

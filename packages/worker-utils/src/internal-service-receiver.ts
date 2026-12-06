@@ -1,4 +1,10 @@
-import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  StsEnvironmentSchema,
+  stsIssuerOf,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   createVerifier,
   failureResponse,
@@ -7,6 +13,7 @@ import {
   type FailureReason,
   type Verifier,
 } from '@kilocode/verify';
+import { z } from 'zod';
 import { observeInternalAuth, type InternalAuthSink } from './internal-auth-observation';
 
 export { inspectBearerScope, type BearerInspection } from '@kilocode/verify';
@@ -34,19 +41,37 @@ export const INTERNAL_CREDENTIAL_ACCEPT_MODES = [
 ] as const;
 export type InternalCredentialAcceptMode = (typeof INTERNAL_CREDENTIAL_ACCEPT_MODES)[number];
 
-type Acceptance = { legacy: boolean; sts: boolean };
+/** The credentials one accept mode admits: its legacy check and its STS verifier. */
+export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
 
-const ACCEPTANCE: Readonly<Record<InternalCredentialAcceptMode, Acceptance>> = {
+const ACCEPTANCE: Readonly<Record<InternalCredentialAcceptMode, InternalCredentialAcceptance>> = {
   disabled: { legacy: false, sts: false },
   'legacy-only': { legacy: true, sts: false },
   'legacy-and-sts': { legacy: true, sts: true },
   'sts-only': { legacy: false, sts: true },
 };
 
+const InternalCredentialAcceptModeSchema = z.enum(INTERNAL_CREDENTIAL_ACCEPT_MODES);
+
+export type InternalCredentialAcceptanceOptions = {
+  /**
+   * This deployment is the production one. Production requires STS without a selector: every
+   * value but `disabled` reads `sts-only`, so a stale selector can never re-admit a shared secret.
+   */
+  production?: boolean;
+};
+
 /** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function internalCredentialAcceptance(mode: string | undefined): Acceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(ACCEPTANCE, mode) ? ACCEPTANCE[mode as InternalCredentialAcceptMode] : null;
+export function internalCredentialAcceptance(
+  mode: string | undefined,
+  options: InternalCredentialAcceptanceOptions = {}
+): InternalCredentialAcceptance | null {
+  const configured = mode === undefined || mode === '' ? 'legacy-only' : mode;
+  const parsed = InternalCredentialAcceptModeSchema.safeParse(configured);
+  if (!parsed.success) return null;
+  // Production requires STS without a selector; only an explicit disable still refuses everything.
+  if (options.production === true && parsed.data !== 'disabled') return ACCEPTANCE['sts-only'];
+  return ACCEPTANCE[parsed.data];
 }
 
 /**
@@ -101,6 +126,23 @@ export type InternalServiceReceiverConfig = {
    * path-specific URL. Absent: the origin itself, with the metadata at the root path.
    */
   resourcePath?: `/${string}`;
+  /**
+   * This Worker's fixed origin in each STS environment: the RFC 9728 `resource` and the base of
+   * the challenge's metadata URL. A missing entry refuses every STS request with `resource_origin`.
+   * With this set, the issuer is `stsIssuerOf(STS_ENVIRONMENT, STS_ISSUER)` and the origin of a
+   * loopback issuer is `localOrigin`, or the deployment's loopback `STS_RESOURCE_ORIGIN`.
+   * Absent: the receiver reads `STS_RESOURCE_ORIGIN` and the environment's issuer, as before.
+   */
+  resourceOrigins?: Readonly<Partial<Record<StsEnvironment, string>>>;
+  /** The loopback origin of a local run; used with `resourceOrigins` and the loopback issuer. */
+  localOrigin?: string;
+  /**
+   * True on the production deployment. It pins the receiver to STS: `disabled` still refuses every
+   * request, and every other selector value reads `sts-only` for both admission and metadata.
+   */
+  production?: (env: InternalReceiverEnv) => boolean;
+  /** Scopes to advertise beside the routes', such as a callback scope another guard checks. */
+  extraScopes?: readonly string[];
 };
 
 /** Runs the Worker's legacy check, unchanged: null admits, a response refuses. */
@@ -140,28 +182,51 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   '[::1]': true,
 };
 
-function stsRouteConfig(
-  env: InternalReceiverEnv
-): StsRouteConfig | { error: ReceiverConfigurationFailure } {
-  const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
-  if (!environment.success) return { error: 'sts_environment' };
-  const configured = env.STS_RESOURCE_ORIGIN;
-  if (configured === undefined) return { error: 'resource_origin' };
+type ResourceOrigin = { origin: string; hostname: string };
+
+/** An `https:` origin, or an `http:` origin on a loopback host; `undefined` when it is neither. */
+function resourceOrigin(configured: string | undefined): ResourceOrigin | undefined {
+  if (configured === undefined) return undefined;
   let url: URL;
   try {
     url = new URL(configured);
   } catch {
-    return { error: 'resource_origin' };
+    return undefined;
   }
   const allowed =
     url.protocol === 'https:' ||
     (url.protocol === 'http:' && Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
-  if (!allowed || url.origin !== configured) return { error: 'resource_origin' };
-  let issuer: string = STS_ISSUERS[environment.data];
+  if (!allowed || url.origin !== configured) return undefined;
+  return { origin: configured, hostname: url.hostname };
+}
+
+function stsRouteConfig(
+  config: InternalServiceReceiverConfig,
+  env: InternalReceiverEnv
+): StsRouteConfig | { error: ReceiverConfigurationFailure } {
+  const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
+  if (!environment.success) return { error: 'sts_environment' };
+  const resolved = environment.data;
+
+  if (config.resourceOrigins !== undefined) {
+    const issuer = stsIssuerOf(resolved, env.STS_ISSUER);
+    if (issuer === null) return { error: 'sts_issuer' };
+    const configured =
+      issuer === LOCAL_STS_ISSUER
+        ? (env.STS_RESOURCE_ORIGIN ?? config.localOrigin)
+        : config.resourceOrigins[resolved];
+    const resource = resourceOrigin(configured);
+    if (resource === undefined) return { error: 'resource_origin' };
+    return { environment: resolved, origin: resource.origin, issuer };
+  }
+
+  const resource = resourceOrigin(env.STS_RESOURCE_ORIGIN);
+  if (resource === undefined) return { error: 'resource_origin' };
+  let issuer: string = STS_ISSUERS[resolved];
   if (
     env.WORKER_ENV === 'development' &&
-    environment.data === 'staging' &&
-    Object.hasOwn(LOOPBACK_HOSTS, url.hostname)
+    resolved === 'staging' &&
+    Object.hasOwn(LOOPBACK_HOSTS, resource.hostname)
   ) {
     const configuredIssuer = env.STS_ISSUER;
     if (configuredIssuer === undefined) return { error: 'sts_issuer' };
@@ -180,7 +245,7 @@ function stsRouteConfig(
     }
     issuer = configuredIssuer;
   }
-  return { environment: environment.data, origin: configured, issuer };
+  return { environment: resolved, origin: resource.origin, issuer };
 }
 
 function observeRefusal(
@@ -233,6 +298,13 @@ export function createInternalServiceReceiver(
   const resourcePath = config.resourcePath ?? '';
   const metadataPath = `${RESOURCE_METADATA_PATH}${resourcePath}`;
   const authorizationHeader = config.authorizationHeader ?? 'authorization';
+  const bearerMethods =
+    authorizationHeader.toLowerCase() === 'authorization'
+      ? { bearer_methods_supported: ['header'] }
+      : {};
+  const scopesSupported = [
+    ...new Set([...config.routes.map(route => route.scope), ...(config.extraScopes ?? [])]),
+  ];
 
   function misconfigured(reason: ReceiverConfigurationFailure, options: AdmitOptions): Response {
     console.error(
@@ -351,20 +423,20 @@ export function createInternalServiceReceiver(
     route: InternalRouteContract,
     options: AdmitOptions
   ): Promise<Response | null> {
-    const sts = stsRouteConfig(env);
+    const sts = stsRouteConfig(config, env);
     if ('error' in sts) return misconfigured(sts.error, options);
     return stsCheck(request, route, sts, options);
   }
 
   function stsProtectedResourceMetadata(env: InternalReceiverEnv): Response | null {
-    const sts = stsRouteConfig(env);
+    const sts = stsRouteConfig(config, env);
     if ('error' in sts) return null;
     return Response.json(
       {
         resource: `${sts.origin}${resourcePath}`,
         authorization_servers: [sts.issuer],
-        bearer_methods_supported: ['header'],
-        scopes_supported: [...new Set(config.routes.map(route => route.scope))],
+        ...bearerMethods,
+        scopes_supported: scopesSupported,
       },
       { headers: { 'cache-control': 'public, max-age=300' } }
     );
@@ -376,7 +448,9 @@ export function createInternalServiceReceiver(
     stsProtectedResourceMetadata,
 
     async admit(request, env, route, legacy, options) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
+      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+        production: config.production?.(env) ?? false,
+      });
       if (acceptance === null) return misconfigured('accept_mode', options);
       // The default: exactly the legacy path. No verifier, key set or new header read.
       if (acceptance.legacy && !acceptance.sts) return legacy();
@@ -393,8 +467,10 @@ export function createInternalServiceReceiver(
     },
 
     protectedResourceMetadata(env) {
-      if (internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts !== true) return null;
-      return stsProtectedResourceMetadata(env);
+      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+        production: config.production?.(env) ?? false,
+      });
+      return acceptance?.sts === true ? stsProtectedResourceMetadata(env) : null;
     },
   };
 }

@@ -1,5 +1,6 @@
 import type { MintBinding, ServiceTokenError } from '@kilocode/service-token-client';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import {
   readStsToken,
   senderAuth,
@@ -10,14 +11,10 @@ import { readNotificationsSecret, type NotificationsSecretsEnv } from '../secret
 
 /**
  * The token this Worker presents to the web app's glanceable snapshot route
- * (`apps/web/src/app/api/internal/glanceable-agents-snapshot/route.ts`). STS grants it only to the
- * `notifications` workload; until the scope is in `STS_SCOPE_REGISTRY` and the grant is in
- * `services/sts/policy/notifications.yaml`, STS refuses it and nothing is sent.
+ * (`apps/web/src/app/api/internal/glanceable-agents-snapshot/route.ts`): the canonical
+ * `web:glanceable-snapshot.read` contract, which STS grants only to `notifications`.
  */
-export const GLANCEABLE_SNAPSHOT_READ = {
-  audience: 'web',
-  scope: 'web:glanceable-snapshot.read',
-} as const;
+export const GLANCEABLE_SNAPSHOT_READ = STS_WEB_GLANCEABLE_SNAPSHOT_READ;
 
 /**
  * The web app's production origin. This Worker binds only production STS, so its `web` token goes
@@ -53,6 +50,8 @@ export type GlanceableSnapshotAuth =
       kind: 'unavailable';
       reason: GlanceableSnapshotAuthFailure;
       deniedReason?: ServiceTokenError['deniedReason'];
+      retryAfterSeconds?: number;
+      errorName?: string;
     };
 
 function originOf(baseUrl: string): string | null {

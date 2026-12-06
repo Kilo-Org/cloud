@@ -2,7 +2,9 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_BOT_LINK_VALIDATE,
   STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
@@ -32,6 +34,13 @@ import {
   type Verifier,
   type VerifyFailure,
 } from '@kilocode/verify';
+import {
+  UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UTS_WORK_GRANT_LINK_SCOPE,
+} from '@kilocode/uts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL, resolveAppUrl } from '@kilocode/web-shared/lib/constants';
 import {
@@ -259,20 +268,18 @@ export async function verifyServiceToken<G extends ServiceGrant>(
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
 
 /**
- * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
- * gives its senders.
- * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
- *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
- *   token; `sts` accepts only the token. Any other value refuses every request with 503.
- * - `nonProductionSwitch`: the same switch contract outside production only; production
- *   always requires an STS token.
+ * One receiving edge: its non-production switch, how its legacy credential travels and the grants
+ * STS policy gives its senders.
+ * - `nonProductionSwitch`: an unset variable, an empty value or `legacy` keeps only the route's
+ *   legacy check outside production; `dual` also accepts an STS token; `sts` accepts only the
+ *   token. Any other value refuses every request with 503. Production always requires an STS token,
+ *   whatever the variable says.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
  */
 type ReceiverEdge = {
-  switch?: string;
   nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
@@ -469,12 +476,28 @@ export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'st
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
   const production =
     process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
-  const selector = edge.switch ?? (production ? undefined : edge.nonProductionSwitch);
+  const selector = production ? undefined : edge.nonProductionSwitch;
   if (selector === undefined) return 'sts';
   const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
+
+/**
+ * Scopes of standalone `/api/internal/*` routes that verify their own STS token with this
+ * document (a literal `/.well-known/oauth-protected-resource/api/internal` challenge) instead of
+ * a `RECEIVER_EDGES` entry. Their routes are STS-only, so the scopes are advertised whenever the
+ * deployment has an STS environment.
+ */
+const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
+  STS_WEB_BOT_LINK_VALIDATE.scope,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
+  UTS_WORK_GRANT_LINK_SCOPE,
+  UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+];
 
 /** The Web bot mint's two STS scopes: the whole mint retires as one route, so both leave with it. */
 const RETIRED_BOT_MINT_SCOPES: readonly string[] = [
@@ -657,6 +680,7 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
     scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   }
+  for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;
   return Response.json(

@@ -258,7 +258,6 @@ describe.skipIf(!databaseUrl)(
         GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
           keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
         }),
-        BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT: 'legacy-and-uts',
         STS: testSts({
           BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
             'base64'
@@ -388,12 +387,8 @@ describe.skipIf(!databaseUrl)(
       ).toBe(403);
     });
 
-    it('keeps the web assertion release and refuses UTS tokens while the row is off', async () => {
-      env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = undefined;
-      expect((await release(await workflowToken(connector, grantId))).status).toBe(401);
-      env.USER_BEARER_ACCEPT = 'legacy-and-uts';
-      env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
-      expect((await release(await workflowToken(connector, grantId))).status).toBe(401);
+    it('keeps the web assertion release beside the UTS workflow token', async () => {
+      expect((await release(await workflowToken(connector, grantId))).status).toBe(200);
 
       const key = await readGitAssertionSigningKey(
         JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
@@ -406,14 +401,11 @@ describe.skipIf(!databaseUrl)(
           { route: RELEASE_PATH, environment: 'staging' },
           Uint8Array.from(encoder.encode(JSON.stringify(body)))
         );
-      // Off: any member's signed assertion releases as today.
+      // Any member's signed assertion releases as today.
       expect((await release(await sign(), body)).body).toMatchObject({ status: 'available' });
-
-      env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = 'uts-only';
-      expect((await release(await sign(), body)).status).toBe(401);
     });
 
-    it('runs the whole release lifecycle on one stack: off, on, drift, replacement, revocation', async () => {
+    it('runs the whole release lifecycle on one stack: drift, replacement, revocation', async () => {
       const body = { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug };
       const key = await readGitAssertionSigningKey(
         JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
@@ -425,17 +417,12 @@ describe.skipIf(!databaseUrl)(
         Uint8Array.from(encoder.encode(JSON.stringify(body)))
       );
 
-      // Off: the workflow token is refused and the legacy assertion releases the exact fixture.
-      env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = undefined;
-      expect((await release(await workflowToken(connector, grantId), body)).status).toBe(401);
+      // The legacy assertion and the workflow token both release the exact fixture.
       expect((await release(legacyAssertion, body)).body).toEqual({
         status: 'available',
         token: credential,
         workspace,
       });
-
-      // On: the same rows release to the stored grant and its connector only.
-      env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
       expect((await release(await workflowToken(connector, grantId), body)).body).toEqual({
         status: 'available',
         token: credential,

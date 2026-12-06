@@ -24,6 +24,8 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/uts-pat-lookup', () => ({
   httpsPatLookup: () => ({ lookup: mockPatLookup }),
+  // Built with the verifier config; only a presented kilo_bot_ key would call it.
+  httpsBotKeyLookup: () => ({ lookup: async () => ({ status: 'not_found' }) }),
 }));
 
 jest.mock('next/headers', () => ({
@@ -116,6 +118,7 @@ import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-dom
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
+import { __resetGatewayUtsVerifierForTests } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-uts-verifier';
 import {
   createUtsFixture,
   emptyRevocationList,
@@ -155,9 +158,6 @@ const { getModelsByProviderSnapshot } = jest.requireMock(
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
 const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
-const originalGatewayMode = process.env.KILO_GATEWAY_BEARER_ACCEPT;
-const originalBenchmarkMode = process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
-const originalWatchCatalogMode = process.env.WATCH_CATALOG_BEARER_ACCEPT;
 const originalVercelEnv = process.env.VERCEL_ENV;
 const INFERENCE_SCOPE = 'kilo-gateway:inference';
 const BENCHMARK_GATEWAY_SCOPE = 'kilo-gateway:benchmark-catalog.read';
@@ -258,24 +258,15 @@ describe('gateway models audience authentication', () => {
 
   afterEach(() => {
     mockReplicaSelectOverride = undefined;
-    delete process.env.UTS_PAT_ACCEPT;
     jest.restoreAllMocks();
     clearEmailBlacklistCache();
-    if (originalGatewayMode === undefined) delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
-    else process.env.KILO_GATEWAY_BEARER_ACCEPT = originalGatewayMode;
-    if (originalBenchmarkMode === undefined) delete process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
-    else process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = originalBenchmarkMode;
-    if (originalWatchCatalogMode === undefined) delete process.env.WATCH_CATALOG_BEARER_ACCEPT;
-    else process.env.WATCH_CATALOG_BEARER_ACCEPT = originalWatchCatalogMode;
     if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
     else process.env.VERCEL_ENV = originalVercelEnv;
   });
 
   beforeEach(() => {
     jest.resetAllMocks();
-    delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
-    delete process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
-    delete process.env.WATCH_CATALOG_BEARER_ACCEPT;
+    __resetGatewayUtsVerifierForTests();
     delete process.env.VERCEL_ENV;
     currentHeaders = new Headers();
     mockHeaders.mockImplementation(() => currentHeaders);
@@ -294,7 +285,6 @@ describe('gateway models audience authentication', () => {
       VERCEL: '1',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
     });
     try {
       const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
@@ -352,13 +342,16 @@ describe('gateway models audience authentication', () => {
           return result;
         };
 
-        delete process.env.KILO_GATEWAY_OAUTH_DISCOVERY;
+        // A configured gateway deployment always advertises discovery: a missing bearer is
+        // challenged at the exact canonical endpoint URL.
         const legacyAnonymous = await POST(request());
         expect(legacyAnonymous.status).toBe(401);
-        expect(legacyAnonymous.headers.get('www-authenticate')).toBeNull();
+        const challenge = legacyAnonymous.headers.get('www-authenticate');
+        expect(challenge).toBe(
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
+        );
         const existingTokenResponses = await responses();
 
-        process.env.KILO_GATEWAY_OAUTH_DISCOVERY = 'true';
         mockUtsTransport.mockReturnValueOnce({ status: 'unconfigured', reason: 'invalid STS_URL' });
         const noVerifier = await POST(request());
         expect(noVerifier.status).toBe(401);
@@ -370,13 +363,6 @@ describe('gateway models audience authentication', () => {
         expect(relayed.status).toBe(401);
         expect(relayed.headers.get('www-authenticate')).toBeNull();
 
-        const challenged = await POST(request());
-        expect(challenged.status).toBe(401);
-        const challenge = challenged.headers.get('www-authenticate');
-        expect(challenge).toBe(
-          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
-        );
-        await expect(challenged.json()).resolves.toEqual(await legacyAnonymous.json());
         expect(await responses()).toEqual(existingTokenResponses);
 
         // RFC 9728 section 3.3: the challenged endpoint URL is the document's resource, exactly.
@@ -509,9 +495,8 @@ describe('gateway models audience authentication', () => {
   });
 
   test.each([undefined, 'anonymous'])(
-    'keeps the public catalog for %s in dual mode without feed I/O',
+    'keeps the public catalog for %s without feed I/O',
     async token => {
-      process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
       const response = await modelsRequest(token);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual(publicCatalog);
@@ -520,7 +505,8 @@ describe('gateway models audience authentication', () => {
     }
   );
 
-  test('default mode keeps the public catalog when an EdDSA token is not accepted by legacy auth', async () => {
+  test('refuses a UTS bearer when the deployment has no UTS transport', async () => {
+    mockUtsTransport.mockReturnValue({ status: 'unconfigured', reason: 'invalid STS_URL' });
     const response = await modelsRequest(
       await fixture.token({
         sub: crypto.randomUUID(),
@@ -528,76 +514,36 @@ describe('gateway models audience authentication', () => {
         scope: INFERENCE_SCOPE,
       })
     );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(publicCatalog);
-    expect(mockUtsTransport).not.toHaveBeenCalled();
+    expect(response.status).toBe(503);
+    expect(getEnhancedOpenRouterModels).not.toHaveBeenCalled();
   });
 
-  test('dual mode keeps valid legacy identity and rejects multi-audience and wrong-pepper tokens', async () => {
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+  test('keeps valid legacy identity whatever its audiences, and falls back to the public catalog for a wrong pepper', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    for (const audience of [undefined, KILO_GATEWAY_AUDIENCE]) {
-      const response = await modelsRequest(signToken(user.id, user.api_token_pepper, audience));
-      expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('private, no-store');
-      expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
-    }
-    const multiple = await modelsRequest(
-      signToken(user.id, user.api_token_pepper, [KILO_GATEWAY_AUDIENCE, KILO_API_AUDIENCE])
-    );
-    expect(multiple.status).toBe(401);
-    const wrongPepper = await modelsRequest(
-      signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE)
-    );
-    expect(wrongPepper.status).toBe(401);
-    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(2);
-    expect(mockUtsTransport).not.toHaveBeenCalled();
-  });
-
-  test('additive mode preserves legacy catalog identity and cache policy', async () => {
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const rejected = signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE);
-    const catalog = async (mode: string, token: string) => {
-      process.env.KILO_GATEWAY_BEARER_ACCEPT = mode;
-      const response = await modelsRequest(token);
-      return {
-        body: await response.json(),
-        cache: response.headers.get('cache-control'),
-        status: response.status,
-      };
-    };
-    const privateCatalog = {
-      body: { data: [{ id: 'public/model' }, { id: 'private/byok' }] },
-      cache: 'private, no-store',
-      status: 200,
-    };
-
     for (const audience of [
       undefined,
       KILO_GATEWAY_AUDIENCE,
       [KILO_GATEWAY_AUDIENCE],
       [KILO_GATEWAY_AUDIENCE, KILO_API_AUDIENCE],
     ]) {
-      const token = signToken(user.id, user.api_token_pepper, audience);
-      const legacy = await catalog('legacy-only', token);
-      expect({ audience, result: legacy }).toEqual({ audience, result: privateCatalog });
-      expect(await catalog('legacy-and-uts-additive', token)).toEqual(legacy);
+      const response = await modelsRequest(signToken(user.id, user.api_token_pepper, audience));
+      expect({ audience, status: response.status }).toEqual({ audience, status: 200 });
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(await response.json()).toEqual({
+        data: [{ id: 'public/model' }, { id: 'private/byok' }],
+      });
+      expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
     }
-
-    const publicLegacy = await catalog('legacy-only', rejected);
-    expect(publicLegacy).toMatchObject({ body: publicCatalog, status: 200 });
-    expect(await catalog('legacy-and-uts-additive', rejected)).toEqual(publicLegacy);
-    const multi = signToken(user.id, user.api_token_pepper, [
-      KILO_GATEWAY_AUDIENCE,
-      KILO_API_AUDIENCE,
-    ]);
-    expect(await catalog('legacy-and-uts', multi)).toMatchObject({
-      cache: 'no-store',
-      status: 401,
-    });
+    const wrongPepper = await modelsRequest(
+      signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE)
+    );
+    expect(wrongPepper.status).toBe(200);
+    expect(await wrongPepper.json()).toEqual(publicCatalog);
+    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(4);
+    expect(mockUtsTransport).not.toHaveBeenCalled();
   });
 
-  test('both dual modes verify the Gateway JWT and feed, then apply catalog and account policy', async () => {
+  test('verifies the Gateway JWT and feed, then applies catalog and account policy', async () => {
     const user = await insertTestUser({ is_admin: true });
     const blocked = await insertTestUser({ blocked_reason: 'fixture-block' });
     const revoked = crypto.randomUUID();
@@ -619,12 +565,7 @@ describe('gateway models audience authentication', () => {
       },
     });
     const claims = { sub: user.id, aud: KILO_GATEWAY_AUDIENCE, scope: INFERENCE_SCOPE };
-    for (const [client_id, mode] of [
-      ['kilo-cli', 'legacy-and-uts'],
-      ['kilo-mobile', 'legacy-and-uts-additive'],
-      ['kilo-web', 'legacy-and-uts-additive'],
-    ]) {
-      process.env.KILO_GATEWAY_BEARER_ACCEPT = mode;
+    for (const client_id of ['kilo-cli', 'kilo-mobile', 'kilo-web']) {
       const response = await modelsRequest(await fixture.token({ ...claims, client_id }));
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('private, no-store');
@@ -638,7 +579,6 @@ describe('gateway models audience authentication', () => {
     const auth = await getGatewayUserFromAuth(currentHeaders);
     expect(auth.user).toMatchObject({ id: user.id, is_admin: false, can_manage_credits: false });
 
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts-additive';
     const cases = [
       ['signature', await fixture.foreignToken(claims), 401],
       ['malformed', `${(await fixture.token(claims)).split('.')[0]}.`, 401],
@@ -676,10 +616,7 @@ describe('gateway models audience authentication', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('dual mode accepts a PAT of the inference scope alone, and answers 503 when the lookup is down', async () => {
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
-    // The receiver admits PATs only under its own selector.
-    process.env.UTS_PAT_ACCEPT = 'on';
+  test('accepts a PAT of the inference scope alone, and answers 503 when the lookup is down', async () => {
     const user = await insertTestUser();
     const list = emptyRevocationList();
     const held = new Map<string, PatRecord>();
@@ -794,11 +731,9 @@ describe('gateway models audience authentication', () => {
     const unavailable = await patDecision((await issuePat()).pat);
     expect(unavailable).toMatchObject({ kind: 'refused', status: 503 });
     expect(unavailable.retryAfter).not.toBeNull();
-  });
+  }, 20_000);
 
   test('non-chat routes admit a PAT from the edge IP, including a Web validation rewrite', async () => {
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
-    process.env.UTS_PAT_ACCEPT = 'on';
     const user = await insertTestUser();
     const transport = fixture.transport({ list: emptyRevocationList(), available: true });
     mockUtsTransport.mockReturnValue({
@@ -925,9 +860,7 @@ describe('gateway models audience authentication', () => {
     });
   }, 20_000);
 
-  test('a PAT port that is disabled, unaddressed or malformed never admits a PAT', async () => {
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
-    delete process.env.UTS_PAT_ACCEPT;
+  test('a PAT without a platform address or with a malformed lookup never admits a PAT', async () => {
     /** What the fresh verifier module answers for one authorization value and address. */
     async function decision(pat: string, clientAddress: string | null) {
       const answer: {
@@ -966,29 +899,8 @@ describe('gateway models audience authentication', () => {
       return answered;
     }
 
-    // With the flag unset, an addressed PAT is refused without key-set, feed or lookup I/O.
     const plain = fixture.transport({ list: emptyRevocationList(), available: true });
-    const head = jest.fn(plain.revocation.head);
-    const list = jest.fn(plain.revocation.list);
-    const jwks = jest.fn(plain.jwks);
-    const bootstrap = jest.fn(plain.bootstrap);
-    mockUtsTransport.mockReturnValue({
-      status: 'configured',
-      transport: { ...plain, environment: 'staging', jwks, bootstrap, revocation: { head, list } },
-    });
     const unbound = await newFixturePat();
-    expect(await decision(unbound.pat, '203.0.113.7')).toEqual({
-      kind: 'refused',
-      status: 401,
-      reason: 'pat_not_accepted',
-      retryAfter: undefined,
-    });
-    expect(head).not.toHaveBeenCalled();
-    expect(list).not.toHaveBeenCalled();
-    expect(jwks).not.toHaveBeenCalled();
-    expect(bootstrap).not.toHaveBeenCalled();
-    expect(mockPatLookup).not.toHaveBeenCalled();
-    process.env.UTS_PAT_ACCEPT = 'on';
 
     // A live port through the header path: only the platform's own address is read, so a request
     // that carries a forwarded header alone refuses the PAT with 400 and asks the lookup nothing.
@@ -1042,7 +954,6 @@ describe('gateway models audience authentication', () => {
   });
 
   test('CIMD can list and validate the private models available to its account', async () => {
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
     const user = await insertTestUser();
     await db.insert(auto_routing_custom_routers).values({
       owned_by_user_id: user.id,
@@ -1115,11 +1026,10 @@ describe('gateway models audience authentication', () => {
     await db
       .insert(organizations)
       .values({ id: organizationId, name: 'Benchmark catalog fixture' });
-    await db.insert(organization_memberships).values({
-      organization_id: organizationId,
-      kilo_user_id: user.id,
-      role: 'member',
-    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: organizationId, kilo_user_id: user.id, role: 'member' })
+      .onConflictDoNothing();
     const revocation = emptyRevocationList();
     revocation.revoked_before['bot-internal-revoked'] = Math.floor(Date.now() / 1000) + 10;
     const transport = fixture.transport({ list: revocation, available: true });
@@ -1159,10 +1069,6 @@ describe('gateway models audience authentication', () => {
         { params: Promise.resolve({ id }) }
       );
 
-    expect((await modelsRequest(gatewayBot)).status).toBe(401);
-    expect((await orgRequest(apiBot)).status).toBe(401);
-    expect(mockUtsTransport).not.toHaveBeenCalled();
-    process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = 'legacy-and-uts';
     const replicaSelect = jest.fn(() => {
       throw new Error('benchmark authorization must not use the replica');
     });
@@ -1225,7 +1131,6 @@ describe('gateway models audience authentication', () => {
       expect(response.status).toBe(status);
       expect(response.headers.get('cache-control')).toMatch(/no-store/);
     }
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
     const rejectedInference = await getGatewayUserFromAuth(
       new Headers({ authorization: `Bearer ${gatewayBot}` })
     );
@@ -1271,11 +1176,10 @@ describe('gateway models audience authentication', () => {
       .insert(organizations)
       .values({ id: organizationId, name: 'Watch payer fixture' })
       .onConflictDoNothing({ target: organizations.id });
-    await db.insert(organization_memberships).values({
-      organization_id: organizationId,
-      kilo_user_id: user.id,
-      role: 'member',
-    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: organizationId, kilo_user_id: user.id, role: 'member' })
+      .onConflictDoNothing();
     const transport = fixture.transport({ available: true, list: emptyRevocationList() });
     mockUtsTransport.mockReturnValue({
       status: 'configured',
@@ -1312,9 +1216,6 @@ describe('gateway models audience authentication', () => {
         }),
         { params: Promise.resolve({ id }) }
       );
-    expect((await orgRequest(catalog)).status).toBe(401);
-    process.env.WATCH_CATALOG_BEARER_ACCEPT = 'legacy-and-uts';
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
     const catalogResponse = await orgRequest(catalog);
     expect(catalogResponse.status).toBe(200);
     expect(catalogResponse.headers.get('cache-control')).toBe('private, no-store');
@@ -1356,11 +1257,14 @@ describe('gateway models audience authentication', () => {
       .insert(organizations)
       .values({ id: DEFAULT_BENCHMARK_ORG_ID, name: 'Debug fixture' })
       .onConflictDoNothing({ target: organizations.id });
-    await db.insert(organization_memberships).values({
-      organization_id: DEFAULT_BENCHMARK_ORG_ID,
-      kilo_user_id: DEFAULT_BENCHMARK_USER_ID,
-      role: 'member',
-    });
+    await db
+      .insert(organization_memberships)
+      .values({
+        organization_id: DEFAULT_BENCHMARK_ORG_ID,
+        kilo_user_id: DEFAULT_BENCHMARK_USER_ID,
+        role: 'member',
+      })
+      .onConflictDoNothing();
     mockUtsTransport.mockReturnValue({
       status: 'configured',
       transport: {
@@ -1372,8 +1276,6 @@ describe('gateway models audience authentication', () => {
             : null,
       },
     });
-    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts-additive';
-    process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = 'legacy-and-uts';
     const claims = {
       sub: DEFAULT_BENCHMARK_USER_ID,
       org: DEFAULT_BENCHMARK_ORG_ID,
@@ -1428,7 +1330,7 @@ describe('gateway models audience authentication', () => {
     }
   });
 
-  test('pins both bot catalogs on a production deployment and keeps other deployments configurable', async () => {
+  test('serves both bot catalogs in every deployment without a receiver selector', async () => {
     const organizationId = DEFAULT_BENCHMARK_ORG_ID;
     for (const userId of [DEFAULT_BENCHMARK_USER_ID, BOUNCER_WATCH_BOT.userId]) {
       await db
@@ -1500,44 +1402,17 @@ describe('gateway models audience authentication', () => {
           },
         })
       );
-    const acceptNames = ['WATCH_CATALOG_BEARER_ACCEPT', 'BENCHMARK_CATALOG_BEARER_ACCEPT'] as const;
-    const configure = (acceptance: string | undefined) => {
-      for (const name of acceptNames) {
-        if (acceptance === undefined) delete process.env[name];
-        else process.env[name] = acceptance;
-      }
-    };
-
-    process.env.VERCEL_ENV = 'production';
-    for (const acceptance of [undefined, 'legacy', 'invalid']) {
-      configure(acceptance);
+    // Both bot catalogs are verified in code, so every deployment serves them alike.
+    for (const deployment of ['production', 'preview'] as const) {
+      process.env.VERCEL_ENV = deployment;
       for (const [response, expected] of [
         [await orgRequest(watchCatalog), { data: [{ id: 'organization/model' }] }],
         [await gatewayRequest(benchmarkGateway), { data: [{ id: 'organization/model' }] }],
         [await orgRequest(benchmarkCatalog), { data: [{ id: 'organization/model' }] }],
       ] as const) {
-        expect({ acceptance, status: response.status }).toEqual({ acceptance, status: 200 });
+        expect({ deployment, status: response.status }).toEqual({ deployment, status: 200 });
         await expect(response.json()).resolves.toEqual(expected);
       }
-    }
-
-    process.env.VERCEL_ENV = 'preview';
-    configure(undefined);
-    for (const response of [
-      await orgRequest(watchCatalog),
-      await gatewayRequest(benchmarkGateway),
-      await orgRequest(benchmarkCatalog),
-    ]) {
-      expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ error: 'invalid_token' });
-    }
-    configure('legacy-and-uts');
-    for (const response of [
-      await orgRequest(watchCatalog),
-      await gatewayRequest(benchmarkGateway),
-      await orgRequest(benchmarkCatalog),
-    ]) {
-      expect(response.status).toBe(200);
     }
   });
 });

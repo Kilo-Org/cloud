@@ -64,8 +64,6 @@ const namespace = {
 const env = {
   HYPERDRIVE: { connectionString },
   USER_BEARER_ACCEPT: 'legacy-and-uts',
-  UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
-  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
   ENVIRONMENT: 'development',
   STS_ENVIRONMENT: 'production',
   UTS_FEED: fixture.feed,
@@ -216,13 +214,15 @@ it.each([
   ['wrong worktree', { target: { expectedWorktreeId: `worktree_${crypto.randomUUID()}` } }, 403],
   ['batch', { batch: true }, 400],
   ['POST', { method: 'POST' }, 400],
-  [
-    'selector off',
-    { bindings: { ...env, UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: undefined } },
-    403,
-  ],
 ] as const)('refuses %s without reaching the DO', async (_name, options, status) => {
   expect((await read(options)).status).toBe(status);
+  expect(namespace.get).not.toHaveBeenCalled();
+});
+
+it('names the RFC 9728 discovery document when the Web proof is absent', async () => {
+  const response = await read({ transport: null });
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toMatch(/^Bearer resource_metadata=".+"/);
   expect(namespace.get).not.toHaveBeenCalled();
 });
 

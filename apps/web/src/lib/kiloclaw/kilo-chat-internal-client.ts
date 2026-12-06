@@ -8,6 +8,7 @@ import { STS_KILO_CHAT_MESSAGES_POST_AS_USER } from '@kilocode/sts-contracts';
 import { KILO_CHAT_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
+  isWebStsWorkload,
   resolveServiceSenderAuth,
   ServiceSenderCredentialError,
   serviceSenderHeaders,
@@ -205,7 +206,7 @@ export async function postMessageAsUser(
     return failure('refused', 'policy', `KILO_CHAT_SENDER_AUTH is refused: ${resolved.reason}`);
   }
   const sender =
-    resolved.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
+    resolved.kind === 'sts' && !isWebStsWorkload()
       ? ({ kind: 'refused', reason: 'not_web_workload' } as const)
       : resolved;
   if (sender.kind === 'refused') {

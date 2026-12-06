@@ -845,6 +845,9 @@ ${overrides.extra ?? ''}`;
     if (decision === undefined) throw new Error('ci-vercel-decision is missing from EXPECTED');
     const [entry] = CI_VERCEL_DECISION_BUNDLE_EXCEPTION;
     if (entry === undefined) throw new Error('CI_VERCEL_DECISION_BUNDLE_EXCEPTION is empty');
+    const callers = decision.callers;
+    if (callers === undefined) throw new Error('ci-vercel-decision pins no callers');
+    const callerWorkflowRefs = callers.map(file => pinned(file));
 
     it('pins exactly the shipped policy', () => {
       expect(entry).toEqual({
@@ -855,6 +858,7 @@ ${overrides.extra ?? ''}`;
         environment: decision.environment,
         refs: [MAIN],
         jobWorkflowRefs: [pinned(decision.workflow)],
+        callerWorkflowRefs,
         events: decision.events,
         environments: [decision.stsEnvironment],
         secrets: decision.secrets,
@@ -911,14 +915,20 @@ ${overrides.extra ?? ''}`;
       environment?: string;
       refs?: string;
       workflows?: string;
+      /** A YAML list; `null` omits the field. */
+      callers?: string | null;
       events?: string;
       secrets?: string;
       identityExtra?: string;
       extra?: string;
     };
 
-    const decisionPolicy = (overrides: DecisionOverrides = {}) => `
-workload: ${overrides.workload ?? 'ci-vercel-decision'}
+    const decisionPolicy = (overrides: DecisionOverrides = {}) => {
+      const callers =
+        overrides.callers === null
+          ? ''
+          : `  callerWorkflowRefs: ${overrides.callers ?? `[${callerWorkflowRefs.join(', ')}]`}\n`;
+      return `workload: ${overrides.workload ?? 'ci-vercel-decision'}
 environments: ${overrides.environments ?? '[production]'}
 identity:
   kind: github-oidc
@@ -928,9 +938,10 @@ identity:
   environment: ${overrides.environment ?? 'production-vercel-decision'}
   refs: ${overrides.refs ?? `[${MAIN}]`}
   jobWorkflowRefs: ${overrides.workflows ?? `[${pinned('decide-vercel-apps.yml')}]`}
-${overrides.identityExtra ?? ''}  events: ${overrides.events ?? '[workflow_run, schedule, workflow_dispatch]'}
+${callers}${overrides.identityExtra ?? ''}  events: ${overrides.events ?? '[workflow_run, schedule, workflow_dispatch]'}
 secrets: ${overrides.secrets ?? '[VERCEL_TOKEN_APP, VERCEL_TOKEN_AI_GATEWAY]'}
 ${overrides.extra ?? ''}`;
+    };
 
     const load =
       (overrides: DecisionOverrides = {}) =>
@@ -941,6 +952,25 @@ ${overrides.extra ?? ''}`;
 
     it('admits the exact policy', () => {
       expect(load()).not.toThrow();
+    });
+
+    it.each([
+      ['no caller workflow refs', { callers: null }],
+      ['one caller workflow ref', { callers: `[${pinned('deploy-production.yml')}]` }],
+      [
+        'another caller workflow',
+        {
+          callers: `[${pinned('deploy-production.yml')}, ${pinned('deploy-ai-gateway-secure-proxy.yml')}]`,
+        },
+      ],
+      [
+        'a widened caller list',
+        {
+          callers: `[${pinned('deploy-production.yml')}, ${pinned('deploy-staging.yml')}, ${pinned('ci.yml')}]`,
+        },
+      ],
+    ])('refuses %s', (_name: string, overrides: DecisionOverrides) => {
+      expect(load(overrides)).toThrow(/workflow_run|does not match the policy schema/);
     });
 
     it.each([

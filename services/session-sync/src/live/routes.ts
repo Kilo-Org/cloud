@@ -28,7 +28,7 @@ import {
 } from './ticket';
 import { isOpaqueUtsTicket } from './uts-ticket';
 import { phase } from '../metrics';
-import { requestContext } from '../request-context';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 type C = Context<{ Bindings: Env }>;
 export const live = new Hono<{ Bindings: Env }>();
@@ -40,7 +40,7 @@ function error(code: string, message: string, status = 400): Response {
   return json({ error: { code, message } }, status);
 }
 async function liveAuth(c: C) {
-  const auth = await authorizeSyncCredential(c.req.raw, c.env, requestContext(c));
+  const auth = await authorizeSyncCredential(c.req.raw, c.env, honoExecutionCtx(c));
   if (auth instanceof Response) return auth;
   return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.principal.userID)) ?? auth;
 }
@@ -99,7 +99,7 @@ live.post('/sessions/:id/live-ticket', async c => {
       'session-relay',
       parsed.data.role,
       auth.sessionID,
-      requestContext(c)
+      honoExecutionCtx(c)
     )
   );
 });
@@ -127,7 +127,7 @@ live.get('/sessions/:id/live', async c => {
       (await authorizeUtsAccount(c.env, principal)) ??
       (await authorizeSession(c.env, principal, id.data));
     if (denied) return denied;
-    const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, requestContext(c));
+    const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, honoExecutionCtx(c));
     return phase(
       c.env,
       'relayConnect',
@@ -136,7 +136,7 @@ live.get('/sessions/:id/live', async c => {
       ticket.tenant.type
     );
   }
-  const ticket = await verifyTicket(token, c.env, 'session-relay', requestContext(c));
+  const ticket = await verifyTicket(token, c.env, 'session-relay', honoExecutionCtx(c));
   if (!ticket || !ticket.sessionID || ticket.sessionID !== c.req.param('id'))
     return error('invalid_ticket', 'A valid session ticket is required', 401);
   const sessionID = ticket.sessionID;
@@ -159,7 +159,7 @@ live.post('/sessions/:id/commands', async c => {
     auth,
     'session-relay',
     auth.sessionID,
-    requestContext(c)
+    honoExecutionCtx(c)
   );
   return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).command({
     ticket,
@@ -177,7 +177,7 @@ live.get('/sessions/:id/commands/:commandID', async c => {
     auth,
     'session-relay',
     auth.sessionID,
-    requestContext(c)
+    honoExecutionCtx(c)
   );
   return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).commandStatus({
     ticket,
@@ -210,7 +210,7 @@ live.post('/presence/ticket', async c => {
       });
       return denied;
     }
-    return json(await mintCloudAgentRunnerTicket(c.env, runner, requestContext(c)));
+    return json(await mintCloudAgentRunnerTicket(c.env, runner, honoExecutionCtx(c)));
   }
   const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
@@ -225,7 +225,7 @@ live.post('/presence/ticket', async c => {
       'session-presence',
       parsed.data.role,
       undefined,
-      requestContext(c)
+      honoExecutionCtx(c)
     )
   );
 });
@@ -249,7 +249,7 @@ live.get('/presence', async c => {
       (await rateLimit(c.env.USER_REQUEST_LIMITER, ticket.userID)) ??
       (await authorizeUtsAccount(c.env, ticket));
     if (denied) return denied;
-    const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, requestContext(c));
+    const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, honoExecutionCtx(c));
     return phase(
       c.env,
       'presenceConnect',
@@ -258,7 +258,7 @@ live.get('/presence', async c => {
       ticket.tenant.type
     );
   }
-  const ticket = await verifyTicket(token, c.env, 'session-presence', requestContext(c));
+  const ticket = await verifyTicket(token, c.env, 'session-presence', honoExecutionCtx(c));
   if (!ticket) return error('invalid_ticket', 'A valid presence ticket is required', 401);
   return phase(
     c.env,
@@ -296,7 +296,7 @@ live.post('/presence/instances/:instanceID/commands', async c => {
     auth,
     'session-presence',
     undefined,
-    requestContext(c)
+    honoExecutionCtx(c)
   );
   try {
     return await getPresenceStub(c.env, auth.principal.userID).command({

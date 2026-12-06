@@ -363,7 +363,6 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
       }),
-      BITBUCKET_CODE_REVIEW_BEARER_ACCEPT: 'legacy-and-uts',
       STS: testSts({
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
           'base64'
@@ -543,7 +542,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect(provider.filter(call => call.method === 'DELETE')).toEqual([]);
   });
 
-  it('keeps the web assertion path without the grant table, and each accept mode', async () => {
+  it('keeps the web assertion path without the grant table, beside the UTS grant', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -559,19 +558,13 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     const grant = randomUUID();
     await bind(grant);
 
-    // Unset: today's path, and a UTS token is refused.
-    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
+    // Both paths answer while the grant table exists.
+    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
     // Only a path that never reads the grant table can answer while it is gone.
     await database.db.execute(
       sql`ALTER TABLE bitbucket_code_review_grants RENAME TO bitbucket_code_review_grants_hidden`
     );
     try {
-      expect(await send(DELETE, await assertion())).toEqual({
-        status: 200,
-        body: { success: true },
-      });
-      env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'legacy-and-uts';
       expect(await send(DELETE, await assertion())).toEqual({
         status: 200,
         body: { success: true },
@@ -585,16 +578,6 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         sql`ALTER TABLE bitbucket_code_review_grants_hidden RENAME TO bitbucket_code_review_grants`
       );
     }
-
-    // `uts-only` refuses the web assertion and admits the grant.
-    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'uts-only';
-    expect((await send(DELETE, await assertion())).status).toBe(401);
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
-    // Enabling another row's variable does not enable this one.
-    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
-    env.USER_BEARER_ACCEPT = 'legacy-and-uts';
-    env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
   });
 
   it.each([PULL_REQUEST, ENSURE, DELETE] as const)(

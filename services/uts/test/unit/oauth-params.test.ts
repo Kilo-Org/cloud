@@ -242,7 +242,6 @@ describe('request parameters', () => {
         expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [KILO_GATEWAY_AUDIENCE])).toBe(false);
       }
       for (const unregistered of [
-        `${origin}/api/v1/systemone`,
         `${origin}/api/v1/chat`,
         `${origin}/api/v1/chat/completions/`,
         `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}?stream=true`,
@@ -262,6 +261,7 @@ describe('request parameters', () => {
         'https://session-sync.kiloapps.io': 'session-sync',
         'https://notifications.kiloapps.io': 'notifications',
         'https://events.kiloapps.io': 'event-service',
+        'https://latency.kiloapps.io': 'latency-ingest',
         'https://chat.kiloapps.io': 'kilo-chat',
         'https://ingest.kilosessions.ai': 'session-ingest',
         'https://user-data-export.kilosessions.ai': 'user-data-export',
@@ -285,6 +285,7 @@ describe('request parameters', () => {
         'http://localhost:8817': 'session-sync',
         'http://localhost:8804': 'notifications',
         'http://localhost:8809': 'event-service',
+        'http://localhost:8816': 'latency-ingest',
         'http://localhost:8808': 'kilo-chat',
         'http://localhost:8821': 'session-ingest',
         'http://localhost:8818': 'user-data-export',

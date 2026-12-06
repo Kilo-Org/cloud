@@ -804,14 +804,6 @@ export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
 } as const;
 
 /**
- * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
- */
-export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
-  audience: 'community-contributions-dashboard',
-  scope: 'community-contributions-dashboard:opencode.sync',
-} as const;
-
-/**
  * The web app imports one explicitly approved app account into UTS
  * (`POST /internal/accounts/import`, `packages/uts-contracts` `UTS_ACCOUNT_IMPORT_SCOPE`). Only
  * the production `web` workload is granted it (D151); UTS checks the workload again.
@@ -843,6 +835,11 @@ export const STS_UTS_GRANTS_LIVE_READ = {
 
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+/** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_BOT_KEY_LOOKUP = {
+  audience: 'uts',
+  scope: 'uts:bot-keys.lookup',
+} as const;
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
   scope: 'uts:selected-organization-grants.current',
@@ -919,11 +916,9 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = {
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
  * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`) and the Bouncer scopes (`STS_BOUNCER_*`). The
- * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
- * community contributions dashboard's opencode sync
- * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`). The pages-auth pair
- * (`STS_WEB_PAGES_AUTH_*`) is the pages-dev Worker's sign-in code exchange and member search at
- * the web app.
+ * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`). The
+ * pages-auth pair (`STS_WEB_PAGES_AUTH_*`) is the pages-dev Worker's sign-in code exchange and
+ * member search at the web app.
  * The phase 2 C1 scopes are each one sender's call to the web app (the other `STS_WEB_*` pairs),
  * Cloud Agent's callbacks to Webhook Agent Ingest and Security Auto Analysis, the web app's calls
  * to the Code Review Worker (`STS_CODE_REVIEW_*`), its session access invalidation at Session
@@ -1006,6 +1001,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_PREVIEW_SESSION_ISSUE.scope,
       STS_UTS_PREVIEW_SESSION_VERIFY.scope,
       STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_BOT_KEY_LOOKUP.scope,
       STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },
@@ -1119,9 +1115,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
       STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
-  },
-  'community-contributions-dashboard': {
-    scopes: [STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC.scope],
   },
 };
 

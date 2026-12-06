@@ -8,7 +8,6 @@ import {
 import {
   isCombinedRuntimeTokenAudience,
   isRuntimeTokenAudience,
-  resolveRuntimeTokenAudienceMode,
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
   type RuntimeTokenAudienceMode,
@@ -81,16 +80,12 @@ export class RuntimeTokenDestinationRequiredError extends Error {
   }
 }
 
-export const RUNTIME_TOKEN_AUDIENCE_MODE_ENV = 'RUNTIME_TOKEN_AUDIENCE_MODE';
-
 /**
- * The runtime token audience mode this deployment issues. The variable is the
- * rollout switch: absent keeps the combined token, `per-destination` mints one
- * token per destination, and any other value refuses issuance.
+ * The runtime token audience mode this deployment issues: one single-audience token per
+ * destination.
  */
-export function runtimeTokenAudienceMode(env: object): RuntimeTokenAudienceMode {
-  const value: unknown = Reflect.get(env, RUNTIME_TOKEN_AUDIENCE_MODE_ENV);
-  return resolveRuntimeTokenAudienceMode(value === undefined ? undefined : z.string().parse(value));
+export function runtimeTokenAudienceMode(): RuntimeTokenAudienceMode {
+  return 'per-destination';
 }
 
 type SessionRuntimeTokens = Pick<SessionMetadata['auth'], 'kilocodeToken' | 'runtimeTokens'>;

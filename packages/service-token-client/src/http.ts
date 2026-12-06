@@ -1,5 +1,6 @@
 import {
   MintResultSchema,
+  STS_TOKEN_HTTP_PATH,
   mintResultHttpStatus,
   type MintRequest,
   type MintResult,
@@ -7,8 +8,6 @@ import {
 import { createServiceTokens } from './client';
 import type { ServiceTokens } from './types';
 
-/** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
-export const STS_TOKEN_HTTP_PATH = '/v1/token';
 /** One mint request: STS's 5 s signer deadline plus transit. */
 const REQUEST_TIMEOUT_MS = 10_000;
 /**
@@ -30,8 +29,8 @@ const MINT_RESERVE_MS = 5_000;
 /**
  * Returns the caller's identity token for one attempt. `invalidate`, when the source caches
  * tokens it did not obtain itself (the shared Vercel cache), hears of every token STS refused:
- * it drops one it took from that cache and says whether it did, so the next call can return a
- * different one.
+ * it drops one it took from that cache, or notes that another request already replaced it, and
+ * says whether the next call may return a different one.
  */
 export type IdentityTokenSource = {
   (): string | Promise<string>;
@@ -59,6 +58,35 @@ async function identityBefore(identity: IdentityTokenSource, deadline: number): 
   );
   try {
     return await Promise.race([Promise.resolve().then(() => identity()), late.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
+ * Lets the identity source drop a refused token, but never past the attempt's deadline: STS has
+ * already refused, so a source that hangs must not delay the refusal or a second mint. The
+ * abandoned promise keeps its rejection sink, so it cannot surface as unhandled.
+ */
+async function invalidatedBefore(
+  identity: IdentityTokenSource,
+  token: string,
+  deadline: number
+): Promise<boolean> {
+  const invalidate = identity.invalidate;
+  if (invalidate === undefined) return false;
+  const pending = Promise.resolve()
+    .then(() => invalidate.call(identity, token))
+    .catch(() => false);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    void pending;
+    return false;
+  }
+  const bound = Promise.withResolvers<boolean>();
+  const handle = setTimeout(() => bound.resolve(false), remaining);
+  try {
+    return await Promise.race([pending, bound.promise]);
   } finally {
     clearTimeout(handle);
   }
@@ -111,12 +139,14 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
     async request => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
       const first = await mintWith(request, deadline);
-      if (first.result.status !== 'identity_rejected' || identity.invalidate === undefined) {
+      if (first.result.status !== 'identity_rejected') return first.result;
+      if (!(await invalidatedBefore(identity, first.token, deadline))) {
         return first.result;
       }
-      if (!(await identity.invalidate(first.token))) return first.result;
       const second = await mintWith(request, deadline);
-      if (second.result.status === 'identity_rejected') await identity.invalidate(second.token);
+      if (second.result.status === 'identity_rejected') {
+        await invalidatedBefore(identity, second.token, deadline);
+      }
       return second.result;
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }

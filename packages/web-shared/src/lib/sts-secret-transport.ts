@@ -1,11 +1,11 @@
 import 'server-only';
 import { createHttpSecrets, SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
-import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
-import { getCache, waitUntil } from '@vercel/functions';
-import { localStsIdentity } from './sts-local-identity';
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
+import { waitUntil } from '@vercel/functions';
+import { deploymentStsIdentity } from './sts-deployment-identity';
 
 /**
  * The STS transport of the internal API secret read of `apps/web` and `apps/ai-gateway`.
@@ -17,11 +17,28 @@ import { localStsIdentity } from './sts-local-identity';
 /** Reads one secret from the deployment's STS bundle and returns it as stored. */
 export type StsSecretReader = (name: string) => Promise<string>;
 
-/** The deployment's runtime variables; `process.env` itself, read live on the first STS read. */
-type VercelRuntime = Readonly<Record<string, string | undefined>> & {
-  VERCEL_ENV?: string;
-  VERCEL_TARGET_ENV?: string;
-};
+/**
+ * One bundle client per process and issuer, so every reader shares one bundle, one revalidation
+ * and one Runtime Cache namespace. `requiredNames` is checked by each reader over that bundle,
+ * never by the shared client: two readers of one issuer need different names in full.
+ */
+const bundleClients = new Map<string, Secrets>();
+
+function bundleClientFor(issuer: string): Secrets {
+  const held = bundleClients.get(issuer);
+  if (held !== undefined) return held;
+  const client = createHttpSecrets({
+    stsUrl: issuer,
+    getIdentityToken: deploymentStsIdentity(issuer),
+  });
+  bundleClients.set(issuer, client);
+  return client;
+}
+
+/** Test-only: forget the memoized clients so a test starts from an empty bundle cache. */
+export function resetStsSecretClientsForTest(): void {
+  bundleClients.clear();
+}
 
 /**
  * The STS environment whose bundle this deployment may read, from the deployment's own runtime
@@ -65,8 +82,11 @@ export function createStsSecretReader(options: {
   stsUrl: string;
   createSecrets: (stsIssuer: string) => Secrets;
   waitUntil: (promise: Promise<unknown>) => void;
+  requiredNames?: ReadonlySet<string>;
 }): StsSecretReader {
   let secrets: Secrets | null = null;
+  /** The bundle etag whose required names this reader already verified. */
+  let checkedEtag: string | null = null;
   return async name => {
     if (secrets === null) {
       const issuer = stsIssuerOfDeployment(options.runtime, options.stsUrl);
@@ -77,8 +97,40 @@ export function createStsSecretReader(options: {
       }
       secrets = options.createSecrets(issuer);
     }
+    const ctx = { waitUntil: options.waitUntil };
     try {
-      return await secrets.get(name, { waitUntil: options.waitUntil });
+      const { requiredNames } = options;
+      if (requiredNames === undefined) return await secrets.get(name, ctx);
+      // One `getMany` names the required names and the requested one, so every value this read
+      // validates and returns comes from the same bundle version. A separate snapshot could name
+      // one bundle and a later call serve another, unchecked one.
+      const read = await secrets.getMany(
+        requiredNames.has(name) ? requiredNames : [...requiredNames, name],
+        ctx
+      );
+      if (read.etag !== checkedEtag) {
+        for (const requiredName of requiredNames) {
+          if (Object.hasOwn(read.values, requiredName)) {
+            if (read.values[requiredName] === '') {
+              throw new SecretUnavailableError('missing', { secretName: requiredName });
+            }
+          } else {
+            // The client's own reason for a name this bundle omits (`missing` or `not_granted`).
+            // A concurrent rotation can complete that name between this read and the next; the
+            // bundle validated here is still incomplete, so it refuses as `missing` and does not
+            // become the checked version.
+            await secrets.get(requiredName, ctx);
+            throw new SecretUnavailableError('missing', { secretName: requiredName });
+          }
+        }
+        checkedEtag = read.etag;
+      }
+      const value = read.values[name];
+      if (Object.hasOwn(read.values, name) && value !== undefined) return value;
+      // The checked bundle omits this name. A rotation may complete it before this call, but the
+      // value would come from another bundle version, so it refuses as missing instead.
+      await secrets.get(name, ctx);
+      throw new SecretUnavailableError('missing', { secretName: name });
     } catch (error) {
       if (error instanceof SecretUnavailableError && error.cause !== undefined) {
         throw new SecretUnavailableError(error.reason, { secretName: name });
@@ -99,18 +151,8 @@ export function createVercelStsSecretReader(requiredNames?: ReadonlySet<string>)
   return createStsSecretReader({
     runtime: process.env,
     stsUrl: STS_URL,
-    createSecrets: stsIssuer =>
-      createHttpSecrets({
-        stsUrl: stsIssuer,
-        requiredNames,
-        getIdentityToken:
-          localStsIdentity(stsIssuer) ??
-          vercelIdentity({
-            stsAudience: stsIssuer,
-            // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-            cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-          }),
-      }),
+    createSecrets: bundleClientFor,
+    requiredNames,
     waitUntil,
   });
 }

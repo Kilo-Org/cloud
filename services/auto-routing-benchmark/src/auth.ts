@@ -22,14 +22,12 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
-  LOCAL_STS_ISSUER,
-  stsIssuerOf,
-  StsEnvironmentSchema,
-  type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler } from 'hono';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import type { MiddlewareHandler } from 'hono';
 import type { HonoEnv } from './hono-env';
 import { requestContext } from './secrets';
 
@@ -87,6 +85,35 @@ export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
     workloads: ['auto-routing'],
   },
 };
+
+/** The receiver contract of each family, under the item-9 counter labels main already writes. */
+const RECEIVER_ROUTES = {
+  routingTablesRead: {
+    ...ROUTE_CONTRACTS.routingTablesRead,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  adminRead: {
+    ...ROUTE_CONTRACTS.adminRead,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  adminWrite: {
+    ...ROUTE_CONTRACTS.adminWrite,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  caseAdmit: {
+    ...ROUTE_CONTRACTS.caseAdmit,
+    label: CASE_ADMIT_COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+  clientEval: {
+    ...ROUTE_CONTRACTS.clientEval,
+    label: COUNTER_ROUTE,
+    legacyHeader: 'x-internal-api-key',
+  },
+} as const satisfies Record<RouteFamily, InternalRouteContract>;
 
 const CLIENT_EVAL_PATHS: readonly string[] = [
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -163,18 +190,31 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
  * binding calls name another host). There is no staging deployment, so staging names the local
  * Worker, on loopback.
  */
-const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
-  production: 'https://auto-routing-benchmark.kiloapps.io',
-};
+function createReceiver(routes: readonly InternalRouteContract[] = Object.values(RECEIVER_ROUTES)) {
+  return createInternalServiceReceiver({
+    receiver: RECEIVER,
+    audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
+    routes,
+    resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
+    localOrigin: 'http://localhost:8814',
+  });
+}
 
-/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
-const LOCAL_ORIGIN = 'http://localhost:8814';
-
-/** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
-export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+const metadataReceiver = createReceiver();
 
 /**
- * The deployment settings this guard reads, only from the Worker's own configuration: the
+ * A non-production deployment refuses caseAdmit with 500, so its metadata must not advertise a
+ * scope no route there can use.
+ */
+const nonProductionMetadataReceiver = createReceiver(
+  Object.values(RECEIVER_ROUTES).filter(route => route.scope !== ROUTE_CONTRACTS.caseAdmit.scope)
+);
+
+/** RFC 9728 protected-resource metadata path; every STS challenge names it. */
+export const RESOURCE_METADATA_PATH = metadataReceiver.metadataPath;
+
+/**
+ * The deployment settings this receiver reads, only from the Worker's own configuration: the
  * environment configured in `STS_ENVIRONMENT`.
  */
 export type AdminCredentialEnv = {
@@ -183,54 +223,14 @@ export type AdminCredentialEnv = {
   STS_ISSUER?: string;
 };
 
-type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
-
-function stsRouteConfig(env: AdminCredentialEnv): StsRouteConfig | { error: string } {
-  const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
-  if (!environment.success) return { error: 'sts_environment' };
-  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
-  if (issuer === null) return { error: 'sts_issuer' };
-  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
-  if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, issuer, origin };
-}
-
 /**
  * `GET /.well-known/oauth-protected-resource` (RFC 9728): the metadata the STS challenge names,
- * from configuration and code only; null when the STS environment is not configured. The
- * case-admit scope is advertised only for a production STS environment, matching the route.
+ * from configuration and code only; null when the STS environment is not configured.
  */
 export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
-  const config = stsRouteConfig(env);
-  if ('error' in config) return null;
-  return Response.json(
-    {
-      resource: config.origin,
-      authorization_servers: [config.issuer],
-      bearer_methods_supported: ['header'],
-      scopes_supported: Object.entries(ROUTE_CONTRACTS)
-        .filter(([family]) => family !== 'caseAdmit' || config.environment === 'production')
-        .map(([, contract]) => contract.scope),
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
-  );
-}
-
-const NO_STORE = { 'cache-control': 'no-store' };
-
-function misconfigured(reason: string): Response {
-  console.error(
-    JSON.stringify({ event: 'auto_routing_benchmark_admin_auth_misconfigured', reason })
-  );
-  return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
-}
-
-function refusedLog(family: RouteFamily, status: number, reason: string): void {
-  // Never the credential: the route family and its scope, the status and the rule only.
-  const scope = ROUTE_CONTRACTS[family].scope;
-  console.warn(
-    JSON.stringify({ event: 'auto_routing_benchmark_sts_refused', family, scope, status, reason })
-  );
+  return (
+    env.STS_ENVIRONMENT === 'production' ? metadataReceiver : nonProductionMetadataReceiver
+  ).stsProtectedResourceMetadata(env);
 }
 
 /**
@@ -238,62 +238,7 @@ function refusedLog(family: RouteFamily, status: number, reason: string): void {
  * verifier per environment, built on the first STS request, serves the isolate.
  */
 export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
-  const verifiers = new Map<string, Verifier<false>>();
-
-  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
-    const key = `${environment}|${issuer}`;
-    const held = verifiers.get(key);
-    if (held !== undefined) return held;
-    // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
-    // Workers over a binding, which serves no key set.
-    const verifier = createVerifier({
-      audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
-      environment,
-      resourceMetadataUrl: `${origin}${RESOURCE_METADATA_PATH}`,
-      // The default registry, `STS_SCOPE_REGISTRY`, lists this Worker's route scopes.
-      sts: { issuer, jwks: httpJwksSource(issuer) },
-    });
-    verifiers.set(key, verifier);
-    return verifier;
-  }
-
-  /** The STS check alone: a refusal here is final. */
-  async function stsCheck(
-    c: Context<HonoEnv>,
-    family: RouteFamily,
-    config: StsRouteConfig,
-    authorization: string | null
-  ): Promise<Response | null> {
-    const { scope, workloads } = ROUTE_CONTRACTS[family];
-    const ctx = requestContext(c);
-    const result = await verifierFor(config).verify(
-      authorization,
-      { issuer: 'sts', scope },
-      { waitUntil: promise => (ctx ? ctx.waitUntil(promise) : void promise) }
-    );
-    if (!result.ok) {
-      refusedLog(family, result.status, result.reason);
-      return failureResponse(result);
-    }
-    const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    if (workload === null || !workloads.includes(workload)) {
-      refusedLog(family, 403, 'workload_not_allowed');
-      return Response.json(
-        { error: 'insufficient_scope', scope },
-        {
-          status: 403,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${config.origin}${RESOURCE_METADATA_PATH}"`,
-          },
-        }
-      );
-    }
-    const route = family === 'caseAdmit' ? CASE_ADMIT_COUNTER_ROUTE : COUNTER_ROUTE;
-    observeInternalAuth(RECEIVER, route, 'sts', callerLabel(workload));
-    return null;
-  }
-
+  const receiver = createReceiver();
   return async (c, next) => {
     // Everything the guard does not govern is public or has its own guard: `/health`, the
     // RFC 9728 metadata, the case-inference and container routes that precede this middleware,
@@ -301,14 +246,24 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     const family = routeFamily(c.req.method, c.req.path);
     if (family === null) return next();
     const env: Env & AdminCredentialEnv = c.env;
-    const config = stsRouteConfig(env);
-    if ('error' in config) return misconfigured(config.error);
-    if (family === 'caseAdmit' && config.environment !== 'production') {
-      return misconfigured('case_admit_sts_environment');
+    if (family === 'caseAdmit' && env.STS_ENVIRONMENT !== 'production') {
+      console.error(
+        JSON.stringify({
+          event: 'auto_routing_benchmark_admin_auth_misconfigured',
+          reason: 'case_admit_sts_environment',
+        })
+      );
+      return Response.json(
+        { error: 'server_misconfigured' },
+        { status: 500, headers: { 'cache-control': 'no-store' } }
+      );
     }
-    return (
-      (await stsCheck(c, family, config, c.req.header('Authorization') ?? null)) ?? (await next())
-    );
+    const ctx = requestContext(c);
+    const refused = await receiver.admitSts(c.req.raw, env, RECEIVER_ROUTES[family], {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    });
+    if (refused !== null) return refused;
+    await next();
   };
 }
 

@@ -258,6 +258,7 @@ describe('Gateway credentials at configuration import', () => {
 describe('production-pinned sender switches', () => {
   // G5-1F: senders live on STS in production, which must never fall back to the shared secret.
   const pinned = [
+    'NOTIFICATIONS_SENDER_AUTH',
     'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
     'AUTO_ROUTING_DECIDE_SENDER_AUTH',
     'GATEWAY_ROUTING_TABLES_SENDER_AUTH',

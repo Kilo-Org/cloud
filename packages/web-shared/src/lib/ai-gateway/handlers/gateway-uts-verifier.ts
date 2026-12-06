@@ -1,13 +1,24 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
-import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_PAT_LOOKUP,
+} from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
-import { utsPatLookupPort } from '@kilocode/web-shared/lib/user/uts-pat-verification';
+import {
+  localStsIssuer,
+  stsServiceToken,
+  stsServiceTokenFrom,
+} from '@kilocode/web-shared/lib/sts-service-tokens';
+import { httpsBotKeyLookup, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
+import {
+  utsBotKeyLookupPort,
+  utsPatLookupPort,
+} from '@kilocode/web-shared/lib/user/uts-pat-verification';
 import {
   decideGatewayUtsAccess,
   gatewayUtsRequest,
@@ -21,8 +32,9 @@ function configureVerifier(): Verifier<true> | null {
   if (deployment === null) return null;
   const { resource, transport } = deployment;
   const { environment, issuer } = transport;
+  // Development binds no STS, so it has no PAT lookup port; every other environment accepts a PAT.
   const pat =
-    process.env.UTS_PAT_ACCEPT === 'on' && environment !== 'development'
+    environment !== 'development'
       ? {
           workload: 'ai-gateway',
           lookup: utsPatLookupPort(
@@ -30,6 +42,29 @@ function configureVerifier(): Verifier<true> | null {
           ),
         }
       : null;
+  // An org bot key is a first-party operator credential: UTS grants no other workload its
+  // lookup. A local run reads the same route through its loopback STS stand-in, so keys minted by
+  // the local UTS are accepted instead of refused as `bot_key_not_accepted`.
+  //
+  // A local run mints from `sts-local`'s issuer only: `LOCAL_STS_ISSUER` when STS_URL is unset or
+  // empty, otherwise the same issuer `localStsIssuer()` admits. An unset value must not become the
+  // empty string (a relative `/v1/token`), and another loopback port or a hosted STS is refused
+  // rather than presenting a token no local receiver verifies.
+  let botKeyToken: (request: Parameters<typeof stsServiceToken>[1]) => Promise<string>;
+  if (environment === 'development') {
+    const configured = process.env.STS_URL;
+    const botKeyIssuer =
+      configured === undefined || configured === '' ? LOCAL_STS_ISSUER : localStsIssuer();
+    if (botKeyIssuer === null) return null;
+    botKeyToken = request => stsServiceTokenFrom(botKeyIssuer, request);
+  } else {
+    botKeyToken = request => stsServiceToken(environment, request);
+  }
+  const botKeys = {
+    lookup: utsBotKeyLookupPort(
+      httpsBotKeyLookup(issuer, () => botKeyToken(STS_UTS_BOT_KEY_LOOKUP))
+    ),
+  };
   return createVerifier({
     audience: KILO_GATEWAY_AUDIENCE,
     environment: transport.environment,
@@ -41,11 +76,17 @@ function configureVerifier(): Verifier<true> | null {
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
       ...(pat !== null && { pat }),
+      botKeys,
     },
   });
 }
 
 let state: Verifier<true> | null | undefined;
+
+/** Test seam: forget the isolate's verifier so the next call re-reads the mocked transport. */
+export function __resetGatewayUtsVerifierForTests(): void {
+  state = undefined;
+}
 
 export type GatewayUtsBearerContext = GatewayChatContext & {
   bearer: string;
@@ -111,21 +152,19 @@ export async function verifyGatewayUtsBearer(
       allowCiBot: chat.allowCiBot,
       watch: chat.watch,
     },
-    chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
-      ? {
-          requestedOrganizationId: chat.requestedOrganizationId,
-          attest: async (userId, authorizationId, resourceId) =>
-            chat.proof !== null &&
-            verifyRuntimeProxyAttestation({
-              value: chat.proof,
-              secret: await readNextAuthSecret(),
-              audience: KILO_GATEWAY_AUDIENCE,
-              userId,
-              authorizationId,
-              resourceId,
-              bearer: chat.bearer,
-            }),
-        }
-      : undefined
+    chat && {
+      requestedOrganizationId: chat.requestedOrganizationId,
+      attest: async (userId, authorizationId, resourceId) =>
+        chat.proof !== null &&
+        verifyRuntimeProxyAttestation({
+          value: chat.proof,
+          secret: await readNextAuthSecret(),
+          audience: KILO_GATEWAY_AUDIENCE,
+          userId,
+          authorizationId,
+          resourceId,
+          bearer: chat.bearer,
+        }),
+    }
   );
 }

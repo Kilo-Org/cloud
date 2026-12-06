@@ -11,9 +11,13 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
 }));
-jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
-  stsServiceToken: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
+  return { ...actual, stsServiceToken: jest.fn(), stsServiceTokenWithin: jest.fn() };
+});
+jest.mock('@vercel/functions', () => ({
+  ...jest.requireActual<object>('@vercel/functions'),
+  waitUntil: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<object>('@sentry/nextjs'),
@@ -23,20 +27,21 @@ jest.mock('@sentry/nextjs', () => ({
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { ServiceTokenError } from '@kilocode/service-token-client';
+import { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
 import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage-contracts';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { installServerSecretRead } from './server-secret';
-import { stsServiceToken } from './sts-service-tokens';
+import { StsTokenTimeoutError, stsServiceToken, stsServiceTokenWithin } from './sts-service-tokens';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
-  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   webInternalSenderCredential,
   webInternalSenderMode,
 } from './web-internal-sts';
 
 const mockSenderAuth: { value: string | undefined } = { value: undefined };
 const mintedToken = jest.mocked(stsServiceToken);
+const mintedWithin = jest.mocked(stsServiceTokenWithin);
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
 const secretRead = jest.fn<Promise<string>, []>();
@@ -44,6 +49,33 @@ const secretRead = jest.fn<Promise<string>, []>();
 /** A mint that never answers: only the caller's own deadline ends the wait for it. */
 function slowMint(): Promise<string> {
   return Promise.withResolvers<string>().promise;
+}
+
+/** The shared bounded read, over the mocked mint: a real timer that `expireTokenWait` can fire. */
+async function withinMock(
+  environment: string,
+  request: { audience: string; scope: string },
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<string> {
+  const env = environment === 'staging' ? 'staging' : 'production';
+  const mint = mintedToken(env, request);
+  if (options.timeoutMs === undefined && options.signal === undefined) return mint;
+  // A mint that loses the race keeps running in production; never let it reject unhandled.
+  void mint.catch(() => undefined);
+  const ended = Promise.withResolvers<never>();
+  const timer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => ended.reject(new StsTokenTimeoutError()), options.timeoutMs);
+  const onAbort = () => ended.reject(new StsTokenTimeoutError());
+  if (options.signal?.aborted === true) onAbort();
+  else options.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([mint, ended.promise]);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
@@ -74,6 +106,7 @@ function sentHeaders(): Headers {
 beforeEach(() => {
   mockSenderAuth.value = undefined;
   mintedToken.mockReset();
+  mintedWithin.mockReset().mockImplementation(withinMock);
   fetchMock.mockReset();
   secretRead.mockReset().mockResolvedValue('installed-internal-secret');
   installServerSecretRead(secretRead);
@@ -140,7 +173,9 @@ describe('webInternalSenderCredential', () => {
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
     // Outside Vercel the deployment's STS environment is staging.
-    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
+    expect(mintedWithin).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+      timeoutMs: 1_000,
+    });
     expect(secretRead).not.toHaveBeenCalled();
   });
 
@@ -163,6 +198,26 @@ describe('webInternalSenderCredential', () => {
       reason: 'token_unavailable',
       failure: { errorName: 'TimeoutError' },
     });
+  });
+
+  it('lets a mint that fails after the deadline reject without surfacing', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const doomed = Promise.withResolvers<string>();
+    mintedToken.mockImplementation(() => doomed.promise);
+    expireTokenWait(1_000);
+    await expect(
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+        legacySecret: secretRead,
+        auth: 'sts',
+        tokenWait: 1_000,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'token_unavailable' });
+
+    doomed.reject(new Error('cold mint failed'));
+    // A rejection after the caller gave up is not an unhandled rejection.
+    const turned = Promise.withResolvers<void>();
+    setImmediate(turned.resolve);
+    await turned.promise;
   });
 
   it('sends nothing under sts outside the ai-gateway build, never asking for a self-audience token', async () => {

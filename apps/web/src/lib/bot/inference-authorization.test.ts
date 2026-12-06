@@ -4,7 +4,7 @@ import {
   UTS_GRANT_TYPES,
   UTS_WORK_GRANT_TOKEN_TYPE,
 } from '@kilocode/uts-contracts';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { lookupBotGrant } from '@/lib/bot-grants';
 import {
   botInferenceAuthorization,
@@ -12,8 +12,7 @@ import {
 } from './inference-authorization';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceToken: jest.fn(),
-  stsServiceTokenFrom: jest.fn(),
+  stsCallerToken: jest.fn(),
 }));
 jest.mock('@/lib/bot-grants', () => ({ lookupBotGrant: jest.fn() }));
 
@@ -46,7 +45,7 @@ beforeEach(() => {
   now = 1_800_000_000_000;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   jest.mocked(lookupBotGrant).mockResolvedValue(grant);
-  jest.mocked(stsServiceTokenFrom).mockResolvedValue(localCaller);
+  jest.mocked(stsCallerToken).mockResolvedValue(localCaller);
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -152,7 +151,7 @@ it.each([
         target,
       }))
     );
-    expect(stsServiceTokenFrom).toHaveBeenCalledWith(sts, {
+    expect(stsCallerToken).toHaveBeenCalledWith('development', {
       audience: 'uts',
       scope: 'uts:token-exchange',
     });
@@ -171,7 +170,7 @@ it('does not contact STS, UTS or Gateway without the linked actor’s exact gran
   await expect(botInferenceAuthorization(binding)).rejects.toBeInstanceOf(
     BotInferenceReconnectRequired
   );
-  expect(stsServiceTokenFrom).not.toHaveBeenCalled();
+  expect(stsCallerToken).not.toHaveBeenCalled();
   expect(net).not.toHaveBeenCalled();
 });
 

@@ -9,7 +9,6 @@ import {
 } from './kilo-token';
 import type { KiloTokenPayload } from './kilo-token';
 import { validateCloudAgentAuthorityClaims } from './cloud-agent-authority';
-import { observeSharedVerifierAdmission } from './kilo-token-admission-observation';
 import {
   assertKiloTokenIssuedAt,
   checkKiloTokenAuthorityClaims,
@@ -147,7 +146,6 @@ export async function verifyKiloTokenForResource(
     assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
   }
   const verified = kiloTokenPayload.parse(payload);
-  observeSharedVerifierAdmission('resource', audiencePolicy.audience, payload);
   return verified;
 }
 
@@ -201,7 +199,6 @@ export async function verifyKiloTokenForPolicy(
     claimNames: Object.freeze(Object.keys(payload)),
   } satisfies VerifiedKiloBearerContext);
   verifiedContexts.add(auth);
-  observeSharedVerifierAdmission('policy', audiencePolicy.audience, payload);
   return auth;
 }
 

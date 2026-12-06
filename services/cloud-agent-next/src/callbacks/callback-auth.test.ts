@@ -167,6 +167,23 @@ describe('callbackAuth', () => {
     }
   );
 
+  it('treats a legacy webhook job without its stored token as terminal', async () => {
+    const STS = mintBinding();
+    expect(
+      await callbackAuth(
+        { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'legacy' },
+        { url: WEBHOOK_URL, headers: {} },
+        undefined,
+        'legacy'
+      )
+    ).toEqual({
+      kind: 'unavailable',
+      reason: 'webhook_callback_capability_unavailable',
+      terminal: true,
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
   it('sends the STS bearer and preserves the webhook execution capability', async () => {
     const STS = mintBinding();
     const target = {
@@ -471,7 +488,7 @@ describe('deliverCallbackJob under sts', () => {
   );
 
   it.each(webCallbacks)(
-    'sends the original headers without minting when %s has no usable proof',
+    'fails a proofless %s delivery without sending or minting',
     async (url, legacyHeader, proofHeader) => {
       const STS = mintBinding();
       const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
@@ -484,15 +501,42 @@ describe('deliverCallbackJob under sts', () => {
           env: { STS, CALLBACK_SENDER_AUTH_WEB: 'sts' },
         });
 
-        expect(result).toEqual({ type: 'success' });
-        expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-          url,
-          expect.objectContaining({ headers: { 'Content-Type': 'application/json', ...headers } })
-        );
+        expect(result).toEqual({
+          type: 'failed',
+          error: 'callback credential unavailable: web_proof_unavailable',
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
       }
       expect(STS.mintTokens).not.toHaveBeenCalled();
     }
   );
+
+  it('fails an unpinned webhook job under sts without sending or reading the legacy token', async () => {
+    const STS = mintBinding();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await deliverCallbackJob(
+      {
+        url: WEBHOOK_URL,
+        headers: {
+          'X-Callback-Token': 'derived',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+        },
+      },
+      payload,
+      1,
+      { env: { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' } }
+    );
+
+    expect(result).toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: webhook_callback_capability_unavailable',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
 
   it('sends nothing and retries when there is no token', async () => {
     const fetchMock = vi.fn();

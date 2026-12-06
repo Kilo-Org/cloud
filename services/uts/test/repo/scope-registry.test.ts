@@ -146,6 +146,29 @@ describe('the UTS scope registry', () => {
     });
   });
 
+  it('admits the browser extension to the profile, organization, gateway, preference, search, Cloud Agent and latency scopes', () => {
+    expect(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
+        .map(([scope]) => scope)
+    ).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:organizations.read',
+      'kilo-api:model-preferences.read',
+      'kilo-api:model-preferences.write',
+      'kilo-api:exa.search',
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
+      'latency-ingest:telemetry.write',
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]);
+    const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;
+    expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], extension, utsScopeEntry)).toBeNull();
+    expect(clientScopeRefusal(['kilo-api:sessions.write'], extension, utsScopeEntry)).toBe(
+      'kilo-api:sessions.write'
+    );
+  });
+
   it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
     'keeps direct inference grant issuance for %s',
     clientId => {
@@ -315,6 +338,13 @@ describe('the UTS scope registry', () => {
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.read', ['kilo-web'], true, 300, false],
     ['git-token-service:bitbucket.repositories.read', ['kilo-web'], true, 600, true],
+    [
+      'latency-ingest:telemetry.write',
+      ['kilo-mobile', 'kilo-cli', 'kilo-extension', 'kilo-web'],
+      true,
+      600,
+      false,
+    ],
   ] as const)(
     'lists %s for %j, session %s, %i seconds, org claim %s, and no PAT carries it',
     (scope, clients, requiresSession, lifetime, orgClaim) => {

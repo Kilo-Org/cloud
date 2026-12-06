@@ -8455,7 +8455,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
         resourceKind: 'cloud-agent-next',
         resourceId: SANDBOX_SESSION_ID,
         environment: 'development',
-        audienceMode: 'combined',
+        audienceMode: 'per-destination',
         onAdmissionRejected: expect.any(Function),
         ...(organizationId ? { organizationId } : {}),
         onBindingRejected: expect.any(Function),
@@ -8489,7 +8489,6 @@ describe('createSessionWithLedger clone reconciliation', () => {
     getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
     const stub = makeDoStub();
     const ctx = modernContext(makeContext(stub), 'org-registration-test');
-    Object.assign(ctx.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
     const tokens = {
       'kilo-api': 'api-runtime-token',
       'kilo-gateway': 'gateway-runtime-token',

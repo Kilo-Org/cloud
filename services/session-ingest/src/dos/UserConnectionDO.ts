@@ -17,7 +17,6 @@ import {
   type AccessibleKiloSession,
 } from '../services/session-access';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
-import { deleteScopeEnabled } from '../services/session-delete-policy';
 import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
@@ -926,10 +925,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
-        if (!deleteScopeEnabled(this.env)) {
-          this.handleCliEvent(msg);
-          break;
-        }
         return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
       }
       case 'response':
@@ -1324,17 +1319,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
-      // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
-      // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
-      // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
-      // pre-cutover rows reach this branch.
-      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
-
-      this.sendToCli(ws, {
-        type: 'system',
-        event: 'session.renamed',
-        data: { sessionId: session.id, title: entry.title },
-      });
+      // An unmarked entry carries no tenant or title policy of its own, so it is deferred to
+      // its TTL instead of replayed: a current row cannot establish the tenant it was queued for.
+      continue;
     }
   }
 
@@ -1372,11 +1359,15 @@ export class UserConnectionDO extends DurableObject<Env> {
       } else if (frame.event === 'message.part.updated') {
         frame = { ...frame, event: 'session.transcript.invalidate', data: null };
       } else {
+        this.resyncCliViewers();
         return;
       }
       // JSON may escape any UTF-16 code unit as six ASCII bytes.
       wireBytes = 128 + 6 * (sessionId.length + (parentSessionId?.length ?? 0) + requestIdLength);
-      if (wireBytes > 4096) return;
+      if (wireBytes > 4096) {
+        this.resyncCliViewers();
+        return;
+      }
     }
     const relay: CliRelay = this.cliRelay ?? { generation: 0 };
     const batch = (relay.pending ??= {

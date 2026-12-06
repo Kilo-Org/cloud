@@ -5,6 +5,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
@@ -14,9 +15,9 @@ import {
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
-  credentialAcceptance,
   logMisconfigured,
   logStsRefusal,
+  serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
 import { botGrantDenied } from '../bot-work-grant.js';
@@ -216,7 +217,9 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
  * procedure's scope; an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
-  const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: ctx.env.ENVIRONMENT === 'production',
+  });
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Server misconfigured' });
@@ -264,6 +267,7 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
     throw new TRPCError({
       code: STS_REFUSAL_CODES[verdict.status] ?? 'UNAUTHORIZED',
       message: 'Service token refused',
+      cause: serviceTokenRefusalCause(verdict.response),
     });
   }
   return { method: 'sts', workload: verdict.workload };
@@ -297,13 +301,8 @@ export const internalApiProtectedProcedure = t.procedure.use(
       observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
       return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
     }
-    if (
-      ctx.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
-      admission.method === 'sts' &&
-      (admission.workload === 'security-auto-analysis' ||
-        admission.workload === 'cloudflare-webhook-agent-ingest')
-    )
-      throw botGrantDenied();
+    // Security Auto Analysis and Webhook Agent Ingest still send the STS + legacy control bearer
+    // pair until they migrate to UTS work grants, so both admissions stay valid here.
     // Preparation may carry the caller's verified UTS write grant instead of a Kilo token; the
     // grant is never ctx.authToken, so code that verifies a Kilo credential cannot receive it.
     if (!ctx.userId || (!ctx.authToken && ctx.utsPrepareBearer === undefined)) {

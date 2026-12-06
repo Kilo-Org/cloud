@@ -188,14 +188,15 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
   });
 
-  it('keeps one token client per isolate when each request carries another STS object', async () => {
+  it("keeps a token per binding: two bindings never share one binding's mint", async () => {
     const first = routingTablesEnv('sts');
     const second = routingTablesEnv('sts');
     await origin.fetchRoutingTableFromOrigin(first.env);
     await origin.fetchRoutingTableFromOrigin(second.env);
 
     expect(first.sts.mintTokens).toHaveBeenCalledTimes(1);
-    expect(second.sts.mintTokens).not.toHaveBeenCalled();
+    expect(second.sts.mintTokens).toHaveBeenCalledTimes(1);
+    expect(sentAuthorization(first.fetch)).toBe('Bearer minted-token-1');
     expect(sentAuthorization(second.fetch)).toBe('Bearer minted-token-1');
   });
 
@@ -220,16 +221,21 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
   });
 
   it('stops waiting for a cold mint at the deadline and sends nothing', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { env, fetch, sts } = routingTablesEnv('sts');
     sts.mintTokens.mockImplementation(() => new Promise<MintResult>(() => {}));
     const ctx = invocation();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      expect(ms).toBe(INTERNAL_TOKEN_WAIT_MS);
+      return deadline.signal;
+    });
 
     const read = origin.fetchRoutingTableFromOrigin(env, 'efficient', ctx);
     const settled = expect(read).rejects.toThrow('token_deadline');
-    await vi.advanceTimersByTimeAsync(INTERNAL_TOKEN_WAIT_MS);
+    deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
     await settled;
 
+    expect(timeout).toHaveBeenCalledWith(INTERNAL_TOKEN_WAIT_MS);
     expect(ctx.waitUntil).toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     expect(readSecret).not.toHaveBeenCalled();
@@ -295,11 +301,12 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     const { env, sts } = routingTablesEnv('legacy');
     const production = { ...env, STS_ENVIRONMENT: 'production' };
     sts.mintTokens.mockImplementation(() => new Promise<MintResult>(() => {}));
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => deadline.signal);
 
     const read = origin.fetchRoutingTableFromOrigin(production);
     const settled = expect(read).rejects.toThrow('token_deadline');
-    await vi.advanceTimersByTimeAsync(INTERNAL_TOKEN_WAIT_MS);
+    deadline.abort(new DOMException('The operation timed out.', 'TimeoutError'));
     await settled;
 
     expect(readSecret).not.toHaveBeenCalled();

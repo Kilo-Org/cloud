@@ -142,20 +142,21 @@ export async function writeClassifierUsage(
     ClassifierUsageEnv,
     'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'
   > &
-    WebInternalAuthEnv,
+    Omit<WebInternalAuthEnv, 'STS'> & { STS?: Parameters<typeof readAutoRoutingSecret>[0]['STS'] },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
   try {
+    const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
     // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
     // `web:usage.classifier.record` STS token. Without either the DO keeps the event and retries.
     const credential = await resolveWebInternalCredential(
       productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_USAGE_RECORD_CLASSIFIER,
-      () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx)
+      () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
+      url
     );
     if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
-    const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
     return await recordLlmUsage(
       usage,
       credential.kind === 'sts'

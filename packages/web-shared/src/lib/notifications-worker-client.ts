@@ -25,6 +25,7 @@ import {
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import {
+  isWebStsWorkload,
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
@@ -80,6 +81,8 @@ const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 const resolvedNotificationsSender = resolveServiceSenderAuth({
   auth: NOTIFICATIONS_SENDER_AUTH,
   url: NOTIFICATIONS_WORKER_URL,
+  // Under production STS the token reaches the Worker's production origin only.
+  productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
 
@@ -87,12 +90,14 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
  * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * The Worker admits only the `web` workload, so an ai-gateway build (`next.config.mjs` inlines
- * `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured gateway low-balance
- * switch selects the separate edge below; Vercel production pins that switch to `sts`.
+ * Vercel production pins this switch to `sts` (`config.server.ts`) and mints only for the Worker's
+ * production origin. The Worker admits only the `web` workload, so an ai-gateway build
+ * (`next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured
+ * gateway low-balance switch selects the separate edge below; Vercel production pins that switch to
+ * `sts`.
  */
 const notificationsSender: ServiceSenderAuth =
-  resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
+  resolvedNotificationsSender.kind === 'sts' && !isWebStsWorkload()
     ? { kind: 'refused', reason: 'not_web_workload' }
     : resolvedNotificationsSender;
 
@@ -114,16 +119,11 @@ function resolveLowBalanceSender(): ServiceSenderAuth {
     if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
       return { kind: 'refused', reason: 'sts_production_only' };
     }
-    if (
-      NOTIFICATIONS_WORKER_URL !== NOTIFICATIONS_PRODUCTION_ORIGIN &&
-      NOTIFICATIONS_WORKER_URL !== `${NOTIFICATIONS_PRODUCTION_ORIGIN}/`
-    ) {
-      return { kind: 'refused', reason: 'insecure_url' };
-    }
   }
   return resolveServiceSenderAuth({
     auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
     url: NOTIFICATIONS_WORKER_URL,
+    productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
 }
@@ -182,17 +182,17 @@ async function resolveInternalWorkerEndpoint(
     spec.timeoutMs
   );
   let credential: Record<string, string>;
+  const read = serviceSenderHeaders({
+    sender: edge.sender,
+    variable: edge.variable,
+    label: 'notifications worker client',
+    request: edge.request,
+    legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
+  });
+  // A credential read that rejects after the deadline won must not surface as unhandled.
+  void read.catch(() => undefined);
   try {
-    credential = await Promise.race([
-      serviceSenderHeaders({
-        sender: edge.sender,
-        variable: edge.variable,
-        label: 'notifications worker client',
-        request: edge.request,
-        legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
-      }),
-      expired.promise,
-    ]);
+    credential = await Promise.race([read, expired.promise]);
   } catch (error) {
     captureException(error, {
       tags: { source: 'notifications-worker-client', endpoint: spec.tag },

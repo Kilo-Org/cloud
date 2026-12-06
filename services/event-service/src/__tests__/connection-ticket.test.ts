@@ -1,7 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
+import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
@@ -92,7 +92,6 @@ const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
 
 describe('event-service WebSocket connection tickets', () => {
   beforeEach(() => {
-    clearSecretCacheForTest();
     readBundle.mockClear();
     serveBundle(readBundle);
   });
@@ -155,7 +154,6 @@ describe('event-service WebSocket connection tickets', () => {
     const realNow = Date.now;
     let advanceMs = 0;
     const clock = vi.spyOn(Date, 'now');
-    const mode = Object.getOwnPropertyDescriptor(env, 'USER_BEARER_ACCEPT');
     const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
     const mint = vi.spyOn(ticketNamespace(), 'newUniqueId');
     const refusal = async (label: string, token: string, status: number) => {
@@ -176,29 +174,16 @@ describe('event-service WebSocket connection tickets', () => {
         .mockResolvedValueOnce(await staleBootstrap);
       const calls = { ...fixture.calls };
       const testFeed = { ...fixture.feed, bootstrap };
-      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: undefined });
       Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
-      expect((await metadata()).status).toBe(404);
+      expect((await metadata()).status).toBe(200);
       expect((await post(legacy)).status).toBe(200);
-      await refusal('unset mode rejects UTS', valid, 401);
       expect(fixture.calls).toEqual(calls);
       expect(bootstrap).not.toHaveBeenCalled();
       expect(mint).toHaveBeenCalledTimes(1);
       expect(readBundle).toHaveBeenCalledTimes(1);
       readBundle.mockClear();
-      clearSecretCacheForTest();
       serveBundle(readBundle);
 
-      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: 'disabled' });
-      await refusal('disabled mode rejects UTS', valid, 401);
-      await refusal('disabled mode rejects legacy', legacy, 401);
-      expect((await metadata()).status).toBe(404);
-      expect(bootstrap).not.toHaveBeenCalled();
-
-      Object.defineProperty(env, 'USER_BEARER_ACCEPT', {
-        configurable: true,
-        value: 'legacy-and-uts',
-      });
       Reflect.deleteProperty(env, 'UTS_FEED');
       await refusal('missing feed binding', valid, 500);
       expect((await metadata()).status).toBe(404);
@@ -288,8 +273,6 @@ describe('event-service WebSocket connection tickets', () => {
       clock.mockRestore();
       selectAccountRows.mockReset();
       mint.mockRestore();
-      if (mode === undefined) Reflect.deleteProperty(env, 'USER_BEARER_ACCEPT');
-      else Object.defineProperty(env, 'USER_BEARER_ACCEPT', mode);
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }

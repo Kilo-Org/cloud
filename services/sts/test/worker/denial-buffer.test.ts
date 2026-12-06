@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   DenialBuffer,
+  DenialCountsSchema,
   MAX_ISOLATE_DISTINCT_PER_MINUTE,
+  MAX_OVERFLOW_KEYS,
   type Denial,
   type DenialCount,
+  type DeployTokenDenial,
 } from '../../src/audit/denials';
 
 function replayed(ref: string): Denial {
@@ -23,18 +26,16 @@ function buffer() {
   let failing = false;
   const sent: DenialCount[][] = [];
   const failed: DenialCount[][] = [];
-  const instance = new DenialBuffer(
-    async counts => {
-      if (failing) {
-        failed.push(counts.map(count => ({ ...count })));
-        throw new Error('denial object unavailable');
-      }
-      sent.push(counts.map(count => ({ ...count })));
-    },
-    () => clock
-  );
+  const instance = new DenialBuffer(() => clock);
+  const send = async (counts: DenialCount[]) => {
+    if (failing) {
+      failed.push(counts.map(count => ({ ...count })));
+      throw new Error('denial object unavailable');
+    }
+    sent.push(counts.map(count => ({ ...count })));
+  };
   return {
-    add: (denial: Denial) => instance.add(denial),
+    add: (denial: Denial) => instance.add(send, denial),
     sent,
     failed,
     fail: (value: boolean) => {
@@ -95,6 +96,97 @@ describe('isolate denial buffer', () => {
     await subject.add(replayed('refs/heads/next'));
     const ended = subject.sent.at(-1)?.find(entry => entry.overflow);
     expect(ended?.count).toBe(9);
+  });
+
+  it('counts overflow per channel, not per reason alone', async () => {
+    const subject = buffer();
+    for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE; index += 1) {
+      await subject.add(replayed(`refs/heads/branch-${index}`));
+    }
+    await subject.add(replayed('refs/heads/http-overflow'));
+    const workerDenial: Denial = {
+      channel: 'worker-binding',
+      reason: 'unknown_workload',
+      actor: 'web',
+      claims: {},
+    };
+    await subject.add(workerDenial);
+    expect(subject.add(replayed('refs/heads/http-overflow-again'))).toBeNull();
+    expect(subject.add(workerDenial)).toBeNull();
+
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    const overflow = (subject.sent.at(-1) ?? []).filter(entry => entry.overflow);
+    expect(overflow.map(entry => [entry.denial.channel, entry.count])).toEqual([
+      ['http', 1],
+      ['worker-binding', 1],
+    ]);
+  });
+
+  it('keeps a create and a revoke denial with the same reason apart', async () => {
+    const subject = buffer();
+    const create: DeployTokenDenial = {
+      kind: 'deploy_token',
+      channel: 'http',
+      reason: 'not_owner',
+      actor: 'ci-deploy',
+      claims: {},
+      operation: 'create',
+    };
+    const revoke: DeployTokenDenial = { ...create, operation: 'revoke' };
+    await subject.add(create);
+    const hop = subject.add(revoke);
+    expect(hop).not.toBeNull();
+    await hop;
+    expect(subject.sent.at(-1)).toEqual([
+      { denial: revoke, count: 1, overflow: false, minute: FIRST },
+    ]);
+  });
+
+  it('counts create and revoke overflow rows separately', async () => {
+    const subject = buffer();
+    for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE; index += 1) {
+      await subject.add(replayed(`refs/heads/branch-${index}`));
+    }
+    const denial = (operation: 'create' | 'revoke'): Denial => ({
+      kind: 'deploy_token',
+      channel: 'http',
+      reason: 'not_owner',
+      actor: 'ci-deploy',
+      claims: {},
+      operation,
+    });
+    await subject.add(denial('create'));
+    await subject.add(denial('revoke'));
+    // The first occurrence of each was already sent; the second is counted for the ended minute.
+    expect(subject.add(denial('create'))).toBeNull();
+    expect(subject.add(denial('revoke'))).toBeNull();
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    const overflow = (subject.sent.at(-1) ?? []).filter(entry => entry.overflow);
+    expect(
+      overflow.map(entry => [
+        entry.denial.kind,
+        'operation' in entry.denial ? entry.denial.operation : null,
+        entry.count,
+      ])
+    ).toEqual([
+      ['deploy_token', 'create', 1],
+      ['deploy_token', 'revoke', 1],
+    ]);
+  });
+
+  it('builds the largest record batch the denial object accepts', () => {
+    // A failed hop can hold two minutes of distinct denials, plus one overflow row per channel,
+    // kind and reason. The denial object must accept that batch rather than reject the valid ones.
+    const counts: DenialCount[] = Array.from(
+      {
+        length:
+          2 * MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS,
+      },
+      () => ({ denial: replayed('refs/heads/main'), count: 1, overflow: false, minute: FIRST })
+    );
+    expect(DenialCountsSchema.parse(counts)).toHaveLength(counts.length);
   });
 
   it('sends again on the next occurrence after a failed first send, with the lost count', async () => {

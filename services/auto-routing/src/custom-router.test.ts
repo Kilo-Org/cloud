@@ -247,7 +247,7 @@ const env = {
   INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
   NEXTAUTH_SECRET: { get: async () => NEXTAUTH_SECRET },
   AUTO_ROUTING_DECISION_SECRET: { get: async () => DECISION_SECRET },
-  KILO_WEB_API_BASE_URL: 'https://web.example.test',
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   KILO_AI_GATEWAY_BASE_URL: 'https://gateway.example.test',
   HYPERDRIVE: { connectionString: 'postgres://worker' },
   AUTO_ROUTING_CONFIG: { get: async () => null, put: async () => {}, delete: async () => {} },
@@ -2294,7 +2294,6 @@ describe('client eval proxy', () => {
   });
 });
 
-/** `USER_BEARER_ACCEPT` decides the families these routes take; unset is `legacy-only`. */
 describe('custom router user bearer acceptance', () => {
   const OTHER_ORG = '33333333-3333-4333-8333-333333333333';
   let fixture: UtsFixture;
@@ -2303,10 +2302,9 @@ describe('custom router user bearer acceptance', () => {
     fixture = await createUtsFixture();
   });
 
-  function utsEnv(mode: string | undefined, overrides: Record<string, unknown> = {}) {
+  function utsEnv(overrides: Record<string, unknown> = {}) {
     return {
       ...env,
-      ...(mode === undefined ? {} : { USER_BEARER_ACCEPT: mode }),
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
       ...overrides,
@@ -2323,20 +2321,8 @@ describe('custom router user bearer acceptance', () => {
     });
   }
 
-  it('refuses a UTS-shaped bearer in the default mode without reading the feed', async () => {
-    const res = await post(
-      CUSTOM_ROUTER_DECIDE_PATH,
-      decideBody(),
-      { authorization: `Bearer ${await utsToken()}` },
-      utsEnv(undefined)
-    );
-    expect(res.status).toBe(401);
-    expect(await errorCode(res)).toBe('unauthorized');
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
-  });
-
   it('admits the legacy bearer and a UTS token for the route scope alike', async () => {
-    const target = utsEnv('legacy-and-uts');
+    const target = utsEnv();
     await decisionOf(
       await post(
         CUSTOM_ROUTER_DECIDE_PATH,
@@ -2355,50 +2341,45 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('does not verify a legacy token with an empty bundle key', async () => {
-    const target = utsEnv('legacy-only', { STS: stsBinding({ NEXTAUTH_SECRET: '' }) });
+    const target = utsEnv({ STS: stsBinding({ NEXTAUTH_SECRET: '' }) });
     const response = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, target);
     expect(response.status).toBe(500);
     expect(await errorCode(response)).toBe('internal_error');
     expect(verifyLegacyCalls).toHaveLength(0);
   });
 
-  it.each(['legacy-only', 'uts-only'] as const)(
-    'honors a broker denial after a warm %s request',
-    async mode => {
-      const broker = stsBinding({
-        NEXTAUTH_SECRET,
-        INTERNAL_API_SECRET: 'internal-secret',
-        AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
-      });
-      const getBundle = vi.spyOn(broker, 'getBundle');
-      const target = utsEnv(mode, { STS: broker });
-      const decide = async () =>
-        post(
-          CUSTOM_ROUTER_DECIDE_PATH,
-          decideBody(),
-          mode === 'uts-only' ? { authorization: `Bearer ${await utsToken()}` } : {},
-          target
-        );
-      await decisionOf(await decide());
-      expect(getBundle).toHaveBeenCalledOnce();
-
-      getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
-      vi.spyOn(Date, 'now').mockReturnValue(
-        Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1
+  it('honors a broker denial after a warm UTS request', async () => {
+    const broker = stsBinding({
+      NEXTAUTH_SECRET,
+      INTERNAL_API_SECRET: 'internal-secret',
+      AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
+    });
+    const getBundle = vi.spyOn(broker, 'getBundle');
+    const target = utsEnv({ STS: broker });
+    const decide = async () =>
+      post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody(),
+        { authorization: `Bearer ${await utsToken()}` },
+        target
       );
-      await readAutoRoutingSecret(target, 'AUTO_ROUTING_DECISION_SECRET', executionCtx);
-      await drainBackgroundTasks();
-      expect(getBundle).toHaveBeenCalledTimes(2);
+    await decisionOf(await decide());
+    expect(getBundle).toHaveBeenCalledOnce();
 
-      const response = await decide();
-      expect(response.status).toBe(500);
-      expect(await errorCode(response)).toBe('internal_error');
-      expect(verifyLegacyCalls).toHaveLength(mode === 'legacy-only' ? 1 : 0);
-    }
-  );
+    getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1);
+    await readAutoRoutingSecret(target, 'AUTO_ROUTING_DECISION_SECRET', executionCtx);
+    await drainBackgroundTasks();
+    expect(getBundle).toHaveBeenCalledTimes(2);
+
+    const response = await decide();
+    expect(response.status).toBe(500);
+    expect(await errorCode(response)).toBe('internal_error');
+    expect(verifyLegacyCalls).toHaveLength(0);
+  });
 
   it('keeps organization ownership, role and payer on a UTS token', async () => {
-    const target = utsEnv('legacy-and-uts');
+    const target = utsEnv();
     const { decisionId } = await decisionOf(
       await post(
         CUSTOM_ROUTER_DECIDE_PATH,
@@ -2450,7 +2431,7 @@ describe('custom router user bearer acceptance', () => {
         authorization: `Bearer ${await utsToken({ scope: AUTO_ROUTING_UTS_SCOPES.evalResult, org: ORG_ID })}`,
         'X-KiloCode-OrganizationId': ORG_ID,
       },
-      utsEnv('legacy-and-uts')
+      utsEnv()
     );
     expect(res.status).toBe(200);
     const forwardedBody = benchmarkFetch.mock.calls
@@ -2467,7 +2448,7 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('refuses every credential the route contract does not admit, without falling back', async () => {
-    const target = utsEnv('legacy-and-uts');
+    const target = utsEnv();
     const cases: { token: string; headers: Record<string, string>; status: number }[] = [
       // The header names an organization the token is not bound to, and a bound token without one.
       { token: await utsToken(), headers: { 'X-KiloCode-OrganizationId': ORG_ID }, status: 403 },
@@ -2523,7 +2504,7 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('refuses a verified UTS subject with no account, and a blocked one', async () => {
-    const target = utsEnv('legacy-and-uts');
+    const target = utsEnv();
     dbRows.user = [];
     const missing = await post(
       CUSTOM_ROUTER_DECIDE_PATH,
@@ -2551,23 +2532,8 @@ describe('custom router user bearer acceptance', () => {
     expect(findServingCustomRouter).not.toHaveBeenCalled();
   });
 
-  it('refuses the legacy bearer in uts-only mode and both families while disabled', async () => {
-    const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, utsEnv('uts-only'));
-    expect(res.status).toBe(401);
-    expect(res.headers.get('www-authenticate')).toContain('invalid_token');
-    for (const family of [await userToken(), await utsToken()]) {
-      const disabled = await post(
-        CUSTOM_ROUTER_DECIDE_PATH,
-        decideBody(),
-        { authorization: `Bearer ${family}` },
-        utsEnv('disabled')
-      );
-      expect(disabled.status).toBe(401);
-    }
-  });
-
   it('admits each eval route only with its own scope', async () => {
-    const target = utsEnv('legacy-and-uts');
+    const target = utsEnv();
     const routes = [
       {
         path: CUSTOM_ROUTER_EVAL_PLAN_PATH,
@@ -2635,24 +2601,14 @@ describe('custom router user bearer acceptance', () => {
 
   it('refuses an oversized bearer before decoding its header', async () => {
     const oversized = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
-    // The default path keeps its behaviour: the legacy verifier answers an oversized token.
-    const legacyOnly = await post(
-      CUSTOM_ROUTER_DECIDE_PATH,
-      decideBody(),
-      { authorization: `Bearer ${oversized}` },
-      utsEnv(undefined)
-    );
-    expect(legacyOnly.status).toBe(401);
-    expect(await errorCode(legacyOnly)).toBe('unauthorized');
     const before = verifyLegacyCalls.length;
-
     const decode = vi.spyOn(globalThis, 'atob');
     try {
       const refused = await post(
         CUSTOM_ROUTER_DECIDE_PATH,
         decideBody(),
         { authorization: `Bearer ${oversized}` },
-        utsEnv('legacy-and-uts')
+        utsEnv()
       );
       expect(refused.status).toBe(401);
       expect(await refused.json()).toEqual({ error: 'invalid_token' });
@@ -2681,7 +2637,7 @@ describe('custom router user bearer acceptance', () => {
           sub: USER_ID,
         })}`,
       },
-      utsEnv('legacy-and-uts', { WORKER_ENV: 'production', UTS_FEED: unavailable.feed })
+      utsEnv({ WORKER_ENV: 'production', UTS_FEED: unavailable.feed })
     );
     expect(res.status).toBe(503);
     expect(res.headers.get('retry-after')).not.toBeNull();
@@ -2690,11 +2646,11 @@ describe('custom router user bearer acceptance', () => {
     expect(findServingCustomRouter).not.toHaveBeenCalled();
   });
 
-  it('serves the UTS discovery document while the mode admits UTS', async () => {
+  it('serves the UTS discovery document', async () => {
     const res = await app.request(
       'https://auto-routing.example.com/.well-known/oauth-protected-resource',
       {},
-      utsEnv('legacy-and-uts')
+      utsEnv()
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({

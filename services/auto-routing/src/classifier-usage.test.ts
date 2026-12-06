@@ -335,7 +335,7 @@ describe('classifier usage delivery', () => {
     );
     const outcome = await writeClassifierUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' } as SecretsStoreSecret,
         STS: stsBinding({ INTERNAL_API_SECRET: 'test-internal-secret' }),
       },
@@ -343,7 +343,7 @@ describe('classifier usage delivery', () => {
     );
     expect(outcome.kind).toBe('recorded');
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://web.example.test/api/internal/usage/record',
+      'https://app.kilo.ai/api/internal/usage/record',
       expect.objectContaining({
         method: 'POST',
         headers: {
@@ -360,7 +360,7 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
-          KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
           INTERNAL_API_SECRET_PROD: {
             get: async () => 'legacy-only-fixture',
           } as SecretsStoreSecret,
@@ -384,10 +384,11 @@ describe('classifier usage delivery', () => {
     const minted: unknown[] = [];
     const outcome = await writeClassifierUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         WEB_INTERNAL_AUTH: 'sts',
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: vi.fn(),
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -430,11 +431,12 @@ describe('classifier usage delivery', () => {
     const minted: unknown[] = [];
     const outcome = await writeClassifierUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
         STS_ENVIRONMENT: 'production',
         WEB_INTERNAL_AUTH: 'legacy',
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: vi.fn(),
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -470,7 +472,7 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
-          KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
           WEB_INTERNAL_AUTH: 'sts',
           INTERNAL_API_SECRET_PROD: { get: async () => 'unused' } as SecretsStoreSecret,
         },

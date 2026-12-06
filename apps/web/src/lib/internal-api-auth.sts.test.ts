@@ -179,7 +179,6 @@ const SWITCHES = [
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'INTERNAL_BOT_TOKEN_MINT_ISSUER',
-  'KILO_API_BEARER_ACCEPT',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
   'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
@@ -1091,6 +1090,8 @@ describe('the usage record writers (USAGE_RECORD_AUTH=dual)', () => {
 });
 
 describe('security notifications bind each scope to its body', () => {
+  const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
+
   beforeEach(() => {
     process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
   });
@@ -1134,12 +1135,18 @@ describe('security notifications bind each scope to its body', () => {
       error: 'insufficient_scope',
       scope: LIFECYCLE.scope,
     });
+    expect(lifecycleAsDispatch.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${LIFECYCLE.scope}", resource_metadata="${METADATA_URL}"`
+    );
     const dispatchAsLifecycle = await post(LIFECYCLE, { notificationId: crypto.randomUUID() });
     expect(dispatchAsLifecycle.status).toBe(403);
     expect(await dispatchAsLifecycle.json()).toEqual({
       error: 'insufficient_scope',
       scope: DISPATCH.scope,
     });
+    expect(dispatchAsLifecycle.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${DISPATCH.scope}", resource_metadata="${METADATA_URL}"`
+    );
     expect(jest.mocked(dispatchSecurityLifecyclePush)).not.toHaveBeenCalled();
   });
 });
@@ -1169,6 +1176,14 @@ describe('the /api/internal protected-resource metadata', () => {
         'web:security-notifications.lifecycle',
         'web:code-review.status-callback',
         'web:models-health.read',
+        // Standalone `/api/internal/*` routes that verify their own STS token.
+        'web:bot-link.validate',
+        'web:cloud-agent-bot.authorize',
+        'web:work-grant-link.validate',
+        'web:cloud-agent-automation.authorize',
+        'web:uts-sign-in.create',
+        'web:uts-sign-in.resolve',
+        'web:security-analysis.principal.resolve',
       ]),
       bearer_methods_supported: ['header'],
     });

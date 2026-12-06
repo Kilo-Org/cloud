@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -28,9 +27,6 @@ export type O11ySecretsEnv = {
   O11Y_ENVIRONMENT?: 'local';
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /** The source holds no value, or an empty one, for a secret o11y reads. */
 export class SecretNotConfiguredError extends Error {
   constructor(name: O11ySecretName) {
@@ -45,12 +41,7 @@ export async function readO11ySecret(
   name: O11ySecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  let client = stsClients.get(env.STS);
-  if (client === undefined) {
-    client = createWorkerSecrets(env.STS);
-    stsClients.set(env.STS, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(env.STS).get(name, ctx);
   if (!value) throw new SecretNotConfiguredError(name);
   return value;
 }

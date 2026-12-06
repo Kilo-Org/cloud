@@ -284,6 +284,7 @@ export async function fetchProductionAutoMetrics(
     // The route reads a bearer either way: production pins an STS
     // `web:auto-routing.production-profile.read` token; elsewhere `WEB_INTERNAL_AUTH` selects it
     // or the internal secret.
+    const url = `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`;
     const credential = await webInternalCredential(
       productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
@@ -291,16 +292,15 @@ export async function fetchProductionAutoMetrics(
         header: 'authorization',
         secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
         format: secret => `Bearer ${secret}`,
-      }
+      },
+      url
     );
     if (credential.kind === 'unavailable') return null;
-    const response = await fetch(
-      `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`,
-      {
-        headers: { [credential.header]: credential.value },
-        signal: AbortSignal.timeout(10_000),
-      }
-    );
+    const response = await fetch(url, {
+      redirect: 'manual',
+      headers: { [credential.header]: credential.value },
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!response.ok) {
       console.warn(
         JSON.stringify({

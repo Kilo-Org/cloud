@@ -87,8 +87,6 @@ type TestBindings = {
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
-  USER_BEARER_ACCEPT?: string;
-  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
 };
@@ -5022,8 +5020,6 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
     const cutoverEnv = () =>
       makeTestEnv({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
       });
@@ -5197,8 +5193,8 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
 
     it('returns 200 {delivered} from the UserConnectionDO RPC', async () => {
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -5212,7 +5208,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ delivered: true });
-      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, 'From Web');
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, 'From Web');
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId })
@@ -5221,8 +5217,8 @@ describe('api routes', () => {
 
     it('returns 404 when the session is not accessible', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
-      const notifySessionRenamed = vi.fn();
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+      const notifyPersonalSessionRenamed = vi.fn();
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -5235,7 +5231,7 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(404);
-      expect(notifySessionRenamed).not.toHaveBeenCalled();
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
     it('returns 400 for invalid sessionId or body', async () => {
@@ -5263,10 +5259,12 @@ describe('api routes', () => {
 
     it('returns 400 for a title over 200 characters', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
-        kind: 'owned',
-      } as never);
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -5279,15 +5277,17 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(400);
-      expect(notifySessionRenamed).not.toHaveBeenCalled();
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
     it('bounds the body the route parses', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
-        kind: 'owned',
-      } as never);
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -5300,7 +5300,7 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(413);
-      expect(notifySessionRenamed).not.toHaveBeenCalled();
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
     it('accepts a maximally escaped valid title with the tenant field inside the bound', async () => {
@@ -5311,10 +5311,12 @@ describe('api routes', () => {
       expect(new TextEncoder().encode(body).length).toBeGreaterThan(1024);
 
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
-        kind: 'owned',
-      } as never);
-      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
-      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -5328,7 +5330,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ delivered: true });
-      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, maximal);
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, maximal);
     });
   });
 

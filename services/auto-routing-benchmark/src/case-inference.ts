@@ -20,6 +20,7 @@
  * via the store's `refuse` transition (never a permanent account detach).
  */
 import { withTimeout } from '@kilocode/worker-utils';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
@@ -39,10 +40,8 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
-import {
-  resolveWebInternalCredential,
-  webInternalAuthMode,
-} from '@kilocode/worker-utils/web-internal-credential';
+import { senderAuth } from '@kilocode/worker-utils/sts-sender';
+import { resolveWebInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -896,7 +895,8 @@ export type CaseInferenceBindings = {
   KILO_WEB_API_BASE_URL: string;
   BENCHMARK_CASE_GATEWAY_AUTH?: string;
   STS?: NonNullable<Env['STS']>;
-};
+  STS_ENVIRONMENT?: string;
+} & WebInternalAuthEnv;
 
 function selectedModelRequest(
   results: D1Result<unknown>[] | undefined
@@ -990,7 +990,7 @@ export async function createCaseInferenceDeps(
   // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
   // secret is the one capability verifier; the shared secret survives only as the non-production
   // legacy gateway arm's assignment signing key, which reads nothing in production's `sts` mode.
-  const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
+  const gatewayMode = senderAuth(env.BENCHMARK_CASE_GATEWAY_AUTH);
   const internalApiSecret =
     gatewayMode === 'legacy'
       ? await readOptionalAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)

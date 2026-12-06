@@ -134,7 +134,7 @@ function installFetch(): void {
 const paidBindings = (database: D1Database = db) =>
   ({
     BENCH_DB: database,
-    KILO_WEB_API_BASE_URL: 'https://web.test',
+    KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   }) as unknown as Env;
@@ -3610,7 +3610,7 @@ describe('paid request staging liveness', () => {
 
     const summary = await reconcilePaidBenchmarkRequests({
       BENCH_DB: faulty,
-      KILO_WEB_API_BASE_URL: 'https://web.test',
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
       STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as never);

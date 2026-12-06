@@ -28,12 +28,10 @@
     "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
     // Keep dual acceptance until organization, managed-session fallback, and
     // non-interactive DELETE callers have a dedicated authorized path.
     // The account-erasure credential is not that path.
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",

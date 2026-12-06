@@ -78,7 +78,7 @@ const SURFACES = [
     evidence: [
       ['services/auto-routing/src/caller-auth.ts', 'helper-call'],
       // The STS verifier of every guarded route; the shared-secret helper is gone.
-      ['services/auto-routing/src/auth.ts', 'verify-library'],
+      ['services/auto-routing/src/auth.ts', 'primitive'],
     ],
   },
   {
@@ -86,7 +86,7 @@ const SURFACES = [
     dir: 'services/auto-routing-benchmark',
     evidence: [
       // The STS verifier of every guarded route; the shared-secret helper is gone.
-      ['services/auto-routing-benchmark/src/auth.ts', 'verify-library'],
+      ['services/auto-routing-benchmark/src/auth.ts', 'primitive'],
       ['services/auto-routing-benchmark/src/case-inference-capability.ts', 'helper-call'],
     ],
   },
@@ -167,7 +167,7 @@ const SURFACES = [
   {
     entry: 'services/o11y',
     dir: 'services/o11y',
-    evidence: [['services/o11y/src/admin-middleware.ts', 'verify-library']],
+    evidence: [['services/o11y/src/admin-middleware.ts', 'primitive']],
   },
   {
     entry: 'services/pages',
@@ -318,8 +318,8 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
     reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
-    signals: { 'helper-call': 4, 'auth-library-import': 1, 'helper-import': 2 },
-    pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
+    signals: { 'helper-call': 4, 'helper-import': 2 },
+    pins: ["'@kilocode/web-shared/lib/user/server'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
     reason: `${sharedWeb}: inspects a bearer's scope hint and calls the injected Gateway UTS verifier`,
@@ -340,9 +340,11 @@ const EXCEPTIONS = {
       'getUserFromRuntimeUtsBearer',
     ],
   },
-  'packages/web-shared/src/lib/ai-gateway/typesafe/handler.ts': {
-    reason: sharedWeb,
+  'services/latency-ingest/src/ingest.ts': {
+    reason:
+      'verifies the legacy Kilo JWT for the latency-ingest resource before any sample is read',
     signals: { 'helper-call': 1, 'helper-import': 1 },
+    pins: ["'@kilocode/worker-utils/kilo-token-policy'", 'verifyKiloTokenForResource'],
   },
   'packages/web-shared/src/lib/tokens.ts': {
     reason: sharedWeb,
@@ -390,7 +392,11 @@ const EXCEPTIONS = {
   'packages/web-shared/src/lib/uts-bff/credential-management.ts': {
     reason: `${sharedWeb}: the BFF checks the format and checksum of a newly issued outbound PAT before disclosing it; it does not admit an inbound bearer`,
     signals: { 'verify-library': 1 },
-    pins: ["import { parsePat } from '@kilocode/verify';", 'parsePat(parsed.data.token).ok'],
+    pins: [
+      "import { parseBotKey, parsePat } from '@kilocode/verify';",
+      'parsePat(parsed.data.token).ok',
+      'parseBotKey(parsed.data.token).ok',
+    ],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
@@ -471,8 +477,8 @@ const EXCEPTIONS = {
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
-      'Outside decision Q1: `/health` and unmatched paths take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware; the review routes take an STS service token for the code-review audience only; recorded for a decision',
-    signals: { 'helper-call': 1, 'helper-import': 1, 'verify-library': 1 },
+      'Outside decision Q1: `/health` and unmatched paths take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware; the review routes take an STS service token for the code-review audience through the shared receiver (`.admitSts`); recorded for a decision',
+    signals: { 'helper-call': 1, primitive: 1, 'helper-import': 1 },
     pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
   },
   'services/gmail-push/src/auth/oidc.ts': {

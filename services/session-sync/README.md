@@ -95,8 +95,8 @@ packet.
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
 
-`USER_BEARER_ACCEPT` (`disabled`, `legacy-only` by default, `legacy-and-uts`, `uts-only`) decides
-whether the service accepts UTS credentials (`@kilocode/worker-uts-auth`). A UTS access token
+The service accepts both bearer families in code (`@kilocode/worker-uts-auth`), with no
+selector to narrow, widen or disable acceptance. A UTS access token
 must carry scope `session-sync:grants.exchange`, audience `session-sync`, a session (`sid`) and
 no `act`, from this environment's UTS issuer. For a personal target it must carry no `org`; for an
 organization target its `org` must equal `organizationID`, so a personal token never reaches an
@@ -106,13 +106,12 @@ the pepper and device-session reads and is re-read for every request, so a revok
 or account stops sync access at once. The IP and account limits, the account, block and
 membership checks stay the same.
 
-Direct UTS admission requires `UTS_SESSION_SYNC_ENABLED=true` as well as a `USER_BEARER_ACCEPT`
-mode that admits UTS. When enabled, the exchange verifies the account and tenant and returns the
-issuer-signed token unchanged with the issuer's expiry. Data routes check both the live revocation
-feed and current account and organization access on each UTS request. Otherwise the exchange
-continues issuing Worker-signed grants to admitted credentials. Until direct admission is enabled,
-existing signed grants and legacy socket tickets remain valid until expiry regardless of the
-exchange mode. The two bearer families never fall back into each other.
+The exchange verifies the account and tenant and returns the
+issuer-signed UTS token unchanged with the issuer's expiry. Data routes check both the live
+revocation feed and current account and organization access on each UTS request. Otherwise the
+exchange continues issuing Worker-signed grants to admitted legacy credentials. Existing signed
+grants and legacy socket tickets remain valid until expiry. The two bearer families never fall
+back into each other.
 
 The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
 `uts-feed` as `session-sync`.
@@ -985,8 +984,8 @@ Before rendering, an operator must obtain and review all of the following:
 6. To include the optional UTS feed binding, verify that `uts-feed-staging` in the same
    Cloudflare account exposes `FeedReader` and reads only the staging issuer and feed data.
    Record that evidence and set `verification.utsFeedIsolated` to `true`. Omit it or set it to
-   `false` to render staging without the binding. The renderer leaves `USER_BEARER_ACCEPT`
-   unset either way; activation also needs a registered, verified staging resource origin.
+   `false` to render staging without the binding. Activation also needs a registered, verified
+   staging resource origin.
 
 Store a nonsecret resource manifest outside tracked source, for example
 `.wrangler/staging-resources.json`. The null IDs and false required assertions below are

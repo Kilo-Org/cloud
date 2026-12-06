@@ -19,7 +19,7 @@ export const gate = createUtsUserGate({
 
 const decision = await gate.decide(
   extractBearerToken(request.headers.get('authorization')),
-  { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED },
+  { environment: env.WORKER_ENV, feed: env.UTS_FEED },
   'badgesRead',
   promise => ctx.waitUntil(promise)
 );
@@ -36,7 +36,6 @@ challenge names it.
 
 | Worker setting | Meaning |
 |---|---|
-| `USER_BEARER_ACCEPT` | `disabled`, `legacy-only` (default when unset), `legacy-and-uts` or `uts-only`. Any other value answers 500 for every bearer. |
 | `WORKER_ENV` / `ENVIRONMENT` | `production`, `staging` or `development`: picks the UTS issuer and the resource origin from `@kilocode/uts-contracts`. Any other value accepts no UTS token. |
 | `UTS_FEED` | Service binding to the UTS feed Worker (`uts-feed`, `uts-feed-staging` or `uts-feed-local`), entrypoint `FeedReader`, `props.caller` = the Worker's own deployed name. |
 
@@ -53,9 +52,9 @@ challenge names it.
   Library failures keep their status and headers: 401/403 with the challenge, 503 with
   `Retry-After`. The gate's own 401 and `insufficient_scope` refusals carry the same `no-store`
   challenge, naming the route scope on a 403; `resource_metadata` appears only when the
-  deployment serves its metadata. A mode refusal (`disabled`, a family the mode does not accept)
-  reads configuration only.
-- Mode `legacy-only` builds no verifier and makes no feed call.
+  deployment serves its metadata.
+- Every route accepts both bearer families: a legacy bearer runs the legacy path, and only a
+  UTS-shaped bearer reaches the verifier.
 - The key-set refresh reads `FeedReader.jwks()`; only a cold isolate reads `FeedReader.bootstrap()`.
 
 ## Tests

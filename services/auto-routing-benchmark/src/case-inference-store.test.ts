@@ -24,7 +24,7 @@ import { reconcilePaidPayerReceipts } from './paid-benchmark';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 const SECRET = 'synthetic-case-inference-secret';
-const GATEWAY = 'https://gateway.test';
+const GATEWAY = 'https://app.kilo.ai';
 const ORG_ID = '99999999-9999-4999-8999-999999999999';
 const ROUTER_ID = '11111111-1111-4111-8111-111111111111';
 const POOL_REQUEST = '55555555-5555-4555-8555-555555555555';

@@ -324,6 +324,76 @@ describe('unknown kid', () => {
     });
   });
 
+  it('keeps answering 503 for an unknown kid while its failed refresh cools down', async () => {
+    h.stsJwks.mode = 'fail';
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    // The refresh failed, so the set never confirmed the kid is absent: the next request must
+    // retry later, not refuse the token as unknown.
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
+  it('joins the background refresh a due set starts for an unknown kid instead of fetching twice', async () => {
+    h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    advance(JWKS_REFRESH_AFTER_MS);
+    const held = gate();
+    h.stsJwks.gate = held;
+    const pending = verifyWith(stranger);
+    await vi.waitFor(() => expect(h.stsJwks.calls).toBe(2));
+    // One due refresh serves the lookup; the unknown kid does not start a second fetch.
+    await Promise.resolve();
+    expect(h.stsJwks.calls).toBe(2);
+    held.release();
+    expect(await pending).toMatchObject({ ok: true });
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
+  it('waits for the due refresh instead of answering 401 for a confirmed unknown kid', async () => {
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'unknown_kid',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+    h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    advance(JWKS_REFRESH_AFTER_MS);
+    expect(await verifyWith(stranger)).toMatchObject({ ok: true });
+    expect(h.stsJwks.calls).toBe(3);
+  });
+
+  it('computes Retry-After from the earliest next refresh during an unconfirmed unknown-kid cooldown', async () => {
+    h.stsJwks.mode = 'fail';
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+
+    // Past the short fetch backoff, still inside the unknown-kid anti-DoS interval: no extra fetch,
+    // and Retry-After points at the scheduled refresh (~4 minutes) instead of clamping to 1 s.
+    advance(JWKS_RETRY_MS + 1);
+    const duringCooldown = await verifyWith(stranger);
+    expect(duringCooldown).toMatchObject({ ok: false, status: 503, reason: 'jwks_unavailable' });
+    expect(!duringCooldown.ok && Number(duringCooldown.headers['retry-after'])).toBeGreaterThan(60);
+    expect(h.stsJwks.calls).toBe(2);
+
+    // Once the scheduled refresh becomes due, the next lookup joins it and admits the key.
+    h.stsJwks.mode = 'ok';
+    h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    advance(JWKS_REFRESH_AFTER_MS);
+    expect(await verifyWith(stranger)).toMatchObject({ ok: true });
+    expect(h.stsJwks.calls).toBe(3);
+  });
+
   it('does not refresh twice for an unknown kid at a cold start', async () => {
     const fresh = await harness();
     h = fresh;
@@ -344,9 +414,10 @@ describe('unknown kid', () => {
     }
     advance(JWKS_FETCH_TIMEOUT_MS);
     const settled = await Promise.all(results);
-    // The cold fetch and the one unknown-kid refresh; nothing else in 3 minutes.
+    // The cold fetch and the one unknown-kid refresh; nothing else in 3 minutes. The refresh
+    // never landed, so its requests answer the retryable failure, never an absent key.
     expect(h.stsJwks.calls).toBe(2);
-    expect(settled.slice(1).every(r => !r.ok && r.reason === 'unknown_kid')).toBe(true);
+    expect(settled.slice(1).every(r => !r.ok && r.reason === 'jwks_unavailable')).toBe(true);
   });
 });
 

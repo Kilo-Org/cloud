@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -68,6 +69,9 @@ function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Resp
   const hint = requestedHint(params);
   if (hint?.sso) action.set('sso', 'true');
   if (hint?.domain) action.set('domain', hint.domain);
+  if (single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP) {
+    action.set(UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP);
+  }
   const query = action.toString();
   const formAction = `${setup.appOrigin}${START_PATH}${query === '' ? '' : `?${query}`}`;
   return new Response(
@@ -142,6 +146,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const params = request.nextUrl.searchParams;
   const reauth = params.getAll('reauth');
   const hint = requestedHint(params) ?? undefined;
+  const mode =
+    single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP ? 'signup' : undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
   // An ordinary start must not replace a live session, and must not mint a transaction when
@@ -217,8 +223,14 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       const returnTo = params.getAll('callbackPath');
       const pending =
         reauth.length === 0
-          ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null, hint)
-          : await startBrowserRecovery(setup, returnTo.length === 1 ? returnTo[0] : null, hint);
+          ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null, hint, null, mode)
+          : await startBrowserRecovery(
+              setup,
+              returnTo.length === 1 ? returnTo[0] : null,
+              hint,
+              null,
+              mode
+            );
       if (pending === null) {
         return browserSessionResponse({
           status: 503,

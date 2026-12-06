@@ -1,61 +1,15 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
-import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import {
-  signInRoutingHintFromSearch,
-  type SignInRoutingHint,
-} from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
+import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
-import { SignInForm } from '@/components/auth/SignInForm';
+import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
 import { Button } from '@/components/ui/button';
 import React from 'react';
-
-/** The NextAuth sign-in form, used where the deployment does not serve UTS browser sessions. */
-async function NextAuthSignInPage({
-  searchParams,
-}: {
-  searchParams: Promise<NextAppSearchParams>;
-}) {
-  const { params, error, accountMismatch } = await getAuthPageProps(searchParams);
-  const ssoMode = params['sso'] === 'true' || !!params['domain'];
-  const isSignUp = params['signup'] === 'true';
-
-  return (
-    <AuthPageLayout>
-      <div className="mt-4 flex flex-col items-center">
-        <SignInForm
-          searchParams={params}
-          error={error}
-          isSignUp={isSignUp}
-          allowFakeLogin={allow_fake_login}
-          title={ssoMode ? 'Enterprise SSO' : isSignUp ? 'Create your account' : 'Welcome.'}
-          subtitle={
-            ssoMode
-              ? "Enter your work email address to sign in with your organization's Single Sign-On"
-              : isSignUp
-                ? 'Sign up to get started'
-                : 'Sign in or create an account to get started'
-          }
-          ssoMode={ssoMode}
-          emailOnly={ssoMode}
-          accountMismatch={accountMismatch}
-        />
-      </div>
-    </AuthPageLayout>
-  );
-}
-
-function utsStartPath(params: NextAppSearchParams, hint: SignInRoutingHint | null): string {
-  const search = new URLSearchParams({ callbackPath: getSignInCallbackUrl(params) });
-  if (hint?.sso) search.set('sso', 'true');
-  if (hint?.domain) search.set('domain', hint.domain);
-  return `/api/auth/uts/start?${search}`;
-}
 
 /**
  * The one browser sign-in entry. Where the deployment serves UTS browser sessions, it goes to

@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
+import { policyIndex } from '../../src/policy';
+import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
+import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+
+// Kilo-Org/kilo-bench's deploy-prod.yml job: one Cloudflare deploy token per run for the dashboard
+// D1 migrations and the two Workers on kiloapps.io (deploy-prod.yml on main, environment
+// production).
+const STS_ISSUER = 'https://sts.test';
+const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+const WORKLOAD = 'ci-deploy-kilo-bench';
+const REPOSITORY_ID = '1160413907';
+const OWNER_ID = '201822503';
+const ENVIRONMENT = 'production';
+const WORKFLOW = 'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main';
+
+function claims(overrides: { environment?: string; event?: string; ref?: string } = {}) {
+  const ref = overrides.ref ?? 'refs/heads/main';
+  const environment = overrides.environment ?? ENVIRONMENT;
+  return {
+    sub: `repo:Kilo-Org@${OWNER_ID}/kilo-bench@${REPOSITORY_ID}:environment:${environment}`,
+    repository_id: REPOSITORY_ID,
+    repository_owner_id: OWNER_ID,
+    repository: 'Kilo-Org/kilo-bench',
+    repository_owner: 'Kilo-Org',
+    environment,
+    ref,
+    event_name: overrides.event ?? 'push',
+    job_workflow_ref: WORKFLOW,
+    workflow_ref: WORKFLOW,
+    run_id: '4242',
+  };
+}
+
+async function fixture(environment: 'production' | 'staging'): Promise<{
+  verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
+}> {
+  const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+  const verifier = new IdentityVerifier({
+    policies: policyIndex.all(),
+    environment,
+    audience: STS_ISSUER,
+    fetch: providerFetch([github]).fetch,
+  });
+  return { verify: async body => verifier.verify(await signToken(github, body)) };
+}
+
+describe('shipped ci-deploy-kilo-bench policy', () => {
+  it('loads production only, with the exact deploy grant and no secret bundle', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    expect(policy).toMatchObject({
+      workload: WORKLOAD,
+      environments: ['production'],
+      audiences: [],
+      scopes: [],
+      secrets: [],
+      identity: {
+        kind: 'github-oidc',
+        repository: 'Kilo-Org/kilo-bench',
+        repositoryId: REPOSITORY_ID,
+        repositoryOwnerId: OWNER_ID,
+        environment: ENVIRONMENT,
+        refs: ['refs/heads/main'],
+        jobWorkflowRefs: [WORKFLOW],
+        events: ['push', 'workflow_dispatch'],
+        directWorkflow: true,
+      },
+      dynamic: [
+        {
+          grant: 'cloudflare-deploy',
+          permissionSet: 'kilo-bench-deploy',
+          permissionGroups: [
+            {
+              id: 'e086da7e2179491d91ee5f35b3ca210a',
+              name: 'Workers Scripts Write',
+              scope: 'account',
+            },
+            { id: '09b2857d1c31407795e75e3fed8617a1', name: 'D1 Write', scope: 'account' },
+            {
+              id: '28f4b596e7d643029c524985477ae49a',
+              name: 'Workers Routes Write',
+              scope: 'zone',
+            },
+            { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+          ],
+          zones: ['9f7103cbcadbe93a052c120f231e8507'],
+          intendedScripts: ['kilo-bench-dashboard', 'kilo-bench-ingest'],
+          intendedRoutes: ['bench.kiloapps.io/*', 'bench-ingest.kiloapps.io/*'],
+          ttlSeconds: 900,
+          maxActive: 2,
+          maxPerHour: 12,
+        },
+      ],
+    });
+    if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
+    expect(policyFileProblems(policy)).toEqual([]);
+    expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${WORKLOAD}` });
+    expect(policyIndex.get('staging', WORKLOAD)).toBeNull();
+  });
+
+  it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {
+    const { verify } = await fixture('production');
+    expect(await verify(claims({ event }))).toMatchObject({
+      status: 'verified',
+      workload: WORKLOAD,
+      provider: 'github',
+      run: { jobWorkflowRef: WORKFLOW, runId: '4242' },
+    });
+  });
+
+  it('refuses every other ref, event, environment and repository', async () => {
+    const { verify } = await fixture('production');
+    for (const ref of ['refs/heads/feature', 'refs/tags/v1.0.0']) {
+      expect(await verify(claims({ ref })), ref).toMatchObject({ status: 'denied' });
+    }
+    for (const event of ['schedule', 'workflow_run', 'pull_request']) {
+      expect(await verify(claims({ event })), event).toMatchObject({ status: 'denied' });
+    }
+    expect(await verify(claims({ environment: 'bench' }))).toMatchObject({ status: 'denied' });
+    expect(await verify({ ...claims(), repository_id: '999999999' })).toMatchObject({
+      status: 'denied',
+    });
+  });
+
+  it('is not served from staging STS', async () => {
+    const { verify } = await fixture('staging');
+    expect(await verify(claims())).toMatchObject({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+  });
+});

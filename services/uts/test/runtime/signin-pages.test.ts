@@ -11,6 +11,8 @@ import {
   messagePage,
   passkeysPage,
   signInPage,
+  signUpCardPage,
+  signUpStepUpPage,
   type SignInChoices,
   unavailablePage,
 } from '../../src/signin/pages';
@@ -548,5 +550,78 @@ describe('terms line', () => {
       '<p class="legal">By continuing, you are agreeing to the <a href="https://kilo.ai/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and the <a href="https://kilo.ai/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</p>'
     );
     expect(html.indexOf('class="legal"')).toBeGreaterThan(html.indexOf('id="passkey-sign-in"'));
+  });
+});
+
+describe('create card', () => {
+  const card = (view: Partial<Parameters<typeof signUpCardPage>[0]> = {}) =>
+    signUpCardPage({
+      id: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
+      provider: 'google',
+      email: 'person@example.test',
+      returnTo: '/authorize?client_id=kilo-web',
+      siteKey: '0x4AAAAAAA-test_key',
+      clientOrigin: 'https://app.kilo.ai',
+      notice: null,
+      ...view,
+    });
+
+  it('runs the quiet create widget and names the client origin in form-action', async () => {
+    const response = card();
+    const policy = response.headers.get('Content-Security-Policy');
+    expect(policy).toContain("form-action 'self' https://app.kilo.ai;");
+    expect(policy).toContain('frame-src https://challenges.cloudflare.com;');
+    const html = await response.text();
+    expect(html).toContain('<h1 id="page-title">Create your Kilo account</h1>');
+    expect(html).toContain(
+      '<div class="cf-turnstile" data-sitekey="0x4AAAAAAA-test_key" data-action="create-account"'
+    );
+    expect(html).toContain('data-appearance="interaction-only"');
+    expect(html).toContain(
+      '<form method="post" action="/signin/create" id="signup-form" data-turnstile="required">'
+    );
+    expect(html).toContain('with <strong>Google</strong> as p…@example.test');
+    expect(html).not.toContain('person@example.test');
+    expect(html).toContain('Use another sign-in method');
+  });
+
+  it('shows no widget for an email card and keeps the card form waiting', async () => {
+    const response = card({
+      provider: 'email',
+      siteKey: null,
+      clientOrigin: null,
+      email: 'a@example.test',
+    });
+    expect(response.headers.get('Content-Security-Policy')).not.toContain(
+      'challenges.cloudflare.com'
+    );
+    const html = await response.text();
+    expect(html).not.toContain('cf-turnstile');
+    expect(html).toContain('action="/signin/create"');
+    expect(html).toContain('with <strong>email</strong> as a…@example.test');
+  });
+
+  it('tells the create wording on the sign-in page only with mode=signup', async () => {
+    const ordinary = await signInPage(choices({ email: RECORDING_EMAIL })).text();
+    expect(ordinary).toContain('<h1 id="page-title">Sign in or create an account</h1>');
+    const create = await signInPage({
+      ...choices({ email: RECORDING_EMAIL }),
+      mode: 'signup',
+    }).text();
+    expect(create).toContain('<h1 id="page-title">Create your Kilo account</h1>');
+    expect(create).toContain('Choose a method to create your Kilo account.');
+  });
+
+  it('links the step-up tiles to the provider start with the same return path', async () => {
+    const html = await signUpStepUpPage({
+      providers: ['google', 'apple'],
+      returnTo: '/authorize?client_id=kilo-web&state=a',
+    }).text();
+    expect(html).toContain(
+      'href="/signin/oauth/google/start?return_to=%2Fauthorize%3Fclient_id%3Dkilo-web%26state%3Da"'
+    );
+    expect(html).toContain('href="/signin/oauth/apple/start?return_to=');
+    expect(html).toContain('Continue with Google');
+    expect(html).toContain('Continue with Apple');
   });
 });

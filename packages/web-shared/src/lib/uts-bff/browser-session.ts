@@ -350,7 +350,8 @@ function prepareBrowserSignIn(
   setup: BrowserSessionSetup,
   returnTo: string | null,
   hint?: SignInRoutingHint,
-  connectionId?: string | null
+  connectionId?: string | null,
+  mode?: 'signup'
 ) {
   const startedAt = Date.now();
   const transaction: Transaction = {
@@ -378,6 +379,8 @@ function prepareBrowserSignIn(
   // issuer, audience, organization, callback or return host.
   if (hint?.sso) query.set('sso', 'true');
   if (hint?.domain) query.set('domain', hint.domain);
+  // The sign-in page's display mode only; UTS validates it and it changes no authority.
+  if (mode === 'signup') query.set('mode', 'signup');
   // The IdP-initiated sign-in's connection: UTS starts that connection's SSO flow at once. It is
   // a selector, never authority; the callback checks the profile's connection and organization.
   if (connectionId !== undefined && connectionId !== null) query.set('connection_id', connectionId);
@@ -409,9 +412,10 @@ export function startBrowserSignIn(
   setup: BrowserSessionSetup,
   returnTo: string | null,
   hint?: SignInRoutingHint,
-  connectionId?: string | null
+  connectionId?: string | null,
+  mode?: 'signup'
 ) {
-  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint, connectionId);
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint, connectionId, mode);
   return browserSignInRedirect(setup, transaction, query);
 }
 
@@ -420,13 +424,15 @@ export async function startBrowserRecovery(
   setup: BrowserSessionSetup,
   returnTo: string | null,
   hint?: SignInRoutingHint,
-  connectionId?: string | null
+  connectionId?: string | null,
+  mode?: 'signup'
 ) {
   const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
     setup,
     returnTo,
     hint,
-    connectionId
+    connectionId,
+    mode
   );
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,

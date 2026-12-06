@@ -1667,6 +1667,7 @@ describe('privileges and maintenance', () => {
       'sign_in_emails',
       'email_code_limits',
       'network_email_code_failures',
+      'sign_in_pending_signups',
     ]);
     const left = await owner.query(
       `SELECT client_network::text AS network FROM uts.network_email_code_failures

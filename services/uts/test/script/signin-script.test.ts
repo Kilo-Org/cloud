@@ -13,6 +13,7 @@ import {
   messagePage,
   passkeysPage,
   signInPage,
+  signUpCardPage,
   unavailablePage,
 } from '../../src/signin/pages';
 import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
@@ -1490,6 +1491,33 @@ describe('address form with Turnstile', () => {
     // Once the widget passed, the next press posts with the token.
     page.passTurnstile('email-check-form');
     expect((await page.submitForm('email-check-form')).defaultPrevented).toBe(false);
+  });
+
+  it('waits for the create card token, and never posts without it', async () => {
+    const card = (provider: 'google' | 'email') =>
+      signUpCardPage({
+        id: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
+        provider,
+        email: 'person@example.test',
+        returnTo: '/authorize?client_id=kilo-web',
+        siteKey: provider === 'email' ? null : '1x00000000000000000000AA',
+        clientOrigin: null,
+        notice: null,
+      });
+    const page = await load(card('google'), { capabilities: { relatedOrigins: true } });
+    const form = page.element('signup-form');
+    await page.submitForm('signup-form');
+    for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Try again, or go back and sign in another way.'
+    );
+    page.passTurnstile('signup-form');
+    expect((await page.submitForm('signup-form')).defaultPrevented).toBe(false);
+
+    const email = await load(card('email'), { capabilities: { relatedOrigins: true } });
+    expect((await email.submitForm('signup-form')).defaultPrevented).toBe(false);
+    expect(email.intervals()).toBe(0);
   });
 
   it('renders the widget at the width of its card, compact under 300px', async () => {

@@ -24,6 +24,7 @@ const SIGN_IN_RETENTION_TABLES = [
   'webauthn_challenges',
   'step_ups',
   'device_codes',
+  'sign_in_pending_signups',
 ];
 
 /** Tables with baseline app SELECT; narrower writes are listed separately. */
@@ -49,6 +50,7 @@ const APP_SELECT_TABLES = [
   'session_ingest_runtime_parents',
   'work_sources',
   'sign_in_methods',
+  'sign_in_pending_signups',
   'email_codes',
   'email_code_limits',
   'account_user_code_failures',
@@ -236,6 +238,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   guided_resume_grants: 'resume_hash',
   step_ups: 'purpose',
   sign_in_methods: 'provider',
+  sign_in_pending_signups: 'email',
   email_codes: 'email_hash',
   email_code_limits: 'email_hash',
   account_user_code_failures: 'account_id',
@@ -983,6 +986,7 @@ describe('relation privileges', () => {
           'settled_at',
         ],
         sign_in_flows: ['status', 'consumed_at', 'method_proof_hash'],
+        sign_in_pending_signups: ['consumed_at'],
         device_codes: [
           'status',
           'account_id',
@@ -1084,6 +1088,23 @@ describe('relation privileges', () => {
           'gate_pass_id',
           'sso_connection_id',
           'return_to',
+          'expires_at',
+        ],
+        sign_in_pending_signups: [
+          'id',
+          'admission_id',
+          'provider',
+          'subject',
+          'email',
+          'email_proven',
+          'method',
+          'turnstile_passed',
+          'client_id',
+          'hosted_domain',
+          'name',
+          'image_url',
+          'return_to',
+          'cookie_hash',
           'expires_at',
         ],
         device_codes: [
@@ -1654,6 +1675,7 @@ describe('functions', () => {
       'uts.guard_sidebar_end()',
       'uts.guard_sign_in_failure_window()',
       'uts.guard_sign_in_flow_method_proof()',
+      'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
       'uts.guard_sso_domain_withdrawal()',
       'uts.guard_sso_policy_version()',

@@ -762,7 +762,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       <SignedInView
         auth={auth}
         credential={utsCredential(target, state.grant)}
+        grant={state.grant}
         key={state.grant.grantId}
+        target={target}
         onSignOut={() => {
           signOut(state.grant);
         }}

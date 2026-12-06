@@ -29,7 +29,7 @@ export const createExtensionTrpcClient = ({
     links: [
       httpLink({
         headers: async ({ op }) => ({
-          Authorization: `Bearer ${await credential.tokenFor(trpcScopeFor(op.path))}`,
+          Authorization: `Bearer ${await credential.tokenFor(trpcScopeFor(op.path), op.path)}`,
         }),
         url: trpcUrl,
       }),

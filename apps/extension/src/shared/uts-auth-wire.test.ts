@@ -13,7 +13,7 @@ import {
   revokeGrant,
   targetResources,
 } from './uts-auth-wire';
-import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
+import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { UTS_TARGETS } from './uts-target';
 
@@ -41,13 +41,14 @@ function callbackFor(target: UtsTarget, redirect: string) {
   };
 }
 
-async function authorizationUrl(target: UtsTarget, redirect: string) {
+async function authorizationUrl(target: UtsTarget, redirect: string, organizationId?: string) {
   const launch = vi.fn(callbackFor(target, redirect));
   const result = await authorize(
     target,
     { getRedirectURL: () => redirect, launchWebAuthFlow: launch },
     await generateDeviceKey(),
-    new AbortController().signal
+    new AbortController().signal,
+    organizationId
   );
   const sent = new URL(String(launch.mock.calls[0]?.[0].url));
   return { launch, result, sent };
@@ -58,7 +59,7 @@ const audienceOf = (scope: string): string => scope.slice(0, scope.indexOf(':'))
 function accessToken(
   target: UtsTarget,
   environment = target.environment,
-  override: { aud?: string; env?: string; iss?: string; scope?: string } = {},
+  override: { aud?: string; env?: string; iss?: string; org?: string; scope?: string } = {},
   scope = 'kilo-api:profile.read'
 ): string {
   const now = Math.floor(Date.now() / 1000);
@@ -77,6 +78,30 @@ function accessToken(
   };
   const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
   return `header.${payload}.signature`;
+}
+
+function orgTokenBody(target: UtsTarget, organizationId: string) {
+  const issued = EXTENSION_ORG_AGENT_SCOPES.map(scope => {
+    const token = accessToken(target, target.environment, { org: organizationId }, scope);
+    return {
+      access_token: token,
+      audience: audienceOf(scope),
+      expires_in: 600,
+      scope,
+      token_type: 'Bearer' as const,
+    };
+  });
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('an organization grant names at least one scope');
+  }
+  return {
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    scope: first.scope,
+    token_type: 'Bearer',
+  };
 }
 
 function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
@@ -205,6 +230,17 @@ describe('browser authorization', () => {
     expect(sent.searchParams.get('redirect_uri')).toBe(redirect);
     expect(sent.searchParams.getAll('resource')).toStrictEqual([
       ...targetResources(production, EXTENSION_UTS_SCOPE_LIST),
+    ]);
+  });
+
+  it('asks for one organization and only its Cloud Agent scopes', async () => {
+    const organizationId = crypto.randomUUID();
+    const { sent } = await authorizationUrl(production, releaseChrome, organizationId);
+
+    expect(sent.searchParams.get('org')).toBe(organizationId);
+    expect(sent.searchParams.get('scope')).toBe(EXTENSION_ORG_AGENT_SCOPES.join(' '));
+    expect(sent.searchParams.getAll('resource')).toStrictEqual([
+      ...targetResources(production, EXTENSION_ORG_AGENT_SCOPES),
     ]);
   });
 
@@ -340,6 +376,32 @@ describe('token exchange per environment', () => {
         scopes: REQUESTED_SCOPES,
       })
     ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
+  it('mints an organization-bound token only for its own organization', async () => {
+    const organizationId = crypto.randomUUID();
+    const keys = await generateDeviceKey();
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json(orgTokenBody(production, organizationId)))
+    );
+    const minted = await mintTokens(production, keys, {
+      fields: { grant_type: 'refresh_token', refresh_token: canonical },
+      organizationId,
+      scopes: EXTENSION_ORG_AGENT_SCOPES,
+    });
+    expect([...minted.tokens.keys()]).toStrictEqual([...EXTENSION_ORG_AGENT_SCOPES]);
+    expect(minted.account.grantId).toBeDefined();
+
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json(orgTokenBody(production, crypto.randomUUID())))
+    );
+    await expect(
+      mintTokens(production, keys, {
+        fields: { grant_type: 'refresh_token', refresh_token: canonical },
+        organizationId,
+        scopes: EXTENSION_ORG_AGENT_SCOPES,
+      })
+    ).rejects.toMatchObject({ reason: 'issuer' });
   });
 
   it('refreshes and revokes against the target environment only', async () => {

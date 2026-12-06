@@ -1,5 +1,6 @@
 import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import type { ExtensionUtsScope } from './uts-scopes';
+import { utsOrgAccessToken } from './uts-org-session';
 import { utsAccessToken } from './uts-session';
 import type { UtsAccount } from './uts-session';
 import type { UtsTarget } from './uts-target';
@@ -21,26 +22,37 @@ export interface AccountCredential {
   /** The product origin. A UTS session pins it to the selected target's Kilo API resource. */
   readonly apiBaseUrl: string;
   readonly identity: string;
-  readonly tokenFor: (scope: ExtensionUtsScope) => Promise<string>;
+  /**
+   * One token for the receiver the call reaches. A selected organization's procedure names its
+   * path, which selects that organization's grant instead of the personal one.
+   */
+  readonly tokenFor: (scope: ExtensionUtsScope, path?: string) => Promise<string>;
 }
+
+/** The one procedure family whose call must carry the selected organization's grant. */
+export const isOrganizationProcedure = (path: string | undefined): boolean =>
+  path?.startsWith('organizations.cloudAgentNext.') === true;
 
 /**
  * The UTS credential of one confirmed grant. The grant id is part of the cache identity, so a
  * sign-in as another account can never reuse the previous account's caches, and a token request
  * made by a stale caller is refused instead of answering with the current account's bearer.
  */
+// eslint-disable-next-line max-params -- target, account, abort signal and the selected organization are separate inputs
 export const utsCredential = (
   target: UtsTarget,
   account: UtsAccount,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  organizationId?: string
 ): AccountCredential => ({
   apiBaseUrl: target.resource,
   identity: `uts:${account.grantId}`,
-  tokenFor: scope =>
-    utsAccessToken(target, scope, {
-      account,
-      signal: signal ?? new AbortController().signal,
-    }),
+  tokenFor: (scope, path) => {
+    const controller = signal ?? new AbortController().signal;
+    return organizationId !== undefined && isOrganizationProcedure(path)
+      ? utsOrgAccessToken(target, organizationId, scope, account, controller)
+      : utsAccessToken(target, scope, { account, signal: controller });
+  },
 });
 
 /*

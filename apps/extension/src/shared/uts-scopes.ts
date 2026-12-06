@@ -1,4 +1,8 @@
-import { KILO_API_PROFILE_READ_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+} from '@kilocode/uts-contracts';
 
 /*
  * Every UTS scope a released extension holds. One authorization requests all of them; the token
@@ -19,6 +23,12 @@ export const EXTENSION_UTS_SCOPES = {
 } as const;
 
 export type ExtensionUtsScope = (typeof EXTENSION_UTS_SCOPES)[keyof typeof EXTENSION_UTS_SCOPES];
+
+/**
+ * The exact pair of scopes one selected organization's grant carries. An org-bound authorization
+ * asks for these and only these, so the token names one organization and cannot act personally.
+ */
+export const EXTENSION_ORG_AGENT_SCOPES = KILO_EXTENSION_ORG_AGENT_SCOPES;
 
 /** The scopes one extension authorization asks for, in a stable order. */
 export const EXTENSION_UTS_SCOPE_LIST: readonly ExtensionUtsScope[] =

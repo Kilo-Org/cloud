@@ -2,7 +2,10 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
+import { utsCredential } from '@/src/shared/account-credential';
 import type { AccountCredential, SignedInAccount } from '@/src/shared/account-credential';
+import type { AccountGrant } from '@/src/shared/account-lifecycle';
+import type { UtsTarget } from '@/src/shared/uts-target';
 import { normalizeOrganizationId } from '@/src/shared/organization-normalization';
 import { loadSidePanelMode, saveSidePanelMode } from '@/src/shared/side-panel-mode';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';
@@ -15,15 +18,31 @@ import { Shell, ShellHeader, SignedInHeaderActions } from './auth-shell';
 import { useOrganizationCreditAccount } from './organization-credit-account';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
 import { PendingWorkflowSaveCard } from './pending-workflow-save-card';
+import { useOrgGrant } from './use-org-grant';
+import type { OrgGrantState } from './use-org-grant';
+
+const orgGrantButtonLabel = (state: OrgGrantState): string => {
+  if (state === 'authorizing') {
+    return 'Authorizing...';
+  }
+  if (state === 'failed') {
+    return 'Retry organization authorization';
+  }
+  return 'Authorize organization';
+};
 
 export const SignedInView = ({
   auth,
   credential,
+  grant,
   onSignOut,
+  target,
 }: {
   auth: SignedInAccount;
   credential: AccountCredential;
+  grant: AccountGrant;
   onSignOut: () => void;
+  target: UtsTarget;
 }): JSX.Element => {
   const [headerBeforeSettings, setHeaderBeforeSettings] = useState<ReactNode>();
   const [mode, setMode] = useState<SidePanelMode>('browser');
@@ -54,6 +73,9 @@ export const SignedInView = ({
   }, []);
 
   const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
+  const orgGrant = useOrgGrant(target, agentsOrgId);
+  const agentsCredential =
+    agentsOrgId === null ? credential : utsCredential(target, grant, undefined, agentsOrgId);
 
   return (
     <AccountCredentialProvider value={credential}>
@@ -85,14 +107,35 @@ export const SignedInView = ({
           className={mode === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
           data-mode={mode}
         >
-          <ExtensionAgentsProvider
-            credential={credential}
-            isActive={mode === 'agents'}
-            key={`${auth.identity}:${selectedOrganizationId}`}
-            organizationId={agentsOrgId}
-          >
-            <AgentsMode />
-          </ExtensionAgentsProvider>
+          {agentsOrgId !== null && orgGrant.state !== 'ready' ? (
+            <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-3 px-4 py-6 text-center">
+              <h2 className="type-heading text-foreground">Organization access required</h2>
+              <p className="type-body text-foreground-muted">
+                Authorize this organization to use its Cloud Agents, sessions and repositories.
+              </p>
+              {orgGrant.state === 'checking' ? (
+                <p className="type-body text-foreground-muted">Checking organization access...</p>
+              ) : (
+                <button
+                  className="type-label h-9 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover disabled:opacity-60"
+                  disabled={orgGrant.state === 'authorizing'}
+                  onClick={orgGrant.handleAuthorize}
+                  type="button"
+                >
+                  {orgGrantButtonLabel(orgGrant.state)}
+                </button>
+              )}
+            </div>
+          ) : (
+            <ExtensionAgentsProvider
+              credential={agentsCredential}
+              isActive={mode === 'agents'}
+              key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.state}`}
+              organizationId={agentsOrgId}
+            >
+              <AgentsMode />
+            </ExtensionAgentsProvider>
+          )}
         </div>
       </Shell>
     </AccountCredentialProvider>

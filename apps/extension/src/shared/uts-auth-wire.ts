@@ -15,7 +15,11 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { ExtensionUtsScope } from './uts-scopes';
-import { EXTENSION_UTS_SCOPE_LIST, isExtensionUtsScope } from './uts-scopes';
+import {
+  EXTENSION_ORG_AGENT_SCOPES,
+  EXTENSION_UTS_SCOPE_LIST,
+  isExtensionUtsScope,
+} from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { acceptsCallback } from './uts-target';
 
@@ -124,12 +128,13 @@ export function authorizationCode(
   return result.data.code;
 }
 
-// eslint-disable-next-line max-params -- the target, browser identity, device key and abort signal are separate boundary inputs
+// eslint-disable-next-line max-params -- the target, browser identity, device key, organization and abort signal are separate boundary inputs
 export async function authorize(
   target: UtsTarget,
   identity: IdentityApi,
   keys: DeviceKeys,
-  signal: AbortSignal
+  signal: AbortSignal,
+  organizationId?: string
 ) {
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
   if (!acceptsCallback(target, redirect)) {
@@ -137,6 +142,8 @@ export async function authorize(
   }
   const state = nonce();
   const verifier = nonce();
+  const scopes: readonly ExtensionUtsScope[] =
+    organizationId === undefined ? EXTENSION_UTS_SCOPE_LIST : EXTENSION_ORG_AGENT_SCOPES;
   // RFC 7638: the schema emits these public members in lexicographic order.
   const jwk = await publicJwk(keys);
   const url = new URL(`${target.issuer}${UTS_AUTHORIZE_PATH}`);
@@ -147,10 +154,11 @@ export async function authorize(
     dpop_jkt: await digest(JSON.stringify(jwk)),
     redirect_uri: redirect,
     response_type: 'code',
-    scope: EXTENSION_UTS_SCOPE_LIST.join(' '),
+    scope: scopes.join(' '),
     state,
+    ...(organizationId === undefined ? {} : { org: organizationId }),
   }).toString();
-  for (const resource of targetResources(target, EXTENSION_UTS_SCOPE_LIST)) {
+  for (const resource of targetResources(target, scopes)) {
     url.searchParams.append('resource', resource);
   }
   signal.throwIfAborted();
@@ -210,10 +218,12 @@ function post(
   });
 }
 
+// eslint-disable-next-line max-params -- the token, its scope and the organization it must name are separate inputs
 function claimsOf(
   target: UtsTarget,
   accessToken: string,
-  scope: ExtensionUtsScope
+  scope: ExtensionUtsScope,
+  organizationId?: string
 ): AccountIdentity & { expiresAt: number } {
   // The token comes directly from the pinned issuer. The API receiver checks its signature.
   const [, encoded] = accessToken.split('.');
@@ -229,7 +239,9 @@ function claimsOf(
     claims.data.client_id !== KILO_EXTENSION_CLIENT_ID ||
     claims.data.aud !== audienceOfScope(scope) ||
     claims.data.scope !== scope ||
-    claims.data.org !== undefined ||
+    (organizationId === undefined
+      ? claims.data.org !== undefined
+      : claims.data.org !== organizationId) ||
     claims.data.act !== undefined ||
     claims.data.req !== undefined ||
     claims.data.bot_user !== undefined ||
@@ -255,7 +267,15 @@ export interface MintedTokens {
 export async function mintTokens(
   target: UtsTarget,
   keys: DeviceKeys,
-  { fields, scopes }: { fields: GrantRequest; scopes: readonly ExtensionUtsScope[] }
+  {
+    fields,
+    organizationId,
+    scopes,
+  }: {
+    fields: GrantRequest;
+    organizationId?: string;
+    scopes: readonly ExtensionUtsScope[];
+  }
 ): Promise<MintedTokens> {
   const response = await post(target, UTS_TOKEN_PATH, {
     fields: { ...fields, scope: scopes.join(' ') },
@@ -305,7 +325,7 @@ export async function mintTokens(
       if (issued.audience !== audienceOfScope(issued.scope) || tokens.has(issued.scope)) {
         throw new UtsAuthError('issuer');
       }
-      const { expiresAt } = claimsOf(target, issued.access_token, issued.scope);
+      const { expiresAt } = claimsOf(target, issued.access_token, issued.scope, organizationId);
       tokens.set(issued.scope, { expiresAt, token: issued.access_token });
     }
     const [first] = issued_tokens;
@@ -317,7 +337,7 @@ export async function mintTokens(
       throw new UtsAuthError('issuer');
     }
     // The grant is the same on every token; the profile scope only adds the account's email read.
-    const account = claimsOf(target, first.access_token, firstScope);
+    const account = claimsOf(target, first.access_token, firstScope, organizationId);
     return { account, refreshToken, tokens };
   } catch (error) {
     if (fields.grant_type === 'authorization_code' && refreshToken !== undefined) {

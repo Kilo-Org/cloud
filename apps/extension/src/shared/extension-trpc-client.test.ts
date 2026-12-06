@@ -99,7 +99,10 @@ describe('createExtensionTrpcClient', () => {
 
     await client['cloudAgentNext']['sendMessage'].mutate(PROMPT_PAYLOAD);
 
-    expect(credential.tokenFor).toHaveBeenCalledWith('kilo-api:cloud-agent.sessions.write');
+    expect(credential.tokenFor).toHaveBeenCalledWith(
+      'kilo-api:cloud-agent.sessions.write',
+      'cloudAgentNext.sendMessage'
+    );
     const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     const headers = init.headers as Record<string, string>;
     expect(headers['Authorization']).toBe('Bearer my-bearer-token');
@@ -113,7 +116,10 @@ describe('createExtensionTrpcClient', () => {
 
     await client['activeSessions']['list'].query({});
 
-    expect(credential.tokenFor).toHaveBeenCalledWith('kilo-api:cloud-agent.sessions.read');
+    expect(credential.tokenFor).toHaveBeenCalledWith(
+      'kilo-api:cloud-agent.sessions.read',
+      'activeSessions.list'
+    );
     const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect((init.headers as Record<string, string>)['Authorization']).toBe('Bearer read-token');
   });
@@ -129,8 +135,8 @@ describe('createExtensionTrpcClient', () => {
     await client['modelPreferences']['addFavorite'].mutate({ model: 'kilo/model' });
 
     expect(credential.tokenFor.mock.calls).toStrictEqual([
-      ['kilo-api:model-preferences.read'],
-      ['kilo-api:model-preferences.write'],
+      ['kilo-api:model-preferences.read', 'modelPreferences.get'],
+      ['kilo-api:model-preferences.write', 'modelPreferences.addFavorite'],
     ]);
   });
 

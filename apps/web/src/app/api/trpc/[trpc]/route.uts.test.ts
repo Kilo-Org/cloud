@@ -1516,7 +1516,14 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
     const response = await trpcBatch(
       ['modelPreferences.get'],
-      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelsRead })
+      await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        sid: 'synthetic-live-sid',
+      }),
+      {},
+      { 0: {} }
     );
 
     expect(response.status).toBe(200);

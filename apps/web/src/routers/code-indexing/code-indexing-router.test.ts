@@ -463,6 +463,29 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/org.ts']);
   });
 
+  test('keeps personal cleanup available to an admitted staff UTS browser session', async () => {
+    await insertManifestRow({
+      organizationId: admin.id,
+      kiloUserId: admin.id,
+      projectId: 'me/local',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, {
+        headers: ALLOWED_ADMIN_ADDRESS,
+        browserSessionFamily: 'uts',
+      });
+
+      await expect(caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })).resolves.toEqual({
+        success: true,
+      });
+    });
+
+    expect(await manifestFiles(admin.id)).toEqual([]);
+  });
+
   test('gives a staff bearer caller the ordinary personal refusal', async () => {
     await insertManifestRow({
       organizationId: admin.id,

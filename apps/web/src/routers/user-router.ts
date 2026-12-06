@@ -86,6 +86,7 @@ import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { assertNoTrpcError, successResult } from '@kilocode/web-shared/lib/maybe-result';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
@@ -859,7 +860,7 @@ async function signInMethodChangeBinding(
   change: SignInMethodChange,
   provider: AuthProviderId
 ): Promise<SignInMethodChangeCodeBinding> {
-  if (ctx.credential !== 'session') {
+  if (!isBrowserSessionCredential(ctx.credential)) {
     throw signInMethodChangeRefused('browserSessionRequired');
   }
   const session = await getUserFromSessionForCredentialIssuance();
@@ -910,7 +911,7 @@ async function runWithPasskeyManagement(
   params: { operation: 'rename' | 'remove'; authorization: string | undefined },
   mutate: (fromDb: DrizzleConnection) => Promise<void>
 ): Promise<void> {
-  if (ctx.credential === 'session') {
+  if (isBrowserSessionCredential(ctx.credential)) {
     return mutate(db);
   }
   // An ordinary API key, a CLI device-auth session, or any delegated
@@ -1102,13 +1103,12 @@ export const userRouter = createTRPCRouter({
 
           try {
             if (await requiresWebAuthorityHold(ctx.user.id)) {
-              if (ctx.credential === 'session') {
+              if (isBrowserSessionCredential(ctx.credential)) {
                 const session = await getUserFromSessionForCredentialIssuance();
                 if (
                   !session.user ||
                   session.user.id !== ctx.user.id ||
-                  !session.webSessionId ||
-                  session.browserSessionFamily === 'uts'
+                  !session.webSessionId
                 ) {
                   throw signInMethodChangeRefused('browserSessionRequired');
                 }

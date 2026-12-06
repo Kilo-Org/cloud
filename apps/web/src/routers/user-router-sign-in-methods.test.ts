@@ -37,6 +37,7 @@ jest.mock('@/lib/account-linking-session', () => ({
 
 // Stand in for browser admission; each fixture sign-in gets a fresh session id.
 let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
+let mockCredentialSessionFamily: 'nextauth' | 'uts' = 'nextauth';
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/user/server'
@@ -48,8 +49,8 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
         ? { user: null }
         : {
             user: mockCredentialSession.user,
-            credential: 'session',
-            browserSessionFamily: 'nextauth',
+            credential: mockCredentialSessionFamily === 'uts' ? 'uts_session' : 'session',
+            browserSessionFamily: mockCredentialSessionFamily,
             webSessionId: mockCredentialSession.claims.webSessionId,
             webSessionPepper: mockCredentialSession.claims.webSessionPepper,
           }
@@ -238,6 +239,7 @@ async function passTime(user: User, seconds: number) {
 beforeEach(() => {
   cookieStore.clear();
   mockCredentialSession = null;
+  mockCredentialSessionFamily = 'nextauth';
   mockCreateLinkingSession.mockReset();
   mockSendCode.mockReset();
   mockSendCode.mockResolvedValue({ sent: true });
@@ -866,6 +868,38 @@ describe('user.unlinkAuthProvider', () => {
         message: 'User unlinked a GitHub sign-in method',
       }),
     ]);
+  });
+});
+
+describe('UTS browser sessions', () => {
+  it('requests a code and initiates linking from a UTS browser session', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    await expect(
+      caller.user.linkAuthProvider({ provider: 'openai', code, challengeId })
+    ).resolves.toEqual({ success: true });
+    expect(mockCreateLinkingSession).toHaveBeenCalledWith(
+      expect.objectContaining({ existingUserId: user.id, targetProvider: 'openai' })
+    );
+  });
+
+  it('requests a code and unlinks a sign-in method from a UTS browser session', async () => {
+    const user = await insertUser();
+    await addProvider(user.id, 'google');
+    await addProvider(user.id, 'github');
+    await setSessionCookie(user);
+    mockCredentialSessionFamily = 'uts';
+    const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
+
+    const { code, challengeId } = await requestCode(caller, 'unlink', 'github');
+    await expect(
+      caller.user.unlinkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true });
+    expect(await providersOf(user.id)).toEqual(['google']);
   });
 });
 

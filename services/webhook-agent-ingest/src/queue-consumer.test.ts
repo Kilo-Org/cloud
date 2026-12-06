@@ -418,6 +418,37 @@ describe('creator Cloud Agent dispatch', () => {
     expect(h.retry).not.toHaveBeenCalled();
   });
 
+  it('logs a stable error code when the successful initiate body cannot be read', async () => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    try {
+      const h = harness();
+      h.fetch.mockImplementation(async (request: Request) => {
+        if (request.url.includes('/trpc/prepareSession')) {
+          return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+        }
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error('stream reset'));
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(log).toHaveBeenCalledWith(
+        'Failed to process webhook',
+        expect.objectContaining({ errorCode: 'initiate_success_body_read_failed' })
+      );
+      expect(h.ack).not.toHaveBeenCalled();
+      expect(h.retry).toHaveBeenCalledOnce();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('dispatches without an explicit profile so runtime defaults can resolve it', async () => {
     const h = harness('captured', null, null);
     await handleWebhookDeliveryBatch(h.batch, h.env);

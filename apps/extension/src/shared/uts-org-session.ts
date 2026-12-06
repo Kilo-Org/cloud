@@ -13,9 +13,11 @@ import { EXTENSION_ORG_AGENT_SCOPES } from './uts-scopes';
 import {
   clearOrgSessions,
   deleteOrgRecord,
+  deleteOrgSession,
   listOrgSessions,
   listRetiringOrgSessions,
   readOrgSession,
+  retiringRecordKey,
   utsOrgSessionStore,
   writeOrgSession,
   writeRetiringOrgSession,
@@ -239,7 +241,10 @@ export async function signInUtsOrg(
         return await retireAndEnd();
       }
       /* Finish or preserve any earlier retire-and-persist record before admitting a newcomer. */
-      for (const { key, record } of await listRetiringOrgSessions(target.environment, recordIdentity)) {
+      for (const { key, record } of await listRetiringOrgSessions(
+        target.environment,
+        recordIdentity
+      )) {
         try {
           // eslint-disable-next-line no-await-in-loop -- records are retired one at a time
           await revokeGrant(target, record.refreshToken);
@@ -386,21 +391,26 @@ export async function clearUtsOrgSessions(
     const pending: string[] = [];
     await Promise.all(
       records.map(async record => {
+        const identity = { accountId, organizationId: record.organizationId };
+        const grantId =
+          record.kind === 'active' ? record.account.grantId : (record.grantId ?? null);
+        const retiring = {
+          accountId,
+          grantId,
+          kind: 'revoking' as const,
+          organizationId: record.organizationId,
+          refreshToken: record.refreshToken,
+        };
+        if (record.kind === 'active') {
+          /* Move the primary slot before any remote call so no panel mints from it. */
+          await writeRetiringOrgSession(target.environment, identity, retiring);
+          await deleteOrgSession(target.environment, identity);
+        }
         try {
           await revokeGrant(target, record.refreshToken);
+          await deleteOrgRecord(target.environment, retiringRecordKey(identity, grantId));
         } catch {
-          /* Keep the credential as a durable retry; the barrier resumes this sign-out. */
-          await writeRetiringOrgSession(
-            target.environment,
-            { accountId, organizationId: record.organizationId },
-            {
-              accountId,
-              grantId: record.kind === 'active' ? record.account.grantId : (record.grantId ?? null),
-              kind: 'revoking',
-              organizationId: record.organizationId,
-              refreshToken: record.refreshToken,
-            }
-          );
+          /* The retry record already exists; the barrier resumes this sign-out. */
           pending.push(record.organizationId);
         }
       })

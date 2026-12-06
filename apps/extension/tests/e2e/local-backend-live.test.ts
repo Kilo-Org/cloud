@@ -428,9 +428,9 @@ test('live local backend keeps frontier conversations stable across modes, reloa
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 30_000 });
     await expectSelectedModelId(sidePanel, frontierModel);
     await expect(sidePanel.getByLabel(/Danger mode/u)).toBeVisible();
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner'])
-    ).resolves.toHaveProperty('kiloAccountOwner');
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toHaveProperty(
+      'kiloAccountOwner'
+    );
 
     await sidePanel.screenshot({
       fullPage: true,
@@ -440,9 +440,7 @@ test('live local backend keeps frontier conversations stable across modes, reloa
     await expect(sidePanel.getByText(localUserEmail)).toBeVisible();
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner'])
-    ).resolves.toStrictEqual({});
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toStrictEqual({});
     expect(await getStoredConversationSnapshot(sidePanel)).toBe('null');
 
     expect(requests.some(request => request.model === frontierModel)).toBe(true);
@@ -639,9 +637,7 @@ test('live local backend aborts an active frontier request on logout', async () 
     await expect.poll(() => outcomes.length, { timeout: 30_000 }).toBeGreaterThan(0);
     expect(outcomes.some(outcome => outcome.status === 'failed')).toBe(true);
     expect(outcomes.some(outcome => outcome.status === 'finished')).toBe(false);
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner'])
-    ).resolves.toStrictEqual({});
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toStrictEqual({});
   } finally {
     await context.close();
     await fixture.close();
@@ -735,9 +731,9 @@ test('live local backend recovers after side panel reload during an active reque
     ).toBeVisible();
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeVisible();
     await expectSelectedModelId(sidePanel, frontierModel);
-    await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner'])
-    ).resolves.toHaveProperty('kiloAccountOwner');
+    await expect(getExtensionStorage(sidePanel, ['kiloAccountOwner'])).resolves.toHaveProperty(
+      'kiloAccountOwner'
+    );
 
     await expect.poll(() => outcomes.length, { timeout: 30_000 }).toBeGreaterThan(0);
     expect(outcomes.some(outcome => outcome.status === 'failed')).toBe(true);

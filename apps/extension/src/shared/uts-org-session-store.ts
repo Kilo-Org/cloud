@@ -253,6 +253,13 @@ async function writeAt(
   }
 }
 
+export async function deleteOrgSession(
+  environment: UtsEnvironment,
+  identity: OrgRecordIdentity
+): Promise<void> {
+  await deleteOrgRecord(environment, orgRecordKey(identity.accountId, identity.organizationId));
+}
+
 export async function writeRetiringOrgSession(
   environment: UtsEnvironment,
   identity: OrgRecordIdentity,
@@ -267,7 +274,10 @@ export async function listRetiringOrgSessions(
 ): Promise<readonly { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[]> {
   const database = await openStore(environment);
   try {
-    const { promise, resolve, reject } = Promise.withResolvers<{ keys: IDBValidKey[]; values: unknown[] }>();
+    const { promise, resolve, reject } = Promise.withResolvers<{
+      keys: IDBValidKey[];
+      values: unknown[];
+    }>();
     const transaction = database.transaction(objectStore);
     const store = transaction.objectStore(objectStore);
     const keysRequest = store.getAllKeys();

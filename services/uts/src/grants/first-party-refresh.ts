@@ -55,7 +55,10 @@ async function grantProofIsCurrent(
 ) {
   if (source.orgId === null) return false;
   /* An extension grant for a non-SSO organization is membership-verified at every step. */
-  if (source.clientId === 'kilo-extension' && !(await orgSsoRequired(tx, source.orgId))) {
+  if (
+    source.clientId === 'kilo-extension' &&
+    !(await orgSsoRequired(tx, source.accountId, source.orgId))
+  ) {
     return true;
   }
   const check =

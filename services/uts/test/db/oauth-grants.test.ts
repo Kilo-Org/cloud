@@ -288,6 +288,24 @@ describe('authorization codes', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued' });
+
+    await owner.query(
+      `INSERT INTO uts.web_organization_authority_holds
+         (intent_id, org_id, predecessor_version, operation_id, batch_digest, effect, state)
+       VALUES ($1, $2, 0, $3, $4, '{}'::jsonb, 'prepared')`,
+      [randomUUID(), orgId, randomUUID(), randomBytes(32)]
+    );
+    await expect(
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        grantId,
+        clientId: 'kilo-extension',
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
   });
 
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {

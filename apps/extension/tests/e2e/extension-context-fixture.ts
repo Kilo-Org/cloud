@@ -753,17 +753,29 @@ export const holdConversationScrolledUp = (
  * BFF's UTS sign-in first, so the issuer's browser session exists in this context before the
  * panel's authorization window opens.
  */
+const devMailSchema = z.object({ link: z.string().min(1) });
+const LOCAL_UTS_ISSUER = process.env['UTS_ISSUER'] ?? 'http://localhost:8800';
+
 export const establishLocalUtsSession = async (
   context: BrowserContext,
   webOrigin: string
 ): Promise<void> => {
-  const email = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
+  const address = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
   const page = await context.newPage();
   await page.goto(
-    `${webOrigin}/users/sign_in?fakeUser=${encodeURIComponent(email)}&callbackPath=%2F`
+    `${webOrigin}/users/sign_in?fakeUser=${encodeURIComponent(address)}&callbackPath=%2F`
   );
-  /* Drive the BFF's issuer sign-in; it ends with the UTS session cookie. */
-  await page.goto(`${webOrigin}/api/auth/uts/start?callbackPath=%2F`);
+  /* Complete the issuer's own email sign-in; its link sets the browser session cookie. */
+  await page.goto(`${LOCAL_UTS_ISSUER}/signin`);
+  const emailInput = page.locator('input[type="email"]');
+  await expect(emailInput.first()).toBeVisible();
+  await emailInput.first().fill(address);
+  await emailInput.first().press('Enter');
+  const mailbox = await page.request.get(
+    `${LOCAL_UTS_ISSUER}/__dev/mail?to=${encodeURIComponent(address)}`
+  );
+  const { link } = devMailSchema.parse(await mailbox.json());
+  await page.goto(link);
   await page.close();
   await expect
     .poll(

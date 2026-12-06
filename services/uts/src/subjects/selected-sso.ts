@@ -135,7 +135,8 @@ export async function cliOrgGrantAuthorityIsCurrent(
   );
 }
 
-export async function orgSsoRequired(tx: UtsDb, orgId: string): Promise<boolean> {
+export async function orgSsoRequired(tx: UtsDb, subject: string, orgId: string): Promise<boolean> {
+  await lockSelectedOrgAuthority(tx, subject, orgId);
   const [policy] = await tx
     .select({ enforcement: orgSsoPolicies.enforcement })
     .from(orgSsoPolicies)

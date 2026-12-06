@@ -20,51 +20,6 @@ const BundleSecretSchema = z.strictObject({
 export type BundleSecrets = z.infer<typeof BundleSecretsSchema>;
 export const BundleSecretsSchema = z.record(SecretNameSchema, BundleSecretSchema);
 
-const AliasSecretSchema = BundleSecretSchema.refine(
-  secret => secret.aliasTarget !== undefined || secret.sharedTarget !== undefined
-);
-
-/**
- * The provenance an older bundler kept beside the sealed row, so a v2 reader can restore alias
- * secrets and each secret's source. Removed once the row is rewritten inline.
- */
-export const BundleProvenanceSchema = z.record(
-  SecretNameSchema,
-  z.union([AliasSecretSchema, z.strictObject({ source: SecretSourceSchema })])
-);
-export type BundleProvenance = z.infer<typeof BundleProvenanceSchema>;
-
-/** Restores a legacy sidecar's provenance onto a row's secrets, returning the remaining missing. */
-export function restoreBundleProvenance(
-  secrets: BundleSecrets,
-  missing: string[],
-  provenance: BundleProvenance
-): string[] {
-  let restored: Set<string> | undefined;
-  for (const [name, entry] of Object.entries(provenance)) {
-    if ('value' in entry) {
-      if (Object.hasOwn(secrets, name) || !missing.includes(name)) {
-        throw new Error('alias provenance does not match its bundle');
-      }
-      secrets[name] = entry;
-      restored ??= new Set();
-      restored.add(name);
-    } else {
-      const secret = secrets[name];
-      if (
-        !Object.hasOwn(secrets, name) ||
-        secret.source !== undefined ||
-        secret.sharedTarget !== undefined ||
-        secret.aliasTarget !== undefined
-      ) {
-        throw new Error('source provenance does not match its bundle');
-      }
-      secret.source = entry.source;
-    }
-  }
-  return restored === undefined ? missing : missing.filter(name => !restored.has(name));
-}
-
 /**
  * What the refresher hands a bundle object. `stale` is true when it was built from a manager copy
  * the refresher could not confirm at its last read; `policyHash` is the workload's own policy hash.

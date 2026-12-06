@@ -66,6 +66,16 @@ export const UTS_EMAIL_LINK_PATH = '/signin/email/link';
 /** Where a sign-in that names no other destination lands. */
 export const UTS_SIGNED_IN_PATH = '/signin/done';
 
+/** The one-click confirmation of a new account's creation; its page and its same-origin post. */
+export const UTS_SIGNUP_PATH = '/signin/create';
+
+/**
+ * The sign-in page's display mode: `signup` asks for the create copy ("Create your Kilo
+ * account"). It is display context only, never authority; UTS validates it and ignores others.
+ */
+export const UTS_SIGNIN_MODE_PARAM = 'mode';
+export const UTS_SIGNIN_MODE_SIGNUP = 'signup';
+
 /** Design 5.3: a sign-in email's link and code live 10 minutes; a code takes 5 wrong entries. */
 export const UTS_EMAIL_SIGN_IN_LIFETIME_SECONDS = 600;
 export const UTS_EMAIL_CODE_ENTRIES = 5;

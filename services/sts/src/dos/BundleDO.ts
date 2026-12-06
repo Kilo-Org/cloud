@@ -34,11 +34,9 @@ import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import {
-  BundleProvenanceSchema,
   BundleSecretsSchema,
   BundleTargetSchema,
   VersionedWorkloadBundleSchema,
-  restoreBundleProvenance,
   type BundleSecrets,
   type PutBundleResult,
   type VersionedWorkloadBundle,
@@ -47,7 +45,6 @@ import { getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
-type BundleRevision = { row: BundleRow; sidecar: unknown };
 type BundleFill = BundleRow | 'retry_soon' | null;
 type BundleKeys = { sealKey: string; etagKey: string };
 
@@ -55,23 +52,10 @@ type BundleKeys = { sealKey: string; etagKey: string };
 const BUNDLE_KEYS_NAME = 'bundle-keys';
 const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
-const BUNDLE_PROVENANCE_KEY = 'bundle-provenance-v1';
-const BUNDLE_LAST_WRITE_LEGACY_KEY = 'bundle-last-write-legacy';
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
-});
-
-const BundleSidecarSchema = z.strictObject({
-  rowIv: z.string().min(1),
-  iv: z.string().min(1),
-  ciphertext: z.string().min(1),
-});
-
-const SealedProvenanceSchema = z.strictObject({
-  rowIv: z.string().min(1),
-  provenance: BundleProvenanceSchema,
 });
 
 type TargetValidator = { kind: 'not_modified'; sourceEtag: string; etag: string };
@@ -178,10 +162,10 @@ export class BundleDO extends DurableObject<Env> {
     }
     this.#checkRefresher();
 
-    // Capture the row and its sidecar together before the first await: a concurrent push may
-    // rewrite the row and delete the sidecar while this request is serving the old one.
-    let revision = this.#readRevision();
-    if (revision === null) {
+    // Capture the row before the first await: a concurrent push may rewrite it while this
+    // request is serving the old one.
+    let row = this.#readBundle();
+    if (row === null) {
       const filled = await this.#fill(target.workload);
       if (filled === null || filled === 'retry_soon') {
         return {
@@ -191,11 +175,10 @@ export class BundleDO extends DurableObject<Env> {
             filled === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
         };
       }
-      revision = this.#readRevision() ?? { row: filled, sidecar: undefined };
+      row = this.#readBundle() ?? filled;
     }
-    const { row } = revision;
 
-    const served = await this.#serve(revision, policy, ifNoneMatch, vercelTarget);
+    const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -211,7 +194,7 @@ export class BundleDO extends DurableObject<Env> {
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
-    const contents = served.kind === 'stored' ? await this.#open(revision) : served;
+    const contents = served.kind === 'stored' ? await this.#open(row) : served;
     if (contents === null) {
       return {
         status: 'unavailable',
@@ -382,12 +365,11 @@ export class BundleDO extends DurableObject<Env> {
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
   async #serve(
-    revision: BundleRevision,
+    row: BundleRow,
     policy: Policy,
     ifNoneMatch: string | undefined,
     vercelTarget?: string
   ): Promise<ServedBundle | null> {
-    const { row } = revision;
     const policyHash = await this.#policies.workloadHash(
       this.#config.environment,
       policy.workload,
@@ -397,7 +379,7 @@ export class BundleDO extends DurableObject<Env> {
     const cached = vercelTarget === undefined ? undefined : this.#targetValidators?.get(policyHash);
     const validator = cached?.sourceEtag === row.etag ? cached : undefined;
     if (validator !== undefined && ifNoneMatch === validator.etag) return validator;
-    const stored = await this.#open(revision);
+    const stored = await this.#open(row);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
     const missing: string[] = [];
@@ -431,12 +413,6 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
-  /** The current row and its legacy sidecar, captured together with no intervening yield. */
-  #readRevision(): BundleRevision | null {
-    const row = this.#readBundle();
-    return row === null ? null : { row, sidecar: this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY) };
-  }
-
   async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtag(
@@ -450,19 +426,15 @@ export class BundleDO extends DurableObject<Env> {
     if (beforeSeal !== null && fence !== undefined && bundle.generation <= fence) {
       return { status: 'superseded', row: beforeSeal };
     }
-    // Sealing yields, so fence the generation again once the row is ready to commit. A row with a
-    // legacy sidecar (or legacy write marker) holds alias secrets and sources outside the sealed
-    // payload even when its etag matches: reseal it inline. A row whose missing names differ from
-    // the bundle's is likewise older than inline provenance.
+    // Sealing yields, so fence the generation again once the row is ready to commit. A row whose
+    // etag matches but whose missing names differ was sealed from another payload (an alias
+    // secret that has since left the missing list): reseal it.
     const beforeSealMissingMatches =
       beforeSeal !== null &&
       beforeSeal.missing.length === bundle.missing.length &&
       beforeSeal.missing.every(name => bundle.missing.includes(name));
-    const beforeSealLegacy =
-      this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY) !== undefined ||
-      this.ctx.storage.kv.get<boolean>(BUNDLE_LAST_WRITE_LEGACY_KEY) === true;
     const sealed =
-      beforeSeal?.etag === etag && beforeSealMissingMatches && !beforeSealLegacy
+      beforeSeal?.etag === etag && beforeSealMissingMatches
         ? null
         : await sealJson(keys.sealKey, bundle.secrets);
 
@@ -473,14 +445,10 @@ export class BundleDO extends DurableObject<Env> {
         return { status: 'superseded', row: existing };
       }
       this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
-      const legacyRow =
-        this.ctx.storage.kv.get(BUNDLE_PROVENANCE_KEY) !== undefined ||
-        this.ctx.storage.kv.get<boolean>(BUNDLE_LAST_WRITE_LEGACY_KEY) === true;
 
       if (
         existing !== null &&
         existing.etag === etag &&
-        !legacyRow &&
         existing.missing.length === bundle.missing.length &&
         existing.missing.every(name => bundle.missing.includes(name))
       ) {
@@ -496,20 +464,6 @@ export class BundleDO extends DurableObject<Env> {
         };
       }
 
-      if (sealed === null && existing !== null && legacyRow) {
-        // A legacy sidecar appeared while this push had nothing sealed: keep the row intact and
-        // let the next push rewrite it inline, rather than dropping the sidecar's provenance.
-        this.#db
-          .update(schema.bundle)
-          .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
-          .where(eq(schema.bundle.id, 1))
-          .run();
-        return {
-          status: 'stored',
-          row: { ...existing, fetchedAt: bundle.fetchedAt, stale: bundle.stale },
-          changed: false,
-        };
-      }
       if (sealed === null) throw new Error('a changed bundle must be sealed');
       const row: BundleRow = {
         id: 1,
@@ -527,36 +481,17 @@ export class BundleDO extends DurableObject<Env> {
         .values(row)
         .onConflictDoUpdate({ target: schema.bundle.id, set: row })
         .run();
-      const kv = this.ctx.storage.kv;
-      if (kv.get(BUNDLE_PROVENANCE_KEY) !== undefined) kv.delete(BUNDLE_PROVENANCE_KEY);
-      if (kv.get<boolean>(BUNDLE_LAST_WRITE_LEGACY_KEY) !== undefined) {
-        kv.delete(BUNDLE_LAST_WRITE_LEGACY_KEY);
-      }
       return { status: 'stored', row, changed: existing?.etag !== etag };
     });
   }
 
-  async #open({
-    row,
-    sidecar: rawSidecar,
-  }: BundleRevision): Promise<{ secrets: BundleSecrets; missing: BundleRow['missing'] } | null> {
+  async #open(
+    row: BundleRow
+  ): Promise<{ secrets: BundleSecrets; missing: BundleRow['missing'] } | null> {
     try {
       const { sealKey } = await this.#bundleKeys();
       const secrets = BundleSecretsSchema.parse(await openJson(sealKey, row));
-      let missing = row.missing;
-      // A row written before inline provenance keeps alias secrets and sources in this sidecar.
-      // It was captured with the row, so a concurrent push that deletes it cannot strip this read.
-      if (rawSidecar !== undefined) {
-        const sidecar = BundleSidecarSchema.parse(rawSidecar);
-        if (sidecar.rowIv === row.iv) {
-          const { rowIv, provenance } = SealedProvenanceSchema.parse(
-            await openJson(sealKey, sidecar)
-          );
-          if (rowIv !== row.iv) throw new Error('bundle provenance revision mismatch');
-          missing = restoreBundleProvenance(secrets, missing, provenance);
-        }
-      }
-      return { secrets, missing };
+      return { secrets, missing: row.missing };
     } catch {
       // Reported below; the cause can carry no secret material.
     }

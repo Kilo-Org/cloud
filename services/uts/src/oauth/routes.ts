@@ -49,9 +49,10 @@ import {
   handleDeviceSignOut,
 } from '../signin/device/verification';
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
+import { turnstileCheck } from '../signin/email/turnstile';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
-import { signInResolver } from '../signin/lazy-import';
+import { signInResolver, signUpCreator } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
@@ -62,6 +63,7 @@ import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
+import { handleSignUpRequest } from '../signin/signup/routes';
 import { signInAccess } from '../signin/store';
 import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
@@ -198,6 +200,7 @@ export function oauthService(
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
     const resolve = signInResolver(env.STS, config, ctx);
+    const create = signUpCreator(env.STS, config, ctx);
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
@@ -206,6 +209,19 @@ export function oauthService(
         settings,
         store: methodStore,
         resolve,
+        create,
+        ...(settings.mail.status === 'on'
+          ? {
+              turnstile: turnstileCheck(
+                settings.mail.turnstile,
+                new URL(config.endpoints.issuer).hostname,
+                platformFetch
+              ),
+            }
+          : {}),
+        ...(settings.emailHashKey.status === 'on'
+          ? { emailHashKey: settings.emailHashKey.hashKey }
+          : {}),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,
@@ -419,7 +435,8 @@ export async function handleOAuthRequest(
   const signInMethod =
     (await handleProviderRequest(request, pathname, signIn.methods)) ??
     (await handleSsoRequest(request, pathname, signIn.methods)) ??
-    (await handleEmailRequest(request, pathname, signIn.methods));
+    (await handleEmailRequest(request, pathname, signIn.methods)) ??
+    (await handleSignUpRequest(request, pathname, signIn.methods));
   if (signInMethod !== null) return signInMethod;
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:

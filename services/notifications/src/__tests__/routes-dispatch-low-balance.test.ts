@@ -250,7 +250,7 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
     const otherKind = await send(vars, { body: OTHER_KIND_BODY, credentials });
     expect(otherKind.status).toBe(403);
     expect(otherKind.headers.get('www-authenticate')).toBe(
-      `Bearer error="insufficient_scope", scope="${LOW_BALANCE_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+      `Bearer error="insufficient_scope", scope="${INTERNAL_CALL_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
     );
     expect(otherKind.headers.get('cache-control')).toBe('no-store');
     expect({
@@ -477,28 +477,13 @@ describe('POST /internal/v1/dispatch with the gateway switch sts-only', () => {
   );
 
   it('omits the scope hint when the Web edge admits no STS token', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) {
-          return Response.json(signer.jwks);
-        }
-        return new Response('unexpected', { status: 599 });
-      })
-    );
-    const staging = stsEnv({
+    const nonProd = stsEnv({
       ...LOW_BALANCE_STS,
-      STS_ENVIRONMENT: 'staging',
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
     });
-    const response = await sendRaw(staging, JSON.stringify(OTHER_KIND_BODY), {
-      authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE, {
-        iss: STS_ISSUERS.staging,
-        env: 'staging',
-      })}`,
+    const response = await sendRaw(nonProd, JSON.stringify(OTHER_KIND_BODY), {
+      authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`,
     });
-
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'insufficient_scope' });
     expect(response.headers.get('www-authenticate')).toBe(

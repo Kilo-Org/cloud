@@ -623,20 +623,6 @@ describe('createSecrets', () => {
     expect(error).toMatchObject({ retryable: true });
   });
 
-  it('hands a cold start to waitUntil as soon as the attempt starts', async () => {
-    const pending = Promise.withResolvers<BundleResult>();
-    const transport = vi.fn<Transport>(async () => pending.promise);
-    const secrets = createSecrets(transport);
-    const ctx = context();
-
-    const read = track(secrets.get(SECRET, ctx));
-    expect(ctx.scheduled).toHaveLength(1);
-
-    pending.resolve(ok());
-    await advance(0.1);
-    expect(await read.promise).toBe('ae-token');
-  });
-
   it('does not let an older timed-out denial discard a newer success', async () => {
     const first = Promise.withResolvers<BundleResult>();
     const second = Promise.withResolvers<BundleResult>();

@@ -81,13 +81,14 @@ type Attempt = {
 };
 
 /**
- * An attempt this read started. `start` hands `settled` to the read's own `waitUntil` at once.
- * `wake` is set while the read sleeps in `waitFor`, so an answer wakes it sooner; the one
+ * An attempt this read started. Only this read awaits `settled` or hands it to `waitUntil`.
+ * `wake` is set while the read sleeps in `waitFor`, so an answer wakes it at once; the one
  * continuation on the call is registered in `start`, never once per poll.
  */
 type Owned = {
   attempt: Attempt;
   settled: Promise<void>;
+  pending: boolean;
   wake: (() => void) | null;
 };
 
@@ -234,7 +235,7 @@ export function createSecrets(
   }
 
   /** Starts an attempt that the calling read owns and records it in `owned`. */
-  function start(at: number, owned: Owned[], ctx?: SecretsExecutionContext): Attempt {
+  function start(at: number, owned: Owned[]): Attempt {
     const attempt: Attempt = {
       id: nextAttemptId++,
       startedAt: at,
@@ -245,15 +246,14 @@ export function createSecrets(
       attempt,
       settled: requestBundle(transport, attempt.base?.etag).then(outcome => {
         inFlight--;
+        own.pending = false;
         apply(attempt, outcome);
         own.wake?.();
       }),
+      pending: true,
       wake: null,
     };
     owned.push(own);
-    // Register before this read can give up: a cancelled request drops the continuations of its
-    // own promises, while a joined reader may still be waiting for this attempt's answer.
-    if (ctx !== undefined) ctx.waitUntil(withinKeepAlive(own.settled));
     return attempt;
   }
 
@@ -287,14 +287,20 @@ export function createSecrets(
   }
 
   /**
-   * Every attempt this read starts is handed to its own `waitUntil` in `start`, each for at most
-   * `KEEP_ALIVE_MS`: a call whose request ends is cancelled, and STS may already have written the
-   * delivery it answers. Another request's attempt is never handed over. Every return goes through
-   * `usable`, so no stale bundle outlives the 24 hour limit.
+   * Every exit, return or throw, hands this read's unanswered attempts to its own `waitUntil`,
+   * each for at most `KEEP_ALIVE_MS`: a call whose request ends is cancelled, and STS may already
+   * have written the delivery it answers. Another request's attempt is never handed over. Every
+   * return goes through `usable`, so no stale bundle outlives the 24 hour limit.
    */
   async function currentBundle(ctx?: SecretsExecutionContext): Promise<CachedBundle> {
     const owned: Owned[] = [];
-    return usable(await readBundle(owned, ctx), Date.now());
+    try {
+      return usable(await readBundle(owned), Date.now());
+    } finally {
+      if (ctx !== undefined) {
+        for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
+      }
+    }
   }
 
   /** Settles with the call, or after `KEEP_ALIVE_MS` if it has not answered by then. */
@@ -304,7 +310,7 @@ export function createSecrets(
     return Promise.race([settled, bound.promise]).finally(() => clearTimeout(handle));
   }
 
-  async function readBundle(owned: Owned[], ctx?: SecretsExecutionContext): Promise<CachedBundle> {
+  async function readBundle(owned: Owned[]): Promise<CachedBundle> {
     const arrivedAt = Date.now();
     for (;;) {
       const at = Date.now();
@@ -315,7 +321,7 @@ export function createSecrets(
           cache = {
             phase: 'cold',
             windowEndsAt: at + FIRST_LOAD_DEADLINE_MS,
-            fetch: { state: 'running', attempt: start(at, owned, ctx), failure: null },
+            fetch: { state: 'running', attempt: start(at, owned), failure: null },
           };
           continue;
         case 'cold': {
@@ -349,7 +355,7 @@ export function createSecrets(
             continue;
           }
           if (at >= giveUpAt) throw failure.error;
-          cache = { ...cache, fetch: { state: 'running', attempt: start(at, owned, ctx), failure } };
+          cache = { ...cache, fetch: { state: 'running', attempt: start(at, owned), failure } };
           continue;
         }
         case 'ready': {
@@ -361,14 +367,14 @@ export function createSecrets(
             case 'idle':
               cache = {
                 ...cache,
-                fetch: { state: 'running', attempt: start(at, owned, ctx), failure: null },
+                fetch: { state: 'running', attempt: start(at, owned), failure: null },
               };
               continue;
             case 'backing_off':
               if (at < fetch.failure.retryAt) return bundle;
               cache = {
                 ...cache,
-                fetch: { state: 'running', attempt: start(at, owned, ctx), failure: fetch.failure },
+                fetch: { state: 'running', attempt: start(at, owned), failure: fetch.failure },
               };
               continue;
             case 'running': {

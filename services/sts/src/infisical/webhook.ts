@@ -123,11 +123,12 @@ export class WebhookGate {
   private lastLoadAt: number | null = null;
   /** When the latest failed load started while no key was loaded; null once one is. */
   private failedAt: number | null = null;
-  /** Whether the latest reload failed while another key stayed loaded; cleared by any load. */
+  /** Whether the latest reload failed while another key stayed loaded; cleared by a newer load. */
   private reloadFailed = false;
-  /** The error that latest reload threw, answered as 503 until the reload cooldown ends. */
+  /** The error that latest reload threw, answered as 503 until a newer load succeeds. */
   private reloadError: unknown = null;
-
+  /** Count of reloads currently awaiting `loadSecret()` while a previous key remains loaded. */
+  private reloadsInFlight = 0;
   constructor(private readonly options: { now: () => number }) {}
 
   /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
@@ -141,12 +142,18 @@ export class WebhookGate {
     const outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
     if (!this.mayReload(now)) {
-      // The held key is past its TTL and its one reload failed: the secret may have rotated, so
-      // the signature's refusal proves nothing. Answer 503 so the sender retries instead of
-      // dropping it, without spending another refresher call during the cooldown.
+      // A peer request may have installed a newer key while `check()` was running: recheck once.
+      if (this.loaded !== null && this.loaded.key !== key) {
+        const rechecked = await this.check(body, signature, this.loaded.key, now, request);
+        if (rechecked.status !== 'rejected' || rechecked.reason !== 'bad_signature') {
+          return rechecked;
+        }
+      }
+      // A reload is in flight, the latest reload failed, or the held key is past its TTL: the
+      // refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
       const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
-      if (this.reloadFailed || stale) {
-        throw this.reloadError ?? new Error('webhook secret reload is cooling down');
+      if (this.reloadsInFlight > 0 || this.reloadFailed || stale) {
+        throw this.reloadError ?? new Error('webhook secret reload is in progress or cooling down');
       }
       return outcome;
     }
@@ -195,24 +202,30 @@ export class WebhookGate {
 
   /** Loads in the calling request and stores the outcome from that request's own continuation. */
   private async load(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
-    this.lastLoadAt = now;
+    const hadLoaded = this.loaded !== null;
+    this.lastLoadAt = Math.max(this.lastLoadAt ?? now, now);
+    if (hadLoaded) this.reloadsInFlight += 1;
     let key: CryptoKey;
     try {
       key = await importWebhookKey(await loadSecret());
     } catch (error) {
       if (this.loaded === null) {
         this.failedAt = Math.max(this.failedAt ?? now, now);
-      } else {
-        // The held key still serves, but the refresh failed: a refusal may be a rotated secret.
+      } else if (hadLoaded && this.loaded.at < now && now >= this.lastLoadAt) {
+        // The held key still serves, but the latest reload failed: a refusal may be a rotated key.
         this.reloadFailed = true;
         this.reloadError = error;
       }
       throw error;
+    } finally {
+      if (hadLoaded) this.reloadsInFlight -= 1;
     }
-    if (this.loaded === null || this.loaded.at <= now) this.loaded = { key, at: now };
-    this.failedAt = null;
-    this.reloadFailed = false;
-    this.reloadError = null;
+    if (this.loaded === null || (this.loaded.at <= now && now >= this.lastLoadAt)) {
+      this.loaded = { key, at: now };
+      this.failedAt = null;
+      this.reloadFailed = false;
+      this.reloadError = null;
+    }
     return key;
   }
 

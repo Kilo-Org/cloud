@@ -8,7 +8,7 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, notInArray, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -313,7 +313,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // The alarm may finish this drop: the row keeps whoever asked for it, so the audit names the
     // run attempt that revoked rather than the one that issued the lease. A caller whose drop
     // joins one already in flight started nothing, so the initiating attempt's caller stays.
-    if (!this.#dropping.has(row.leaseId)) {
+    if (!this.#dropping.has(row.leaseId) && this.#pendingDropFor(row.slot) === null) {
       this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
     }
 
@@ -386,8 +386,12 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     for (const { slot, entry } of this.#pendingDrops()) {
       if (entry.retryAt > now) continue;
       const row = this.#rowForSlot(slot);
-      if (row !== undefined && this.#dropping.has(row.leaseId)) continue;
-      await this.#recordDropped(slot, entry.caller, entry.cause, entry.result);
+      if (row === undefined) {
+        this.#clearPendingDrop(slot);
+        this.#clearRevoker(slot);
+        continue;
+      }
+      await this.#dropOnce(slot, row.leaseId);
     }
 
     for (const row of owed) {
@@ -654,6 +658,12 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       this.#clearRevoker(slot);
       this.#clearPendingDrop(slot);
       return 'done';
+    }
+    // Postgres already confirmed this drop and only its audit commit is owed: finish that commit
+    // with the stored caller/cause/result instead of calling Postgres again.
+    const pending = this.#pendingDropFor(slot);
+    if (pending !== null) {
+      return await this.#recordDropped(slot, pending.caller, pending.cause, pending.result);
     }
     // Only a caller revokes an unconfirmed lease (the alarm gives up on it), so its drop is theirs.
     const cause = row.dropCause ?? 'caller';
@@ -1266,23 +1276,29 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
   #pruneRows(now: number): void {
     const cutoff = now - DB_MIGRATION_LEASE_ROW_RETENTION_MS;
-    const pendingSlots = this.#pendingDrops().map(pending => pending.slot);
-    const pruned = this.#db
-      .delete(schema.dbMigrationLease)
+    const pendingSlots = new Set(this.#pendingDrops().map(pending => pending.slot));
+    const candidates = this.#db
+      .select({ slot: schema.dbMigrationLease.slot })
+      .from(schema.dbMigrationLease)
       .where(
         and(
           isNull(schema.dbMigrationLease.dropCause),
           isNotNull(schema.dbMigrationLease.endedAt),
-          lt(schema.dbMigrationLease.endedAt, cutoff),
-          // A confirmed drop still owes its audit row: its row outlives retention until it can.
-          pendingSlots.length === 0
-            ? undefined
-            : notInArray(schema.dbMigrationLease.slot, pendingSlots)
+          lt(schema.dbMigrationLease.endedAt, cutoff)
         )
       )
-      .returning({ slot: schema.dbMigrationLease.slot })
       .all();
-    for (const { slot } of pruned) this.#clearRevoker(slot);
+    // Filter pending-audit rows in memory and delete in bounded batches (<= 50 params) so a large
+    // pending backlog can never exceed Durable Object SQLite's 100-parameter limit.
+    const eligible = candidates
+      .map(row => row.slot)
+      .filter(slot => !pendingSlots.has(slot));
+    const PRUNE_CHUNK = 50;
+    for (let i = 0; i < eligible.length; i += PRUNE_CHUNK) {
+      const chunk = eligible.slice(i, i + PRUNE_CHUNK);
+      this.#db.delete(schema.dbMigrationLease).where(inArray(schema.dbMigrationLease.slot, chunk)).run();
+      for (const slot of chunk) this.#clearRevoker(slot);
+    }
   }
 
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {

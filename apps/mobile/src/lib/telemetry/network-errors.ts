@@ -866,22 +866,11 @@ function expectedByCaller(
 }
 
 /**
- * The device-auth poll's expired answer: the endpoint answers 410 when the
- * code outlived its lifetime, and the poll renders that as its terminal
- * "code expired" state (`classifyPollResponse`), so the answer names no
- * defect. Scoped to the poll's own request (its path and POST); a 410 from
- * anywhere else still reports.
- */
-const DEVICE_AUTH_TOKEN_PATH = '/api/device-auth/token';
-const DEVICE_AUTH_EXPIRED_STATUS = 410;
-
-/**
  * True when a failed response is an expected answer: the caller's protocol
  * answer ({@link NetworkErrorFetchOptions.isExpectedAnswer}, such as the MCP
  * client's optional SSE probe), a status the app handles
- * ({@link isExpectedStatus}; for a tRPC batch, the inner status), the
- * device-auth poll's expired answer, or a terminal refusal on a sign-in
- * route, which the auth layer reports once.
+ * ({@link isExpectedStatus}; for a tRPC batch, the inner status), or a
+ * terminal refusal on a sign-in route, which the auth layer reports once.
  */
 function isExpectedResponse(
   context: NetworkErrorContext,
@@ -899,13 +888,6 @@ function isExpectedResponse(
     return true;
   }
   const path = normalizeUrlPath(context.url);
-  if (
-    status === DEVICE_AUTH_EXPIRED_STATUS &&
-    path === DEVICE_AUTH_TOKEN_PATH &&
-    context.method === 'POST'
-  ) {
-    return true;
-  }
   return isAuthTerminalRoute(path) && classifyAuthResponse({ path, status }).kind === 'terminal';
 }
 

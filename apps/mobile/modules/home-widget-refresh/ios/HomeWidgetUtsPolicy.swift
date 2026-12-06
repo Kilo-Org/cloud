@@ -15,10 +15,9 @@ enum HomeWidgetUtsPolicy {
     return refreshLimited || expiry - now > replacementMargin ? "reuse" : "exchange"
   }
 
-  /// A stored widget payload is a UTS child, a legacy bearer, or neither.
-  static func payloadKind(hasUts: Bool, hasToken: Bool) -> String {
-    if hasUts { return "uts" }
-    return hasToken ? "legacy" : "invalid"
+  /// A stored widget payload is a UTS child or not a widget credential.
+  static func payloadKind(hasUts: Bool) -> String {
+    return hasUts ? "uts" : "invalid"
   }
 
   /// A replacement the app started but has not configured yet keeps its wake

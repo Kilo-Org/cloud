@@ -169,6 +169,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     ],
     'kilo-api:cloud-agent.sessions.write': [
       'activeSessions.createWebTicket',
+      'cliSessionsV2.delete',
       'cliSessionsV2.rename',
       'cliSessionsV2.share',
       'cliSessionsV2.unshare',

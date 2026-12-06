@@ -53,6 +53,7 @@ import {
 } from '@/lib/auth/passkey';
 import {
   consumePasskeyManagementAuthorization,
+  passkeyManagementBindingOf,
   validatePasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 import {
@@ -945,7 +946,8 @@ async function runWithPasskeyManagement(
   }
   // An ordinary API key, a CLI device-auth session, or any delegated
   // credential can never manage passkeys.
-  if (ctx.credential !== 'human_bearer' || !ctx.deviceSessionId) {
+  const binding = passkeyManagementBindingOf(ctx);
+  if (binding === null) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED',
@@ -955,13 +957,12 @@ async function runWithPasskeyManagement(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'PASSKEY_MANAGEMENT_REQUIRED' });
   }
   const authorization = params.authorization;
-  const deviceSessionId = ctx.deviceSessionId;
 
   const granted = await db.transaction(async tx => {
     const spent = await consumePasskeyManagementAuthorization({
       token: authorization,
       userId: ctx.user.id,
-      deviceSessionId,
+      binding,
       operation: params.operation,
       fromDb: tx,
     });
@@ -1070,6 +1071,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   renamePasskey: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
         id: z.uuid(),
@@ -1113,6 +1115,7 @@ export const userRouter = createTRPCRouter({
     ),
 
   deletePasskey: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
         id: z.uuid(),
@@ -1161,11 +1164,8 @@ export const userRouter = createTRPCRouter({
                   },
                 });
               } else {
-                if (
-                  ctx.credential !== 'human_bearer' ||
-                  !ctx.deviceSessionId ||
-                  !input.managementAuthorization
-                ) {
+                const binding = passkeyManagementBindingOf(ctx);
+                if (binding === null || !input.managementAuthorization) {
                   throw new TRPCError({
                     code: 'FORBIDDEN',
                     message: 'PASSKEY_MANAGEMENT_REQUIRED',
@@ -1174,7 +1174,7 @@ export const userRouter = createTRPCRouter({
                 const grant = {
                   token: input.managementAuthorization,
                   userId: ctx.user.id,
-                  deviceSessionId: ctx.deviceSessionId,
+                  binding,
                   operation: 'remove',
                 } as const;
                 removed.passkey = await removeHeldPasskey({
@@ -1513,7 +1513,7 @@ export const userRouter = createTRPCRouter({
         )
         .orderBy(desc(device_sessions.last_seen_at));
 
-      return rows.map(row => ({
+      const sessions = rows.map(row => ({
         id: DeviceSessionIdSchema.parse(row.id),
         ...classifyDeviceSessionClient(row.user_agent),
         // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
@@ -1522,6 +1522,27 @@ export const userRouter = createTRPCRouter({
         last_seen_at: new Date(row.last_seen_at).toISOString(),
         isCurrent: row.id === ctx.deviceSessionId,
       }));
+
+      // A UTS bearer names its grant, not a legacy device session: without a
+      // row for it the list would claim no current session (or none at all)
+      // for every UTS sign-in. The current grant is the one UTS session this
+      // request can prove; revoking it is the client's own sign-out, which
+      // retires the grant at the issuer.
+      if (
+        ctx.userBearerFamily === 'uts' &&
+        ctx.utsGrant !== undefined &&
+        !sessions.some(session => session.id === ctx.utsGrant?.sid)
+      ) {
+        const issuedAt = new Date(ctx.utsGrant.issuedAt * 1000).toISOString();
+        sessions.unshift({
+          id: DeviceSessionIdSchema.parse(ctx.utsGrant.sid),
+          ...classifyDeviceSessionClient(ctx.headersList?.get('user-agent') ?? null),
+          created_at: issuedAt,
+          last_seen_at: issuedAt,
+          isCurrent: true,
+        });
+      }
+      return sessions;
     }),
 
   revokeDeviceSessionById: baseProcedure
@@ -1544,14 +1565,16 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  revokeCurrentDeviceSession: baseProcedure.mutation(async ({ ctx }) => {
-    // A browser session has no device session, so its call changes nothing
-    // and records nothing.
-    if (ctx.deviceSessionId) {
-      await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
-    }
-    return successResult();
-  }),
+  revokeCurrentDeviceSession: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
+    .mutation(async ({ ctx }) => {
+      // A browser session has no device session, so its call changes nothing
+      // and records nothing.
+      if (ctx.deviceSessionId) {
+        await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
+      }
+      return successResult();
+    }),
 
   getCreditBlocks: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })

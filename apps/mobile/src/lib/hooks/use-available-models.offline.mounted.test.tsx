@@ -46,10 +46,33 @@ vi.mock('@/lib/trpc', async () => {
     }),
   };
 });
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve('token'),
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
 }));
+// The catalogue is read through the UTS grant, which a Node test has none of: the mocked token and
+// origin are what both reads below put on the wire.
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('token'),
+}));
+vi.mock('@/lib/auth/uts-gateway', () => ({
+  fetchPersonalGatewayModels: () => fetch('https://api.example.com/api/v1/models'),
+}));
+// The real adapter resolves its origin from the environment table and mints from the grant; both
+// are stood in so the read reaches the stubbed transport instead of a native store.
+vi.mock('@/lib/auth/uts-config', () => ({
+  mobileUtsConfig: () => ({
+    environment: 'development',
+    issuer: 'http://localhost:9000',
+    scopes: [],
+    unattestedLoopback: false,
+  }),
+  MOBILE_SCOPES: [],
+  ORGANIZATIONS_SCOPE: 'kilo-api:organizations.read',
+  PROFILE_SCOPE: 'kilo-api:profile.read',
+  GATEWAY_SCOPE: 'kilo-gateway:inference',
+}));
+vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: () => Promise.resolve('token') }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 /** How many requests the stubbed transport saw for a URL fragment. */
@@ -174,7 +197,7 @@ describe('model catalogue reads while the online manager reports offline', () =>
     const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
 
     await waitFor(() => catalogRead.current?.isFetched === true);
-    expect(matching('/api/openrouter/models')).toBe(1);
+    expect(matching('/api/v1/models')).toBe(1);
     expect(catalogRead.current?.isLoading).toBe(false);
     expect(catalogRead.current?.isError).toBe(false);
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['a/model']);
@@ -191,14 +214,14 @@ describe('model catalogue reads while the online manager reports offline', () =>
     await waitFor(() => catalogRead.current?.isError === true);
     expect(catalogRead.current?.isLoading).toBe(false);
     expect(catalogRead.current?.models).toEqual([]);
-    expect(matching('/api/openrouter/models')).toBe(1);
+    expect(matching('/api/v1/models')).toBe(1);
 
     // The composer's "couldn't load models" Retry calls `refetch`; a paused read
     // would re-pause here instead of asking the backend again.
     await act(() => {
       void catalogRead.current?.refetch();
     });
-    await waitFor(() => matching('/api/openrouter/models') === 2);
+    await waitFor(() => matching('/api/v1/models') === 2);
     unmount();
   });
 
@@ -210,7 +233,7 @@ describe('model catalogue reads while the online manager reports offline', () =>
     const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
     await waitFor(() => catalogRead.current?.isFetched === true);
     expect(catalogRead.current?.isError).toBe(true);
-    expect(matching('/api/openrouter/models')).toBe(1);
+    expect(matching('/api/v1/models')).toBe(1);
 
     // `refetchOnReconnect: true` recovers the failed read on the online edge; the
     // query is stale exactly there, so the retry does not wait for the next mount.
@@ -218,7 +241,7 @@ describe('model catalogue reads while the online manager reports offline', () =>
     await act(() => {
       onlineManager.setOnline(true);
     });
-    await waitFor(() => matching('/api/openrouter/models') === 2);
+    await waitFor(() => matching('/api/v1/models') === 2);
     await waitFor(() => catalogRead.current?.isError === false);
     unmount();
   });
@@ -297,12 +320,12 @@ describe('model catalogue reads while the online manager reports offline', () =>
 
     await waitFor(() => catalogRead.current?.isFetched === true);
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['c/schematron', 'c/seed']);
-    expect(matching('/api/openrouter/models')).toBe(1);
+    expect(matching('/api/v1/models')).toBe(1);
 
     await act(async () => {
       await i18n.changeLanguage('cs');
     });
-    expect(matching('/api/openrouter/models')).toBe(1);
+    expect(matching('/api/v1/models')).toBe(1);
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['c/seed', 'c/schematron']);
 
     await act(async () => {

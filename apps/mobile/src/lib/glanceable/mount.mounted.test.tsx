@@ -67,7 +67,7 @@ vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: null, isLoaded: true }),
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ token: 'account', isLoading: false, restoreFailed: false }),
+  useAuth: () => ({ hasSession: true, token: 'account', isLoading: false, restoreFailed: false }),
 }));
 vi.mock('@/lib/trpc', () => {
   const trpc = {

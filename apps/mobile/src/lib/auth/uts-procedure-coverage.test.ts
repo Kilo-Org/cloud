@@ -279,6 +279,10 @@ describe('mobile UTS procedure coverage', () => {
     expect(RATCHET.filter(path => ROUTED.has(path))).toEqual([]);
   });
 
+  it('keeps no ratchet gaps: every call path is routed', () => {
+    expect(RATCHET).toEqual([]);
+  });
+
   it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {
     expect([...RATCHET].sort()).toEqual([...RATCHET]);
   });

@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => ({
   startTokenListeners: new Set<(event: { activityPushToStartToken: string }) => void>(),
   registerActivityToken: vi.fn(),
   unregisterActivityToken: vi.fn(),
+  lookupDeliveryRegistrations: vi.fn(),
   refreshActiveSessionsFromPush: vi.fn(),
   activeSessionsList: vi.fn(),
   defineTask: vi.fn(),
@@ -201,11 +202,16 @@ vi.mock('@/glanceable-ios/session-live-activity', () => ({
 vi.mock('@/glanceable-ios/active-agents-widget', () => ({
   ActiveAgentsWidget: { updateSnapshot: vi.fn(), updateTimeline: vi.fn() },
 }));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('access-token'),
+}));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     user: {
       registerActivityToken: { mutate: mocks.registerActivityToken },
       unregisterActivityToken: { mutate: mocks.unregisterActivityToken },
+      lookupDeliveryRegistrations: { query: mocks.lookupDeliveryRegistrations },
     },
     activeSessions: { list: { query: mocks.activeSessionsList } },
   },
@@ -2726,6 +2732,17 @@ describe('warm needs-input answer', () => {
 
 describe('cold iOS background delivery', () => {
   const rows = new Map<string, { kind: string; organizationId: string | null }>();
+
+  /** The tokens one unregister mock call names, in either wire form. */
+  function unregisteredMockTokens(input: {
+    token?: string;
+    registrations?: { id: string }[];
+  }): string[] {
+    if (input.token !== undefined) {
+    return [input.token];
+  }
+    return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
+  }
   const native = {
     id: 'remote-activity',
     exists: true,
@@ -2842,11 +2859,26 @@ describe('cold iOS background delivery', () => {
         return { success: true };
       }
     );
-    mocks.unregisterActivityToken.mockImplementation(async ({ token }: { token: string }) => {
-      await Promise.resolve();
-      rows.delete(token);
-      return { success: true };
-    });
+    mocks.unregisterActivityToken.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await Promise.resolve();
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
+        return { success: true };
+      }
+    );
+    mocks.lookupDeliveryRegistrations.mockImplementation(
+      async ({ activityTokens }: { activityTokens: string[] }) => {
+        await Promise.resolve();
+        return {
+          expo: null,
+          activity: activityTokens
+            .filter(token => rows.has(token))
+            .map(token => ({ id: `reg:${token}:`, updatedAt: '1', token, sessionId: null })),
+        };
+      }
+    );
     native.id = 'remote-activity';
     native.exists = true;
     native.token = null;
@@ -3068,11 +3100,15 @@ describe('cold iOS background delivery', () => {
     const read = deferred();
     const deletion = deferred();
     native.tokenRead = read.promise;
-    mocks.unregisterActivityToken.mockImplementation(async ({ token }: { token: string }) => {
-      await deletion.promise;
-      rows.delete(token);
-      return { success: true };
-    });
+    mocks.unregisterActivityToken.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await deletion.promise;
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
+        return { success: true };
+      }
+    );
     const background = await loadColdBackground();
     const applying = background.deliver({ status: 'empty', running: 0, needsInputSince: null });
     await vi.advanceTimersByTimeAsync(0);
@@ -3306,6 +3342,22 @@ describe('cold iOS background delivery', () => {
       },
     ]);
     const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
+    // A retry reads the row's current version, then retires exactly that version.
+    mocks.lookupDeliveryRegistrations.mockResolvedValue({
+      expo: null,
+      activity: [
+        {
+          token: 'failed-activity-token',
+          sessionId: null,
+          id: 'registration-failed',
+          updatedAt: '1',
+        },
+      ],
+    });
+    mocks.unregisterActivityToken.mockImplementation(() => {
+      rows.delete('failed-activity-token');
+      return Promise.resolve({ success: true, pendingRegistrationIds: [] });
+    });
     await attemptLogoutReconciliation('u1');
     expect(rows).toEqual(
       new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])

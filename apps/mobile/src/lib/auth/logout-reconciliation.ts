@@ -7,6 +7,7 @@ import {
   writeLogoutCleanupRecords,
 } from '@/lib/auth/logout-cleanup';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { type ObservedRegistrationVersion } from '@/lib/glanceable/unregister-session';
 import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
@@ -193,7 +194,7 @@ async function runReconciliation(
  * remaining obligations, or null when nothing is left to retry.
  */
 async function reconcileRecord(record: LogoutCleanupRecord): Promise<LogoutCleanupRecord | null> {
-  const [push, activityDone] = await Promise.all([
+  const [push, activity] = await Promise.all([
     reconcilePushUnregister(record),
     reconcileActivityUnregister(record),
   ]);
@@ -201,8 +202,9 @@ async function reconcileRecord(record: LogoutCleanupRecord): Promise<LogoutClean
     ...record,
     pushTokens: push.outstandingTokens,
     pushLookupPending: push.lookupPending,
-    needsActivityUnregister: !activityDone,
-    activityTokens: activityDone ? [] : record.activityTokens,
+    needsActivityUnregister: !activity.done,
+    activityTokens: activity.tokens,
+    activityRegistrations: activity.registrations,
   };
   return hasLogoutCleanupObligation(next) ? next : null;
 }
@@ -231,22 +233,23 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
 /**
  * Attempts the outstanding push unregisters. A retryable failure (network,
  * 5xx, deadline) keeps the token or the pending lookup for the next attempt.
+ *
+ * A UTS delivery grant refuses the token form and retires exactly the row version it names, so
+ * each attempt reads the token's current row first. A row the server no longer holds means the
+ * token is already retired; a `success: false` answer keeps the token for the next attempt.
  */
 async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   lookupPending: boolean;
   outstandingTokens: string[];
 }> {
   let lookupPending = record.pushLookupPending;
+  const tokens = new Set(record.pushTokens);
   if (lookupPending) {
     try {
       const outcome = await getDevicePushTokenOutcome();
       if (outcome.kind === 'token') {
-        try {
-          await trpcClient.user.unregisterPushToken.mutate({ token: outcome.token });
-          lookupPending = false;
-        } catch {
-          // Retryable failure keeps the lookup pending.
-        }
+        tokens.add(outcome.token);
+        lookupPending = false;
       } else if (outcome.kind === 'none') {
         // The device holds no token: nothing actionable, terminal for the
         // part (recorded residual, bounded by the 30-day expiry).
@@ -259,14 +262,7 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   }
 
   const settled = await Promise.all(
-    record.pushTokens.map(async token => {
-      try {
-        await trpcClient.user.unregisterPushToken.mutate({ token });
-        return { token, ok: true };
-      } catch {
-        return { token, ok: false };
-      }
-    })
+    [...tokens].map(async token => ({ token, ok: await retirePushRegistration(token) }))
   );
   return {
     lookupPending,
@@ -274,26 +270,77 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   };
 }
 
+/** Retires one Expo push row by the version the server holds now; true when it holds none. */
+async function retirePushRegistration(token: string): Promise<boolean> {
+  try {
+    const { expo } = await trpcClient.user.lookupDeliveryRegistrations.query({ expoToken: token });
+    if (expo === null) {
+      return true;
+    }
+    const answer = await trpcClient.user.unregisterPushToken.mutate({
+      registration: { id: expo.id, updatedAt: expo.updatedAt },
+    });
+    return answer.success;
+  } catch {
+    return false;
+  }
+}
+
+/** What one attempt left of a record's activity part, and the versions it still names. */
+type ActivityReconciliation = {
+  done: boolean;
+  tokens: string[];
+  registrations: ObservedRegistrationVersion[];
+};
+
 /**
- * Attempts the outstanding activity-token unregisters recorded at logout.
- * Returns true when every recorded token unregistered. Only the record's
- * `activityTokens` are retried — never the current session's live tokens,
- * which a later sign-in re-registers under its own ownership. A retryable
- * failure keeps the part and the record.
+ * Attempts the outstanding activity-token unregisters recorded at logout, returning the part that
+ * stays outstanding. Only the record's `activityTokens` are retried — never the current session's
+ * live tokens, which a later sign-in re-registers under its own ownership.
+ *
+ * A UTS delivery grant retires exactly the registration version it names and refuses the token
+ * form, and a row's version moves on every update. The attempt therefore reads the current versions
+ * before deleting, instead of trusting the ones captured at logout: that also covers a legacy
+ * record written before versions were persisted, which has none. The server answers `success: false`
+ * with the ids it still holds; those are kept, so the next attempt names them again.
  */
-async function reconcileActivityUnregister(record: LogoutCleanupRecord): Promise<boolean> {
+async function reconcileActivityUnregister(
+  record: LogoutCleanupRecord
+): Promise<ActivityReconciliation> {
   if (!record.needsActivityUnregister || record.activityTokens.length === 0) {
-    return true;
+    return { done: true, tokens: [], registrations: [] };
   }
   try {
-    await Promise.all(
-      record.activityTokens.map(async token => {
-        await trpcClient.user.unregisterActivityToken.mutate({ token });
-      })
+    const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+      activityTokens: record.activityTokens,
+    });
+    if (activity.length === 0) {
+      // The server holds none of them any more: an earlier attempt, or the row's own retirement,
+      // already removed them.
+      return { done: true, tokens: [], registrations: [] };
+    }
+    const answer = await trpcClient.user.unregisterActivityToken.mutate({
+      registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })),
+    });
+    if (answer.success) {
+      return { done: true, tokens: [], registrations: [] };
+    }
+    // Only the versioned arm answers `success: false`, and it names the rows it still holds.
+    const pending = new Set(
+      'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : []
     );
-    return true;
+    const retained = activity.filter(version => pending.has(version.id));
+    return {
+      done: false,
+      tokens: [...new Set(retained.map(version => version.token))],
+      registrations: retained,
+    };
   } catch {
-    // Retryable failure keeps the part.
-    return false;
+    // A failed lookup or delete is retryable: keep the part as recorded.
+    return {
+      done: false,
+      tokens: record.activityTokens,
+      registrations: record.activityRegistrations,
+    };
   }
 }

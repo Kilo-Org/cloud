@@ -12,6 +12,7 @@ import {
 import {
   bindPasskeyManagementChallenge,
   consumePasskeyManagementAuthorization,
+  passkeyManagementBindingOf,
   validatePasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
@@ -32,6 +33,7 @@ import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { evaluateStepUp } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -230,6 +232,7 @@ async function handleNativeRegistration(
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: '/api/auth/passkey/register',
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
@@ -238,11 +241,11 @@ async function handleNativeRegistration(
   if (!auth.user) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
+  const binding = passkeyManagementBindingOf(auth);
+  if (binding === null) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
   const { user } = auth;
-  const deviceSessionId = auth.deviceSessionId;
 
   const body = await request.json().catch(() => undefined);
   const parsed = nativeRequestSchema.safeParse(body);
@@ -258,7 +261,7 @@ async function handleNativeRegistration(
   const grant = {
     token: authorization,
     userId: user.id,
-    deviceSessionId,
+    binding,
     operation: 'enroll' as const,
   };
 

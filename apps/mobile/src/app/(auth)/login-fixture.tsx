@@ -21,8 +21,8 @@ import { isLoginFixtureState, writeLoginFixture } from '@/lib/login-fixture';
  */
 export default function LoginFixtureRoute() {
   const { state } = useLocalSearchParams<{ state?: string }>();
-  const { token, isLoading } = useAuth();
-  const signedOut = !isLoading && token === undefined;
+  const { hasSession, isLoading } = useAuth();
+  const signedOut = !isLoading && !hasSession;
   const [written, setWritten] = useState<string | null>(null);
 
   useEffect(() => {

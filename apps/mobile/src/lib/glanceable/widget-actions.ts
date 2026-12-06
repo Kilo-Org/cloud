@@ -7,6 +7,8 @@ import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -202,6 +204,29 @@ async function findVisiblePermissionId(
   return null;
 }
 
+async function readPendingInteractions(organizationId: string | null, cloudAgentSessionId: string) {
+  try {
+    return organizationId
+      ? await trpcClient.organizations.cloudAgentNext.getPendingInteractions.query({
+          cloudAgentSessionId,
+          organizationId,
+        })
+      : await trpcClient.cloudAgentNext.getPendingInteractions.query({ cloudAgentSessionId });
+  } catch (error) {
+    // The organization read needs an organization-bound grant this personal
+    // grant cannot mint: the receiver refuses it before the procedure runs.
+    // That refusal, like a missing scope, is not an account problem — the
+    // press matches nothing and is stale.
+    if (
+      (error instanceof MobileUtsError && error.code === 'invalid_scope') ||
+      isUnauthorizedTrpcError(error)
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 /**
  * Answer exactly the permission the widget displayed. The key is a hash of
  * the visible session and permission ids; a press whose request was answered,
@@ -223,6 +248,7 @@ async function approveVisiblePermission(
       answeredSessionId: null,
     };
   }
+
   if (expectedApprovalKey === null) {
     return { kind: 'stale', answeredSessionId: null };
   }
@@ -234,14 +260,13 @@ async function approveVisiblePermission(
     if (cloudAgentSessionId !== null) {
       // The personal read refuses an organization session, so an organization
       // scope uses its own twin for both the read and the answer.
-      const pending = organizationId
-        ? // eslint-disable-next-line no-await-in-loop -- see above
-          await trpcClient.organizations.cloudAgentNext.getPendingInteractions.query({
-            cloudAgentSessionId,
-            organizationId,
-          })
-        : // eslint-disable-next-line no-await-in-loop -- see above
-          await trpcClient.cloudAgentNext.getPendingInteractions.query({ cloudAgentSessionId });
+      // The pending-interactions read is switch-gated and a deployment may not grant its scope. A
+      // refusal is not an account problem: the press matches nothing and is stale.
+      // eslint-disable-next-line no-await-in-loop -- see above
+      const pending = await readPendingInteractions(organizationId, cloudAgentSessionId);
+      if (pending === null) {
+        return { kind: 'stale', answeredSessionId: null };
+      }
       // eslint-disable-next-line no-await-in-loop -- see above
       const permissionId = await findVisiblePermissionId(
         row.id,

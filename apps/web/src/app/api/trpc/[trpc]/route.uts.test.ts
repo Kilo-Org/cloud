@@ -419,6 +419,8 @@ describe('organization pending interactions with a scoped bearer', () => {
     ['MCP delegate', mcp, 'true', 200],
     ['unrelated delegate', { ...mcp, act: { sub: 'other-workload' } }, 'true', 403],
     ['disabled organization read', mobile, undefined, 200],
+    ['mobile read without an organization', { ...mobile, org: undefined }, 'true', 401],
+    ['disabled read without an organization', { ...mobile, org: undefined }, undefined, 401],
   ] as const)(
     'admits only the exact organization pending read for %s',
     async (_label, claims, enabled, status) => {
@@ -1514,14 +1516,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
     const response = await trpcBatch(
       ['modelPreferences.get'],
-      await fixture.token({
-        sub: user.id,
-        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
-        client_id: KILO_EXTENSION_CLIENT_ID,
-        sid: 'synthetic-live-sid',
-      }),
-      {},
-      { 0: {} }
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelsRead })
     );
 
     expect(response.status).toBe(200);

@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));
 vi.mock('./uts-config', () => ({
+  PROFILE_SCOPE: 'kilo-api:profile.read',
   mobileUtsConfig: () => ({
     environment: 'development',
     issuer: 'https://issuer.test',

@@ -559,13 +559,13 @@ describe('policy table against the router', () => {
     // * `activeSessions.widgetCredential` is replaced by the UTS widget grant exchange, and
     // * `kiloChat.getToken` is replaced by the Chat-audience grant-bound mint.
     // The rest are still served to the legacy bearer only: the Web receiver cannot route them for
-    // a UTS grant yet (hosted deletion needs its dedicated grant; passkey management and current
-    // session retirement need the issuer's device inventory; the personal pending read needs its
-    // own worker-forwarded scope).
+    // a UTS grant yet (passkey management and current session retirement need the issuer's device
+    // inventory; the personal pending read needs its own worker-forwarded scope). Session
+    // deletion declares the sessions-write scope: the UTS-only mobile app has no legacy bearer
+    // left to call it with, and its hosted-workspace branch keeps its own scoped-session check.
     const LEGACY_ONLY: Readonly<Record<string, true>> = Object.fromEntries(
       [
         'activeSessions.widgetCredential',
-        'cliSessionsV2.delete',
         'cloudAgentNext.getPendingInteractions',
         'kiloChat.getToken',
         'user.deletePasskey',
@@ -580,7 +580,8 @@ describe('policy table against the router', () => {
         !ratchet.some(other => other.startsWith(`${path}.`))
     );
     expect(missing).toEqual([]);
-    expect(ratchet.length).toBeGreaterThanOrEqual(394);
+    // The mobile link routes every call path now, so the ratchet is empty.
+    expect(ratchet).toEqual([]);
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

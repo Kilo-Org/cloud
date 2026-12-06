@@ -6,7 +6,6 @@ import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
 import { DenialDO } from '../../src/dos/DenialDO';
 import { DeployTokenDO } from '../../src/dos/DeployTokenDO';
 import { GithubAppTokenDO } from '../../src/dos/GithubAppTokenDO';
-import { LeaseDO } from '../../src/dos/LeaseDO';
 import { RefresherDO } from '../../src/dos/RefresherDO';
 import { SignerDO } from '../../src/dos/SignerDO';
 import { TokenKeySetDO } from '../../src/dos/TokenKeySetDO';
@@ -18,7 +17,6 @@ import {
   getDenialStub,
   getDeployTokenStub,
   getGithubAppTokenStub,
-  getLeaseStub,
   getRefresherStub,
   getSignerStub,
   getTokenKeySetId,
@@ -44,7 +42,7 @@ type Surface = {
 const surfaces: Record<string, Surface> = {
   BundleDO: {
     prototype: BundleDO.prototype,
-    rpc: ['alarm', 'getBundle', 'putBundle', 'putBundleV2'],
+    rpc: ['alarm', 'getBundle', 'putBundleV2'],
     stub: () => getBundleStub(env, config, 'o11y'),
     internal: [['bundleKeys', []]],
   },
@@ -52,7 +50,6 @@ const surfaces: Record<string, Surface> = {
     prototype: RefresherDO.prototype,
     rpc: [
       'alarm',
-      'buildBundle',
       'buildBundleV2',
       'ensureStarted',
       'refreshAll',
@@ -80,12 +77,6 @@ const surfaces: Record<string, Surface> = {
     rpc: ['alarm', 'record'],
     stub: () => getDenialStub(env, config),
     internal: [['increment', ['2026-11-26T00:00', 'forged', 1_000_000]]],
-  },
-  LeaseDO: {
-    prototype: LeaseDO.prototype,
-    rpc: ['alarm', 'create', 'ensureSweeping', 'revoke'],
-    stub: () => getLeaseStub(env, config),
-    internal: [['revokeOnce', ['another-workloads-lease']]],
   },
   DeployTokenDO: {
     prototype: DeployTokenDO.prototype,
@@ -124,7 +115,7 @@ const surfaces: Record<string, Surface> = {
   // No binding to it in this pool; test/runtime calls its former `mintAuthority` over one.
   SecretsBroker: {
     prototype: SecretsBroker.prototype,
-    rpc: ['getBundle', 'lease', 'mintTokens', 'revokeLease'],
+    rpc: ['getBundle', 'mintTokens'],
     stub: null,
     internal: [],
   },
@@ -168,7 +159,6 @@ describe('named Durable Object routing', () => {
     );
     expect(getSignerStub(env, config).id.equals(env.STS_SIGNER_DO.idFromName(name))).toBe(true);
     expect(getDenialStub(env, config).id.equals(env.STS_DENIAL_DO.idFromName(name))).toBe(true);
-    expect(getLeaseStub(env, config).id.equals(env.STS_LEASE_DO.idFromName(name))).toBe(true);
     expect(
       getDeployTokenStub(env, config).id.equals(env.STS_DEPLOY_TOKEN_DO.idFromName(name))
     ).toBe(true);

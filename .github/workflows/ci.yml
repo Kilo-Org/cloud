@@ -804,7 +804,7 @@ jobs:
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
 
-  # Check actual table privileges after all shared migrations and STS lease setup.
+  # Check actual browser table privileges after all shared migrations.
   browser-acl:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
@@ -814,7 +814,7 @@ jobs:
           persist-credentials: false
 
       - name: Check browser table privileges
-        run: bash services/sts/sql/leases/check-browser-acl.sh
+        run: bash services/sts/sql/browser-acl/check-browser-acl.sh
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss

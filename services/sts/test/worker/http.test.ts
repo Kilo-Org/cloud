@@ -188,13 +188,14 @@ describe('request body limits', () => {
 describe('worker-binding entry', () => {
   it('serves the caller named in props after its policy check', async () => {
     const stub = getBundleStub(env, config, 'o11y');
-    await stub.putBundle({
+    await stub.putBundleV2({
       workload: 'o11y',
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
       policyHash: await workloadPolicyHash('staging', 'o11y'),
       stale: false,
+      generation: 1,
     });
 
     const pending: Promise<unknown>[] = [];

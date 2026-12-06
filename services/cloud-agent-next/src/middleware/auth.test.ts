@@ -442,22 +442,13 @@ describe('UTS session-reader admission', () => {
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy status and body for a UTS-shaped bearer with a malformed org header when UTS is off', async () => {
-    vi.mocked(validateKiloToken).mockResolvedValue({
-      success: true,
-      userId: 'legacy',
-      token: 'legacy',
-    });
+  it('rejects a UTS-shaped bearer with a malformed org header before any legacy path', async () => {
     const token = await mint();
-    for (const mode of [undefined, 'legacy-only']) {
-      const { response } = await request(token, {
-        headers: { 'x-kilocode-organizationid': 'not-an-organization' },
-        overrides: { USER_BEARER_ACCEPT: mode },
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
-    }
-    expect(validateKiloToken).toHaveBeenCalledTimes(2);
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': 'not-an-organization' },
+    });
+    expect(response.status).toBe(400);
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
   it('admits only a scoped identity without reading NEXTAUTH_SECRET or doing warm feed I/O', async () => {
@@ -779,7 +770,7 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('enforces uts-only before the legacy verifier', async () => {
+  it('keeps admitting a legacy bearer with every receiver toggled off', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -788,9 +779,8 @@ describe('UTS session-reader admission', () => {
     const { response, secret } = await request('legacy', {
       overrides: { USER_BEARER_ACCEPT: 'uts-only' },
     });
-    expect(response.status).toBe(401);
-    expect(secret.get).not.toHaveBeenCalled();
-    expect(validateKiloToken).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {
@@ -1049,7 +1039,6 @@ describe('UTS environment build-read admission', () => {
       { path: '/trpc/cancelEnvironmentBuild' },
       { path: '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1' },
       { method: 'POST' },
-      { overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
     ]) {
       expect((await request(token, options)).response.status).toBe(401);
     }

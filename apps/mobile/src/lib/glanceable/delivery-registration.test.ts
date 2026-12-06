@@ -22,7 +22,9 @@ const trpcMock = vi.hoisted(() => ({
 
 /** The tokens one unregister call names, in either wire form. */
 function unregisteredTokens(input: { token?: string; registrations?: { id: string }[] }): string[] {
-  if (input.token !== undefined) return [input.token];
+  if (input.token !== undefined) {
+    return [input.token];
+  }
   return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
 }
 
@@ -137,7 +139,9 @@ function trackRemoteTokens(): Map<string, string | null> {
   trpcMock.unregisterActivityToken.mutate.mockImplementation(
     async (input: { token?: string; registrations?: { id: string }[] }) => {
       await Promise.resolve(undefined);
-      for (const token of unregisteredTokens(input)) rows.delete(token);
+      for (const token of unregisteredTokens(input)) {
+      rows.delete(token);
+    }
       return { success: true };
     }
   );
@@ -678,7 +682,9 @@ describe('delivery registerTokens', () => {
     trpcMock.unregisterActivityToken.mutate.mockImplementation(
       async (input: { token?: string; registrations?: { id: string }[] }) => {
         await deleteGate.promise;
-        for (const token of unregisteredTokens(input)) rows.delete(token);
+        for (const token of unregisteredTokens(input)) {
+      rows.delete(token);
+    }
         return { success: true };
       }
     );
@@ -973,7 +979,9 @@ describe('delivery registerTokens', () => {
       async (input: { token?: string; registrations?: { id: string }[] }) => {
         deleting.resolve(undefined);
         await deleteGate.promise;
-        for (const token of unregisteredTokens(input)) rows.delete(token);
+        for (const token of unregisteredTokens(input)) {
+      rows.delete(token);
+    }
         return { success: true };
       }
     );

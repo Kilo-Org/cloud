@@ -2738,7 +2738,9 @@ describe('cold iOS background delivery', () => {
     token?: string;
     registrations?: { id: string }[];
   }): string[] {
-    if (input.token !== undefined) return [input.token];
+    if (input.token !== undefined) {
+    return [input.token];
+  }
     return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
   }
   const native = {
@@ -2860,7 +2862,9 @@ describe('cold iOS background delivery', () => {
     mocks.unregisterActivityToken.mockImplementation(
       async (input: { token?: string; registrations?: { id: string }[] }) => {
         await Promise.resolve();
-        for (const token of unregisteredMockTokens(input)) rows.delete(token);
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
         return { success: true };
       }
     );
@@ -3099,7 +3103,9 @@ describe('cold iOS background delivery', () => {
     mocks.unregisterActivityToken.mockImplementation(
       async (input: { token?: string; registrations?: { id: string }[] }) => {
         await deletion.promise;
-        for (const token of unregisteredMockTokens(input)) rows.delete(token);
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
         return { success: true };
       }
     );

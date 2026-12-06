@@ -77,10 +77,10 @@ beforeEach(() => {
           .map(([input]) => input)
           .filter(input => input.token === token)
           .map(input => ({
-            id: `reg:${token}:${String(input.sessionId ?? '')}`,
+            id: `reg:${token}:${typeof input.sessionId === 'string' ? input.sessionId : ''}`,
             updatedAt: '1',
             token,
-            sessionId: (input.sessionId as string | undefined) ?? null,
+            sessionId: typeof input.sessionId === 'string' ? input.sessionId : null,
           }))
       ),
     };

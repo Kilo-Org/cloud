@@ -51,7 +51,12 @@ test('each Availability Zone keeps its own NAT gateway and its own Elastic IP', 
     eips.map(([name]) => name),
     ['EipA', 'EipB']
   );
-  for (const [name] of eips) assert.equal(resources[name].Properties.Domain, 'vpc', name);
+  for (const [name, resource] of eips) {
+    assert.equal(resource.Properties.Domain, 'vpc', name);
+    // Customers allow-list these addresses: a delete or a replacement must not release them.
+    assert.equal(resource.DeletionPolicy, 'Retain', name);
+    assert.equal(resource.UpdateReplacePolicy, 'Retain', name);
+  }
 
   const nats = ofType('AWS::EC2::NatGateway');
   assert.equal(nats.length, 2);

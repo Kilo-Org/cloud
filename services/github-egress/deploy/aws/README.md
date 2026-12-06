@@ -150,7 +150,50 @@ the port at boot.
    Create a CNAME (or Route 53 alias) from the host name in `PublicUrl` to `LoadBalancerDnsName`.
 4. Add `EgressAddressA` and `EgressAddressB` to the GitHub App's IP allow list. Each organization
    that uses the shared egress must enable "IP allow list configuration for installed GitHub Apps".
-   The load balancer addresses are not fixed and are never declared.
+   The load balancer addresses are not fixed and are never declared. The stack retains both egress
+   addresses, so a stack delete or a replacement does not release them; see
+   [Retained addresses](#retained-addresses).
+
+## Retained addresses
+
+`EipA` and `EipB` have `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`. A stack delete
+or an address replacement does not release the two addresses that customers allow-list: both
+allocations stay in the account, tagged `<stack name>-egress-a` and `<stack name>-egress-b`.
+
+Find them after a stack delete:
+
+```sh
+aws ec2 describe-addresses --region us-east-1 \
+  --filters 'Name=tag:Name,Values=github-egress-egress-a,github-egress-egress-b' \
+  --query 'Addresses[].{Address:PublicIp,AllocationId:AllocationId,Tags:Tags}'
+```
+
+To use a retained address in a stack again, import the allocation into the `EipA` or `EipB`
+resource with a CloudFormation import change set. The import needs the allocation in the same
+account and Region, and it needs the `DeletionPolicy` that this template sets. The identifier
+property for an address is listed in the template summary, and the value comes from
+`describe-addresses`:
+
+```sh
+aws cloudformation get-template-summary \
+  --template-body file://services/github-egress/deploy/aws/template.egress.json \
+  --query "ResourceIdentifierSummaries[?ResourceType=='AWS::EC2::EIP']"
+```
+
+Then follow [Import existing resources into a CloudFormation stack][import] with this template.
+Run drift detection after the import, and confirm that `EgressAddressA` and `EgressAddressB` still
+match the allow-list entries.
+
+A replacement allocates a new address and keeps the old allocation. The old address is no longer
+attached to a NAT gateway, so update the allow list with the new `EgressAddressA` or
+`EgressAddressB` output. An unassociated address is billed, so release a retained allocation that
+you no longer need:
+
+```sh
+aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789abcdef0
+```
+
+[import]: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/import-resources.html
 
 ## After the apply
 
@@ -165,5 +208,7 @@ the port at boot.
   the image default, so a different limit needs a new AMI.
 - **No shell:** the instance role grants only log writes, the security group accepts only the load
   balancer, and there is no key pair. Diagnose from the log group, the alarm and flow logs.
-- **Stack deletion:** the service log group and both Elastic IPs are deleted with the stack. The
-  CloudTrail bucket is retained so audit records survive; empty and delete it by hand.
+- **Stack deletion:** the service log group is deleted with the stack. Both Elastic IPs and the
+  CloudTrail bucket are retained, so the allow-listed addresses and the audit records survive; see
+  [Retained addresses](#retained-addresses), and empty and delete the bucket by hand when you no
+  longer need it.

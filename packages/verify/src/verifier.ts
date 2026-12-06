@@ -42,6 +42,7 @@ import {
 } from './pat-format';
 import {
   BOT_KEY_LOOKUP_TIMEOUT_MS,
+  admitBotKeyLookup,
   type BotKeyConfig,
   type BotKeyLookupResult,
   type BotKeyRecord,
@@ -423,6 +424,8 @@ type UtsIssuer = {
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
+const BOT_KEY_TIMED_OUT = Symbol('bot key lookup timed out');
+
 export function createVerifier<C extends VerifierConfig>(config: C): Verifier<AcceptsPats<C>> {
   ConfigSchema.parse(config);
   const audience = config.audience;
@@ -756,6 +759,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     token: string,
     route: Route,
     issuer: UtsIssuer,
+    ctx: VerifyContext<boolean>,
     scope: CallScope
   ): Promise<VerifyResult> {
     const botKeys = issuer.botKeys;
@@ -763,6 +767,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     // Offline prefix and checksum first; a malformed key touches no feed and no lookup.
     const parsed = parseBotKey(token);
     if (!parsed.ok) return failures.invalidToken('bot_key_malformed');
+    // An unauthenticated credential shape: bound uncached lookups per source address first.
+    const clientAddress = ctx.clientAddress;
+    if (typeof clientAddress !== 'string' || clientAddress === '') {
+      return failures.invalidRequest('bot_key_client_address_missing');
+    }
+    if (!admitBotKeyLookup(clientAddress)) return failures.rateLimited(1, 'bot_key_rate_limited');
 
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
@@ -777,15 +787,25 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
 
     const hash = await hashSecret(parsed.botKey);
-    let resolved: BotKeyLookupResult;
+    // The port's own signal ends the transport; the race ends an answer that never settles.
+    const timeout = new Promise<typeof BOT_KEY_TIMED_OUT>(resolve => {
+      setTimeout(() => resolve(BOT_KEY_TIMED_OUT), BOT_KEY_LOOKUP_TIMEOUT_MS);
+    });
+    let resolved: BotKeyLookupResult | typeof BOT_KEY_TIMED_OUT;
     try {
-      resolved = await botKeys.lookup(hash, AbortSignal.timeout(BOT_KEY_LOOKUP_TIMEOUT_MS));
+      resolved = await Promise.race([
+        botKeys.lookup(hash, AbortSignal.timeout(BOT_KEY_LOOKUP_TIMEOUT_MS)),
+        timeout,
+      ]);
     } catch {
+      return failures.unavailable('bot_key_lookup_unavailable', 2);
+    }
+    if (resolved === BOT_KEY_TIMED_OUT) {
       return failures.unavailable('bot_key_lookup_unavailable', 2);
     }
     switch (resolved.status) {
       case 'rate_limited':
-        return failures.rateLimited(resolved.retryAfterSeconds);
+        return failures.rateLimited(resolved.retryAfterSeconds, 'bot_key_rate_limited');
       case 'unavailable':
         return failures.unavailable('bot_key_lookup_unavailable', resolved.retryAfterSeconds);
       case 'not_found':
@@ -931,7 +951,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return verifyStsToken(signedToken, route, sts, scope);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
-    if (hasBotKeyPrefix(token)) return verifyBotKey(token, route, uts, scope);
+    if (hasBotKeyPrefix(token)) return verifyBotKey(token, route, uts, ctx, scope);
     return hasPatPrefix(token)
       ? verifyPat(token, route, uts, ctx, scope)
       : verifyUtsToken(signedToken, route, uts, scope);

@@ -275,7 +275,7 @@ export async function readGatewayBalance(
    * `fresh`: read the primary. A benchmark payer was just debited by another case request in
    * the same run, and a replica lag would admit the next request on a stale balance.
    */
-  options: { noAutoTopUp?: boolean; fresh?: boolean } = {}
+  options: { noAutoTopUp?: boolean; fresh?: boolean; organizationBot?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({
     isFreeModel: await isFreeModel(model),
@@ -285,7 +285,8 @@ export async function readGatewayBalance(
     organizationId,
     user,
     read.fresh ? db : readDb,
-    read.fundUsage ? 'usage' : undefined
+    read.fundUsage ? 'usage' : undefined,
+    options.organizationBot === true
   );
 }
 
@@ -348,8 +349,9 @@ export function paidUsageRejection(params: {
   organizationId: string | undefined;
   account: Pick<BalanceAndOrgSettings, 'balance' | 'balanceLimitedByUserAllowance'>;
   exempt: boolean;
+  organizationBot?: boolean;
 }): (() => Promise<NextResponse>) | null {
-  const { user, organizationId, account, exempt } = params;
+  const { user, organizationId, account, exempt, organizationBot } = params;
   if (exempt || canSpendPaidUsage(account.balance)) return null;
   return () =>
     creditsBlockedResponse({
@@ -357,6 +359,7 @@ export function paidUsageRejection(params: {
       balance: account.balance,
       organizationId,
       balanceLimitedByUserAllowance: account.balanceLimitedByUserAllowance,
+      organizationBot: organizationBot === true,
     });
 }
 

@@ -14,6 +14,7 @@ import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -268,6 +269,8 @@ export async function handleLlmProxyRequest(
           // primary: the same payer may have just been debited by an earlier case request.
           noAutoTopUp: Boolean(benchmark),
           fresh: Boolean(benchmark),
+          // An organization bot key pays from the organization balance, never a member allowance.
+          organizationBot: isOrganizationBot(caller.botId),
         })
       : anonymousBalance
   );

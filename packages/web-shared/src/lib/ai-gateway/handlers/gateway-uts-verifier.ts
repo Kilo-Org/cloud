@@ -1,11 +1,15 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
-import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_PAT_LOOKUP,
+} from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { httpsBotKeyLookup, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 import {
   utsBotKeyLookupPort,
@@ -34,15 +38,17 @@ function configureVerifier(): Verifier<true> | null {
         }
       : null;
   // An org bot key is a first-party operator credential: UTS grants no other workload its
-  // lookup, and a local development deployment has no operator keys to mint.
-  const botKeys =
-    environment !== 'development'
-      ? {
-          lookup: utsBotKeyLookupPort(
-            httpsBotKeyLookup(issuer, () => stsServiceToken(environment, STS_UTS_BOT_KEY_LOOKUP))
-          ),
-        }
-      : null;
+  // lookup. A local run reads the same route through its loopback STS stand-in, so keys minted by
+  // the local UTS are accepted instead of refused as `bot_key_not_accepted`.
+  const botKeyToken = (request: Parameters<typeof stsServiceToken>[1]) =>
+    environment === 'development'
+      ? stsServiceTokenFrom(LOCAL_STS_ISSUER, request)
+      : stsServiceToken(environment, request);
+  const botKeys = {
+    lookup: utsBotKeyLookupPort(
+      httpsBotKeyLookup(issuer, () => botKeyToken(STS_UTS_BOT_KEY_LOOKUP))
+    ),
+  };
   return createVerifier({
     audience: KILO_GATEWAY_AUDIENCE,
     environment: transport.environment,
@@ -54,7 +60,7 @@ function configureVerifier(): Verifier<true> | null {
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
       ...(pat !== null && { pat }),
-      ...(botKeys !== null && { botKeys }),
+      botKeys,
     },
   });
 }

@@ -390,7 +390,11 @@ const EXCEPTIONS = {
   'packages/web-shared/src/lib/uts-bff/credential-management.ts': {
     reason: `${sharedWeb}: the BFF checks the format and checksum of a newly issued outbound PAT before disclosing it; it does not admit an inbound bearer`,
     signals: { 'verify-library': 1 },
-    pins: ["import { parsePat } from '@kilocode/verify';", 'parsePat(parsed.data.token).ok'],
+    pins: [
+      "import { parseBotKey, parsePat } from '@kilocode/verify';",
+      'parsePat(parsed.data.token).ok',
+      'parseBotKey(parsed.data.token).ok',
+    ],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,

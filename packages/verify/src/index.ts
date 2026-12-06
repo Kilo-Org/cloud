@@ -107,7 +107,10 @@ export {
 } from './pat-format';
 export {
   BOT_KEY_LOOKUP_TIMEOUT_MS,
+  BOT_KEY_LOOKUPS_PER_SECOND_PER_ADDRESS,
   BotKeyRecordSchema,
+  admitBotKeyLookup,
+  clearBotKeyLookupAdmission,
   type BotKeyConfig,
   type BotKeyLookup,
   type BotKeyLookupResult,

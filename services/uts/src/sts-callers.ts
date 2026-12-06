@@ -1,6 +1,7 @@
 import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
+  STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -189,6 +190,7 @@ const UTS_STS_SCOPES = [
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
     STS_UTS_PAT_LOOKUP.scope,
+    STS_UTS_BOT_KEY_LOOKUP.scope,
   ]),
 ];
 

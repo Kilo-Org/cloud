@@ -1,3 +1,4 @@
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { z } from 'zod';
 import { ReasoningEffortSchema, type ReasoningEffort } from '@kilocode/db/schema-types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -205,7 +206,8 @@ export function openAiChatGptOwnerCandidates(
   if (input.botId && input.organizationId) {
     owners.push(openAiChatGptSharedServicesOwner(input.organizationId));
   }
-  if (input.userId) {
+  // An organization bot key is not a person: it never spends a member's own ChatGPT plan.
+  if (input.userId && !isOrganizationBot(input.botId)) {
     owners.push({ kiloUserId: input.userId, organizationId: input.organizationId ?? null });
   }
   return owners;

@@ -1,3 +1,4 @@
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
@@ -148,7 +149,7 @@ type ModelResolutionContext = {
   feature: string | null;
 };
 
-type RoutingCaller = { userId: string; organizationId: string | null };
+type RoutingCaller = { userId: string; organizationId: string | null; botId?: string };
 
 function rejected(
   failure: AutoRoutingFailure,
@@ -167,7 +168,13 @@ async function authenticatedRoutingCaller(
   if (caller.kind === 'rejected')
     return { failure: { kind: 'caller_rejected', response: caller.response } };
   if (caller.kind === 'anonymous') return { failure: { kind: 'auth_required' } };
-  return { caller: { userId: caller.user.id, organizationId: caller.organizationId ?? null } };
+  return {
+    caller: {
+      userId: caller.user.id,
+      organizationId: caller.organizationId ?? null,
+      botId: caller.botId,
+    },
+  };
 }
 
 /**
@@ -272,6 +279,7 @@ async function resolveSignedDecision(
     userId: auth.caller.userId,
     organizationId: auth.caller.organizationId,
     model: ctx.request.body.model,
+    organizationBot: isOrganizationBot(auth.caller.botId),
   });
   if (check.kind === 'rejected') {
     return rejected({ kind: 'invalid_auto_decision', reason: check.reason });

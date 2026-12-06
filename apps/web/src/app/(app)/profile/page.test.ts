@@ -105,6 +105,7 @@ describe('ProfilePage', () => {
       const user = { id: 'profile-user' };
       mockGetUserForCredentialIssuance.mockResolvedValue(user);
       mockGetCredentialCardReference.mockResolvedValue(null);
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       const { default: ProfilePage } = await import('./page');
 
@@ -124,12 +125,16 @@ describe('ProfilePage', () => {
       }
       collectCards(page);
 
-      expect(mockGenerateApiToken).not.toHaveBeenCalled();
+      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
+        expiresIn: 2_592_000,
+      });
       expect(cards).toEqual([
         {
+          kiloToken: 'legacy-profile-token',
           ideName: 'VS Code',
           logoSrc: undefined,
           isProminent: !!source,
+          legacyApiKey: true,
         },
       ]);
       expect(credentialCards).toEqual([
@@ -144,7 +149,7 @@ describe('ProfilePage', () => {
     }
   );
 
-  it('always renders UTS credential management, with no legacy key mint or link', async () => {
+  it('always renders UTS credential management beside the legacy key, with no reveal link', async () => {
     const environment = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'on',
@@ -153,6 +158,7 @@ describe('ProfilePage', () => {
       const user = { id: 'profile-user' };
       mockGetUserForCredentialIssuance.mockResolvedValue(user);
       mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+      mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       // Load the server page after its eager module mocks are installed.
       const { default: ProfilePage } = await import('./page');
@@ -178,7 +184,9 @@ describe('ProfilePage', () => {
           sessionRef: 'render-session-reference',
         },
       ]);
-      expect(mockGenerateApiToken).not.toHaveBeenCalled();
+      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
+        expiresIn: 2_592_000,
+      });
       expect(legacyLinks).toEqual([]);
     } finally {
       environment.restore();

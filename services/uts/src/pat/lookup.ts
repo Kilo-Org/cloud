@@ -216,11 +216,12 @@ export async function lookupBotKeyHash(
 /** Each bot key lookup opens one connection through the PAT config and closes it in the background. */
 export function identityStoreBotKeyLookup(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  target?: PatLookupTarget
 ): BotKeyLookupStore {
   return hash =>
     withIdentityStore(connectionString, context, async store => {
-      const row = await lookupBotKey(store, hash);
+      const row = await lookupBotKey(store, hash, target);
       return row === null
         ? null
         : {

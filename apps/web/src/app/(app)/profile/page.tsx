@@ -8,6 +8,7 @@ import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
 import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
 import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { cookies } from 'next/headers';
@@ -40,6 +41,11 @@ export const metadata = { itunes: smartAppBannerItunes('/profile') };
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in');
   const sessionRef = await getCredentialCardReference(user.id);
+  // D54: released clients still read the legacy profile key, and a user needs self-service reset
+  // to invalidate one that leaked. It stays available beside the UTS credential card.
+  const legacyKiloToken = await generateApiToken(user, undefined, {
+    expiresIn: TOKEN_EXPIRY.thirtyDays,
+  });
   const params = await searchParams;
   const customerInfo = await getCustomerInfo(user, params);
 
@@ -119,13 +125,29 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
 
       <CustomRoutersCard />
 
-      {params.source && <SupportCard ideName={ideName} logoSrc={logoSrc} isProminent={true} />}
+      {params.source && (
+        <SupportCard
+          kiloToken={legacyKiloToken}
+          ideName={ideName}
+          logoSrc={logoSrc}
+          isProminent={true}
+          legacyApiKey
+        />
+      )}
 
       <SurveyCredits {...customerInfo} />
 
       <RedeemPromoCode />
 
-      {!params.source && <SupportCard ideName={ideName} logoSrc={logoSrc} isProminent={false} />}
+      {!params.source && (
+        <SupportCard
+          kiloToken={legacyKiloToken}
+          ideName={ideName}
+          logoSrc={logoSrc}
+          isProminent={false}
+          legacyApiKey
+        />
+      )}
 
       <AccountCredentialsCard
         key={sessionRef ?? 'sign-in'}

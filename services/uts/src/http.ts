@@ -396,14 +396,14 @@ export async function handleRequest(
     return await handleBotKeyLookup(request, {
       environment: config.environment,
       callers: deployedStsCallers(config, ctx).patLookupCallers,
-      lookup: async hash => {
+      lookup: async (hash, target) => {
         const binding = patStoreBinding(env);
         if (binding.kind === 'unprovisioned') {
           return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
         }
         return await lookupBotKeyHash(
           hash,
-          identityStoreBotKeyLookup(binding.connectionString, ctx),
+          identityStoreBotKeyLookup(binding.connectionString, ctx, target),
           patLookupsInFlight(env)
         );
       },

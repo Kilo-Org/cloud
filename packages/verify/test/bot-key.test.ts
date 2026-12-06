@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   BOT_KEY_LENGTH,
+  BOT_KEY_LOOKUP_TIMEOUT_MS,
+  BOT_KEY_LOOKUPS_PER_SECOND_PER_ADDRESS,
   BOT_KEY_PREFIX,
+  clearBotKeyLookupAdmission,
   createBotKeyString,
   hashSecret,
   parseBotKey,
@@ -20,6 +23,8 @@ import {
   harness,
   type Harness,
 } from './helpers';
+
+beforeEach(() => clearBotKeyLookupAdmission());
 
 const ORG = '11111111-1111-4111-8111-111111111111';
 const KEY_ID = '22222222-2222-4222-8222-222222222222';
@@ -230,4 +235,33 @@ describe('org bot key verification', () => {
       error: 'temporarily_unavailable',
     });
   });
+
+  it('bounds uncached lookups per client address before any lookup', async () => {
+    const botKeys = fakeBotKeys(() => ({ status: 'not_found' }));
+    const h = await instance(botKeys);
+    for (let i = 0; i < BOT_KEY_LOOKUPS_PER_SECOND_PER_ADDRESS; i++) {
+      expect((await verify(h, createBotKeyString())).ok).toBe(false);
+    }
+    const lookupsBefore = botKeys.hashes.length;
+    const limited = await verify(h, createBotKeyString());
+    expect(limited).toMatchObject({
+      ok: false,
+      status: 429,
+      reason: 'bot_key_rate_limited',
+    });
+    expect(botKeys.hashes.length).toBe(lookupsBefore);
+  });
+
+  it(
+    'answers unavailable when the lookup never settles by the deadline',
+    { timeout: BOT_KEY_LOOKUP_TIMEOUT_MS + 10_000 },
+    async () => {
+      const h = await instance({ lookup: () => new Promise<never>(() => undefined) });
+      expect(await verify(h, createBotKeyString())).toMatchObject({
+        ok: false,
+        status: 503,
+        reason: 'bot_key_lookup_unavailable',
+      });
+    }
+  );
 });

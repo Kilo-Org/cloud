@@ -220,14 +220,21 @@ describe('readGatewayBalance', () => {
       balance: 3,
     });
     expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
-      ['org-1', user, readDb, 'usage'],
+      ['org-1', user, readDb, 'usage', false],
     ]);
   });
 
   it('reads a free model balance from the replica without usage funding', async () => {
     await readGatewayBalance(user, undefined, 'vendor/model:free');
     expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
-      [undefined, user, readDb, undefined],
+      [undefined, user, readDb, undefined, false],
+    ]);
+  });
+
+  it('reads an organization bot balance from the organization alone', async () => {
+    await readGatewayBalance(user, 'org-1', 'openai/gpt-4o', { organizationBot: true });
+    expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
+      ['org-1', user, readDb, 'usage', true],
     ]);
   });
 });

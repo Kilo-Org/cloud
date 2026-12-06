@@ -5,6 +5,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -178,13 +179,16 @@ const WATCH_BOT_REFUSAL = { error: 'access_denied', reason: 'bot_account' } as c
 async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
-  botRefusal?: { error: string; reason: string }
+  botRefusal?: { error: string; reason: string },
+  organizationService = false
 ) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
-    if (await isUserBlacklistedByDomain(user, readDb)) {
+    // An organization bot key acts as the organization. The owner row pays, but the owner's own
+    // domain and block state are personal facts and never decide the key's request.
+    if (!organizationService && (await isUserBlacklistedByDomain(user, readDb))) {
       return refuse({
         status: 403,
         error: 'access_denied',
@@ -192,7 +196,7 @@ async function getGatewayUtsAccount(
         message: 'Access denied (R0)',
       });
     }
-    if (isBlockedAccount(user)) {
+    if (!organizationService && isBlockedAccount(user)) {
       return refuse({
         status: 403,
         error: 'access_denied',
@@ -261,8 +265,8 @@ async function getGatewayUtsOrganizationBot(organizationId: string) {
         reason: 'organization_bot_unavailable',
       });
     }
-    const auth = await getGatewayUtsAccount(owner.userId, organizationId);
-    return auth.user === null ? auth : { ...auth, botId: 'organization-bot-key' };
+    const auth = await getGatewayUtsAccount(owner.userId, organizationId, undefined, true);
+    return auth.user === null ? auth : { ...auth, botId: ORGANIZATION_BOT_ID };
   } catch {
     return refuse({
       status: 503,

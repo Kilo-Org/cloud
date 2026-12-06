@@ -15,7 +15,7 @@
  *   UTS_E2E_STS_PORT   loopback port of the run's stand-in STS (`scripts/fake-sts.ts`), whose
  *                      tokens the feed Worker accepts with `--var STS_URL:http://127.0.0.1:<port>`
  *
- * Start the local mint Worker with `--var UTS_AUTHORITY_SYNC_MODE:on` for this run.
+ * Start the local mint Worker for this run.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';

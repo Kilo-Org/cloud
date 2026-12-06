@@ -5,7 +5,6 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { Env } from '../env';
 import { requestClient } from '../oauth/clients';
 import { failureResponse, oauthError } from '../oauth/errors';
 import type { Params } from '../oauth/params';
@@ -53,25 +52,6 @@ import {
  */
 
 export type HomeWidgetDeps = Pick<TokenDeps, 'config' | 'grants' | 'sign' | 'scopes' | 'publish'>;
-
-/**
- * Whether the exchange is offered: `on` only where `HOME_WIDGET_GRANT_ENABLED` is exactly `true`.
- * Off everywhere else, including on a malformed value, which is logged by name.
- */
-export type HomeWidgetService = { status: 'on' } | { status: 'off' };
-
-const SwitchSchema = z.literal('true').optional();
-
-export function homeWidgetService(env: Pick<Env, 'HOME_WIDGET_GRANT_ENABLED'>): HomeWidgetService {
-  const parsed = SwitchSchema.safeParse(env.HOME_WIDGET_GRANT_ENABLED);
-  if (!parsed.success) {
-    console.error(
-      JSON.stringify({ event: 'uts.home_widget.misconfigured', var: 'HOME_WIDGET_GRANT_ENABLED' })
-    );
-    return { status: 'off' };
-  }
-  return parsed.data === 'true' ? { status: 'on' } : { status: 'off' };
-}
 
 const FORBIDDEN_PARAMS = ['actor_token', 'actor_token_type', 'audience'] as const;
 const OrgIdSchema = z.uuid();

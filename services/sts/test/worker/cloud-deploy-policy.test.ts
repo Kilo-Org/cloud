@@ -251,7 +251,7 @@ dynamic:
     ).toThrow(
       "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 100"
     );
-    // The shipped set fits: 2 x 40 + bouncer 2 + runtime 1 + catalog 1 in production.
+    // The shipped set fits: 2 x 40 + bouncer 2 + kilo-bench 2 + runtime 1 + catalog 1 in production.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
   });
 });

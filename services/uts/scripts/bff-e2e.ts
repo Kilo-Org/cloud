@@ -17,18 +17,15 @@
  * 6. `end`, its repeat, and a feed outage: 503 with `Retry-After`, then 200 on the retry.
  * 7. `end-all`: every browser session of the account ends, the CLI and mobile grants keep
  *    refreshing, and no subject-wide revocation is written.
- * 8. The legacy bridge with the flag on (fail-closed SSO provenance, replay, unknown user) and on
- *    a second Worker with the flag off.
- * 9. 429 `slow_down` with `Retry-After` past 60 calls a minute for one handle.
- * 10. The audit rows name no handle, code, assertion or token; then server-side timing.
+ * 8. 429 `slow_down` with `Retry-After` past 60 calls a minute for one handle.
+ * 9. The audit rows name no handle, code, assertion or token; then server-side timing.
  *
  * Synthetic data only: every key and secret is generated for the run, written to a 0600
  * `.dev.vars.bff-e2e` that `wrangler dev --env-file` reads and the run deletes, and never printed.
  *
  *   UTS_E2E_ADMIN_URL   admin login to the identity-store database (loopback only)
  *   UTS_E2E_APP_URL     app login to the same database, for the Worker's Hyperdrive binding
- *   UTS_E2E_PORT        first of the run's ports (default 9200): the Worker and its inspector,
- *                       then the bridge-off Worker and its inspector at +2 and +3
+ *   UTS_E2E_PORT        first of the run's ports (default 9200): the Worker and its inspector
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -41,11 +38,9 @@ import {
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
   DeviceRevokeSchema,
-  LegacyBridgeGrantSchema,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
-  UTS_JWT_TOKEN_TYPE,
 } from '@kilocode/uts-contracts';
 import {
   type JWTPayload,
@@ -67,7 +62,6 @@ const PORT = z.coerce
   .positive()
   .parse(process.env.UTS_E2E_PORT ?? '9200');
 const base = `http://127.0.0.1:${PORT}`;
-const bridgeOffBase = `http://127.0.0.1:${PORT + 2}`;
 const issuer = UTS_ENDPOINTS.development.issuer;
 const TOKEN_URL = `${issuer}/token`;
 const WEB_REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
@@ -170,14 +164,12 @@ async function webKey(kidPrefix = 'kilo-web-'): Promise<WebKey> {
 }
 
 let KEY: WebKey;
-/** The legacy bridge's own key (`KILO_WEB_BRIDGE_JWKS`), never a client assertion key. */
-let BRIDGE_KEY: WebKey;
 
-async function signJwt(claims: JWTPayload, typ?: string, key = KEY): Promise<string> {
+async function signJwt(claims: JWTPayload): Promise<string> {
   return keep(
     await new SignJWT(claims)
-      .setProtectedHeader({ alg: 'EdDSA', kid: key.kid, ...(typ === undefined ? {} : { typ }) })
-      .sign(key.privateKey)
+      .setProtectedHeader({ alg: 'EdDSA', kid: KEY.kid })
+      .sign(KEY.privateKey)
   );
 }
 
@@ -382,6 +374,9 @@ async function stopFeeds(seconds: number) {
 async function run(admin: pg.Client) {
   // 1. An email sign-in, and a CLI and a mobile grant of the account on that session.
   const email = keep(`bff-${randomBytes(3).toString('hex')}@example.com`);
+  // The email-code quota is five an hour per address; the timing scenario runs on its own account
+  // so six sign-ins in one run never hit it.
+  const timingEmail = keep(`bff-timing-${randomBytes(3).toString('hex')}@example.com`);
   await emailSignIn(email);
   const cliKept = await deviceGrant('kilo-cli');
   const cliRevoked = await deviceGrant('kilo-cli');
@@ -671,111 +666,34 @@ async function run(admin: pg.Client) {
     subjectRevocations: subjectRows.rows[0].count,
   });
 
-  // 8. The legacy bridge.
-  const appUser = `app-user-${randomBytes(6).toString('hex')}`;
-  await admin.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
-    appUser,
-    keep(`legacy-${randomBytes(3).toString('hex')}@example.com`),
-  ]);
-  const legacyAuthTime = now() - 3 * 86_400;
-  const subjectToken = async (sub: string, claims: JWTPayload = {}) =>
-    await signJwt(
-      {
-        iss: 'kilo-web',
-        sub,
-        aud: TOKEN_URL,
-        iat: now(),
-        exp: now() + 30,
-        jti: `legacy-${randomUUID()}`,
-        auth_time: legacyAuthTime,
-        ...claims,
-      },
-      'kilo-legacy-session+jwt',
-      BRIDGE_KEY
-    );
-  const bridgeFields = async (token: string) => ({
-    grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-    subject_token: token,
-    subject_token_type: UTS_JWT_TOKEN_TYPE,
-    ...(await assertion(TOKEN_URL)),
-  });
-  const ssoToken = await subjectToken(appUser, {
-    sso_connection: 'conn_e2e',
-    sso_organization: 'org_e2e',
-  });
-  const bridged = await bff('/token', await bridgeFields(ssoToken));
-  const bridgedBody = LegacyBridgeGrantSchema.parse(bridged.body);
-  keep(bridgedBody.session_handle);
-  keep(bridgedBody.access_token);
-  const bridgedRead = BrowserSessionReadSchema.parse(
-    (await sessionCall('read', bridgedBody.session_handle)).body
-  );
-  const replayedSubject = await bff('/token', await bridgeFields(ssoToken));
-  const unknownUser = await bff(
-    '/token',
-    await bridgeFields(await subjectToken(`app-user-${randomUUID()}`))
-  );
-  const bridgeOff = await bff(
-    '/token',
-    await bridgeFields(await subjectToken(appUser)),
-    bridgeOffBase
-  );
-  check(
-    bridgedBody.subject === appUser &&
-      JSON.stringify(bridgedBody.amr) === '["legacy_session"]' &&
-      bridgedBody.auth_time === legacyAuthTime &&
-      bridgedBody.sso_connection === undefined,
-    'bridge: legacy_session, legacy auth_time, no unconfirmed SSO'
-  );
-  check(bridgedRead.subject === appUser, 'bridged session reads');
-  check(errorOf(replayedSubject.body) === 'invalid_grant', 'subject token replay');
-  check(errorOf(unknownUser.body) === 'invalid_grant', 'unknown user');
-  check(
-    bridgeOff.status === 400 && errorOf(bridgeOff.body) === 'unsupported_grant_type',
-    'flag off'
-  );
-  const bridgedSignIns = await admin.query<{ count: number }>(
-    'SELECT count(*)::int AS count FROM uts.sign_ins WHERE account_id = $1',
-    [appUser]
-  );
-  check(bridgedSignIns.rows[0].count === 0, 'a bridge is not a recorded sign-in');
-  log('8 legacy bridge', {
-    flagOn: `${bridged.status} amr ${JSON.stringify(bridgedBody.amr)} sso ${bridgedBody.sso_connection ?? 'absent'}`,
-    authTimeIsLegacy: bridgedBody.auth_time === legacyAuthTime,
-    issuedTokenType: bridgedBody.issued_token_type,
-    read: bridgedRead.status,
-    replayedSubjectToken: `${replayedSubject.status} ${errorOf(replayedSubject.body)}`,
-    unknownUser: `${unknownUser.status} ${errorOf(unknownUser.body)}`,
-    flagOff: `${bridgeOff.status} ${errorOf(bridgeOff.body)}`,
-    recordedSignIns: bridgedSignIns.rows[0].count,
-  });
-
-  // 9. The per-handle limit.
+  // 8. The per-handle limit. Step 7 revoked every browser session of the account, so sign in
+  // again before reading a new one.
+  await emailSignIn(email);
+  const limitedGrant = await webSessionOf(webAuthorization());
   const statuses: number[] = [];
   let limited: BffAnswer | null = null;
-  // The handle made one call above (the bridged read), so its 60th call here is the 61st.
-  for (let index = 0; index < 60; index += 1) {
-    const result = await sessionCall('read', bridgedBody.session_handle);
+  for (let index = 0; index < 61; index += 1) {
+    const result = await sessionCall('read', limitedGrant.session_handle);
     statuses.push(result.status);
     limited = result;
   }
   check(
-    statuses.slice(0, 59).every(status => status === 200) &&
+    statuses.slice(0, 60).every(status => status === 200) &&
       limited?.status === 429 &&
       errorOf(limited.body) === 'slow_down' &&
       limited.headers.get('Retry-After') !== null,
     '429 slow_down with Retry-After past 60 a minute'
   );
-  log('9 per-handle limit', {
-    first60: [...new Set([200, ...statuses.slice(0, 59)])],
+  log('8 per-handle limit', {
+    first60: [...new Set([200, ...statuses.slice(0, 60)])],
     call61: `${limited?.status} ${errorOf(limited?.body)} Retry-After ${limited?.headers.get('Retry-After')}`,
   });
 
-  // 10. Audit rows, then timing.
+  // 9. Audit rows, then timing.
   const rows = await admin.query<{ event_type: string; outcome: string; text: string }>(
     `SELECT event_type, event #>> '{data,outcome}' AS outcome, event::text AS text
-     FROM uts.audit_events WHERE account_id IN ($1, $2) ORDER BY id`,
-    [accountId, appUser]
+     FROM uts.audit_events WHERE account_id = $1 ORDER BY id`,
+    [accountId]
   );
   const counts: Record<string, number> = {};
   for (const row of rows.rows) {
@@ -786,10 +704,10 @@ async function run(admin: pg.Client) {
     value => value.length >= 12 && rows.rows.some(row => row.text.includes(value))
   );
   check(leaked.length === 0, `${leaked.length} secret values in audit rows`);
-  log('10 audit rows (type outcome: count)', counts);
-  log('10 values checked against audit rows', { values: secrets.length, found: leaked.length });
+  log('9 audit rows (type outcome: count)', counts);
+  log('9 values checked against audit rows', { values: secrets.length, found: leaked.length });
 
-  await emailSignIn(email);
+  await emailSignIn(timingEmail);
   const timed = await webSessionOf(webAuthorization());
   const time = async (work: () => Promise<{ status: number }>) => {
     const durations: number[] = [];
@@ -811,13 +729,11 @@ async function run(admin: pg.Client) {
 
 async function main() {
   KEY = await webKey();
-  BRIDGE_KEY = await webKey('kilo-bridge-');
   const vars = {
     UTS_LOCAL_SECRETS: JSON.stringify({
       SIGNIN_EMAIL_HASH_KEY: keep(randomBytes(32).toString('base64url')),
     }),
     KILO_WEB_CLIENT_JWKS: KEY.jwks,
-    KILO_WEB_BRIDGE_JWKS: BRIDGE_KEY.jwks,
   };
   writeFileSync(
     '.dev.vars.bff-e2e',
@@ -826,7 +742,7 @@ async function main() {
       .join('\n'),
     { mode: 0o600 }
   );
-  const worker = (port: number, bridge: 'true' | 'false'): ChildProcess =>
+  const worker = (port: number): ChildProcess =>
     spawn(
       './node_modules/.bin/wrangler',
       [
@@ -843,8 +759,6 @@ async function main() {
         `/tmp/uts-bff-e2e-${port}`,
         '--var',
         `WEBAUTHN_ORIGINS:http://localhost:${port}`,
-        '--var',
-        `LEGACY_BRIDGE_ENABLED:${bridge}`,
       ],
       {
         env: {
@@ -857,18 +771,14 @@ async function main() {
         stdio: ['ignore', 'ignore', 'pipe'],
       }
     );
-  const workers = [worker(PORT, 'true'), worker(PORT + 2, 'false')];
+  const workers = [worker(PORT)];
   const admin = new pg.Client({ connectionString: adminUrl });
   try {
-    for (const target of [base, bridgeOffBase]) {
-      for (let attempt = 0; ; attempt += 1) {
-        const ready = await fetch(`${target}/.well-known/oauth-authorization-server`).catch(
-          () => null
-        );
-        if (ready?.ok) break;
-        if (attempt > 90) throw new Error('wrangler dev did not start');
-        await sleep(1000);
-      }
+    for (let attempt = 0; ; attempt += 1) {
+      const ready = await fetch(`${base}/.well-known/oauth-authorization-server`).catch(() => null);
+      if (ready?.ok) break;
+      if (attempt > 90) throw new Error('wrangler dev did not start');
+      await sleep(1000);
     }
     await admin.connect();
     await admin.query('SET ROLE uts_owner');

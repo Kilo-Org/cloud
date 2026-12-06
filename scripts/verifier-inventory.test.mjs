@@ -556,6 +556,15 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
   },
+  'services/uts/src/signin/cli-org-continuation.ts': {
+    reason:
+      'UTS, the issuer: checks a session-bound MAC for its own CLI organization SSO continuation, not a Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: [
+      "createHmac('sha256', sessionToken)",
+      "['kilo-uts-cli-org-sso', path, expires, outcome]",
+    ],
+  },
   'services/uts/src/bff/client-auth.ts': {
     reason:
       'UTS, the issuer (design section 5.1): kilo-web client authentication at UTS endpoints, an RFC 7523 private_key_jwt assertion under the KILO_WEB_CLIENT_JWKS keys; not a phase 4 verifier',

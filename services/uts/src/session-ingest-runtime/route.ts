@@ -21,15 +21,14 @@ import type { RuntimeTokenStore } from './store';
  * contract in `@kilocode/uts-contracts`, `session-ingest-runtime.ts`).
  *
  * Steps, each refusing before the next costs anything:
- * 1. the switch: off (404) unless `UTS_SESSION_INGEST_RUNTIME_MINT` is `on`;
- * 2. the caller: an STS token for audience `uts` and scope `uts:session-ingest.runtime-mint` of
+ * 1. the caller: an STS token for audience `uts` and scope `uts:session-ingest.runtime-mint` of
  *    the one runtime workload;
- * 3. the request: one parent lease, one root session, one organization or null;
- * 4. one SQL statement (src/session-ingest-runtime/store.ts): the parent is live and bound to
+ * 2. the request: one parent lease, one root session, one organization or null;
+ * 3. one SQL statement (src/session-ingest-runtime/store.ts): the parent is live and bound to
  *    exactly that workload, environment, root session and organization;
- * 5. one signer call for the one token, in the signer the parent's id picks.
+ * 4. one signer call for the one token, in the signer the parent's id picks.
  *
- * Every refusal of step 4 answers the same `invalid_grant`: the caller learns only that this
+ * Every refusal of step 3 answers the same `invalid_grant`: the caller learns only that this
  * parent does not mint, and the log line names why.
  */
 

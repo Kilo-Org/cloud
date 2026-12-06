@@ -22,25 +22,9 @@ const development = {
 };
 
 describe('released extension client registration', () => {
-  it('is off unless the environment sets the switch', () => {
-    expect(configOf(production).extensionReleaseClient).toBe(false);
-    expect(configOf(staging).extensionReleaseClient).toBe(false);
-    expect(configOf(development).extensionReleaseClient).toBe(false);
-  });
-
-  it('is on in production when configured', () => {
-    const enabled = configOf({ ...production, UTS_EXTENSION_RELEASE_CLIENT: 'on' });
-    expect(enabled.extensionReleaseClient).toBe(true);
-  });
-
-  it('refuses the switch outside production, where no separate identity exists', () => {
-    for (const vars of [
-      { ...staging, UTS_EXTENSION_RELEASE_CLIENT: 'on' },
-      { ...development, UTS_EXTENSION_RELEASE_CLIENT: 'on' },
-    ]) {
-      expect(() => configOf(vars)).toThrow(
-        /only production registers the released browser extension client/u
-      );
-    }
+  it('registers the released extension client in every environment', () => {
+    expect(configOf(production).extensionReleaseClient).toBe(true);
+    expect(configOf(staging).extensionReleaseClient).toBe(true);
+    expect(configOf(development).extensionReleaseClient).toBe(true);
   });
 });

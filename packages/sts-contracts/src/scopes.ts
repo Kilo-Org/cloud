@@ -889,6 +889,24 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
 } as const;
 
 /**
+ * The pages-dev Worker exchanges a sign-in code at the web app's `/api/pages-auth/exchange` with a
+ * scoped token instead of the shared deployment secret. Only the `pages-dev` workload may send it.
+ */
+export const STS_WEB_PAGES_AUTH_EXCHANGE = {
+  audience: 'web',
+  scope: 'web:pages-auth.exchange',
+} as const;
+
+/**
+ * The same Worker searches or resolves one organization member at
+ * `/api/pages-auth/organization-members`. Only `pages-dev` may send it.
+ */
+export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = {
+  audience: 'web',
+  scope: 'web:pages-auth.organization-members.read',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
@@ -903,7 +921,9 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
  * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`) and the Bouncer scopes (`STS_BOUNCER_*`). The
  * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
  * community contributions dashboard's opencode sync
- * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`).
+ * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`). The pages-auth pair
+ * (`STS_WEB_PAGES_AUTH_*`) is the pages-dev Worker's sign-in code exchange and member search at
+ * the web app.
  * The phase 2 C1 scopes are each one sender's call to the web app (the other `STS_WEB_*` pairs),
  * Cloud Agent's callbacks to Webhook Agent Ingest and Security Auto Analysis, the web app's calls
  * to the Code Review Worker (`STS_CODE_REVIEW_*`), its session access invalidation at Session
@@ -950,6 +970,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_MODELS_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+      STS_WEB_PAGES_AUTH_EXCHANGE.scope,
+      STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },

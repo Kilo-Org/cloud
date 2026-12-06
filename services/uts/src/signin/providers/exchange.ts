@@ -360,6 +360,14 @@ const IdTokenClaimsSchema = z.looseObject({
   hd: z.string().min(1).optional(),
 });
 
+/**
+ * The display facts a provider shows, read apart from the identity claims: an over-long value
+ * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
+ * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
+ */
+const ProfileNameSchema = z.string().min(1).max(256);
+const ProfilePictureSchema = z.string().min(1).max(2048);
+
 async function verifyIdToken(
   spec: OidcSpec,
   clientId: string,
@@ -425,6 +433,14 @@ async function oidcIdentity(
     claims.nonce === undefined ? spec.idTokenNonce === 'if_present' : claims.nonce === nonce;
   if (!nonceHolds) throw new ProviderError('refused', 'id_token_nonce');
   const email = normalizeEmail(claims.email);
+  // Google's hosted domain, only where Google proved the address: the claim is Google's alone.
+  const hostedDomain =
+    spec.emailProof === 'google' && claims.hd !== undefined && claims.hd.length <= 253
+      ? claims.hd
+      : undefined;
+  // Read apart: an over-long picture never drops a valid name, and the reverse.
+  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,
     issuer: claims.iss,
@@ -432,6 +448,12 @@ async function oidcIdentity(
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,
     workosOrganizationId: null,
+    profile: {
+      clientId: credentials.clientId,
+      ...(displayName === undefined ? {} : { name: displayName }),
+      ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
+      ...(hostedDomain === undefined ? {} : { hostedDomain }),
+    },
   };
 }
 
@@ -476,6 +498,7 @@ async function githubIdentity(
     emailProven: email !== null && primary?.verified === true,
     workosConnectionId: null,
     workosOrganizationId: null,
+    profile: { clientId: credentials.clientId },
   };
 }
 
@@ -518,6 +541,7 @@ async function discordIdentity(
     emailProven: email !== null && user.verified === true,
     workosConnectionId: null,
     workosOrganizationId: null,
+    profile: { clientId: credentials.clientId },
   };
 }
 

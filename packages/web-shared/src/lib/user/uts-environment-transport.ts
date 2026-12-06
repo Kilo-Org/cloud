@@ -132,8 +132,7 @@ export function utsEnvironmentTransportFor(
   // before the check below refuses it. All environments require an authenticated feed; only the
   // public key set is readable without a workload token.
   const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
-  const resolvedStsUrl =
-    environment === 'development' && stsUrl === '' ? LOCAL_STS_ISSUER : stsUrl;
+  const resolvedStsUrl = environment === 'development' && stsUrl === '' ? LOCAL_STS_ISSUER : stsUrl;
   const local = environment !== 'production' && LOOPBACK_STS_URL.test(resolvedStsUrl);
   if (!local && resolvedStsUrl !== STS_ISSUERS[stsEnvironment]) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };

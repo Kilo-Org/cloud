@@ -190,9 +190,7 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
  * binding calls name another host). There is no staging deployment, so staging names the local
  * Worker, on loopback.
  */
-function createReceiver(
-  routes: readonly InternalRouteContract[] = Object.values(RECEIVER_ROUTES)
-) {
+function createReceiver(routes: readonly InternalRouteContract[] = Object.values(RECEIVER_ROUTES)) {
   return createInternalServiceReceiver({
     receiver: RECEIVER,
     audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
@@ -230,9 +228,8 @@ export type AdminCredentialEnv = {
  * from configuration and code only; null when the STS environment is not configured.
  */
 export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
-  return (env.STS_ENVIRONMENT === 'production'
-    ? metadataReceiver
-    : nonProductionMetadataReceiver
+  return (
+    env.STS_ENVIRONMENT === 'production' ? metadataReceiver : nonProductionMetadataReceiver
   ).stsProtectedResourceMetadata(env);
 }
 

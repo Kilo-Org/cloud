@@ -40,9 +40,7 @@ export function productionWebInternalAuth(
 ): WebInternalAuthEnv {
   // Production sends only to `WEB_PRODUCTION_ORIGINS`: dropping the loopback issuer leaves no
   // path for the local origin allowance below.
-  return production
-    ? { ...env, WEB_INTERNAL_AUTH: 'sts', STS_ISSUER: undefined }
-    : env;
+  return production ? { ...env, WEB_INTERNAL_AUTH: 'sts', STS_ISSUER: undefined } : env;
 }
 
 // The web-app sender scopes live in `@kilocode/sts-contracts`; re-exported here for the senders
@@ -215,13 +213,7 @@ export async function webInternalCredential(
   url?: string,
   options?: { ctx?: ServiceTokensExecutionContext; signal?: AbortSignal }
 ): Promise<WebInternalCredential> {
-  const credential = await resolveWebInternalCredential(
-    env,
-    target,
-    legacy.secret,
-    url,
-    options
-  );
+  const credential = await resolveWebInternalCredential(env, target, legacy.secret, url, options);
   switch (credential.kind) {
     case 'sts':
       return { kind: 'ready', header: 'authorization', value: `Bearer ${credential.token}` };

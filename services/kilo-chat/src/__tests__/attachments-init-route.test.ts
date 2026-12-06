@@ -210,9 +210,8 @@ describe('POST /v1/attachments/init (user)', () => {
   });
 
   it('answers 503 with retry-after when the bundle is temporarily unavailable', async () => {
-    const { userId, conversationId, testEnv } = await createConversationAsUser(
-      'att-init-r2-outage'
-    );
+    const { userId, conversationId, testEnv } =
+      await createConversationAsUser('att-init-r2-outage');
     const userApp = makeUserApp(userId);
 
     secretsUnavailable = true;

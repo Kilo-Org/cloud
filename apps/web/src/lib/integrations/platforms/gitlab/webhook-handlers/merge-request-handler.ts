@@ -216,12 +216,11 @@ export async function handleMergeRequestCodeReview(
     // Recover the credential first: a missing or broken stored project credential must still be
     // usable once the caller's live grant covers this project. The checkout check below keeps its
     // exactness because it runs on the credential this call just resolved.
+    // Recovery runs first: a stored credential that is missing or broken is re-provisioned under
+    // the caller's live grant. The checkout check below then verifies the exact checkout with the
+    // credential this call resolved.
     const boundAccessToken = binding
-      ? await getValidGitLabProjectAccessToken(
-          binding.integration,
-          binding.projectId,
-          credentialActor
-        )
+      ? await getOrCreateProjectAccessToken(binding.integration, binding.projectId, credentialActor)
       : undefined;
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {

@@ -15,6 +15,7 @@ const mockSetCommitStatus = jest.fn();
 const mockIsMergeCommit = jest.fn();
 const mockGetIntegrationById = jest.fn();
 const mockGetOrCreateProjectAccessToken = jest.fn();
+const mockGetValidGitLabProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
@@ -68,6 +69,8 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getOrCreateProjectAccessToken: (...args: unknown[]) => mockGetOrCreateProjectAccessToken(...args),
+  getValidGitLabProjectAccessToken: (...args: unknown[]) =>
+    mockGetValidGitLabProjectAccessToken(...args),
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
 }));
 
@@ -169,6 +172,7 @@ beforeEach(() => {
     metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
   });
   mockGetOrCreateProjectAccessToken.mockResolvedValue('prat-token');
+  mockGetValidGitLabProjectAccessToken.mockResolvedValue('prat-token');
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
 });
 

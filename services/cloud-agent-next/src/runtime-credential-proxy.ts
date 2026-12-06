@@ -181,7 +181,7 @@ export async function issueRuntimeCredentialProxyHandle(
 export class RuntimeHandleVerificationUnavailable extends Error {}
 
 export function isUtsRuntimeHandle(value: string): boolean {
-  if (value.length > 4096) return false;
+  if (typeof value !== 'string' || value.length > 4096) return false;
   try {
     const { typ, alg } = decodeProtectedHeader(value);
     return typ === 'uts-runtime-handle' && alg === 'UTS-opaque';

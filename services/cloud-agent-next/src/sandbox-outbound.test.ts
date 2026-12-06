@@ -2020,10 +2020,7 @@ describe('handleManagedScmOutbound container outbound body limit', () => {
   });
 
   it('names the container outbound limit when a declared push body exceeds it', async () => {
-    const forward = vi.fn(async (request: Request) => {
-      await request.arrayBuffer();
-      return new Response(null, { status: 413 });
-    });
+    const forward = vi.fn().mockResolvedValue(new Response(null, { status: 413 }));
     vi.stubGlobal('fetch', forward);
 
     const response = await handleOutbound(
@@ -2046,7 +2043,7 @@ describe('handleManagedScmOutbound container outbound body limit', () => {
         upstreamStatus: 413,
         bodyLimitBytes: BODY_LIMIT_BYTES,
         declaredBodyBytes: BODY_LIMIT_BYTES + 1,
-        forwardedBodyBytes: Buffer.byteLength(PACK_BODY),
+        forwardedBodyBytes: null,
       })
     );
   });
@@ -2067,6 +2064,36 @@ describe('handleManagedScmOutbound container outbound body limit', () => {
     );
     expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ upstreamStatus: 413 })
+    );
+    const fields = JSON.stringify(logging.logger.withFields.mock.calls);
+    expect(fields).not.toContain('bodyLimitBytes');
+    expect(fields).not.toContain('container-outbound-body-limit');
+  });
+
+  it('leaves a non-push managed 413 unchanged above the same limit', async () => {
+    const upstream = new Response('synthetic lfs rejection', { status: 413 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream));
+
+    const response = await handleOutbound(
+      new Request('https://github.com/acme/repo.git/info/lfs/objects/batch', {
+        method: 'POST',
+        headers: {
+          Authorization: basicCredential(CAPABILITY),
+          'Content-Type': 'application/vnd.git-lfs+json',
+          'Content-Length': String(BODY_LIMIT_BYTES + 1),
+        },
+        body: '{"operation":"upload"}',
+      }),
+      createEnv(githubRedeem())
+    );
+
+    expect(response).toBe(upstream);
+    expect(await response.text()).toBe('synthetic lfs rejection');
+    expect(logging.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Managed SCM upstream error response'
+    );
+    expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ route: 'git-lfs', upstreamStatus: 413 })
     );
     const fields = JSON.stringify(logging.logger.withFields.mock.calls);
     expect(fields).not.toContain('bodyLimitBytes');

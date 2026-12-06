@@ -30,6 +30,19 @@ export function declaredRequestBodyBytes(request: Request): number | null {
 }
 
 /**
+ * A managed git push: the receive-pack POST. Other managed bodies (Git LFS uploads, API calls)
+ * have their own limits and remedies, so the push classification does not cover them.
+ */
+export function isManagedReceivePackPost(request: Request): boolean {
+  if (request.method !== 'POST') return false;
+  try {
+    return new URL(request.url).pathname.endsWith('/git-receive-pack');
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Wraps the request body in a pass-through stream that counts the bytes handed to the upstream
  * request. Returns undefined when the request has no body. The count is complete only after the
  * runtime has read the whole body, so a rejected upload reports the bytes observed so far.
@@ -57,7 +70,9 @@ export function countForwardedRequestBodyBytes(
 /**
  * Selects the container outbound request-body cap as the cause of an observed 413. A declared
  * length above the cap, or bytes that reached it through the streamed body, cannot pass the
- * container outbound hop, so the 413 is the platform's, not the SCM provider's.
+ * container outbound hop, so the 413 is inferred to be the platform's, not the SCM provider's.
+ * It is not proof: an account with a raised limit can also receive a provider 413 above the
+ * default, and a fixed-length body records no forwarded count at all.
  */
 export function containerOutboundBodyLimitCause(
   status: number,

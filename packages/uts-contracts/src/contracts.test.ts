@@ -152,9 +152,9 @@ describe('BFF attribution resource scopes', () => {
     expect(
       bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, false)
     ).toEqual([]);
-    expect(
-      bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, true)
-    ).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+    expect(bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, true)).toEqual(
+      BFF_ATTRIBUTION_RESOURCE_SCOPES
+    );
   });
 });
 

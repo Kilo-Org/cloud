@@ -1427,12 +1427,16 @@ describe('authorization-server metadata for kilo-web', () => {
     const unset = metadata({}, false);
     expect(unset.token_endpoint_auth_methods_supported).toEqual(['none']);
     expect(unset).not.toHaveProperty('token_endpoint_auth_signing_alg_values_supported');
-    expect(unset.grant_types_supported).toContain('urn:ietf:params:oauth:grant-type:token-exchange');
+    expect(unset.grant_types_supported).toContain(
+      'urn:ietf:params:oauth:grant-type:token-exchange'
+    );
 
     const ready = metadata({}, true);
     expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'private_key_jwt']);
     expect(ready).toMatchObject({ token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] });
-    expect(ready.grant_types_supported).toContain('urn:ietf:params:oauth:grant-type:token-exchange');
+    expect(ready.grant_types_supported).toContain(
+      'urn:ietf:params:oauth:grant-type:token-exchange'
+    );
   });
 });
 

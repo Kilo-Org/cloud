@@ -69,6 +69,10 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { benchmarkRefusalResponse } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import {
   getGatewaySettingsRefusal,
   getOrganizationGatewaySettings,
   NO_ORGANIZATION_GATEWAY_SETTINGS,
@@ -427,8 +431,14 @@ export function gatewayUsageContextBase(
   opts: { requestStartedAt: number }
 ) {
   const { fraudHeaders, projectId, xKiloCodeVersion } = extractFraudAndProjectHeaders(request);
+  // An organization bot key is not a person: publish under the organization's own bot usage id so
+  // the member-allowance upsert finds no membership. The organization row still pays.
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
   const context = {
-    kiloUserId: caller.user.id,
+    kiloUserId:
+      organizationBot && caller.kind === 'signed-in' && caller.organizationId
+        ? organizationBotUsageUserId(caller.organizationId)
+        : caller.user.id,
     organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,
     fraudHeaders,
     project_id: projectId,
@@ -440,7 +450,7 @@ export function gatewayUsageContextBase(
       extractHeaderAndLimitLength(request, 'x-kilo-session'),
     parent_session_id: extractParentSessionId(request),
     posthog_distinct_id: caller.kind === 'signed-in' ? caller.user.google_user_email : undefined,
-    prior_microdollar_usage: caller.user.microdollars_used,
+    prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
     custom_llm_pricing: null,
     max_tokens: null,

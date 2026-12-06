@@ -40,9 +40,11 @@ function configureVerifier(): Verifier<true> | null {
   // An org bot key is a first-party operator credential: UTS grants no other workload its
   // lookup. A local run reads the same route through its loopback STS stand-in, so keys minted by
   // the local UTS are accepted instead of refused as `bot_key_not_accepted`.
+  // A local run names its loopback STS in STS_URL; the loopback issuer is the local default.
+  const localStsIssuer = process.env.STS_URL ?? LOCAL_STS_ISSUER;
   const botKeyToken = (request: Parameters<typeof stsServiceToken>[1]) =>
     environment === 'development'
-      ? stsServiceTokenFrom(LOCAL_STS_ISSUER, request)
+      ? stsServiceTokenFrom(localStsIssuer, request)
       : stsServiceToken(environment, request);
   const botKeys = {
     lookup: utsBotKeyLookupPort(

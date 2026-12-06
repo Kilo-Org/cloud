@@ -24,9 +24,13 @@ export async function checkDirectProviderAccess(params: {
   provider: string;
   isFreeUsage: boolean;
   hasByok: boolean;
+  /** An organization bot key pays from the organization alone. */
+  organizationBot?: boolean;
 }): Promise<DirectProviderAccessResult> {
-  const { user, organizationId, model, provider } = params;
-  const account = await readGatewayBalance(user, organizationId, model);
+  const { user, organizationId, model, provider, organizationBot } = params;
+  const account = await readGatewayBalance(user, organizationId, model, {
+    organizationBot: organizationBot === true,
+  });
   const { balance, plan, payer } = account;
 
   // Answered without the full credits response, which reads payment and top-up
@@ -37,6 +41,7 @@ export async function checkDirectProviderAccess(params: {
       organizationId,
       account,
       exempt: params.isFreeUsage || params.hasByok,
+      organizationBot: organizationBot === true,
     })
   ) {
     return {

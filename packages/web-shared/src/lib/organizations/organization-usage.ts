@@ -181,7 +181,10 @@ export async function getBalanceForOrganizationUser(
   if (
     funding === 'usage' &&
     auto_top_up_enabled &&
-    (require_seats || microdollar_limit == null || microdollar_limit > (microdollar_usage || 0))
+    (require_seats ||
+      ignoreUserAllowance ||
+      microdollar_limit == null ||
+      microdollar_limit > (microdollar_usage || 0))
   ) {
     after(() =>
       maybePerformOrganizationAutoTopUp({

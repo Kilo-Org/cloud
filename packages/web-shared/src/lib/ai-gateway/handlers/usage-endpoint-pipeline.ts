@@ -1,3 +1,4 @@
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
@@ -246,7 +247,9 @@ export async function handleUsageEndpointRequest<Body>(
   // Anonymous callers can only use free models, so they have no balance or organization to check.
   const account =
     caller.kind === 'signed-in'
-      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased)
+      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased, {
+          organizationBot: isOrganizationBot(caller.botId),
+        })
       : undefined;
   const gatewaySettings = await resolveOrganizationGatewaySettings({
     organizationId,
@@ -324,6 +327,7 @@ export async function handleUsageEndpointRequest<Body>(
       organizationId,
       account,
       exempt: usageContext.is_free || !!userByok,
+      organizationBot: caller.botId !== undefined && isOrganizationBot(caller.botId),
     });
     if (creditsBlocked) return await creditsBlocked();
 

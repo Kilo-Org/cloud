@@ -235,11 +235,17 @@ export async function creditsBlockedResponse(params: {
   /** An organization bot key never reads or resumes a member's own payments or top-up. */
   organizationBot?: boolean;
 }) {
-  if (
-    !params.organizationBot &&
-    !params.balanceLimitedByUserAllowance &&
-    (await isAutoTopUpInFlight({ userId: params.user.id, organizationId: params.organizationId }))
-  ) {
+  // An organization bot key still reports the organization's own in-flight top-up as retryable;
+  // only the member's personal lock is irrelevant to it.
+  const inFlight = params.organizationBot
+    ? params.organizationId !== undefined &&
+      (await isAutoTopUpInFlight({ organizationId: params.organizationId }))
+    : !params.balanceLimitedByUserAllowance &&
+      (await isAutoTopUpInFlight({
+        userId: params.user.id,
+        organizationId: params.organizationId,
+      }));
+  if (inFlight) {
     return topUpInProgressResponse();
   }
   return await usageLimitExceededResponse(

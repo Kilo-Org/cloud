@@ -36,6 +36,11 @@ type LookupDeps = {
   callers: ServiceTokenVerifier;
   /** The one STS scope a caller's service token must carry. */
   scope: string;
+  /**
+   * A local run reaches its own UTS over plain loopback HTTP. Only the bot-key lookup sets it,
+   * and only in development; a deployed route keeps the HTTPS-only boundary.
+   */
+  allowLocalDevelopment?: boolean;
   /** Schedules the display-only `last_used_at` touch; it must not delay or fail the answer. */
   touch?: (id: string) => void;
   lookup: (hash: string, target: PatLookupTarget) => Promise<LookupAnswer>;
@@ -68,7 +73,10 @@ async function serve(
     case 'unavailable':
       return lookupResponse(caller);
   }
-  if (deps.environment === 'development' || caller.workload !== 'ai-gateway') {
+  if (
+    (deps.environment === 'development' && deps.allowLocalDevelopment !== true) ||
+    caller.workload !== 'ai-gateway'
+  ) {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
 
@@ -105,11 +113,28 @@ function lookupResponse(result: LookupAnswer): Response {
   }
 }
 
+/** A development-only loopback origin: 127.0.0.1, [::1] or localhost, over plain HTTP. */
+function isLoopbackUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'http:' &&
+      (url.hostname === '127.0.0.1' || url.hostname === '[::1]' || url.hostname === 'localhost')
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function handleLookup(request: Request, deps: LookupDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  if (!request.url.startsWith('https://') || request.url.includes('?')) {
+  const loopback =
+    deps.allowLocalDevelopment === true &&
+    deps.environment === 'development' &&
+    isLoopbackUrl(request.url);
+  if ((!request.url.startsWith('https://') && !loopback) || request.url.includes('?')) {
     return jsonResponse({ error: 'invalid_request' }, 400);
   }
   const authorization = request.headers.get('authorization');
@@ -176,6 +201,7 @@ export async function handleBotKeyLookup(
     environment: deps.environment,
     callers: deps.callers,
     scope: STS_UTS_BOT_KEY_LOOKUP.scope,
+    allowLocalDevelopment: deps.environment === 'development',
     ...(deps.touch === undefined ? {} : { touch: deps.touch }),
     lookup: async (hash, target) => {
       const result = await deps.lookup(hash, target);

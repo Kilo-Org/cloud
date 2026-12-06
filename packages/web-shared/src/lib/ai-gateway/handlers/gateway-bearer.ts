@@ -388,9 +388,10 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
 }
 
 /** Public catalog routes preserve the legacy fallback only for the legacy path. */
-export async function getGatewayCatalogAuth(headers: Headers) {
-  const bearer = await resolveGatewayBearer(headers);
-  if (bearer.kind !== 'legacy') return authorizePresentedBearer(bearer, headers);
+/** The bearer the catalog route resolves; passed in so the route can see its kind too. */
+export async function getGatewayCatalogAuth(headers: Headers, bearer?: GatewayBearer) {
+  const decision = bearer ?? (await resolveGatewayBearer(headers));
+  if (decision.kind !== 'legacy') return authorizePresentedBearer(decision, headers);
   try {
     const auth = await getUserFromAuth(LEGACY_AUTH);
     return auth?.user ? auth : null;

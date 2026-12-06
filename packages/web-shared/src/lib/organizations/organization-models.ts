@@ -51,8 +51,12 @@ import {
 function chatGptByokOwner(
   organizationId: string,
   subject: OrganizationPolicySubject,
-  audience: OrganizationModelAudience
+  audience: OrganizationModelAudience,
+  organizationBot = false
 ): OpenAiChatGptOwner | null {
+  // A bot key has no ChatGPT plan of its own and must never borrow a member's: only the
+  // organization's shared-services connection may mark models for it.
+  if (organizationBot) return openAiChatGptSharedServicesOwner(organizationId);
   if (audience === 'shared_services') return openAiChatGptSharedServicesOwner(organizationId);
   if (subject.type === 'member') return { kiloUserId: subject.kiloUserId, organizationId };
   return null;
@@ -65,8 +69,11 @@ export async function getAvailableModelsForOrganization(
   {
     fromDb = db,
     countryCode,
+    organizationBot = false,
   }: {
     fromDb?: typeof db;
+    /** An organization bot key: shared-services connections only, never a member's. */
+    organizationBot?: boolean;
     /** The requester's Vercel IP country; custom LLMs denied there are left out.
      * Null lists every custom LLM, for callers that do not serve a request. */
     countryCode: string | null;
@@ -122,7 +129,7 @@ export async function getAvailableModelsForOrganization(
     ))
   );
 
-  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience);
+  const chatGptOwner = chatGptByokOwner(organizationId, subject, audience, organizationBot);
   if (chatGptOwner) {
     availableModels = await tagOpenAiChatGptByokModels(chatGptOwner, availableModels);
   }

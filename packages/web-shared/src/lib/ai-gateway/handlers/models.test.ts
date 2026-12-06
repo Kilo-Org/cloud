@@ -166,7 +166,7 @@ describe('GET /api/openrouter/models', () => {
       'org-1',
       { type: 'member', kiloUserId: 'user-id' },
       'member',
-      { fromDb: {}, countryCode: 'CU' }
+      { fromDb: {}, countryCode: 'CU', organizationBot: false }
     );
   });
 

@@ -1,3 +1,4 @@
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
@@ -203,6 +204,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     provider: fimProvider,
     isFreeUsage: usageContext.is_free,
     hasByok: !!userByokEntry,
+    organizationBot: isOrganizationBot(caller.botId),
   });
   if (accessResult.rejection) return accessResult.rejection;
   const { balance, plan, payer } = accessResult.access;

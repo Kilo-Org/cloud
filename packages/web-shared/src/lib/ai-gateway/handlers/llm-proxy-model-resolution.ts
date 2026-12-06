@@ -362,6 +362,7 @@ async function resolveAutoModelId(
     return await decideCustomRouter({
       reference,
       ...caller,
+      organizationBot: isOrganizationBot(caller.botId),
       // The gateway serves an entry stored with a bespoke id of a catalog-mode key under its catalog
       // id, so that id is what policy checks; the worker still knows the entry by its stored id.
       deniedModelIds: async candidateIds => {

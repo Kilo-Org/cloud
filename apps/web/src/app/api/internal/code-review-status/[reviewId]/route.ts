@@ -1298,15 +1298,12 @@ async function updatePRGateCheck(
     if (state === 'running') {
       try {
         await recordGitLabRunningStatus({ codeReviewId: review.id, sha: review.head_sha });
-      } catch (statusRecordError) {
+      } catch {
         // Best effort: a lost confirmation only makes a later running callback
-        // post a duplicate that the adapter accepts.
+        // post a duplicate that the adapter accepts. The raw error can carry the
+        // bound review ID and commit, so log only the stable event.
         logExceptInTest('[code-review-status] Failed to record GitLab running status', {
-          reviewId: review.id,
-          error:
-            statusRecordError instanceof Error
-              ? statusRecordError.message
-              : String(statusRecordError),
+          reason: 'write_failed',
         });
       }
     }

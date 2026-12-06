@@ -36,7 +36,7 @@ import {
   getTableColumns,
   type SQL,
 } from 'drizzle-orm';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type {
   CodeReviewThreadResolutionBinding,
   ReviewGuidelineImport,
@@ -1800,9 +1800,11 @@ export async function recordGitLabRunningStatus(params: {
       .set({ gitlab_running_status_sha: params.sha })
       .where(eq(cloud_agent_code_reviews.id, params.codeReviewId));
   } catch (error) {
-    captureException(error, {
+    // The raw Drizzle error and its bound parameters carry the review ID and
+    // commit. Keep one stable event with neither.
+    captureMessage('Code review GitLab running status confirmation failed', {
+      level: 'error',
       tags: { operation: 'recordGitLabRunningStatus' },
-      extra: params,
     });
     throw error;
   }

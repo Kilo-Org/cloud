@@ -1,3 +1,9 @@
+const mockCaptureMessage = jest.fn();
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+}));
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
@@ -3165,6 +3171,25 @@ describe('recordGitLabRunningStatus', () => {
       where: eq(cloud_agent_code_reviews.id, reviewId),
     });
     expect(stored?.gitlab_running_status_sha).toBe('commit-b');
+  });
+
+  it('reports one stable event without bound parameters when the write fails', async () => {
+    mockCaptureMessage.mockClear();
+
+    await expect(
+      recordGitLabRunningStatus({
+        codeReviewId: 'invented-not-a-uuid',
+        sha: 'invented-sha-9c1f',
+      })
+    ).rejects.toThrow();
+
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      'Code review GitLab running status confirmation failed',
+      { level: 'error', tags: { operation: 'recordGitLabRunningStatus' } }
+    );
+    const serialized = JSON.stringify(mockCaptureMessage.mock.calls);
+    expect(serialized).not.toContain('invented-sha-9c1f');
+    expect(serialized).not.toContain('invented-not-a-uuid');
   });
 });
 

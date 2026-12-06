@@ -24,7 +24,10 @@ import type * as AccountAccessModule from '@kilocode/worker-utils/account-access
 import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
-import { BUNDLE_REVALIDATE_AFTER_SECONDS } from '@kilocode/sts-contracts';
+import {
+  BUNDLE_REVALIDATE_AFTER_SECONDS,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+} from '@kilocode/sts-contracts';
 import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
@@ -2111,7 +2114,9 @@ describe('client eval proxy', () => {
     });
     const [url, init] = benchmarkFetch.mock.calls[0] ?? [];
     expect(new URL(String(url)).pathname).toBe(CUSTOM_ROUTER_EVAL_PLAN_PATH);
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer internal-secret');
+    expect(new Headers(init?.headers).get('authorization')).toBe(
+      `Bearer sts-${STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope}`
+    );
   });
 
   it('bills an organization router upload to the organization', async () => {
@@ -2349,11 +2354,26 @@ describe('custom router user bearer acceptance', () => {
   });
 
   it('honors a broker denial after a warm UTS request', async () => {
-    const broker = stsBinding({
-      NEXTAUTH_SECRET,
-      INTERNAL_API_SECRET: 'internal-secret',
-      AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
-    });
+    const broker = {
+      ...stsBinding({
+        NEXTAUTH_SECRET,
+        INTERNAL_API_SECRET: 'internal-secret',
+        AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
+      }),
+      async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+        return {
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued' as const,
+            audience,
+            scope,
+            token: `sts-${scope}`,
+            jti: `jti-${scope}`,
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        };
+      },
+    };
     const getBundle = vi.spyOn(broker, 'getBundle');
     const target = utsEnv({ STS: broker });
     const decide = async () =>

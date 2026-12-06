@@ -284,9 +284,10 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   // Import the client only after setting the switch read at module load.
   beforeEach(() => {
     jest.resetModules();
-    mint.mockReset().mockResolvedValue({ kind: 'token', token: 'chat-token' });
-    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-      serviceSenderToken: mint,
+    mint.mockReset().mockResolvedValue('chat-token');
+    jest.doMock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+      stsCallerToken: mint,
     }));
     process.env.KILO_CHAT_SENDER_AUTH = 'sts';
     process.env.VERCEL_ENV = 'production';
@@ -298,7 +299,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   afterEach(() => {
     jest.useRealTimers();
     process.env = { ...originalEnv };
-    jest.dontMock('@kilocode/web-shared/lib/service-sender-sts');
+    jest.dontMock('@kilocode/web-shared/lib/sts-service-tokens');
     jest.restoreAllMocks();
   });
 
@@ -369,20 +370,21 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses STS in local development even against loopback', async () => {
+  it('mints from the loopback STS in local development', async () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     process.env.KILO_CHAT_INTERNAL_URL = 'http://localhost:8801';
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
-    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(jsonResponse(SUCCESS_BODY));
 
-    await expect(send(VALID_PARAMS)).resolves.toMatchObject({
-      ok: false,
-      delivery: 'refused',
-      error: expect.stringContaining('requires Vercel production'),
+    await expect(send(VALID_PARAMS)).resolves.toMatchObject({ ok: true });
+    expect(mint).toHaveBeenCalledWith('development', {
+      audience: 'kilo-chat',
+      scope: 'kilo-chat:messages.post-as-user',
     });
-    expect(mint).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer chat-token');
   });
 
   it('refuses STS with only the public URL, without minting or fetching', async () => {
@@ -403,7 +405,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
 
   it('classifies a credential deadline as a retryable pre-send failure', async () => {
     jest.useFakeTimers();
-    const held = Promise.withResolvers<{ kind: 'token'; token: string }>();
+    const held = Promise.withResolvers<string>();
     mint.mockReturnValueOnce(held.promise);
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
     const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
@@ -418,14 +420,14 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
       error: 'kilo-chat credential was not available before the deadline',
       status: null,
     });
-    held.resolve({ kind: 'token', token: 'chat-token' });
+    held.resolve('chat-token');
     await jest.advanceTimersByTimeAsync(0);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('gives fetch only the remaining deadline after a delayed mint', async () => {
     jest.useFakeTimers();
-    const held = Promise.withResolvers<{ kind: 'token'; token: string }>();
+    const held = Promise.withResolvers<string>();
     mint.mockReturnValueOnce(held.promise);
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
     const timeout = jest.spyOn(AbortSignal, 'timeout');
@@ -435,7 +437,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     await jest.advanceTimersByTimeAsync(3_999);
     expect(fetchSpy).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
-    held.resolve({ kind: 'token', token: 'chat-token' });
+    held.resolve('chat-token');
     await expect(result).resolves.toMatchObject({ ok: true });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(timeout).toHaveBeenCalledTimes(1);
@@ -483,7 +485,12 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   );
 
   it('classifies a transient mint outage as retryable and sends nothing', async () => {
-    mint.mockResolvedValueOnce({ kind: 'failed', failure: { reason: 'unavailable' } });
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5 },
+        { audience: 'kilo-chat', scope: 'kilo-chat:messages.post-as-user' }
+      )
+    );
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
     const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
@@ -499,10 +506,12 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   });
 
   it('classifies an STS denial as non-retryable and sends nothing', async () => {
-    mint.mockResolvedValueOnce({
-      kind: 'failed',
-      failure: { errorName: 'ServiceTokenError', reason: 'denied', deniedReason: 'not_entitled' },
-    });
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'denied', deniedReason: 'identity_rejected' },
+        { audience: 'kilo-chat', scope: 'kilo-chat:messages.post-as-user' }
+      )
+    );
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
     const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 

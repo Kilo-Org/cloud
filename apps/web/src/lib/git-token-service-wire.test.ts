@@ -57,7 +57,9 @@ jest.mock('./internal-api-auth', () => ({
   webStsDeployment: (...args: unknown[]) => mockDeployment(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
   stsServiceTokenFrom: (...args: unknown[]) => mockStsFrom(...args),
+  stsCallerToken: (...args: unknown[]) => mockServiceToken(...args),
 }));
 const mockGitLabForgeBearer = jest.fn();
 jest.mock('./integrations/platforms/gitlab/forge-grant', () => ({
@@ -83,9 +85,6 @@ jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
     () =>
     (...args: unknown[]) =>
       mockReadSecret(...args),
-}));
-jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-  serviceSenderToken: (...args: unknown[]) => mockServiceToken(...args),
 }));
 jest.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }), { virtual: true });
 jest.mock('./integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({}));
@@ -225,7 +224,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
       path => STS_GIT_TOKEN_SERVICE_ROUTES[path].scope === spec.scope
     );
     if (!route) throw new Error('Unexpected STS scope');
-    return { kind: 'token', token: await mint(route) };
+    return await mint(route);
   });
   const sent: { path: string; headers: Headers; status: number; noStore: string | null }[] = [];
   let ensureRequest: Request | undefined;
@@ -837,7 +836,7 @@ it('refuses an off-origin destination before requesting either credential', asyn
   mockDestination = 'https://untrusted.example.test';
   await expect(
     gitTokenServiceAuth(disconnect, userId, undefined, JSON.stringify(expected))
-  ).rejects.toThrow('Invalid Git token service STS destination');
+  ).rejects.toThrow('Service credential refused: insecure_url');
   expect(mockServiceToken).not.toHaveBeenCalled();
   expect(mockReadSecret).not.toHaveBeenCalled();
 });
@@ -845,10 +844,7 @@ it('refuses an off-origin destination before requesting either credential', asyn
 it('does not send or downgrade when either STS credential is unavailable', async () => {
   process.env[senderFlag] = 'sts';
   const { sent, nextAuthGet } = await fixture('legacy-and-sts');
-  mockServiceToken.mockResolvedValueOnce({
-    kind: 'failed',
-    failure: { errorName: 'FixtureFailure' },
-  });
+  mockServiceToken.mockRejectedValueOnce(new Error('FixtureFailure'));
   await expect(disconnectStoredGitHubUserAuthorization(userId, expected)).rejects.toThrow();
   expect(mockServiceToken).toHaveBeenCalledTimes(1);
   expect(mockReadSecret).not.toHaveBeenCalled();

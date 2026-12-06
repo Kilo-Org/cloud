@@ -190,8 +190,8 @@ async function postExportWorker(
   if (!baseUrl) return null;
   const credential = await serviceSenderHeaders({
     sender: resolveServiceSenderAuth({
-      // Production sends only the scoped STS token; staging keeps the shared-secret profile.
-      auth: process.env.VERCEL_ENV === 'production' ? 'sts' : process.env[SENDER_AUTH],
+      // Confirmed production resolves `sts` itself; staging keeps the shared-secret profile.
+      auth: process.env[SENDER_AUTH],
       url: configuredUrl,
       productionOrigin: `https://${DEPLOYED_EXPORT_WORKER_HOST}`,
       runtime: process.env,

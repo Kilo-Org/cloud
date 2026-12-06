@@ -175,7 +175,6 @@ const PRODUCTION_STRICT_SELECTORS = [
 ] as const;
 const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
-  'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
@@ -1194,8 +1193,6 @@ describe('the /api/internal protected-resource metadata', () => {
   });
 
   it('never advertises the retired bot mint scopes', async () => {
-    process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
-
     const document = (await (await internalResourceMetadata()).json()) as {
       scopes_supported: string[];
     };

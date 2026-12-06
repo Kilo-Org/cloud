@@ -19,7 +19,6 @@ Copy `.dev.vars.example` to `.dev.vars` for local development. Required values a
 - `INTERNAL_API_SECRET`: Shared secret for internal Cloud Agent Next procedures; non-production
   only, because production pins the caller to `sts`.
 - `CALLBACK_TOKEN_SECRET`: HMAC secret used to derive callback tokens.
-- `BACKEND_AUTH_TOKEN`: Token authenticating Next.js requests to this worker.
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
 Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
@@ -74,22 +73,23 @@ The review Durable Object writes `running` and failure status to the web app's
 `POST /api/internal/code-review-status/{reviewId}` itself. Its credential is
 `CODE_REVIEW_STATUS_CALLBACK_AUTH` (`src/status-callback-auth.ts`):
 
-- absent, empty or `legacy`: the `X-Callback-Token` derived from `CALLBACK_TOKEN_SECRET`, as before;
-- `sts`: a `web:code-review.status-callback` STS bearer minted over the `STS` binding
-  (`props.caller` `kilo-code-review-worker`) and the private review-attempt proof.
-  The request never follows redirects or falls back to the legacy credential.
+- production (`ENVIRONMENT=production`) always sends `sts`, whatever the switch says: a
+  `web:code-review.status-callback` STS bearer minted over the `STS` binding
+  (`props.caller` `kilo-code-review-worker`) and the private review-attempt proof. The token is
+  minted only for the web app's canonical origin (`API_URL`); a request never follows redirects
+  and never falls back to the legacy credential;
+- outside production, absent, empty or `legacy` sends the `X-Callback-Token` derived from
+  `CALLBACK_TOKEN_SECRET`, as before; `sts` selects the same scoped bearer.
 
-Deploy the Web dual receiver and this Worker before enabling either sender. Cloud Agent Next has
-its own `CALLBACK_SENDER_AUTH_CODE_REVIEW` switch; do not enable it until callbacks registered
-before the attempt proof was introduced have drained. The status sender uses
-`CODE_REVIEW_STATUS_CALLBACK_AUTH`. Both selectors stay unset by default. Restore dual on the
-receiver before returning a sender to legacy.
+Cloud Agent Next has its own `CALLBACK_SENDER_AUTH_CODE_REVIEW` switch; do not enable it until
+callbacks registered before the attempt proof was introduced have drained.
 
 ### Review route credentials
 
 Web calls the review routes with an STS service token in `Authorization: Bearer`
-(`CODE_REVIEW_WORKER_SENDER_AUTH=sts`, `src/backend-auth.ts`). The shared `BACKEND_AUTH_TOKEN`
-bearer is no longer accepted on the review routes; `/health` and unmatched paths keep it.
+(`src/backend-auth.ts`). The shared
+`BACKEND_AUTH_TOKEN` bearer is retired: the Worker no longer holds it, `/health` is public and
+unmatched paths answer 404.
 
 The STS token must carry audience `code-review`, the scope of its route and the `web` workload,
 from the issuer of `STS_ENVIRONMENT` (`production`, or `development` for `wrangler dev`; there is

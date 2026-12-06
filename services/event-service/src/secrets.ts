@@ -87,9 +87,6 @@ export async function readEventServiceSecret(
   }
   if (source === 'secrets-store') return readLegacySecret(env, name);
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
-  }
   const value = await workerSecretsFor(binding).get(name, ctx);
   logStsReadOnce(value);
   return value;

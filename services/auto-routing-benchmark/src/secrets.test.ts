@@ -13,7 +13,6 @@ import { stsBinding as makeStsBinding } from './test-support/sts-bundle';
 const NAMES: AutoRoutingBenchmarkSecretName[] = [
   'BENCHMARK_CASE_CAPABILITY_SECRET',
   'INTERNAL_API_SECRET',
-  'BOT_TOKEN_MINT_SECRET',
   'OPENROUTER_API_KEY',
 ];
 const ETAG = '"0123456789abcdef"';

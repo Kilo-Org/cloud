@@ -8,7 +8,6 @@ import {
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_PAGES_AUTH_EXCHANGE,
@@ -356,11 +355,6 @@ const RECEIVER_EDGES = {
       },
     ],
   },
-  benchmark_bot_mint: {
-    nonProductionSwitch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
-    legacyHeaders: [],
-    grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
-  },
   auto_routing_pool_pins: {
     nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
@@ -499,11 +493,8 @@ const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
   UTS_SECURITY_PRINCIPAL_SCOPE,
 ];
 
-/** The Web bot mint's two STS scopes: the whole mint retires as one route, so both leave with it. */
-const RETIRED_BOT_MINT_SCOPES: readonly string[] = [
-  STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-];
+/** The Web bot mint's STS scope: the whole mint retires as one route, so it leaves with it. */
+const RETIRED_BOT_MINT_SCOPES: readonly string[] = [STS_WEB_WATCH_BOT_TOKEN_MINT.scope];
 
 function toNextResponse(response: Response): NextResponse {
   return new NextResponse(response.body, { status: response.status, headers: response.headers });

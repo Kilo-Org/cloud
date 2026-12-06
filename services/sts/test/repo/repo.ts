@@ -20,10 +20,8 @@ export const policyDir = join(serviceRoot, 'policy');
 export const SHARED_SECRET_NAMES: readonly string[] = [
   'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
-  'AI_ATTRIBUTION_ADMIN_SECRET',
   'CALLBACK_TOKEN_SECRET',
   'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-  'CODE_REVIEW_WORKER_AUTH_TOKEN',
   // Held by several Workloads (auto-routing and o11y, auto-routing and its benchmark Worker).
   'O11Y_CF_AE_API_TOKEN',
   'OPENROUTER_API_KEY',

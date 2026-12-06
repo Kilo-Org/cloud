@@ -203,9 +203,10 @@ while :; do
       retryable_curl_exit "$curl_exit" ||
         fail "STS GitHub App token request failed (curl exit $curl_exit)"
       problem="STS GitHub App token request failed (curl exit $curl_exit)"
-    elif [[ $status == 503 ]]; then
+    elif [[ $status == 408 || $status == 503 ]]; then
+      # 408 is STS's `request_timeout`: the body never finished, so no token was minted.
       detail=$(refusal_detail)
-      problem="STS GitHub App token request returned HTTP 503${detail:+ ($detail)}"
+      problem="STS GitHub App token request returned HTTP $status${detail:+ ($detail)}"
       retry_after=$(
         jq -s -r '
           if length == 1 and (.[0] | type == "object")

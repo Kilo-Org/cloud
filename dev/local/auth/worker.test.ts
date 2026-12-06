@@ -22,6 +22,15 @@ void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
   );
 });
 
+void test('local Code Review receives the shared secrets its verifiers read', () => {
+  const workloads = JSON.parse(
+    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  ) as Record<string, { secrets: string[] }>;
+  const granted = workloads['kilo-code-review-worker']?.secrets ?? [];
+  assert.ok(granted.includes('INTERNAL_API_SECRET'));
+  assert.ok(granted.includes('CODE_REVIEW_CALLBACK_TOKEN_SECRET'));
+});
+
 void test('local Benchmark keeps the shared Gateway case-inference credential', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
   assert.equal(

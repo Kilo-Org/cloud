@@ -12,6 +12,8 @@ const mockStsToken = jest.fn<Promise<string>, [string, { audience: string; scope
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: (environment: string, request: { audience: string; scope: string }) =>
     mockStsToken(environment, request),
+  stsCallerToken: (environment: string, request: { audience: string; scope: string }) =>
+    mockStsToken(environment, request),
   stsServiceTokenFrom: jest.fn(),
   stsTokenFailure: (error: unknown) => ({
     errorName: error instanceof Error ? error.name : typeof error,

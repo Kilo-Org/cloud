@@ -19,7 +19,7 @@ const params = {
   service: 'analysis' as const,
   worker: {
     sender: { kind: 'legacy' as const },
-    variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
+    variable: 'security auto-analysis sender',
     label: 'security auto-analysis worker client',
   },
   scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,

@@ -1,6 +1,6 @@
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
+import { FIRST_LOAD_DEADLINE_MS, PENDING_DENIAL_RETRY_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import { createHttpSecrets, type IdentityTokenSource } from '../src/http';
 
@@ -246,9 +246,72 @@ describe('createHttpSecrets', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  it('treats an invalidation that times out on its own timer as retryable, not a cached denial', async () => {
+    const invalidate = vi.fn(async () => await new Promise<boolean>(() => {}));
+    const getIdentityToken = Object.assign(() => 'identity-token', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      json({ status: 'denied', reason: 'identity_rejected' }, 401)
+    );
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(FIRST_LOAD_DEADLINE_MS / 1000);
+    const error = await read;
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    // The source may still drop the token: transient, never the 60 s identity denial.
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+
+    // Nothing is cached as denied: the read fails on the exhausted window, not on a denial.
+    await advance(1);
+    const again = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(again).toBeInstanceOf(SecretUnavailableError);
+    expect(again).toMatchObject({ reason: 'unavailable', retryable: true });
+  });
+
+  it('recovers a cold read after an invalidation timeout, unlike a confirmed denial', async () => {
+    let identities = 0;
+    let calls = 0;
+    let serve = false;
+    const invalidate = vi.fn(async () => await new Promise<boolean>(() => {}));
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    // The first attempt is refused while its invalidation hangs. Later retries inside the window
+    // fail at the transport, so none can succeed or register a denial that outlives the window.
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      if (serve) return json(ok('fresh', ETAG_2));
+      if (calls === 1) return json({ status: 'denied', reason: 'identity_rejected' }, 401);
+      throw new Error('STS unreachable');
+    });
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    // The identity is refused while its source hangs: the read waits the first-load window out and
+    // then fails retryably. The bundle is dropped, never permanently denied.
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(FIRST_LOAD_DEADLINE_MS / 1000);
+    const error = await read;
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+
+    // Inside the provisional-denial backoff the bundle stays unservable.
+    const during = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(during).toBeInstanceOf(SecretUnavailableError);
+    expect(during).toMatchObject({ reason: 'unavailable', retryable: true });
+
+    // After the backoff a read asks again with a fresh identity and gets the bundle.
+    serve = true;
+    await advance(PENDING_DENIAL_RETRY_MS / 1000);
+    expect(await secrets.get(SECRET)).toBe('fresh');
+    expect(invalidate.mock.calls).toEqual([['identity-1']]);
+  });
+
   it('passes the second refused identity to the source before keeping the denial', async () => {
     let identities = 0;
-    const invalidate = vi.fn(async () => true);
+    let invalidations = 0;
+    const invalidate = vi.fn(async () => {
+      invalidations += 1;
+      // The first token was dropped; the source keeps the second one STS refused.
+      return invalidations === 1;
+    });
     const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
     const fetchFn = vi.fn<typeof fetch>(async () =>
       json({ status: 'denied', reason: 'identity_rejected' }, 401)
@@ -260,6 +323,30 @@ describe('createHttpSecrets', () => {
     expect(error).toMatchObject({ reason: 'denied', retryable: false });
     expect(invalidate.mock.calls).toEqual([['identity-1'], ['identity-2']]);
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a second refusal provisional when the source dropped that token too', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn<typeof fetch>();
+    fetchFn
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockResolvedValueOnce(json(ok('fresh', ETAG_2)));
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    // Both tokens are confirmed dropped: STS refused every identity the source had, so caching a
+    // denial would outlive the identities it names. The read fails retryably instead.
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(invalidate.mock.calls).toEqual([['identity-1'], ['identity-2']]);
+
+    // Inside the backoff the bundle stays dropped; after it a third identity gets the bundle.
+    await advance(PENDING_DENIAL_RETRY_MS / 1000);
+    expect(await secrets.get(SECRET)).toBe('fresh');
+    expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 
   it('maps 403 to a non-retryable failure', async () => {

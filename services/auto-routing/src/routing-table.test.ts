@@ -41,6 +41,26 @@ const SAMPLE_TABLE: RoutingTable = {
   },
 };
 
+/** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
+function mintingSts(secrets: Record<string, string | undefined>) {
+  return {
+    ...stsBinding(secrets),
+    async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'minted-benchmark-token',
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+  };
+}
+
 type KvStub = Pick<
   Env,
   'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD' | 'STS'
@@ -83,7 +103,7 @@ function makeEnv(
     INTERNAL_API_SECRET_PROD: {
       get: async () => 'test-secret',
     },
-    STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
+    STS: mintingSts({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as KvStub;
 }
 
@@ -119,7 +139,7 @@ describe('getRoutingTable', () => {
       },
       BENCHMARK_SERVICE: { fetch: fetchSpy },
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
-      STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+      STS: mintingSts({ INTERNAL_API_SECRET: 'secret' }),
     } as unknown as KvStub;
 
     const first = await getRoutingTable(env);
@@ -154,7 +174,9 @@ describe('getRoutingTable', () => {
     expect((await getRoutingTable(env, 'frontier'))?.version).toBe(frontierTable.version);
     expect(fetch).toHaveBeenCalledWith(
       'https://auto-routing-benchmark/admin/routing-table?router=frontier',
-      expect.objectContaining({ headers: { authorization: 'Bearer test-secret' } })
+      expect.objectContaining({
+        headers: { authorization: 'Bearer minted-benchmark-token' },
+      })
     );
     expect(put).toHaveBeenCalledWith(
       'routing_table_frontier_v1',

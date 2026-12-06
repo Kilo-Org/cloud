@@ -383,7 +383,7 @@ function decisionLogs(log: { mock: { calls: unknown[][] } }): Record<string, unk
 describe('auto routing worker', () => {
   beforeEach(async () => {
     // This suite asserts the exact decision log lines; the item-9 counter has its own suite
-    // (packages/worker-utils/src/backend-auth-middleware.test.ts).
+    // (packages/worker-utils/src/internal-auth-observation.test.ts).
     process.env.INTERNAL_AUTH_OBSERVATION_ENABLED = 'false';
     testGlobals[OBSERVATION_SEAM] = false;
     clearClassifierConfigCache();

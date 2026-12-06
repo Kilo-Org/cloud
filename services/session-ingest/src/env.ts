@@ -44,7 +44,6 @@ export type Env = Omit<
   /** The STS environment for the service credential. */
   STS_ENVIRONMENT?: string;
   SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
-  STS_RESOURCE_ORIGIN?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
 };

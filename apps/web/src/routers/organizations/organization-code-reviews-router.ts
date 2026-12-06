@@ -1297,7 +1297,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                   cause: error,
                 });
           };
-          if (patchesSelection) {
+          if (patchesSelection || input.manuallyAddedRepositories !== undefined) {
             try {
               await enrollSelectedGitLabProjects(
                 { type: 'org', id: input.organizationId },

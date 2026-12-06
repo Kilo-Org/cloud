@@ -118,10 +118,7 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
 });
 
 describe('authorizeInternalServiceRequest production pinning', () => {
-  const edges = [
-    ['mcp_catalog_token', 'MCP_CATALOG_TOKEN_RECEIVER_AUTH'],
-    ['benchmark_bot_mint', 'BENCHMARK_BOT_MINT_RECEIVER_AUTH'],
-  ] as const;
+  const edges = [['mcp_catalog_token', 'MCP_CATALOG_TOKEN_RECEIVER_AUTH']] as const;
 
   beforeEach(() => {
     delete process.env.VERCEL_ENV;

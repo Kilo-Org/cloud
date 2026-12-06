@@ -40,9 +40,8 @@
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     // Production pins STS on these edges (a production `STS_ENVIRONMENT`): the benchmark Worker
     // admits only `auto-routing-benchmark:*` tokens, and web `/api/internal/usage/record` admits
-    // only `web:usage.classifier.record`. `BENCHMARK_ROUTING_TABLES_SENDER_AUTH`,
-    // `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` and `WEB_INTERNAL_AUTH` therefore govern local
-    // development only and are declared in dev/local/auth/worker.ts.
+    // only `web:usage.classifier.record`. `WEB_INTERNAL_AUTH` therefore governs local
+    // development only and is declared in dev/local/auth/worker.ts.
     "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Every runtime secret read goes through the `STS` binding, in production and under

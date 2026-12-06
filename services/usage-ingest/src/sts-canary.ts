@@ -11,9 +11,6 @@ import {
   STS_CANARY_VERIFY_CALLS_MAX,
   STS_CANARY_VERIFY_PATH,
   STS_CANARY_RUN_HEADER,
-  STS_ENVIRONMENTS,
-  STS_ISSUERS,
-  StsEnvironmentSchema,
   StsCanaryReportSchema,
   StsCanaryRunIdSchema,
   USAGE_INGEST_CANARY_TOKEN,
@@ -37,7 +34,7 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
+import { RESOURCE_METADATA_PATH, stsVerifyConfig, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { logSafely } from './diagnostics';
 
 /**
@@ -81,6 +78,58 @@ export const WEB_CALL_TIMEOUT_MS =
   STS_CANARY_HELD_STORE_TIMEOUT_MS +
   3_000;
 
+/**
+ * The Web app's canary origin per deployed environment, exactly as `wrangler.jsonc` declares it.
+ * The canary presents its own STS bearer and, in staging, the deployment-protection bypass, so
+ * the destination is pinned before the token is minted.
+ */
+const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
+  production: 'https://app.kilo.ai',
+  staging: 'https://staging-app.kilo.ai',
+};
+
+/** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
+const WEB_CANARY_PATH = '/api/internal/sts-canary';
+
+const LOOPBACK_WEB_HOSTS: Readonly<Record<string, true>> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '[::1]': true,
+};
+
+/**
+ * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment, or an explicit
+ * loopback route for local development; null for any other destination. The environment is the one
+ * `stsVerifyConfig` accepts, so a mismatched URL mints nothing.
+ */
+function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
+  const configured = env.WEB_STS_CANARY_URL;
+  if (configured === undefined) return null;
+  let url: URL;
+  try {
+    url = new URL(configured);
+  } catch {
+    return null;
+  }
+  if (
+    url.pathname !== WEB_CANARY_PATH ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
+    return null;
+  }
+  const environment = stsVerifyConfig(env)?.environment;
+  const canonical = environment === undefined ? undefined : CANONICAL_WEB_ORIGINS[environment];
+  const loopback =
+    env.STS_ENVIRONMENT !== 'production' &&
+    url.protocol === 'http:' &&
+    url.port !== '' &&
+    Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
+  return url.origin === canonical || loopback ? `${url.origin}${WEB_CANARY_PATH}` : null;
+}
+
 /** One client per isolate, keyed by the binding, so every run after the first reuses its token. */
 let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
 
@@ -116,37 +165,6 @@ function runIdOf(request: Request): string | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-function environmentOf(stsUrl: string | undefined): StsEnvironment | undefined {
-  return STS_ENVIRONMENTS.find(name => STS_ISSUERS[name] === stsUrl);
-}
-
-/**
- * The environment the verify route accepts: `STS_ENVIRONMENT` when `STS_ISSUERS` names `STS_URL`
- * under that same environment. Outside production, an issuer outside `STS_ISSUERS` is accepted on
- * a loopback host (the local run and the runtime test's stand-in). `null`: not configured.
- */
-function verifyEnvironment(
-  env: StsCanaryEnv
-): { stsUrl: string; environment: StsEnvironment } | null {
-  const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
-  if (!env.STS_URL || !environment.success) return null;
-  const listed = environmentOf(env.STS_URL);
-  if (listed !== undefined) {
-    return listed === environment.data ? { stsUrl: env.STS_URL, environment: listed } : null;
-  }
-  // Production names its own issuer: a deployed block never accepts a loopback stand-in.
-  if (environment.data === 'production') return null;
-  let hostname: string;
-  try {
-    hostname = new URL(env.STS_URL).hostname;
-  } catch {
-    return null;
-  }
-  return hostname === '127.0.0.1' || hostname === 'localhost'
-    ? { stsUrl: env.STS_URL, environment: environment.data }
-    : null;
-}
-
 /**
  * The canary's own protected resource: its RFC 9728 metadata sits at the root metadata path plus
  * this suffix, and the `resource` it names is the deployment origin plus the same suffix.
@@ -161,7 +179,7 @@ export const STS_CANARY_METADATA_PATH = `${RESOURCE_METADATA_PATH}${STS_CANARY_R
  * canary's own STS settings are not configured.
  */
 export function stsCanaryResourceMetadata(env: StsCanaryEnv): Response | null {
-  const configured = verifyEnvironment(env);
+  const configured = stsVerifyConfig(env);
   if (configured === null) return null;
   const origin = USAGE_INGEST_RESOURCE_ORIGINS[configured.environment];
   return Response.json(
@@ -178,7 +196,7 @@ export function stsCanaryResourceMetadata(env: StsCanaryEnv): Response | null {
 /**
  * `POST /sts-canary/verify`: 204 for a valid `usage-ingest:sts.canary` STS token, otherwise the
  * design section 7 refusal. Logs each outcome without the token. Answers 503 while `STS_URL` and
- * `STS_ENVIRONMENT` are missing or disagree (`verifyEnvironment`).
+ * `STS_ENVIRONMENT` are missing or disagree (`stsVerifyConfig`).
  */
 export async function handleStsCanaryVerify(
   request: Request,
@@ -188,7 +206,7 @@ export async function handleStsCanaryVerify(
   if (request.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  const configured = verifyEnvironment(env);
+  const configured = stsVerifyConfig(env);
   if (configured === null) {
     return Response.json(
       { error: 'STS_URL and STS_ENVIRONMENT are not configured or do not agree' },
@@ -260,8 +278,15 @@ async function runChecks(
   runId: string,
   metadata: ScheduledJobMetadata
 ): Promise<void> {
-  if (env.STS === undefined || !env.WEB_STS_CANARY_URL) {
-    throw new StsCanaryError('StsCanaryNotConfigured', 'STS or WEB_STS_CANARY_URL is missing');
+  if (env.STS === undefined) {
+    throw new StsCanaryError('StsCanaryNotConfigured', 'STS is missing');
+  }
+  const webUrl = pinnedWebCanaryUrl(env);
+  if (webUrl === null) {
+    throw new StsCanaryError(
+      'StsCanaryWebUrlRefused',
+      'WEB_STS_CANARY_URL is not this environment’s Web canary route'
+    );
   }
   let token: string;
   try {
@@ -284,7 +309,7 @@ async function runChecks(
   }
   // The request carries the token and, in staging, the bypass secret: a redirect is never
   // followed, it fails the run.
-  const response = await fetch(env.WEB_STS_CANARY_URL, {
+  const response = await fetch(webUrl, {
     method: 'POST',
     headers,
     redirect: 'manual',
@@ -320,7 +345,11 @@ export async function runStsCanary(
     schedule: controller.cron,
     scheduled_time: controller.scheduledTime,
   };
-  const event = { context, jobName: STS_CANARY_JOB_NAME, environment: environmentOf(env.STS_URL) };
+  const event = {
+    context,
+    jobName: STS_CANARY_JOB_NAME,
+    environment: stsVerifyConfig(env)?.environment,
+  };
   try {
     await runChecks(env, ctx, context.runId, metadata);
     emitScheduledJobEvent(buildScheduledJobSuccessEvent({ ...event, metadata }));

@@ -1,4 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -539,8 +540,11 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     process.env.KILO_STS_WORKLOAD = 'ai-gateway';
-    mint.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-token' });
-    jest.doMock('./service-sender-sts', () => ({ serviceSenderToken: mint }));
+    mint.mockReset().mockResolvedValue('fixture-token');
+    jest.doMock('./sts-service-tokens', () => ({
+      ...jest.requireActual<object>('./sts-service-tokens'),
+      stsCallerToken: mint,
+    }));
     fetchMock.mockReset().mockImplementation(async () => okResponse());
     global.fetch = fetchMock as unknown as typeof fetch;
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -549,12 +553,13 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.dontMock('@kilocode/web-shared/lib/config.server');
-    jest.dontMock('./service-sender-sts');
+    jest.dontMock('./sts-service-tokens');
   });
 
   // The client resolves its switches at import time; load it after mocking config.
   function load(lowBalanceAuth: string | undefined, webAuth?: string, url = origin) {
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
       NOTIFICATIONS_WORKER_URL: url,
       NOTIFICATIONS_SENDER_AUTH: webAuth,
       NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: lowBalanceAuth,
@@ -565,15 +570,17 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   it('sends the registered gateway scope only for the low_balance body', async () => {
     const client = await load('sts', undefined, `${origin}/`);
     await client.dispatchLowBalancePush(lowBalanceInput);
-    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+    // The ai-gateway build cannot hold the web-only dispatch scope, so a spend_alert from it
+    // sends nothing.
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(false);
 
     expect(mint).toHaveBeenCalledTimes(1);
     expect(mint).toHaveBeenCalledWith('production', {
       audience: 'notifications',
       scope: 'notifications:low-balance.dispatch',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [[url, lowBalance], [, spendAlert]] = fetchMock.mock.calls;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [[url, lowBalance]] = fetchMock.mock.calls;
     expect(url).toBe(`${origin}/internal/v1/dispatch`);
     expect(JSON.parse(lowBalance.body as string)).toEqual({
       kind: 'low_balance',
@@ -582,17 +589,52 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(lowBalance.headers.Authorization).toBe('Bearer fixture-token');
     expect(lowBalance.headers['X-Internal-Secret']).toBeUndefined();
     expect(lowBalance.redirect).toBe('error');
+  });
+
+  it('sends a spend_alert from the web build under the internal-call scope', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', `${origin}/`);
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, spendAlert] = fetchMock.mock.calls[0];
     expect(JSON.parse(spendAlert.body as string)).toEqual({
       kind: 'spend_alert',
       ...spendAlertInput,
     });
-    expect(spendAlert.headers['X-Internal-Secret']).toBe('internal-secret');
-    expect(spendAlert.headers.Authorization).toBeUndefined();
-    expect(spendAlert.redirect).toBeUndefined();
+    expect(spendAlert.headers.Authorization).toBe('Bearer fixture-token');
+    expect(spendAlert.headers['X-Internal-Secret']).toBeUndefined();
+    expect(spendAlert.redirect).toBe('error');
   });
 
-  it.each([undefined, '', 'legacy'])('sends the legacy credential for switch %j', async flag => {
-    const client = await load(flag, flag === 'legacy' ? 'sts' : undefined);
+  it.each([undefined, '', 'legacy', 'sts'])(
+    'pins the gateway low-balance edge to STS in confirmed production for switch %j',
+    async flag => {
+      const client = await load(flag);
+      await client.dispatchLowBalancePush(lowBalanceInput);
+
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(mint).toHaveBeenCalledWith('production', {
+        audience: 'notifications',
+        scope: 'notifications:low-balance.dispatch',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, options] = fetchMock.mock.calls[0];
+      expect(options.headers.Authorization).toBe('Bearer fixture-token');
+      expect(options.headers['X-Internal-Secret']).toBeUndefined();
+      expect(options.redirect).toBe('error');
+    }
+  );
+
+  it('sends the legacy credential outside production for an explicit legacy switch', async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    const client = await load('legacy');
     await client.dispatchLowBalancePush(lowBalanceInput);
 
     expect(mint).not.toHaveBeenCalled();
@@ -604,8 +646,10 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   });
 
   it.each([undefined, ''])(
-    'retains NOTIFICATIONS_SENDER_AUTH refusal with no override (%j)',
+    'refuses the web edge for an ai-gateway build without a low-balance override (%j)',
     async flag => {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
       const client = await load(flag, 'sts');
       await client.dispatchLowBalancePush(lowBalanceInput);
 
@@ -675,31 +719,48 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     });
   });
 
-  it('refuses the gateway override in local development even against loopback', async () => {
+  it('sends nothing in local development when STS names no loopback issuer', async () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5 },
+        { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
+      )
+    );
     const client = await load('sts', undefined, 'http://localhost:8804');
     await client.dispatchLowBalancePush(lowBalanceInput);
 
-    expect(mint).not.toHaveBeenCalled();
+    expect(mint).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
-      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
-      reason: 'sts_production_only',
-    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
   });
 
   it('does not fall back to the configured secret when minting fails', async () => {
-    mint.mockResolvedValueOnce({ kind: 'failed', failure: { reason: 'unavailable' } });
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5 },
+        { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
+      )
+    );
     const client = await load('sts');
     await client.dispatchLowBalancePush(lowBalanceInput);
 
     expect(mint).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no STS token'), {
-      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
-      reason: 'unavailable',
-    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
   });
 
   it('reports an unreadable 2xx acknowledgement as an unconfirmed dispatch', async () => {
@@ -738,6 +799,8 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   });
 
   it('keeps the legacy reading of an unreadable 2xx acknowledgement', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const client = await load(undefined);
     const sentry = await import('@sentry/nextjs');
     fetchMock.mockResolvedValue({

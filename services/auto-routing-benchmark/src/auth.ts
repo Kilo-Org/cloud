@@ -185,33 +185,30 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
 }
 
 /**
- * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request (the auto-routing Worker's
- * binding calls name another host). There is no staging deployment, so staging names the local
- * Worker, on loopback.
+ * One receiver for admission and discovery: one verifier and key-set cache per environment.
+ * Its origin is fixed here, never read from the request (the auto-routing Worker's binding calls
+ * name another host). There is no staging deployment, so staging names the local Worker on
+ * loopback. A non-production deployment refuses caseAdmit with 500, so its metadata advertises
+ * only the scopes a route there can use.
  */
-function createReceiver(routes: readonly InternalRouteContract[] = Object.values(RECEIVER_ROUTES)) {
-  return createInternalServiceReceiver({
-    receiver: RECEIVER,
-    audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
-    routes,
-    resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
-    localOrigin: 'http://localhost:8814',
-  });
-}
+const receiver = createInternalServiceReceiver({
+  receiver: RECEIVER,
+  audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
+  routes: Object.values(RECEIVER_ROUTES),
+  resourceOrigins: { production: 'https://auto-routing-benchmark.kiloapps.io' },
+  localOrigin: 'http://localhost:8814',
+});
 
-const metadataReceiver = createReceiver();
-
-/**
- * A non-production deployment refuses caseAdmit with 500, so its metadata must not advertise a
- * scope no route there can use.
- */
-const nonProductionMetadataReceiver = createReceiver(
-  Object.values(RECEIVER_ROUTES).filter(route => route.scope !== ROUTE_CONTRACTS.caseAdmit.scope)
-);
+const NON_PRODUCTION_SCOPES = [
+  ...new Set(
+    Object.values(RECEIVER_ROUTES)
+      .filter(route => route.scope !== ROUTE_CONTRACTS.caseAdmit.scope)
+      .map(route => route.scope)
+  ),
+];
 
 /** RFC 9728 protected-resource metadata path; every STS challenge names it. */
-export const RESOURCE_METADATA_PATH = metadataReceiver.metadataPath;
+export const RESOURCE_METADATA_PATH = receiver.metadataPath;
 
 /**
  * The deployment settings this receiver reads, only from the Worker's own configuration: the
@@ -228,9 +225,10 @@ export type AdminCredentialEnv = {
  * from configuration and code only; null when the STS environment is not configured.
  */
 export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
-  return (
-    env.STS_ENVIRONMENT === 'production' ? metadataReceiver : nonProductionMetadataReceiver
-  ).stsProtectedResourceMetadata(env);
+  return receiver.stsProtectedResourceMetadata(
+    env,
+    env.STS_ENVIRONMENT === 'production' ? undefined : { scopes: NON_PRODUCTION_SCOPES }
+  );
 }
 
 /**
@@ -238,7 +236,6 @@ export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Respon
  * verifier per environment, built on the first STS request, serves the isolate.
  */
 export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
-  const receiver = createReceiver();
   return async (c, next) => {
     // Everything the guard does not govern is public or has its own guard: `/health`, the
     // RFC 9728 metadata, the case-inference and container routes that precede this middleware,

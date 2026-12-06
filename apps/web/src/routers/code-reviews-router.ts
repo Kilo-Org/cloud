@@ -785,7 +785,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           };
           if (
             input.selectedRepositoryIds !== undefined ||
-            input.selectedRepositoryDelta !== undefined
+            input.selectedRepositoryDelta !== undefined ||
+            input.manuallyAddedRepositories !== undefined
           ) {
             try {
               await enrollSelectedGitLabProjects(

@@ -4,6 +4,7 @@ import { createCloudAgentNextCaller } from './cloud-agent-next-caller-auth';
 import type { Env } from './types';
 
 const base = 'https://cloud-agent.example.test';
+const PRODUCTION_URL = 'https://cloud-agent-next.kilosessions.ai';
 const output = { cloudAgentSessionId: 'cloud-agent-1', kiloSessionId: 'kilo-1' };
 const input = { prompt: 'fixture', mode: 'code', model: 'fixture-model' };
 const customerHeaders = {
@@ -32,7 +33,8 @@ function harness(
   mode?: string,
   bind = true,
   sts: 'present' | 'missing' = 'present',
-  environment?: string
+  environment?: string,
+  url: string = base
 ) {
   const bindingFetch = vi.fn(async (_request: Request) =>
     Response.json({ result: { data: output } })
@@ -44,7 +46,7 @@ function harness(
   const mint = vi.fn(async (request: MintRequest) => minted(request));
   vi.stubGlobal('fetch', urlFetch);
   const env = {
-    CLOUD_AGENT_NEXT_URL: base,
+    CLOUD_AGENT_NEXT_URL: url,
     ENVIRONMENT: environment,
     CLOUD_AGENT_NEXT_CALLER_AUTH: mode,
     CLOUD_AGENT_NEXT: bind ? { fetch: bindingFetch } : undefined,
@@ -214,7 +216,8 @@ describe('Cloud Agent Next caller transport', () => {
         mode,
         true,
         'present',
-        'production'
+        'production',
+        PRODUCTION_URL
       );
       const { client, credential } = createCloudAgentNextCaller(env);
       await expect(
@@ -225,7 +228,7 @@ describe('Cloud Agent Next caller transport', () => {
       expect(mint).toHaveBeenCalledExactlyOnceWith({
         tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
       });
-      expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
+      expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${PRODUCTION_URL}/trpc/prepareSession`, {
         method: 'POST',
         redirect: 'manual',
         headers: {
@@ -237,6 +240,25 @@ describe('Cloud Agent Next caller transport', () => {
       });
     }
   );
+
+  it.each([
+    'https://cloud-agent.example.test',
+    'https://cloud-agent-next.kilosessions.ai.evil.test',
+    'https://user:pass@cloud-agent-next.kilosessions.ai',
+    'http://cloud-agent-next.kilosessions.ai',
+  ])('refuses to mint for the production target %s', url => {
+    const { env, mint, urlFetch, bindingFetch } = harness(
+      'sts',
+      true,
+      'present',
+      'production',
+      url
+    );
+    expect(() => createCloudAgentNextCaller(env)).toThrow(/CLOUD_AGENT_NEXT_URL/);
+    expect(mint).not.toHaveBeenCalled();
+    expect(urlFetch).not.toHaveBeenCalled();
+    expect(bindingFetch).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['binding', false, 'missing'],

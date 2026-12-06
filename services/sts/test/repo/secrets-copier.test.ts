@@ -28,14 +28,6 @@ import { parseWorkerConfig } from './worker-configs';
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
 
-/**
- * Legacy Store items whose name is neither the binding's own nor its `_PROD` alias. Pin each
- * exact Store name by workload and STS lookup key.
- */
-const STORE_NAME_ALIASES: Readonly<Record<string, string>> = {
-  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': 'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-};
-
 /** One row of the copier table the PR body publishes. */
 type CopierRow = {
   workload: string;
@@ -76,9 +68,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
   'kilo-code-review-worker|CODE_REVIEW_CALLBACK_TOKEN_SECRET':
     '/shared/CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-  'kilo-code-review-worker|CODE_REVIEW_WORKER_AUTH_TOKEN': '/shared/CODE_REVIEW_WORKER_AUTH_TOKEN',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
-  'kilo-ai-attribution|AI_ATTRIBUTION_ADMIN_SECRET': '/shared/AI_ATTRIBUTION_ADMIN_SECRET',
   'auto-routing|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
@@ -109,8 +99,8 @@ async function proveWorker<N extends string>(worker: {
   rollback?: readonly { name: string; binding: string }[];
   plainBindings?: Partial<Record<N, string>>;
   /**
-   * Bindings the manifest keeps for a retired grant: the policy no longer grants the name and the
-   * reader no longer serves it, but the Secrets Store item stays until its deletion pass.
+   * Bindings the manifest keeps for a grant the policy no longer carries: no row serves the name,
+   * but the Secrets Store item stays until its deletion pass.
    */
   retired?: readonly string[];
   /**
@@ -164,12 +154,8 @@ async function proveWorker<N extends string>(worker: {
 
     const entry = storeEntries.find(candidate => candidate.binding === binding);
     // Manifest ↔ store name: a production block binds the live item, never a dev or staging copy.
-    // The item's name is the binding's own name or its `_PROD` alias, or the one alias this table
-    // names for it; the table records it verbatim.
-    const alias = STORE_NAME_ALIASES[`${worker.workload}|${name}`];
-    if (entry !== undefined && alias !== undefined) {
-      expect(entry.secret_name, `${worker.workload}: ${name}`).toBe(alias);
-    } else if (entry !== undefined) {
+    // The item's name is the binding's own name or its `_PROD` alias; the table records it verbatim.
+    if (entry !== undefined) {
       expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
         entry.secret_name
       );
@@ -192,14 +178,9 @@ async function proveWorker<N extends string>(worker: {
     if (entry === undefined) {
       throw new Error(`no store entry for ${worker.workload}: ${binding}`);
     }
-    const alias = STORE_NAME_ALIASES[`${worker.workload}|${name}`];
-    if (alias !== undefined) {
-      expect(entry.secret_name, `${worker.workload}: ${name}`).toBe(alias);
-    } else {
-      expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
-        entry.secret_name
-      );
-    }
+    expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
+      entry.secret_name
+    );
     rows.push({
       workload: worker.workload,
       oldBinding: binding,
@@ -259,17 +240,19 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',
         configPath: 'services/code-review-infra/wrangler.jsonc',
-        names: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET', 'CODE_REVIEW_WORKER_AUTH_TOKEN'],
+        names: ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'],
         plainBindings: {
           CODE_REVIEW_CALLBACK_TOKEN_SECRET: 'CALLBACK_TOKEN_SECRET',
-          CODE_REVIEW_WORKER_AUTH_TOKEN: 'BACKEND_AUTH_TOKEN',
         },
         read: readCodeReviewInfraSecret,
       })),
       ...(await proveWorker({
         workload: 'kilo-ai-attribution',
         configPath: 'services/ai-attribution/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
+        names: ['NEXTAUTH_SECRET'],
+        // Production pins /admin/* to STS, so no path reads the shared admin secret; the Store
+        // item stays for the non-production arm until its deletion pass.
+        retired: ['ADMIN_SECRET'],
         read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
@@ -341,7 +324,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 3 + 2 + 2 + 4 + 2 + 2 + 1);
+    expect(rows).toHaveLength(2 + 3 + 1 + 1 + 4 + 2 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -358,7 +341,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'R2_ACCESS_KEY_ID',
       'R2_SECRET_ACCESS_KEY',
       'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-      'CODE_REVIEW_WORKER_AUTH_TOKEN',
       'BENCHMARK_CASE_CAPABILITY_SECRET',
       'INTERNAL_API_SECRET',
     ]);

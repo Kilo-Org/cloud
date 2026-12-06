@@ -3,11 +3,7 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import {
-  SESSION_INGEST_SENDER_AUTH,
-  SESSION_INGEST_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -33,6 +29,10 @@ import {
   SESSION_DELETE_ATTEMPT_ID_HEADER,
 } from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
 import {
   kiloSdkMessageHistorySchema,
   sessionDiffReadSchema,
@@ -85,29 +85,14 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 export type SessionMessage = SessionSnapshot['messages'][number];
 
 /**
- * The STS audience and scope of Session Ingest's service-only
- * `POST /internal/session-access/invalidate`, in `STS_SCOPE_REGISTRY` and
- * granted to the `web` workload alone. The UTS user scopes under the same
- * audience (`session-ingest:sessions.*`) are a separate registry and never
- * verify on this route.
- */
-export const SESSION_INGEST_INVALIDATE_SCOPE = {
-  audience: 'session-ingest',
-  scope: 'session-ingest:session-access.invalidate',
-} as const;
-
-const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
-
-/**
- * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
- * web's service-only calls to Session Ingest: Vercel production always sends
- * only a `SESSION_INGEST_INVALIDATE_SCOPE` token. The switch governs the other
- * deployments only: `legacy` sends the internal API secret in
- * `X-Internal-Secret`, as before (also when unset), and explicit `sts` sends
- * the token.
+ * The credential of web's service-only calls to Session Ingest. The invalidate
+ * route admits only a `STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE` token in every
+ * environment, so this sender always resolves `sts`: production mints from
+ * production STS for its own origin only, and a local development run from the
+ * loopback STS to the loopback Worker.
  */
 const sessionIngestSender = resolveServiceSenderAuth({
-  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : SESSION_INGEST_SENDER_AUTH,
+  auth: 'sts',
   url: SESSION_INGEST_WORKER_URL,
   productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
@@ -851,16 +836,11 @@ export async function invalidateOrganizationSessionAccess(
   const credential = await withinBudget(
     serviceSenderHeaders({
       sender: sessionIngestSender,
-      variable: 'SESSION_INGEST_SENDER_AUTH',
+      variable: 'session ingest invalidate sender',
       label: 'session ingest invalidate',
-      request: SESSION_INGEST_INVALIDATE_SCOPE,
-      legacyHeaders: async () => {
-        const internalApiSecret = await readInternalApiSecret();
-        if (!internalApiSecret) {
-          throw new Error('INTERNAL_API_SECRET is not configured');
-        }
-        return { 'X-Internal-Secret': internalApiSecret };
-      },
+      request: STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+      // Unreachable: the invalidate route is `admitSts`-only and has no legacy arm.
+      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
@@ -884,9 +864,12 @@ export async function invalidateOrganizationSessionAccess(
   );
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
+    // The error body is never read: an idle upstream could trickle it past the
+    // budget, and its text is upstream-controlled. Cancel it and name only the
+    // status and the endpoint label.
+    void response.body?.cancel().catch(() => undefined);
     const error = new Error(
-      `Session access invalidation failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+      `Session access invalidation failed: ${response.status} from invalidate-session-access`
     );
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint: 'invalidate-session-access' },

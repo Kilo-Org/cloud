@@ -13,6 +13,19 @@ import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues }
 /** Sends one bundle request and returns the validated result; a transport error rejects. */
 export type BundleTransport = (request: BundleRequest) => Promise<BundleResult>;
 
+/**
+ * Raised by a transport when STS refused the identity but the source that issues identities did
+ * not confirm the refused token is dropped in time. The refusal is not permanent: the client
+ * keeps the bundle unservable for one backoff, answers a retryable failure, and then asks again
+ * with whatever identity the source answers.
+ */
+export class PendingIdentityDenialError extends Error {
+  constructor() {
+    super('STS refused the identity before its source confirmed the token was dropped');
+    this.name = 'PendingIdentityDenialError';
+  }
+}
+
 const CACHE_TTL_MS = BUNDLE_CACHE_SECONDS * 1000;
 const REVALIDATE_AFTER_MS = BUNDLE_REVALIDATE_AFTER_SECONDS * 1000;
 const MAX_STALE_MS = BUNDLE_MAX_STALE_SECONDS * 1000;
@@ -36,6 +49,8 @@ export const FIRST_LOAD_DEADLINE_MS = 25_000;
 export const KEEP_ALIVE_MS = 30_000;
 const BACKOFF_BASE_MS = 5_000;
 const BACKOFF_CAP_MS = 240_000;
+/** How long a pending identity denial keeps the bundle unservable before a read tries again. */
+export const PENDING_DENIAL_RETRY_MS = BACKOFF_BASE_MS;
 
 /**
  * Delay before the attempt that follows the nth consecutive failure: 5 s doubling to 240 s,
@@ -53,6 +68,7 @@ type Outcome =
   | { kind: 'ok'; result: OkBundle }
   | { kind: 'not_modified'; result: NotModifiedResult }
   | { kind: 'denied' }
+  | { kind: 'pending_denial'; error: SecretUnavailableError }
   | { kind: 'unavailable'; result: UnavailableResult }
   | { kind: 'transport_error'; cause: unknown };
 
@@ -64,7 +80,6 @@ type CachedBundle = {
   fetchedAt: string;
   values: Record<string, string>;
   missing: ReadonlySet<string>;
-  checkedRequiredNames?: true;
 };
 
 /**
@@ -108,7 +123,8 @@ type Cache =
   | { phase: 'empty' }
   | { phase: 'cold'; windowEndsAt: number; fetch: Running | BackingOff }
   | { phase: 'ready'; bundle: CachedBundle; fetch: Fetch }
-  | { phase: 'denied'; error: SecretUnavailableError };
+  /** `retryAt`: a pending denial, unservable until then; absent: STS's final refusal. */
+  | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number };
 
 /**
  * How often a read that waits for another request's attempt checks the shared cache. It cannot
@@ -116,10 +132,7 @@ type Cache =
  */
 const POLL_MS = 25;
 
-export function createSecrets(
-  transport: BundleTransport,
-  requiredNames?: ReadonlySet<string>
-): Secrets {
+export function createSecrets(transport: BundleTransport): Secrets {
   let nextAttemptId = 1;
   /**
    * Id of the attempt whose answer the cache holds, a denial included. An older answer never
@@ -219,6 +232,17 @@ export function createSecrets(
         if (attempt.id <= authoritativeAttemptId) return;
         authoritativeAttemptId = attempt.id;
         cache = { phase: 'denied', error: new SecretUnavailableError('denied') };
+        return;
+      case 'pending_denial':
+        // The identity source never confirmed the refused token was dropped, so the refusal may
+        // lift. Keep the bundle unservable for one backoff, then try again with a fresh identity.
+        if (attempt.id <= authoritativeAttemptId) return;
+        authoritativeAttemptId = attempt.id;
+        cache = {
+          phase: 'denied',
+          error: outcome.error,
+          retryAt: at + PENDING_DENIAL_RETRY_MS,
+        };
         return;
       case 'unavailable':
         fail(
@@ -321,6 +345,16 @@ export function createSecrets(
       const at = Date.now();
       switch (cache.phase) {
         case 'denied':
+          if (cache.retryAt !== undefined && at >= cache.retryAt) {
+            // The backoff ended: the source may have dropped the refused token meanwhile. The
+            // bundle was dropped with the denial, so this is a first load with a fresh identity.
+            cache = {
+              phase: 'cold',
+              windowEndsAt: at + FIRST_LOAD_DEADLINE_MS,
+              fetch: { state: 'running', attempt: start(at, owned), failure: null },
+            };
+            continue;
+          }
           throw cache.error;
         case 'empty':
           cache = {
@@ -415,26 +449,13 @@ export function createSecrets(
     });
   }
 
-  /** Fails a read until this workload's required names are all present and non-empty. */
-  function checkRequiredNames(bundle: CachedBundle): void {
-    if (requiredNames === undefined || bundle.checkedRequiredNames) return;
-    for (const requiredName of requiredNames) {
-      if (value(bundle, requiredName) === '') {
-        throw new SecretUnavailableError('missing', { secretName: requiredName });
-      }
-    }
-    bundle.checkedRequiredNames = true;
-  }
-
   return {
     async get(name, ctx) {
       const bundle = await currentBundle(ctx);
-      checkRequiredNames(bundle);
       return value(bundle, name);
     },
     async getMany(names, ctx): Promise<SecretsValues> {
       const bundle = await currentBundle(ctx);
-      checkRequiredNames(bundle);
       const wanted = new Set(names);
       const values = Object.fromEntries(
         Object.entries(bundle.values).filter(([name]) => wanted.has(name))
@@ -479,6 +500,12 @@ async function requestBundle(
   try {
     result = BundleResultSchema.parse(await transport(request));
   } catch (cause) {
+    if (cause instanceof PendingIdentityDenialError) {
+      return {
+        kind: 'pending_denial',
+        error: new SecretUnavailableError('unavailable', { cause }),
+      };
+    }
     return { kind: 'transport_error', cause };
   }
   switch (result.status) {

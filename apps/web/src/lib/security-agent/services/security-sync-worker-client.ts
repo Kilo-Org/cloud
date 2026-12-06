@@ -36,7 +36,7 @@ type SecurityWorkerResponse = {
  */
 export async function postSecurityWorkerCommand(params: {
   path: string;
-  /** The route's STS scope; sent only under `SECURITY_SYNC_SENDER_AUTH=sts`. */
+  /** The route's STS scope; the receiver admits only this token. */
   scope: ServiceTokenRequest;
   /** Service name used in the client-facing messages. */
   service: 'sync' | 'dismissal';

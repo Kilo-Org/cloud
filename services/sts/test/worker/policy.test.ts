@@ -103,9 +103,7 @@ const WEB_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
   'CODE_REVIEW_HEALTH_SECRET',
-  'MODELS_HEALTH_SECRET',
   'UPTIME_PROBE_SECRET',
-  'AI_ATTRIBUTION_ADMIN_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANACONDA_CLIENT_SECRET',
   'APPLE_IAP_PRIVATE_KEY',
@@ -120,7 +118,6 @@ const WEB_PRODUCTION_SECRETS = [
   'CHURNKEY_API_SECRET',
   'CLAUDE_FEDERATION_PRIVATE_KEY',
   'CLOUDFLARE_ANALYTICS_API_TOKEN',
-  'CODE_REVIEW_WORKER_AUTH_TOKEN',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2',
   'CRON_SECRET',
@@ -1845,7 +1842,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
-    'web:bot-token.benchmark.mint': ['auto-routing-benchmark'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -2002,6 +1998,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'web:bot-token.benchmark.mint': 'retired Web bot-mint bridge; no shipped grant',
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',

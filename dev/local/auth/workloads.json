@@ -14,12 +14,7 @@
     ]
   },
   "auto-routing-benchmark": {
-    "secrets": [
-      "BENCHMARK_CASE_CAPABILITY_SECRET",
-      "BOT_TOKEN_MINT_SECRET",
-      "INTERNAL_API_SECRET",
-      "OPENROUTER_API_KEY"
-    ],
+    "secrets": ["BENCHMARK_CASE_CAPABILITY_SECRET", "INTERNAL_API_SECRET", "OPENROUTER_API_KEY"],
     "scopes": [
       "web:auto-routing.pool-pins.write",
       "web:usage.receipts.read",
@@ -29,7 +24,7 @@
     ]
   },
   "kilo-code-review-worker": {
-    "secrets": [],
+    "secrets": ["INTERNAL_API_SECRET", "CODE_REVIEW_CALLBACK_TOKEN_SECRET"],
     "scopes": [
       "web:code-review.status-callback",
       "cloud-agent-next:session.prepare",
@@ -157,7 +152,12 @@
       "git-token-service:bitbucket.workspace-access-token",
       "git-token-service:bitbucket.pull-request.read",
       "git-token-service:bitbucket.webhooks.ensure",
-      "git-token-service:bitbucket.webhooks.delete"
+      "git-token-service:bitbucket.webhooks.delete",
+      "auto-routing-benchmark:routing-tables.read",
+      "code-review:review.dispatch",
+      "code-review:review.status-read",
+      "code-review:review.cancel",
+      "code-review:review.retry-fresh"
     ]
   },
   "ai-gateway": {
@@ -167,7 +167,8 @@
       "o11y:api-metrics.write",
       "auto-routing:decide",
       "auto-routing-benchmark:routing-tables.read",
-      "uts:bot-keys.lookup"
+      "uts:bot-keys.lookup",
+      "web:usage.region-handoff.record"
     ]
   },
   "dev-stack": {

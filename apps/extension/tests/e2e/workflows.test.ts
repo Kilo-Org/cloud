@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   readExtensionLocalStorage,
   seedExtensionAuth,
@@ -63,10 +64,6 @@ const openAuthenticatedSidePanel = async (
 const switchToDangerousMode = async (sidePanel: Page): Promise<void> => {
   await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
   await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
-};
-
-const openSettings = async (sidePanel: Page): Promise<void> => {
-  await sidePanel.getByLabel('Settings').click();
 };
 
 const closeSettings = async (sidePanel: Page): Promise<void> => {
@@ -149,7 +146,8 @@ const hasStoredAutoApprovedSave = async (
   sidePanel: Page,
   expectedWorkflowId: string
 ): Promise<boolean> => {
-  const store = (await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) as
+  const store = ((await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) ??
+    (await readExtensionLocalStorage(sidePanel, `${AGENT_CONVERSATIONS_KEY}:user-1`))) as
     | {
         conversations?: { events?: { ok?: boolean; type?: string; value?: unknown }[] }[];
       }

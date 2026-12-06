@@ -17,7 +17,10 @@ import {
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
-import { STS_SESSION_INGEST_ACCOUNT_ERASURE } from '@kilocode/sts-contracts';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_ACCOUNT_ERASURE,
+} from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import {
   cloudAgentSessionIdSchema,
@@ -114,6 +117,8 @@ const accountErasureReceiver = createInternalServiceReceiver({
   audience: STS_SESSION_INGEST_ACCOUNT_ERASURE.audience,
   routes: [accountErasureRoute],
   resourcePath: '/internal/account-erasure',
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
 });
 const erasureTarget = z.strictObject({
   requestId: z.uuid(),

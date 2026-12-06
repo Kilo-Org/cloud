@@ -24,6 +24,7 @@ import {
 import { createWorkerAdminFetch } from './ai-gateway/worker-admin-fetch';
 import { recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { deliverCreditEventWireBody } from './bouncer/client';
+import { installAutoRoutingSender } from './ai-gateway/auto-routing-sender';
 import { installServerSecretRead } from './server-secret';
 import { dispatchSpendAlertPush } from './notifications-worker-client';
 
@@ -82,6 +83,11 @@ describe.each([
 ])('in %s', (_name, installed, expected) => {
   beforeEach(() => {
     if (installed) installServerSecretRead(installedRead);
+    // The worker admin clients take their bearer from a process-installed auto-routing sender.
+    installAutoRoutingSender(async () => ({
+      kind: 'sts',
+      authorization: `Bearer ${expected}`,
+    }));
   });
 
   it('bouncer neither reads the secret nor sends x-internal-api-key', async () => {
@@ -115,6 +121,8 @@ describe('when STS cannot deliver the secret', () => {
   beforeEach(() => {
     installServerSecretRead(installedRead);
     installedRead.mockRejectedValue(denial());
+    // No credential: the worker admin client answers not configured without a request.
+    installAutoRoutingSender(async () => ({ kind: 'unavailable', reason: 'misconfigured' }));
   });
 
   it('bouncer sends nothing, without reading the secret', async () => {

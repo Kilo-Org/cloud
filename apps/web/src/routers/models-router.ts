@@ -1,3 +1,4 @@
+import { KILO_API_MCP_READ_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
@@ -45,9 +46,9 @@ async function loadSelectorList(
 }
 
 export const modelsRouter = createTRPCRouter({
-  preferred: baseProcedure.query(() => getPreferredModels()),
+  preferred: baseProcedure.meta({ uts: KILO_API_MCP_READ_SCOPE }).query(() => getPreferredModels()),
 
-  list: baseProcedure.query(async ({ ctx }) => {
+  list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.modelsRead }).query(async ({ ctx }) => {
     const [response, preferredModels] = await Promise.all([
       getEnhancedOpenRouterModels({ countryCode: requestCountryCode(ctx.headersList) }),
       getPreferredModels(),
@@ -79,6 +80,7 @@ export const modelsRouter = createTRPCRouter({
    * bare provider ids, rather than failing the picker.
    */
   providerNames: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead, utsAlternate: KILO_API_MCP_READ_SCOPE })
     .output(z.array(z.object({ slug: z.string(), displayName: z.string() })))
     .query(async () => providerDisplayNames(await getModelsByProviderSnapshot())),
 

@@ -394,7 +394,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     const removedEventsResponse = await SELF.fetch(
       `https://worker.test/reviews/${missingId}/events`,
-      { headers: { Authorization: `Bearer ${env.BACKEND_AUTH_TOKEN}` } }
+      { headers: { Authorization: 'Bearer test-backend-token' } }
     );
     expect(removedEventsResponse.status).toBe(404);
 

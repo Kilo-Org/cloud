@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
 import {
   microdollar_usage,
@@ -176,7 +177,7 @@ export const organizationsRouter = createTRPCRouter({
   guardrails: organizationGuardrailsRouter,
   mcpGuardrails: organizationMcpGuardrailsRouter,
 
-  list: baseProcedure.query(async opts => {
+  list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.organizationsRead }).query(async opts => {
     const { user } = opts.ctx;
     const directOrganizations = await getUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(
@@ -226,41 +227,44 @@ export const organizationsRouter = createTRPCRouter({
     }));
   }),
 
-  create: baseProcedure.input(OrganizationCreateRequestSchema).mutation(async opts => {
-    const { user } = opts.ctx;
-    const org = await createOrganization(
-      opts.input.name,
-      user.id,
-      opts.input.autoAddCreator,
-      opts.input.company_domain ?? undefined,
-      'enterprise'
-    );
-    await getOrCreateStripeCustomerIdForOrganization(org.id);
+  create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsCreate })
+    .input(OrganizationCreateRequestSchema)
+    .mutation(async opts => {
+      const { user } = opts.ctx;
+      const org = await createOrganization(
+        opts.input.name,
+        user.id,
+        opts.input.autoAddCreator,
+        opts.input.company_domain ?? undefined,
+        'enterprise'
+      );
+      await getOrCreateStripeCustomerIdForOrganization(org.id);
 
-    const hog = PostHogClient();
-    hog.capture({
-      event: 'start_free_trial',
-      distinctId: user.google_user_email,
-      properties: {
-        organizationId: org.id,
-        product: 'enterprise',
-      },
-    });
+      const hog = PostHogClient();
+      hog.capture({
+        event: 'start_free_trial',
+        distinctId: user.google_user_email,
+        properties: {
+          organizationId: org.id,
+          product: 'enterprise',
+        },
+      });
 
-    await createAuditLog({
-      organization_id: org.id,
-      action: 'organization.created',
-      actor_name: user.google_user_name,
-      actor_email: user.google_user_email,
-      actor_id: user.id,
-      // No `details`: the row's event name already says the organization was
-      // created, and every row of this log belongs to this organization, so a
-      // detail line here would only restate it.
-      message: `Organization ${org.name} created`,
-    });
+      await createAuditLog({
+        organization_id: org.id,
+        action: 'organization.created',
+        actor_name: user.google_user_name,
+        actor_email: user.google_user_email,
+        actor_id: user.id,
+        // No `details`: the row's event name already says the organization was
+        // created, and every row of this log belongs to this organization, so a
+        // detail line here would only restate it.
+        message: `Organization ${org.name} created`,
+      });
 
-    return { organization: toClientOrganization(org) };
-  }),
+      return { organization: toClientOrganization(org) };
+    }),
 
   getOnboardingChecklist: organizationBillingProcedure
     .input(OrganizationIdInputSchema)
@@ -312,6 +316,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   withMembers: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query<OrganizationWithMembersResponse>(async opts => {
       const organizationId = opts.input.organizationId;
@@ -491,6 +496,7 @@ export const organizationsRouter = createTRPCRouter({
   }),
 
   update: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationUpdateSchema)
     .mutation(async opts => {
       const anthropicUserProfileId = await db.transaction(async tx => {
@@ -594,42 +600,46 @@ export const organizationsRouter = createTRPCRouter({
       };
     }),
 
-  usageStats: organizationMemberProcedure.output(UsageStatsSchema).query(async opts => {
-    // Fetch and return usage stats for the organization (last 30 days)
-    // Get usage statistics
-    const rows = await timedUsageQuery(
-      {
-        db: readDb,
-        route: 'organizations.usageStats',
-        queryLabel: 'org_30d_summary',
-        scope: 'org',
-        period: '30d',
-      },
-      tx =>
-        tx
-          .select({
-            totalCost: sql<number>`COALESCE(SUM(${microdollar_usage.cost})::float, 0)`,
-            totalRequestCount: count(microdollar_usage.id),
-            totalInputTokens: sql<number>`COALESCE(SUM(${microdollar_usage.input_tokens})::float, 0)`,
-            totalOutputTokens: sql<number>`COALESCE(SUM(${microdollar_usage.output_tokens})::float, 0)`,
-          })
-          .from(microdollar_usage)
-          .where(
-            and(
-              eq(microdollar_usage.organization_id, opts.input.organizationId),
-              sql`${microdollar_usage.created_at} >= NOW() - INTERVAL '30 days'`
+  usageStats: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .output(UsageStatsSchema)
+    .query(async opts => {
+      // Fetch and return usage stats for the organization (last 30 days)
+      // Get usage statistics
+      const rows = await timedUsageQuery(
+        {
+          db: readDb,
+          route: 'organizations.usageStats',
+          queryLabel: 'org_30d_summary',
+          scope: 'org',
+          period: '30d',
+        },
+        tx =>
+          tx
+            .select({
+              totalCost: sql<number>`COALESCE(SUM(${microdollar_usage.cost})::float, 0)`,
+              totalRequestCount: count(microdollar_usage.id),
+              totalInputTokens: sql<number>`COALESCE(SUM(${microdollar_usage.input_tokens})::float, 0)`,
+              totalOutputTokens: sql<number>`COALESCE(SUM(${microdollar_usage.output_tokens})::float, 0)`,
+            })
+            .from(microdollar_usage)
+            .where(
+              and(
+                eq(microdollar_usage.organization_id, opts.input.organizationId),
+                sql`${microdollar_usage.created_at} >= NOW() - INTERVAL '30 days'`
+              )
             )
-          )
-    );
+      );
 
-    return rows[0];
-  }),
+      return rows[0];
+    }),
 
   creditTransactions: organizationMemberProcedure.query(async opts => {
     return await getCreditTransactionsForOrganization(opts.input.organizationId);
   }),
 
   creditTransactionsPage: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationTransactionsPageInputSchema)
     .query(async opts => {
       return await getCreditTransactionsForOrganizationPage(
@@ -638,36 +648,40 @@ export const organizationsRouter = createTRPCRouter({
       );
     }),
 
-  getCreditBlocks: organizationMemberProcedure.query(async opts => {
-    const now = new Date();
-    const organizationId = opts.input.organizationId;
+  getCreditBlocks: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .query(async opts => {
+      const now = new Date();
+      const organizationId = opts.input.organizationId;
 
-    const org = await getOrganizationById(organizationId);
-    if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      const org = await getOrganizationById(organizationId);
+      if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
 
-    const transactions = await db.query.credit_transactions.findMany({
-      where: eq(credit_transactions.organization_id, organizationId),
-    });
+      const transactions = await db.query.credit_transactions.findMany({
+        where: eq(credit_transactions.organization_id, organizationId),
+      });
 
-    return getCreditBlocks(
-      transactions,
-      now,
-      {
-        id: org.id,
-        microdollars_used: org.microdollars_used,
-        total_microdollars_acquired: org.total_microdollars_acquired,
-      },
-      ORGANIZATION_CREDIT_ACTOR
-    );
-  }),
+      return getCreditBlocks(
+        transactions,
+        now,
+        {
+          id: org.id,
+          microdollars_used: org.microdollars_used,
+          total_microdollars_acquired: org.total_microdollars_acquired,
+        },
+        ORGANIZATION_CREDIT_ACTOR
+      );
+    }),
 
-  seats: organizationMemberProcedure.query(async opts => {
-    const res = await getOrganizationSeatUsage(opts.input.organizationId);
-    return {
-      totalSeats: res.total,
-      usedSeats: res.used,
-    };
-  }),
+  seats: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .query(async opts => {
+      const res = await getOrganizationSeatUsage(opts.input.organizationId);
+      return {
+        totalSeats: res.total,
+        usedSeats: res.used,
+      };
+    }),
 
   // this is an admin only route used to show seat purchases in a debug UI for KILO admins
   seatPurchases: adminProcedure.input(OrganizationIdInputSchema).query(async opts => {
@@ -703,6 +717,7 @@ export const organizationsRouter = createTRPCRouter({
     }),
 
   invoicesPage: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(OrganizationInvoicesPageInputSchema)
     .query(async opts => {
       const organization = await getOrganizationById(opts.input.organizationId);

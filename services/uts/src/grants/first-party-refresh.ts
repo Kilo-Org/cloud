@@ -9,6 +9,7 @@ import { deviceSessions, refreshGrants } from '../db/schema';
 import {
   CLI_ORG_PERMISSION_POLICY_SCOPE,
   cliOrgGrantAuthorityIsCurrent,
+  orgSsoRequired,
   selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -26,7 +27,10 @@ import type {
   IntrospectResult,
 } from './store';
 
-const pendingInteractions = sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`;
+const pendingInteractions = and(
+  isNotNull(refreshGrants.orgId),
+  sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`
+);
 const cliOrgPermissionPolicy = and(
   eq(refreshGrants.clientId, KILO_CLI_CLIENT_ID),
   isNotNull(refreshGrants.orgId),
@@ -53,6 +57,13 @@ async function grantProofIsCurrent(
   }
 ) {
   if (source.orgId === null) return false;
+  /* An extension grant for a non-SSO organization is membership-verified at every step. */
+  if (
+    source.clientId === 'kilo-extension' &&
+    !(await orgSsoRequired(tx, source.accountId, source.orgId))
+  ) {
+    return true;
+  }
   const check =
     source.clientId === KILO_CLI_CLIENT_ID
       ? cliOrgGrantAuthorityIsCurrent

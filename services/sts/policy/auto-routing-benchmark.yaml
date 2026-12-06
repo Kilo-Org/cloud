@@ -18,8 +18,6 @@
 # Store binding is no runtime fallback.
 # `uts:bot-token.mint` lets it ask UTS for its one-audience, one-scope bot tokens; the UTS
 # `BOT_TOKEN_POLICIES` entry for this workload limits them to the benchmark bot and organization.
-# `web:bot-token.benchmark.mint` authenticates the Web bridge; Web independently checks the
-# requested bot and organization against its benchmark identity allowlist.
 workload: auto-routing-benchmark
 environments:
   - production
@@ -34,7 +32,6 @@ audiences:
   - ai-gateway
 scopes:
   - uts:bot-token.mint
-  - web:bot-token.benchmark.mint
   - web:auto-routing.pool-pins.write
   - web:usage.receipts.read
   - web:auto-routing.production-profile.read

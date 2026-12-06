@@ -62,6 +62,20 @@ async function createCallerForUser(userId: string) {
   });
 }
 
+/** A UTS browser caller: the boundary classifies its cookie as `uts_session`. */
+async function createUtsCallerForUser(userId: string) {
+  const user = await findUserById(userId);
+  if (!user) throw new Error(`Test user not found: ${userId}`);
+  return createCaller({
+    user,
+    authViaToken: false,
+    credential: 'uts_session',
+    browserSessionFamily: 'uts',
+    tokenSource: null,
+    headersList: new Headers(),
+  });
+}
+
 /**
  * An API-token caller for the same already-authenticated user: exactly what the boundary derives
  * from an `Authorization` header (`human_bearer`). A delegated or internal token classifies the
@@ -529,6 +543,22 @@ describe('customRouterBenchmarks', () => {
       message: 'Start a benchmark from the Kilo web app, not from an API token.',
     });
     expect(mockedStart).not.toHaveBeenCalled();
+  });
+
+  test('lets a UTS browser session start a benchmark', async () => {
+    await createRouter({ userId: user.id });
+    mockedStart.mockResolvedValue({
+      ok: true,
+      body: { status: 'started', request: progress('active') },
+    });
+
+    const caller = await createUtsCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).resolves.toMatchObject({ status: 'started' });
+    expect(mockedStart).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'start', poolSlug: 'coding', quoteId: REQUEST_ID })
+    );
   });
 
   test('refuses a start when the context carries no derived browser credential', async () => {

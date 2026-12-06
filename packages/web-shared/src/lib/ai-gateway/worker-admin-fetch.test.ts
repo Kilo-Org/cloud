@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
+import { installAutoRoutingSender } from './auto-routing-sender';
 import {
   createWorkerAdminFetch,
   workerAdminResponseInit,
   WORKER_ADMIN_TIMEOUT_MS,
 } from './worker-admin-fetch';
-
-// Leave the sender switches unset so these requests use legacy auth.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch as unknown as typeof fetch;
@@ -21,10 +19,11 @@ function configuredFetch(workerUrl: string | undefined) {
 
 describe('createWorkerAdminFetch', () => {
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      INTERNAL_API_SECRET: 'test-internal-secret',
-    });
+    // Both receivers admit only their scoped STS token, so the sender supplies one.
+    installAutoRoutingSender(async () => ({
+      kind: 'sts',
+      authorization: 'Bearer admin-test-sts',
+    }));
     mockFetch.mockReset();
     mockFetch.mockResolvedValue({
       ok: true,
@@ -34,6 +33,7 @@ describe('createWorkerAdminFetch', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeAutoRoutingSender = undefined;
     jest.restoreAllMocks();
   });
 
@@ -50,7 +50,8 @@ describe('createWorkerAdminFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('https://worker.example.com/admin/x', {
       method: 'GET',
       signal: expect.any(AbortSignal),
-      headers: { authorization: 'Bearer test-internal-secret' },
+      redirect: 'error',
+      headers: { authorization: 'Bearer admin-test-sts' },
     });
   });
 
@@ -67,7 +68,8 @@ describe('createWorkerAdminFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('https://worker.example.com/admin/x', {
       method: 'GET',
       signal: expect.any(AbortSignal),
-      headers: { authorization: 'Bearer test-internal-secret' },
+      redirect: 'error',
+      headers: { authorization: 'Bearer admin-test-sts' },
     });
   });
 
@@ -84,7 +86,8 @@ describe('createWorkerAdminFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('http://127.0.0.1:8799/admin/x', {
       method: 'GET',
       signal: expect.any(AbortSignal),
-      headers: { authorization: 'Bearer test-internal-secret' },
+      redirect: 'error',
+      headers: { authorization: 'Bearer admin-test-sts' },
     });
   });
 

@@ -9,7 +9,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { HonoContext } from '../index';
 import { serviceClaims, signToken, testSigner } from '../../test/unit/sts-token-fixture';
-import { discoveryReceiver, internalApiMiddleware, internalReceiver } from './auth';
+import { DISCOVERY_SCOPES, internalApiMiddleware, internalReceiver } from './auth';
 
 const issuer = STS_ISSUERS.production;
 const resource = 'https://hooks.kilosessions.ai';
@@ -71,7 +71,9 @@ it('advertises strict STS discovery and refuses unauthenticated or legacy contro
 
 it('advertises the callback scope beside the control scope', async () => {
   const { env } = mountedApp();
-  const metadata = discoveryReceiver.stsProtectedResourceMetadata(env);
+  const metadata = internalReceiver.stsProtectedResourceMetadata(env, {
+    scopes: DISCOVERY_SCOPES,
+  });
   expect(metadata?.status).toBe(200);
   expect(await metadata?.json()).toEqual({
     resource,

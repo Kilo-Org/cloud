@@ -233,7 +233,14 @@ function readRouteOf(
   pathname: string,
   requestOrg: string | undefined
 ): { route: 'sessions.read' | 'sessions.read.org'; requestOrg?: string } | null {
-  const isRead = pathname === '/trpc/getSession' || pathname === '/trpc/getPreparationAttempts';
+  const isRead =
+    pathname === '/trpc/getSession' ||
+    pathname === '/trpc/getPreparationAttempts' ||
+    pathname === '/trpc/getSandboxStatus' ||
+    pathname === '/trpc/getWorktreeChanges' ||
+    pathname === '/trpc/getWorktreeFile' ||
+    pathname === '/trpc/listPreviewServices' ||
+    pathname === '/trpc/getWorkspaceSnapshotRecovery';
   if (!isRead) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }

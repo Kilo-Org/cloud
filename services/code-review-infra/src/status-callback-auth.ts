@@ -1,13 +1,17 @@
-import {
-  ServiceTokenError,
-  workerServiceTokensFor,
-  type MintBinding,
-  type ServiceTokensExecutionContext,
-} from '@kilocode/service-token-client';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type {
+  MintBinding,
+  ServiceTokenError,
+  ServiceTokensExecutionContext,
+} from '@kilocode/service-token-client';
 import { STS_WEB_CODE_REVIEW_STATUS_CALLBACK } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
-import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
+import {
+  SenderAuthSchema,
+  readStsToken,
+  type StsTokenUnavailableReason,
+} from '@kilocode/worker-utils/sts-sender';
 import { readCodeReviewInfraSecret, type CodeReviewInfraSecretsEnv } from './secrets';
 
 /**
@@ -19,7 +23,8 @@ export const STATUS_CALLBACK_SCOPE = STS_WEB_CODE_REVIEW_STATUS_CALLBACK;
 
 /**
  * `CODE_REVIEW_STATUS_CALLBACK_AUTH`, the switch of this Worker's own status writes and their
- * rollback (D59). Each write uses one credential mode:
+ * rollback (D59). Production (`ENVIRONMENT=production`) always selects `sts`, whatever the switch
+ * says. Every other environment reads it:
  * - absent, empty or `legacy`: the derived `X-Callback-Token`, exactly as before;
  * - `sts`: a scoped service bearer plus the private review-attempt proof.
  * Without a token the write is not sent and fails.
@@ -66,10 +71,9 @@ export class StatusCallbackCredentialError extends Error {
   constructor(
     readonly reason:
       | 'invalid_auth'
+      | 'origin_mismatch'
       | 'attempt_missing'
-      | 'sts_binding_missing'
-      | ServiceTokenError['reason']
-      | 'unexpected_error',
+      | StsTokenUnavailableReason,
     readonly deniedReason?: ServiceTokenError['deniedReason']
   ) {
     super(`No credential for the code review status write: ${reason}`);
@@ -80,15 +84,19 @@ export class StatusCallbackCredentialError extends Error {
 /**
  * The credential of one of this Worker's own status writes: its headers. Throws
  * `StatusCallbackCredentialError`, or the secret reader's error in `legacy` mode, rather than send a
- * write without its credential.
+ * write without its credential. Production is pinned to STS, and an STS write is minted only for
+ * the web app's canonical origin, so a misconfigured `API_URL` never receives a token.
  */
 export async function statusCallbackCredential(
   env: StatusCallbackEnv,
   ctx: ServiceTokensExecutionContext,
   reviewId: string,
-  attemptId: string | undefined
+  attemptId: string | undefined,
+  apiUrl: string
 ): Promise<{ headers: Record<string, string> }> {
-  const mode = SenderAuthSchema.safeParse(env.CODE_REVIEW_STATUS_CALLBACK_AUTH);
+  const mode = SenderAuthSchema.safeParse(
+    env.ENVIRONMENT === 'production' ? 'sts' : env.CODE_REVIEW_STATUS_CALLBACK_AUTH
+  );
   if (!mode.success) throw new StatusCallbackCredentialError('invalid_auth');
   if (mode.data === 'legacy') {
     return {
@@ -99,21 +107,16 @@ export async function statusCallbackCredential(
       ),
     };
   }
-  if (env.STS === undefined) throw new StatusCallbackCredentialError('sts_binding_missing');
+  if (!isWebProductionOrigin(apiUrl)) throw new StatusCallbackCredentialError('origin_mismatch');
   if (!attemptId) throw new StatusCallbackCredentialError('attempt_missing');
-  let token: string;
-  try {
-    token = await workerServiceTokensFor(env.STS).get(STATUS_CALLBACK_SCOPE, ctx);
-  } catch (error) {
-    if (error instanceof ServiceTokenError) {
-      throw new StatusCallbackCredentialError(error.reason, error.deniedReason);
-    }
-    throw new StatusCallbackCredentialError('unexpected_error');
+  const read = await readStsToken(env.STS, STATUS_CALLBACK_SCOPE, ctx);
+  if (read.kind === 'unavailable') {
+    throw new StatusCallbackCredentialError(read.reason, read.deniedReason);
   }
   const secret = await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx);
   return {
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${read.token}`,
       'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(secret, reviewId, attemptId),
     },
   };

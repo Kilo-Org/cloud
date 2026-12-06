@@ -106,8 +106,25 @@ export type InternalRouteContract = {
   scope: string;
   /** STS policy grants the scope only to these workloads; the receiver repeats the check. */
   workloads: readonly string[];
+  /**
+   * Workloads the scope additionally admits when the receiver runs against the loopback STS of a
+   * local development run (the issuer `sts-local` serves): the local driver's workload names
+   * differ from the deployed senders', so a local run admits both. Production checks only
+   * `workloads`.
+   */
+  localWorkloads?: readonly string[];
   /** The header the legacy check reads, so a request carrying both is refused. */
   legacyHeader: string;
+};
+
+/** Metadata document overrides: advertise exactly `scopes` instead of the receiver's own. */
+export type MetadataOptions = {
+  /**
+   * The `scopes_supported` list this response advertises, instead of every route's scope plus
+   * `extraScopes`. A caller with a second, stricter resource on the same origin uses it rather
+   * than building a duplicate receiver only for its metadata document.
+   */
+  scopes?: readonly string[];
 };
 
 export type InternalServiceReceiverConfig = {
@@ -174,7 +191,13 @@ export type AdmitOptions = {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string; issuer: string };
+type StsRouteConfig = {
+  environment: StsEnvironment;
+  origin: string;
+  issuer: string;
+  /** The loopback issuer of a local development run, never a deployed environment. */
+  local: boolean;
+};
 
 const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   localhost: true,
@@ -217,7 +240,12 @@ function stsRouteConfig(
         : config.resourceOrigins[resolved];
     const resource = resourceOrigin(configured);
     if (resource === undefined) return { error: 'resource_origin' };
-    return { environment: resolved, origin: resource.origin, issuer };
+    return {
+      environment: resolved,
+      origin: resource.origin,
+      issuer,
+      local: issuer === LOCAL_STS_ISSUER,
+    };
   }
 
   const resource = resourceOrigin(env.STS_RESOURCE_ORIGIN);
@@ -245,7 +273,12 @@ function stsRouteConfig(
     }
     issuer = configuredIssuer;
   }
-  return { environment: resolved, origin: resource.origin, issuer };
+  return {
+    environment: resolved,
+    origin: resource.origin,
+    issuer,
+    local: issuer === LOCAL_STS_ISSUER,
+  };
 }
 
 function observeRefusal(
@@ -279,9 +312,15 @@ export type InternalServiceReceiver = {
    * `GET` of `metadataPath`: the metadata the STS challenge names, only while the receiver admits
    * STS and its STS settings are valid; otherwise null (the Worker's 404).
    */
-  protectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
+  protectedResourceMetadata: (
+    env: InternalReceiverEnv,
+    options?: MetadataOptions
+  ) => Response | null;
   /** Metadata for a strict receiver; returns null only for invalid STS configuration. */
-  stsProtectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
+  stsProtectedResourceMetadata: (
+    env: InternalReceiverEnv,
+    options?: MetadataOptions
+  ) => Response | null;
   /** The metadata route's path: `RESOURCE_METADATA_PATH`, plus `resourcePath` when set. */
   metadataPath: string;
 };
@@ -392,7 +431,12 @@ export function createInternalServiceReceiver(
       return refused(route, failureResponse(result), result.reason, options);
     }
     const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    if (workload === null || !route.workloads.includes(workload)) {
+    // A local development run also answers to its own driver workload; every deployed environment,
+    // production included, checks only the route's deployed senders.
+    const allowed = sts.local
+      ? [...route.workloads, ...(route.localWorkloads ?? [])]
+      : route.workloads;
+    if (workload === null || !allowed.includes(workload)) {
       return refused(
         route,
         Response.json(
@@ -428,7 +472,10 @@ export function createInternalServiceReceiver(
     return stsCheck(request, route, sts, options);
   }
 
-  function stsProtectedResourceMetadata(env: InternalReceiverEnv): Response | null {
+  function stsProtectedResourceMetadata(
+    env: InternalReceiverEnv,
+    options?: MetadataOptions
+  ): Response | null {
     const sts = stsRouteConfig(config, env);
     if ('error' in sts) return null;
     return Response.json(
@@ -436,7 +483,7 @@ export function createInternalServiceReceiver(
         resource: `${sts.origin}${resourcePath}`,
         authorization_servers: [sts.issuer],
         ...bearerMethods,
-        scopes_supported: scopesSupported,
+        scopes_supported: options?.scopes === undefined ? scopesSupported : [...options.scopes],
       },
       { headers: { 'cache-control': 'public, max-age=300' } }
     );
@@ -466,11 +513,11 @@ export function createInternalServiceReceiver(
       return admitSts(request, env, route, options);
     },
 
-    protectedResourceMetadata(env) {
+    protectedResourceMetadata(env, options) {
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
         production: config.production?.(env) ?? false,
       });
-      return acceptance?.sts === true ? stsProtectedResourceMetadata(env) : null;
+      return acceptance?.sts === true ? stsProtectedResourceMetadata(env, options) : null;
     },
   };
 }

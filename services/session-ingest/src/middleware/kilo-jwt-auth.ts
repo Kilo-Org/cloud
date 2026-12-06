@@ -87,7 +87,9 @@ export function renameArm(env: Env): 'ready' | 'refuse' {
   // The receiver must verify the route's STS workload proof; a dual receiver additionally keeps
   // the shared-secret arm for senders that have not migrated, while the strict one admits only
   // STS. Both can serve the scoped arm.
-  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT);
+  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, {
+    production: env.STS_ENVIRONMENT === 'production',
+  });
   if (sts === null || !sts.sts) return 'refuse';
   // The same validated STS configuration that admission uses: mode, environment and canonical
   // origin. A receiver that would answer `server_misconfigured` is not advertised as ready.

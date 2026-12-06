@@ -18,6 +18,7 @@ import {
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
 } from '@kilocode/sts-contracts';
 import {
+  isConfirmedProductionRuntime,
   NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
   NOTIFICATIONS_SENDER_AUTH,
   NOTIFICATIONS_WORKER_URL,
@@ -25,7 +26,6 @@ import {
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import {
-  isWebStsWorkload,
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
@@ -78,28 +78,24 @@ type InternalWorkerEndpoint = {
 // Production custom domain and STS resource origin in services/notifications/wrangler.jsonc.
 const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 
-const resolvedNotificationsSender = resolveServiceSenderAuth({
+/**
+ * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
+ * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
+ * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
+ * Confirmed Vercel production always resolves `sts` and mints only for the Worker's production
+ * origin. The Worker admits only the `web` workload, so `webOnly` refuses `sts` in an ai-gateway
+ * build (`next.config.mjs` inlines `KILO_STS_WORKLOAD`). Only an explicitly configured gateway
+ * low-balance switch, or the confirmed production ai-gateway build, selects the separate edge
+ * below.
+ */
+const notificationsSender: ServiceSenderAuth = resolveServiceSenderAuth({
   auth: NOTIFICATIONS_SENDER_AUTH,
   url: NOTIFICATIONS_WORKER_URL,
   // Under production STS the token reaches the Worker's production origin only.
   productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
   runtime: process.env,
+  webOnly: true,
 });
-
-/**
- * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
- * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
- * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * Vercel production pins this switch to `sts` (`config.server.ts`) and mints only for the Worker's
- * production origin. The Worker admits only the `web` workload, so an ai-gateway build
- * (`next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured
- * gateway low-balance switch selects the separate edge below; Vercel production pins that switch to
- * `sts`.
- */
-const notificationsSender: ServiceSenderAuth =
-  resolvedNotificationsSender.kind === 'sts' && !isWebStsWorkload()
-    ? { kind: 'refused', reason: 'not_web_workload' }
-    : resolvedNotificationsSender;
 
 /** One dispatch edge: its switch, the variable that names it in logs, and its scope. */
 type DispatchEdge = {
@@ -115,11 +111,8 @@ const WEB_DISPATCH_EDGE: DispatchEdge = {
 };
 
 function resolveLowBalanceSender(): ServiceSenderAuth {
-  if (NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH === 'sts') {
-    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
-      return { kind: 'refused', reason: 'sts_production_only' };
-    }
-  }
+  // Confirmed production resolves `sts` itself, so the gateway's low-balance push cannot fall back
+  // to the shared secret there, whatever the switch says.
   return resolveServiceSenderAuth({
     auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
     url: NOTIFICATIONS_WORKER_URL,
@@ -129,7 +122,8 @@ function resolveLowBalanceSender(): ServiceSenderAuth {
 }
 
 const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge | undefined =
-  process.env.KILO_STS_WORKLOAD === 'ai-gateway' && NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH
+  process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
+  (Boolean(NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH) || isConfirmedProductionRuntime())
     ? {
         sender: resolveLowBalanceSender(),
         variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',

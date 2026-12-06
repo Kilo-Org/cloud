@@ -113,10 +113,11 @@ export default {
     }
     const config = readConfig(env);
     const raw = await readCappedText(request, 8192);
-    if (raw === null) return new Response(null, { status: 413 });
+    if (raw.status === 'timed_out') return new Response(null, { status: 408 });
+    if (raw.status === 'too_large') return new Response(null, { status: 413 });
     let body: unknown;
     try {
-      body = raw === '' ? {} : JSON.parse(raw);
+      body = raw.text === '' ? {} : JSON.parse(raw.text);
     } catch {
       return new Response(null, { status: 400 });
     }

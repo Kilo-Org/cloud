@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -160,7 +161,7 @@ test('switching credit accounts keeps the conversation model and blocks sending 
     await sidePanel.getByLabel('Message agent').fill('Inspect this tab');
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByLabel('Credit account').selectOption(orgTwoId);
     await orgTwoModelsRequested;
     await sidePanel.getByLabel('Close settings').click();
@@ -212,13 +213,13 @@ test('stale organization model loads cannot overwrite the current catalog', asyn
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByLabel('Credit account').selectOption(orgOneId);
     await sidePanel.getByLabel('Close settings').click();
     await expect(sidePanel.getByText('Could not load models.')).toBeVisible();
     await sidePanel.getByRole('button', { name: 'Retry models' }).click();
     await orgOneModelsRequested;
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByLabel('Credit account').selectOption(orgTwoId);
     await sidePanel.getByLabel('Close settings').click();
     await expect(sidePanel.getByLabel('Model')).toContainText('Org Two Model');

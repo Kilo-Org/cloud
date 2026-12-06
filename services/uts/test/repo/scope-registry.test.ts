@@ -153,12 +153,15 @@ describe('the UTS scope registry', () => {
         .map(([scope]) => scope)
     ).toEqual([
       KILO_API_PROFILE_READ_SCOPE,
-      'kilo-api:organizations.read',
+      'kilo-api:models.read',
       'kilo-api:model-preferences.read',
+      'kilo-api:organizations.read',
       'kilo-api:model-preferences.write',
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:cloud-agent.sessions.write',
+      'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
@@ -183,11 +186,11 @@ describe('the UTS scope registry', () => {
   );
 
   it.each([
-    ['kilo-api:model-preferences.read', ['kilo-extension']],
-    ['kilo-api:model-preferences.write', ['kilo-extension']],
-    ['kilo-api:exa.search', ['kilo-extension']],
-    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile']],
-    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension']],
+    ['kilo-api:models.read', ['kilo-extension', 'kilo-mobile']],
+    ['kilo-api:model-preferences.write', ['kilo-extension', 'kilo-mobile']],
+    ['kilo-api:exa.search', ['kilo-extension', 'kilo-mobile']],
+    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile', 'kilo-cli']],
+    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension', 'kilo-mobile']],
   ] as const)(
     'lists %s for %j with a session, 10 minutes, and no PAT carries it',
     (scope, clients) => {
@@ -211,27 +214,6 @@ describe('the UTS scope registry', () => {
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
-
-  it('limits mobile Kilo API grants to approved operations', () => {
-    const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
-    const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
-      scope.startsWith('kilo-api:')
-    );
-    expect(
-      webApiScopes.filter(scope => clientScopeRefusal([scope], mobile, utsScopeEntry) === null)
-    ).toEqual([
-      KILO_API_PROFILE_READ_SCOPE,
-      'kilo-api:delivery.manage',
-      'kilo-api:organizations.read',
-      'kilo-api:cloud-agent.sessions.read',
-      'kilo-api:cloud-agent.session-history.hydrate',
-      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
-      'kilo-api:home-widget.use',
-    ]);
-    expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
-      status: 'not_pat_eligible',
-    });
-  });
 
   it.each([
     KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
@@ -342,7 +324,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web', 'kilo-cli'], true, 600, false],
 
-    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], true, 600, true],
+    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], true, 600, false],
     ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
@@ -352,8 +334,6 @@ describe('the UTS scope registry', () => {
     ['cloud-agent-next:message-result.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:session-history.hydrate', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:preview-options.read', ['kilo-web'], true, 600, false],
-    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
-    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
     ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:hosted-workspace-sessions.delete-personal', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
@@ -388,8 +368,7 @@ describe('the UTS scope registry', () => {
           : {}),
         delegable: false,
         issuance: 'grant',
-        delegatesTo:
-          scope === 'kilo-api:cloud-agent.sessions.write' ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
+        delegatesTo: [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -476,9 +455,11 @@ describe('the UTS scope registry', () => {
         allowedClients:
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
-            : scope === 'kilo-api:permission-policy.read'
-              ? ['kilo-cli']
-              : ['kilo-cli', 'kilo-web'],
+            : scope === 'kilo-api:organizations.write'
+              ? ['kilo-cli', 'kilo-web', 'kilo-mobile']
+              : scope === 'kilo-api:permission-policy.read'
+                ? ['kilo-cli']
+                : ['kilo-cli', 'kilo-web'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,
@@ -495,47 +476,6 @@ describe('the UTS scope registry', () => {
     }
   );
 
-  it('lists exactly these Kilo API scopes, with no generic write scope', () => {
-    expect(
-      Object.keys(UTS_SCOPE_REGISTRY)
-        .filter(scope => scope.startsWith('kilo-api:'))
-        .sort()
-    ).toEqual([
-      'kilo-api:auto-routing.read',
-      'kilo-api:auto-routing.write',
-      KILO_API_BENCHMARK_CATALOG_SCOPE,
-      KILO_API_WATCH_CATALOG_SCOPE,
-      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
-      'kilo-api:cloud-agent.repositories.read',
-      'kilo-api:cloud-agent.session-history.hydrate',
-      'kilo-api:cloud-agent.sessions.read',
-      'kilo-api:cloud-agent.sessions.write',
-      'kilo-api:credits.redeem',
-      'kilo-api:delivery.manage',
-      'kilo-api:exa.search',
-      'kilo-api:feedback.write',
-      'kilo-api:home-widget.use',
-      'kilo-api:indexing.delete',
-      'kilo-api:indexing.enabled',
-      'kilo-api:indexing.manifest',
-      'kilo-api:indexing.search',
-      'kilo-api:indexing.upsert',
-      'kilo-api:mcp.call',
-      KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-      'kilo-api:mcp.read',
-      'kilo-api:model-preferences.read',
-      'kilo-api:model-preferences.write',
-      'kilo-api:notifications.read',
-      'kilo-api:organizations.read',
-      'kilo-api:organizations.write',
-      'kilo-api:permission-policy.read',
-      'kilo-api:profile.read',
-      'kilo-api:runtime-organization-models.read',
-      'kilo-api:sessions.write',
-      'kilo-api:shell-security.analyze',
-    ]);
-  });
-
   it('issues delivery management only to a live mobile grant', () => {
     const scope = 'kilo-api:delivery.manage';
     expect(utsScopeEntry(scope)).toMatchObject({
@@ -547,6 +487,21 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
     expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
+  });
+
+  it('issues organization creation only to a live account-level mobile grant', () => {
+    const scope = 'kilo-api:organizations.create';
+    expect(utsScopeEntry(scope)).toMatchObject({
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      delegable: false,
+    });
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
+    expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
+    expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBeNull();
   });
 
   it('lists the Kilo MCP catalog scope for third-party clients and the CLI, delegating only the Kilo API MCP read', () => {

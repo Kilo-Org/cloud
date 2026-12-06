@@ -113,6 +113,7 @@ import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type * as AutoRoutingDecisionModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import type * as AutoRoutingSenderModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -6166,10 +6167,17 @@ describe('kilo-auto/efficient classifier billing', () => {
       const actual = jest.requireActual<typeof AutoRoutingDecisionModule>(
         '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision'
       );
+      const sender = jest.requireActual<typeof AutoRoutingSenderModule>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender'
+      );
+      // Both receivers admit only their scoped token, so the shared client needs a sender.
+      sender.installAutoRoutingSender(async () => ({
+        kind: 'sts',
+        authorization: 'Bearer worker-token',
+      }));
       mockedFetchEfficientAutoDecision.mockImplementation(params =>
         actual.fetchEfficientAutoDecision(params, {
           workerUrl: WORKER_URL,
-          authToken: 'worker-token',
           onError: () => {},
         })
       );
@@ -6199,6 +6207,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     afterEach(() => {
       workerFetch?.mockRestore();
       workerFetch = undefined;
+      globalThis.__kilocodeAutoRoutingSender = undefined;
     });
 
     it.each([

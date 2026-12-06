@@ -646,9 +646,9 @@ proof('signed Web authority mailbox retries', () => {
     receiver(
       `INSERT INTO uts.sign_in_methods
       (account_id, provider, provider_subject, verified_email, legacy_credential_ref)
-      SELECT id, 'apple', :'apple', primary_email, uts.identity_credential_ref('apple', :'apple')
+      SELECT id, 'apple', :'apple', primary_email, decode(:'credential_ref', 'hex')
       FROM uts.accounts WHERE id = :'subject';`,
-      { apple: sub }
+      { apple: sub, credential_ref: credentialRef }
     );
     const [webDevice] = await db
       .insert(device_sessions)

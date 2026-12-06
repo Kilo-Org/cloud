@@ -164,6 +164,73 @@ describe('passkey removal while Web holds the account authority', () => {
     expect(await storedPasskeys()).toHaveLength(1);
   });
 
+  it('refuses a UTS browser session while the account holds a deletion request', async () => {
+    const row = await insertPasskey();
+    await stampDeletionRequested(1);
+    mockSession.mockResolvedValue({
+      user: owner,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: 'test-web-session',
+      webSessionPepper: null,
+    });
+
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+    await expect(caller.user.deletePasskey({ id: row })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(await storedPasskeys()).toHaveLength(1);
+  });
+
+  it('removes a passkey from a UTS browser session once the deletion hold has expired', async () => {
+    const row = await insertPasskey();
+    await stampDeletionRequested(15);
+    mockSession.mockResolvedValue({
+      user: owner,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: 'test-web-session',
+      webSessionPepper: null,
+    });
+
+    const caller = await createSessionCallerForUser(owner.id, { browserSessionFamily: 'uts' });
+    await expect(caller.user.deletePasskey({ id: row })).resolves.toEqual({ success: true });
+    expect(await storedPasskeys()).toHaveLength(0);
+  });
+
+  it('refuses a UTS browser session whose pepper no longer matches the account row', async () => {
+    const rotated = await insertTestUser({ web_session_pepper: 'new-pepper' });
+    const [passkey] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: rotated.id,
+        credential_id: `credential-${randomUUID()}`,
+        public_key: 'cose-public-key-bytes',
+        name: 'Work laptop',
+      })
+      .returning({ id: passkey_credentials.id });
+    mockSession.mockResolvedValue({
+      user: rotated,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: 'test-web-session',
+      webSessionPepper: 'old-pepper',
+    });
+
+    const caller = await createSessionCallerForUser(rotated.id, {
+      browserSessionFamily: 'uts',
+      webSessionPepper: 'old-pepper',
+    });
+    await expect(caller.user.deletePasskey({ id: passkey.id })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    const stored = await db
+      .select()
+      .from(passkey_credentials)
+      .where(eq(passkey_credentials.kilo_user_id, rotated.id));
+    expect(stored).toHaveLength(1);
+  });
+
   it('removes a passkey from a browser session once the deletion hold has expired', async () => {
     const row = await insertPasskey();
     await stampDeletionRequested(15);

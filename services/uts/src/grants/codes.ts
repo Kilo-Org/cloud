@@ -29,6 +29,7 @@ import {
   cliOrgGrantAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
+  orgSsoRequired,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
@@ -73,7 +74,7 @@ async function authority(
 export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   const mcp = scopes.includes(MCP_SCOPE);
-  const mobile = scopes.includes(MOBILE_SCOPE);
+  const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === 'kilo-extension' && orgId !== null;
   const cliOrg =
     orgId !== null && isCliOrgPermissionPolicy(client.clientId, orgId, scopes)
@@ -147,7 +148,11 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   ) {
     return { outcome: 'invalid_scope' };
   }
-  const requiresProof = mcp || mobile || extension || cliOrg?.kind === 'required';
+  const requiresProof =
+    mcp ||
+    mobile ||
+    (extension && orgId !== null && (await orgSsoRequired(tx, accountId, orgId))) ||
+    cliOrg?.kind === 'required';
   const proof =
     requiresProof && browserSessionId !== null && orgId !== null
       ? await selectedOrgSsoFromBrowser(
@@ -227,7 +232,10 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       : clientId === 'kilo-extension'
         ? and(eq(authorizationCodes.clientId, clientId), isNotNull(authorizationCodes.orgId))
         : clientId === 'kilo-mobile'
-          ? sql`${MOBILE_SCOPE} = ANY(${authorizationCodes.scopes})`
+          ? and(
+              isNotNull(authorizationCodes.orgId),
+              sql`${MOBILE_SCOPE} = ANY(${authorizationCodes.scopes})`
+            )
           : clientId === KILO_CLI_CLIENT_ID
             ? and(
                 eq(authorizationCodes.clientId, clientId),
@@ -277,14 +285,24 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         }
       } else if (
         source.orgId === null ||
-        !(await selectedOrgSsoIsCurrent(
-          tx,
-          source.accountId,
-          source.orgId,
-          source.selectedSsoConnection,
-          source.selectedSsoOrganization,
-          source.selectedSsoActivation
-        ))
+        (clientId === 'kilo-extension'
+          ? (await orgSsoRequired(tx, source.accountId, source.orgId)) &&
+            !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            ))
+          : !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            )))
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }

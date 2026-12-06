@@ -59,6 +59,8 @@ export async function fetchAwsByocConnection(
   const credential = await webInternalCredential({
     auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
     sts: env.STS,
+    stsIssuer: env.STS_ISSUER,
+    production: env.ENVIRONMENT === 'production',
     url,
     token: WEB_BYOC_CREDENTIALS_READ,
     legacySecret: () => readCloudAgentNextStoreSecret(env, 'INTERNAL_API_SECRET', ctx),

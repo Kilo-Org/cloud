@@ -32,6 +32,8 @@ const receiver = createInternalServiceReceiver({
   audience: STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.audience,
   routes: [route],
   resourcePath: '/internal/security-analysis',
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
 });
 
 const requestSchema = z.strictObject({
@@ -43,20 +45,13 @@ const requestSchema = z.strictObject({
 
 const securityAnalysisResultApi = new Hono<{ Bindings: Env }>();
 
-function receiverEnv(env: Env) {
-  return {
-    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
-    STS_RESOURCE_ORIGIN: SESSION_INGEST_PRODUCTION_ORIGIN,
-  };
-}
-
 securityAnalysisResultApi.get(receiver.metadataPath, c => {
-  return receiver.stsProtectedResourceMetadata(receiverEnv(c.env)) ?? c.notFound();
+  return receiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
 });
 
 securityAnalysisResultApi.post('/internal/security-analysis/result', async c => {
   const ctx = requestContext(c);
-  const refusal = await receiver.admitSts(c.req.raw, receiverEnv(c.env), route, {
+  const refusal = await receiver.admitSts(c.req.raw, c.env, route, {
     waitUntil: promise => ctx?.waitUntil(promise),
   });
   if (refusal) return refusal;

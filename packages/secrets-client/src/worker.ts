@@ -32,7 +32,9 @@ export function createWorkerSecrets(binding: BundleBinding): Secrets {
  * the bundle; that is a deploy error, not a retryable failure.
  */
 export function workerSecretsFor(binding: BundleBinding | undefined): Secrets {
-  if (binding === undefined) throw new Error('workerSecretsFor requires an STS bundle binding');
+  if (binding === undefined) {
+    throw new Error('Cannot read secrets: the STS service binding is missing');
+  }
   let client = clients.get(binding);
   if (client === undefined) {
     client = createWorkerSecrets(binding);

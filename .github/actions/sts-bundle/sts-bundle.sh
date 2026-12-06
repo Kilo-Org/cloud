@@ -152,9 +152,9 @@ refusal_detail() {
 }
 
 # 2. The bundle (STS POST /v1/bundle with an empty BundleRequest). Each attempt requests a new
-# OIDC token. A retryable OIDC or transport failure waits 5 s; an STS 503 waits for the
-# retryAfterSeconds of its body, else its Retry-After header, else 5 s, capped at 60 s. At most
-# three attempts.
+# OIDC token. A retryable OIDC or transport failure waits 5 s; an STS 408 (its `request_timeout`,
+# nothing ran) or 503 waits for the retryAfterSeconds of its body, else its Retry-After header,
+# else 5 s, capped at 60 s. At most three attempts.
 attempt=1
 while :; do
   problem=""
@@ -175,9 +175,10 @@ while :; do
     if ((curl_exit != 0)); then
       retryable_curl_exit "$curl_exit" || fail "STS bundle request failed (curl exit $curl_exit)"
       problem="STS bundle request failed (curl exit $curl_exit)"
-    elif [[ $status == 503 ]]; then
+    elif [[ $status == 408 || $status == 503 ]]; then
+      # 408 is STS's `request_timeout`: the body never finished, so no bundle work ran.
       detail=$(refusal_detail)
-      problem="STS bundle request returned HTTP 503${detail:+ ($detail)}"
+      problem="STS bundle request returned HTTP $status${detail:+ ($detail)}"
       retry_after=$(
         jq -s -r '
           if length == 1 and (.[0] | type == "object")

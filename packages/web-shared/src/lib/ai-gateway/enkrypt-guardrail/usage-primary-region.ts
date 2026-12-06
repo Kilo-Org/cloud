@@ -56,6 +56,7 @@ async function handOff(usageWrite: EnkryptUsageWriteInput): Promise<string | nul
     credential = await webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
       legacySecret: readInternalApiSecret,
       tokenWait: REGION_HANDOFF_TOKEN_WAIT_MS,
+      url: APP_URL,
     });
   } catch {
     return 'internal_api_secret_unavailable';
@@ -79,6 +80,8 @@ async function handOff(usageWrite: EnkryptUsageWriteInput): Promise<string | nul
       body: JSON.stringify(usageWrite),
       signal: AbortSignal.timeout(Math.max(1, HANDOFF_TIMEOUT_MS - (Date.now() - startedAt))),
       cache: 'no-store',
+      // A token is for this origin only: a redirect fails rather than hop to another host.
+      redirect: 'error',
     });
   } catch (error) {
     return error instanceof Error || error instanceof DOMException ? error.name : 'fetch_failed';

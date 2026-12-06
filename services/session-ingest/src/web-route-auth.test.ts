@@ -222,6 +222,7 @@ it('correlates service refusals to their deciding reason without exposing it in 
       {
         mode: 'legacy-only',
         service: valid,
+        env: { STS_ENVIRONMENT: 'staging' },
         status: 401,
         reason: 'service_credential_not_supported',
       },
@@ -385,7 +386,16 @@ describe.each(routes)('$method $path', route => {
 
   it('keeps sender and receiver switches independent', async () => {
     const service = await serviceBearer(route.scope);
-    expect((await request(route.path, { ...route, bearer: userBearer, service })).status).toBe(401);
+    expect(
+      (
+        await request(route.path, {
+          ...route,
+          bearer: userBearer,
+          service,
+          env: { STS_ENVIRONMENT: 'staging' },
+        })
+      ).status
+    ).toBe(401);
     expect(
       (await request(route.path, { ...route, mode: 'sts-only', bearer: userBearer })).status
     ).toBe(401);
@@ -405,8 +415,8 @@ describe.each(routes)('$method $path', route => {
 it('returns the same user-keyed active list and title overlay in every credential arm', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
   for (const options of [
-    {},
-    { mode: 'legacy-and-sts' },
+    { env: { STS_ENVIRONMENT: 'staging' } },
+    { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'staging' } },
     { mode: 'legacy-and-sts', service },
     { mode: 'sts-only', service },
   ]) {
@@ -428,7 +438,8 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
   'keeps rename validation and access checks in %j',
   async ({ mode }: { mode?: string }) => {
     const service = mode ? await serviceBearer(RENAME_SCOPE) : undefined;
-    const options = { method: 'POST', mode, service, bearer: userBearer };
+    const env = mode === undefined ? { STS_ENVIRONMENT: 'staging' } : undefined;
+    const options = { method: 'POST', mode, service, bearer: userBearer, env };
     expect(
       (await request('/api/session/not-a-session/rename-notify', { ...options, body: '{}' })).status
     ).toBe(400);
@@ -529,6 +540,14 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
   expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
 });
 
+it('requires STS in production even when the selector is unset', async () => {
+  const service = await serviceBearer(ACTIVE_SCOPE);
+  // No selector: production pins the receiver to STS, so the user bearer alone is refused, and
+  // the admitted request never falls back to the shared internal secret.
+  expect((await request(ACTIVE_PATH, { bearer: userBearer })).status).toBe(401);
+  expect((await request(ACTIVE_PATH, { bearer: userBearer, service })).status).toBe(200);
+});
+
 it('honors the configured STS admission policy instead of substituting sts-only', async () => {
   const service = await serviceBearer(RENAME_SCOPE);
   const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
@@ -541,9 +560,17 @@ it('honors the configured STS admission policy instead of substituting sts-only'
   };
   // One decision covers discovery and admission: an opted-in arm that this receiver cannot
   // serve (disabled, invalid, or no STS) refuses before the route.
-  expect((await request(RENAME_PATH, { ...request0, mode: 'disabled' })).status).toBe(401);
-  expect((await request(RENAME_PATH, { ...request0, mode: 'unsupported-mode' })).status).toBe(500);
-  expect((await request(RENAME_PATH, { ...request0, mode: 'legacy-only' })).status).toBe(401);
+  const nonProduction = scopedUtsEnv({ STS_ENVIRONMENT: 'staging' });
+  expect(
+    (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'disabled' })).status
+  ).toBe(401);
+  expect(
+    (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'unsupported-mode' }))
+      .status
+  ).toBe(500);
+  expect(
+    (await request(RENAME_PATH, { ...request0, env: nonProduction, mode: 'legacy-only' })).status
+  ).toBe(401);
   expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
   // Both STS-capable receivers serve the scoped arm through the same workload proof.
   for (const mode of ['legacy-and-sts', 'sts-only']) {
@@ -588,6 +615,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
         ...legacy,
         body: JSON.stringify({ title: 'Fixture title', organization_id: 'org_fixture' }),
         service: undefined,
+        env: scopedUtsEnv({ STS_ENVIRONMENT: 'staging' }),
         headers: { 'x-internal-secret': 'fixture-secret' },
       })
     ).status
@@ -618,7 +646,15 @@ it('grants no access to adjacent routes or to invalidation', async () => {
   ).toBe(401);
   // A UTS-shaped bearer on a deployment without a UTS binding answers the gate's 500, and the
   // adjacent route still grants no access.
-  expect((await request('/api/instances/active', { mode, bearer: service })).status).toBe(500);
+  expect(
+    (
+      await request('/api/instances/active', {
+        mode,
+        bearer: service,
+        env: { STS_ENVIRONMENT: 'staging' },
+      })
+    ).status
+  ).toBe(500);
   expect(
     (
       await request('/internal/session-access/invalidate', {
@@ -634,7 +670,7 @@ it('grants no access to adjacent routes or to invalidation', async () => {
 });
 
 it('advertises exactly the two web service scopes on separate, opt-in metadata', async () => {
-  expect((await request(METADATA_PATH)).status).toBe(404);
+  expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'staging' } })).status).toBe(404);
   expect(
     (await request(METADATA_PATH, { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'staging' } }))
       .status

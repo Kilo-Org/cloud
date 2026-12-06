@@ -4,15 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "vitest run",
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
     "@kilocode/service-token-client": "workspace:*",
-    "@kilocode/sts-contracts": "workspace:*"
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/worker-utils": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@types/node": ">=24 <25",
     "@typescript/native-preview": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

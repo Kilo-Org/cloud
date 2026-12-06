@@ -10,8 +10,7 @@ import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server'
 import { createWorkerAdminFetch } from './worker-admin-fetch';
 
 /**
- * Only the web app calls these. Its installed sender (`auto-routing-sender.ts`,
- * `AUTO_ROUTING_ADMIN_SENDER_AUTH`) picks the credential: the internal secret, or an
+ * Only the web app calls these. Its installed sender (`auto-routing-sender.ts`) sends the route's
  * `auto-routing:admin.read` (GET) or `auto-routing:admin.write` (PUT) STS token.
  */
 const fetchAutoRoutingAdmin = createWorkerAdminFetch({

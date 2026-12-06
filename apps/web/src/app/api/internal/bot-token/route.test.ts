@@ -3,14 +3,9 @@ import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
-import {
   JWKS_PATH,
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
 } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
@@ -127,15 +122,6 @@ const validBody = { userId: BOT_ID, organizationId: ORG_ID };
 const WATCH_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 const WATCH_BODY = { userId: BOT_ID, organizationId: WATCH_ORG_ID };
 const WATCH_MARKER = { 'x-kilo-caller': 'bouncer-watch' };
-const BENCHMARK_MARKER = { 'x-kilo-caller': 'auto-routing-benchmark' };
-const BENCHMARK_BODY = {
-  userId: DEFAULT_BENCHMARK_USER_ID,
-  organizationId: DEFAULT_BENCHMARK_ORG_ID,
-};
-const CUSTOM_BODY = {
-  userId: 'bot-internal-fixture-benchmark',
-  organizationId: '9d278969-0000-4000-8000-0000000000ab',
-};
 const SERVICE_KID = 'bot-mint-fixture';
 
 async function serviceToken(
@@ -170,16 +156,6 @@ async function watchBearer(
   return { ...WATCH_MARKER, authorization: `Bearer ${token}` };
 }
 
-async function benchmarkBearer(
-  key: CryptoKey,
-  workload = 'auto-routing-benchmark',
-  scope: string = STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-  audience: string = STS_WEB_BENCHMARK_BOT_TOKEN_MINT.audience
-) {
-  const token = await serviceToken(key, workload, scope, audience);
-  return { ...BENCHMARK_MARKER, authorization: `Bearer ${token}` };
-}
-
 describe('POST /api/internal/bot-token', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -194,8 +170,6 @@ describe('POST /api/internal/bot-token', () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     delete process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER;
-    delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
-    delete process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES;
     mockSelectCallCount = 0;
   });
 
@@ -283,116 +257,9 @@ describe('POST /api/internal/bot-token', () => {
     });
   });
 
-  describe('Benchmark STS exchange', () => {
-    beforeEach(() => {
-      delete process.env.VERCEL_ENV;
-      delete process.env.VERCEL_TARGET_ENV;
-      process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
-    });
-
-    it('refuses disabled, wrong scope/workload/audience, unmarked, mixed and legacy credentials before DB I/O', async () => {
-      const valid = await benchmarkBearer(signingKey);
-      const responses = await Promise.all(
-        [
-          benchmarkBearer(signingKey, 'bouncer-watch'),
-          benchmarkBearer(signingKey, 'auto-routing-benchmark', STS_WEB_WATCH_BOT_TOKEN_MINT.scope),
-          benchmarkBearer(
-            signingKey,
-            'auto-routing-benchmark',
-            STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-            'uts'
-          ),
-          { authorization: valid.authorization },
-          { ...valid, 'x-internal-api-key': 'fixture' },
-          { ...BENCHMARK_MARKER, ...AUTH },
-          { ...valid, ...WATCH_MARKER },
-        ].map(async headers => POST(createRequest(BENCHMARK_BODY, await headers)))
-      );
-      expect(responses.map(response => response.status)).toEqual([
-        403, 403, 403, 401, 400, 401, 403,
-      ]);
-      delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
-      expect((await POST(createRequest(BENCHMARK_BODY, valid))).status).toBe(401);
-      expect(mockSelectCallCount).toBe(0);
-    });
-
-    it('admits an independently enrolled exact pair, but not recombinations or unenrolled bots', async () => {
-      const headers = await benchmarkBearer(signingKey);
-      const { userId, organizationId } = CUSTOM_BODY;
-      mockUserRows.push(eligibleBot({ id: userId }));
-      mockMembershipRows.push(
-        membership('member', { kilo_user_id: userId, organization_id: organizationId })
-      );
-      expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(403);
-
-      process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = JSON.stringify([
-        { ...CUSTOM_BODY, organizationId: organizationId.toUpperCase() },
-      ]);
-      for (const body of [
-        { ...CUSTOM_BODY, organizationId: BENCHMARK_BODY.organizationId },
-        { ...BENCHMARK_BODY, organizationId },
-        { ...CUSTOM_BODY, userId: userId.toUpperCase() },
-        WATCH_BODY,
-      ]) {
-        expect((await POST(createRequest(body, headers))).status).toBe(403);
-      }
-      expect(mockSelectCallCount).toBe(0);
-      const admitted = await POST(
-        createRequest({ ...CUSTOM_BODY, audience: KILO_API_AUDIENCE }, headers)
-      );
-      expect(admitted.status).toBe(200);
-      const { token }: { token: string } = await admitted.json();
-      const claims = jwt.verify(token, process.env.NEXTAUTH_SECRET ?? '', {
-        algorithms: ['HS256'],
-      });
-      expect(claims).toMatchObject({ kiloUserId: userId, organizationId, aud: KILO_API_AUDIENCE });
-      process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = JSON.stringify([CUSTOM_BODY]);
-      const upperOrg = organizationId.toUpperCase();
-      const upper = await POST(
-        createRequest({ ...CUSTOM_BODY, organizationId: upperOrg }, headers)
-      );
-      expect(upper.status).toBe(200);
-      const { token: upperToken }: { token: string } = await upper.json();
-      expect(jwt.decode(upperToken)).toMatchObject({
-        kiloUserId: userId,
-        organizationId: upperOrg,
-      });
-
-      mockMembershipRows[0].role = 'billing_manager';
-      expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(403);
-      mockMembershipRows.length = 0;
-      expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(404);
-    });
-
-    it('admits an uppercase spelling of the default org without changing the signed claim', async () => {
-      const { userId, organizationId } = BENCHMARK_BODY;
-      const upperOrg = organizationId.toUpperCase();
-      mockUserRows.push(eligibleBot({ id: userId }));
-      mockMembershipRows.push(
-        membership('member', { kilo_user_id: userId, organization_id: organizationId })
-      );
-      const response = await POST(
-        createRequest({ userId, organizationId: upperOrg }, await benchmarkBearer(signingKey))
-      );
-      expect(response.status).toBe(200);
-      const { token }: { token: string } = await response.json();
-      expect(jwt.decode(token)).toMatchObject({ kiloUserId: userId, organizationId: upperOrg });
-    });
-
-    it.each(['{', '[{"userId":"human","organizationId":"invalid"}]'])(
-      'fails closed on malformed enrollment',
-      async additional => {
-        process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = additional;
-        const headers = await benchmarkBearer(signingKey);
-        expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(503);
-        expect(mockSelectCallCount).toBe(0);
-      }
-    );
-  });
-
   describe('UTS cutover', () => {
     /**
-     * Every credential arm of the route, with the mint secret readable, so a response that is not
+     * Both credential arms of the route, with the mint secret readable, so a response that is not
      * the retirement proves the route went on to authenticate.
      */
     async function expectRetired() {
@@ -402,7 +269,7 @@ describe('POST /api/internal/bot-token', () => {
       const read = jest.fn(async (_name: string, fallback: string) => fallback);
       installServerSecretRead(read);
       try {
-        const headers = [AUTH, await watchBearer(signingKey), await benchmarkBearer(signingKey)];
+        const headers = [AUTH, await watchBearer(signingKey)];
         const responses = await Promise.all(
           headers.map(value => POST(createRequest(validBody, value)))
         );
@@ -437,6 +304,17 @@ describe('POST /api/internal/bot-token', () => {
   });
 
   describe('auth', () => {
+    it('mints for a benchmark-marked caller under the shared secret, with no separate arm', async () => {
+      mockUserRows.push(eligibleBot());
+      mockMembershipRows.push(membership('member'));
+
+      const res = await POST(
+        createRequest(validBody, { ...AUTH, 'x-kilo-caller': 'auto-routing-benchmark' })
+      );
+
+      expect(res.status).toBe(200);
+    });
+
     it.each([
       ['missing', {}],
       ['wrong', { authorization: 'Bearer wrong' }],

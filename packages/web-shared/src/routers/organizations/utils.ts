@@ -977,6 +977,7 @@ export const organizationMemberMutationProcedure = baseProcedure
 export const organizationAdminProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, type, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
@@ -995,6 +996,7 @@ export const organizationAdminProcedure = baseProcedure
 export const organizationAdminMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_MANAGE_ROLES,
     });
@@ -1017,6 +1019,7 @@ export const organizationAdminMutationProcedure = baseProcedure
 export const organizationBillingProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, type, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
@@ -1035,6 +1038,7 @@ export const organizationBillingProcedure = baseProcedure
 export const organizationBillingMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, path }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       roles: ORGANIZATION_BILLING_ROLES,
     });
@@ -1068,6 +1072,7 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
 export const organizationBillingMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,
@@ -1079,6 +1084,7 @@ export const organizationBillingMemberProcedure = baseProcedure
 export const organizationBillingMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,

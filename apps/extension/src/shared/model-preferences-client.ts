@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 
 export type ModelPreferencesErrorKind = 'retryable' | 'terminal';
 

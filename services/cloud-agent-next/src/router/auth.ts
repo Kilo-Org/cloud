@@ -54,8 +54,22 @@ const utsCustomerIdentities = {
 } as const;
 type UtsCustomerPath = keyof typeof utsCustomerIdentities | 'environment-build';
 
+/** The read procedures the middleware admits under `sessions.read` for a forwarded UTS grant. */
+const KILO_API_READ_PROCEDURES: Readonly<Record<string, true>> = {
+  getSession: true,
+  getSandboxStatus: true,
+  getWorktreeChanges: true,
+  getWorktreeFile: true,
+  listPreviewServices: true,
+  getWorkspaceSnapshotRecovery: true,
+};
+
 function utsIdentityFor(path: string, customerPath?: string): boolean {
-  return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
+  return (
+    customerPath === path ||
+    kiloApiWriteSessionKey(path) !== undefined ||
+    KILO_API_READ_PROCEDURES[path] === true
+  );
 }
 
 function customerProcedure(utsPath?: UtsCustomerPath) {

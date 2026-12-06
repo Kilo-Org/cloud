@@ -26,6 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
@@ -141,7 +142,7 @@ function paidBenchmarkError(result: {
       message: 'The benchmark worker did not answer. Try again.',
     });
   }
-  // No STS service token yet (`AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH=sts`): nothing was sent,
+  // No STS service token yet: nothing was sent,
   // and a later attempt may hold one.
   if (error.code === 'token_unavailable') {
     return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message });
@@ -243,7 +244,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
     .input(StartBenchmarkInput)
     .output(PaidBenchmarkStartResultSchema)
     .mutation(async ({ ctx, input }) => {
-      if (ctx.authViaToken || ctx.credential !== 'session') {
+      if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Start a benchmark from the Kilo web app, not from an API token.',

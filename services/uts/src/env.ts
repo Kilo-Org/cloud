@@ -48,6 +48,11 @@ const EnvVarsSchema = z
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
+    /**
+     * Serves the native email sign-in (code send and code settlement). Off unless `on`: the start
+     * has no abuse-control proof yet, so a deployment stays closed until one ships.
+     */
+    UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -59,6 +64,17 @@ const EnvVarsSchema = z
       .string()
       .transform(value => value.split(','))
       .pipe(z.array(OriginSchema).min(1).max(4)),
+    /** The Android signing-certificate origins only the native passkey sign-in accepts. */
+    WEBAUTHN_ANDROID_ORIGINS: z
+      .string()
+      .transform(value => value.split(','))
+      .pipe(
+        z
+          .array(z.string().regex(/^android:apk-key-hash:[A-Za-z0-9_-]{43}$/))
+          .min(1)
+          .max(8)
+      )
+      .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
@@ -113,7 +129,16 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
  * the pages that run the ceremonies, the issuer origin in a deployed environment, which the
  * production app host lists as a WebAuthn related origin.
  */
-export type RelyingParty = { rpId: string; origins: readonly string[] };
+export type RelyingParty = {
+  rpId: string;
+  origins: readonly string[];
+  /**
+   * The registered Android signing-certificate origins (`android:apk-key-hash:<hash>`). Only the
+   * native passkey sign-in accepts them; browser and step-up ceremonies never do. Absent when a
+   * deployment registers none.
+   */
+  androidOrigins?: readonly string[];
+};
 
 export type UtsConfig = {
   environment: UtsEnvironment;
@@ -122,9 +147,11 @@ export type UtsConfig = {
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
   /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
-  extensionReleaseClient: boolean;
+  extensionReleaseClient?: boolean;
   /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
   extensionSelectedOrg?: true;
+  /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
+  nativeEmailSignin?: true;
   /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
   webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -254,12 +281,17 @@ export function readConfig(env: Env): UtsConfig {
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     webBrowserSignIn: true,
     jurisdiction: vars.DO_JURISDICTION,
-    relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
+    relyingParty: {
+      rpId: vars.WEBAUTHN_RP_ID,
+      origins: vars.WEBAUTHN_ORIGINS,
+      androidOrigins: vars.WEBAUTHN_ANDROID_ORIGINS ?? [],
+    },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     extensionReleaseClient: true,
     extensionSelectedOrg: true,
+    ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

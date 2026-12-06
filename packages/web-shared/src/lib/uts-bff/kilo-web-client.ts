@@ -114,6 +114,7 @@ export const BITBUCKET_REPOSITORIES_READ_SCOPE =
 const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'uts:pats.manage',
   'uts:bot-keys.manage',
+  'kilo-api:organizations.mcp-guardrails.write',
   'kilo-chat:chat.use',
   'event-service:events.subscribe',
   'cloud-agent-next:sessions.read',

@@ -45,9 +45,6 @@ export async function readKiloChatSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
   return workerSecretsFor(binding).get(name, ctx);
 }
 
@@ -72,9 +69,6 @@ export async function readKiloChatSecrets<T extends KiloChatSecretName>(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
   const { values } = await workerSecretsFor(binding).getMany(names, ctx);
   const found: Partial<Record<T, string>> = {};
   for (const name of names) {

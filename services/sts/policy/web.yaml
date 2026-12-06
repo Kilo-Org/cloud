@@ -56,10 +56,9 @@ scopes:
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
-# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
-# AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT is `sts-only` in production, so the grant covers every
-# admin route and the shared secret is never read there. It is a production grant only, like every
-# phase 2 C1 grant.
+# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
+# `/admin/*` routes to STS there, so the grant covers every admin route and `X-Admin-Secret` is
+# never read there. It is a production grant only, like every phase 2 C1 grant.
 # UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
 # key is read through the Web runtime reader on the exact production target and in the staging
 # custom environment, which also keeps its existing kilo-web client key grant for the staging
@@ -209,9 +208,7 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL_2
       - CLOUD_AGENT_DISPATCH_HEALTH_SECRET
       - CODE_REVIEW_HEALTH_SECRET
-      - MODELS_HEALTH_SECRET
       - UPTIME_PROBE_SECRET
-      - AI_ATTRIBUTION_ADMIN_SECRET
       - AI_GATEWAY_PROVIDER_API_KEY
       - ANACONDA_CLIENT_SECRET
       - APPLE_IAP_PRIVATE_KEY
@@ -226,7 +223,6 @@ environmentGrants:
       - CHURNKEY_API_SECRET
       - CLAUDE_FEDERATION_PRIVATE_KEY
       - CLOUDFLARE_ANALYTICS_API_TOKEN
-      - CODE_REVIEW_WORKER_AUTH_TOKEN
       - CREDIT_CATEGORIES_ENCRYPTION_KEY
       - CREDIT_CATEGORIES_ENCRYPTION_KEY_V2
       - CRON_SECRET

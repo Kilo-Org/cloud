@@ -111,7 +111,9 @@ export function createStsSecretReader(options: {
       if (read.etag !== checkedEtag) {
         for (const requiredName of requiredNames) {
           if (Object.hasOwn(read.values, requiredName)) {
-            if (read.values[requiredName] === '') {
+            // A whitespace-only value is as unusable as an empty one: every enrolled name is an
+            // opaque key, so the delivered bytes are never trimmed, only checked.
+            if ((read.values[requiredName] ?? '').trim().length === 0) {
               throw new SecretUnavailableError('missing', { secretName: requiredName });
             }
           } else {

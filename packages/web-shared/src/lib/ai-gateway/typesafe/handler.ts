@@ -16,7 +16,10 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
-import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
@@ -210,6 +213,8 @@ export async function handleSystemOneRequest(request: NextRequest) {
   // Unlike `readGatewayBalance`, System One funds free models from usage and
   // blocks them at a zero balance too.
   const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const providerHashUser =
+    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
   const account = await getBalanceAndOrgSettings(
     organizationId,
     user,
@@ -538,7 +543,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
             ...parsed.data,
             model: resolvedModel,
             provider: providerPolicy,
-            user: generateProviderSpecificHash(user.id, route.provider),
+            user: generateProviderSpecificHash(providerHashUser, route.provider),
           },
     // No `signal`: the provider's outcome decides what this request costs, and a
     // client that leaves does not undo a generation the provider already started.

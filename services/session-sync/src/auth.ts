@@ -472,18 +472,10 @@ export async function exchange(
 
     const now = Math.floor(Date.now() / 1000);
     if (credential.expiresAt <= now) return invalidCredential();
-    if (credential.kind === 'uts') {
-      return jsonResponse(
-        {
-          version: 1,
-          token,
-          expiresAt: new Date(credential.expiresAt * 1000).toISOString(),
-          tenant: issued.data.tenant,
-          userID: issued.data.userID,
-        },
-        { headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
+    // Pre-cutover NativeSyncClient expects this exchange to answer a Worker sync grant it can
+    // present to the mint routes; a direct UTS access token is never echoed back. The grant is
+    // still bounded by the UTS credential's own expiry below, and the mint routes keep rejecting
+    // direct UTS bearers.
     const grantSecret = requireSecret(
       await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
       MIN_GRANT_SECRET_BYTES

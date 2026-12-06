@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
-import { authorize, exchange, type AuthEnv } from '../../src/auth';
+import { authorize, exchange, verifyGrant, type AuthEnv } from '../../src/auth';
 import { exchangeResponseSchema } from '../../src/protocol';
 import { stsBinding } from '../sts-fixture';
 
@@ -282,7 +282,7 @@ describe('UTS token exchange against the account database', () => {
     });
   }
 
-  it('returns the resource-bound UTS credential itself, with the issuer’s expiry', async () => {
+  it('answers a Worker sync grant bounded by the UTS credential expiry', async () => {
     const user = await account();
     const { feed, mint } = await fixture;
     for (const lifetime of [600, 120]) {
@@ -295,15 +295,20 @@ describe('UTS token exchange against the account database', () => {
         iat: now,
         exp,
       });
-      const response = await exchange(request(token), {
+      const exchangeEnv = {
         ...env,
+        STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
         UTS_FEED: feed,
-      });
+      };
+      const response = await exchange(request(token), exchangeEnv);
       expect(response.status).toBe(200);
       const body = exchangeResponseSchema.parse(await response.json());
-      // No Worker-local grant: the issuer-signed, feed-checked token is the credential.
-      expect(body.token).toBe(token);
-      expect(Date.parse(body.expiresAt)).toBe(exp * 1000);
+      // Pre-cutover NativeSyncClient expects a legacy sync grant, never the UTS token itself.
+      expect(body.token).not.toBe(token);
+      expect(Date.parse(body.expiresAt)).toBeLessThanOrEqual(exp * 1000);
+      await expect(verifyGrant(body.token, exchangeEnv)).resolves.toMatchObject({
+        principal: { userID: user.id, tenant: { type: 'user', id: user.id } },
+      });
       expect(body).toMatchObject({ userID: user.id, tenant: { type: 'user', id: user.id } });
     }
   });

@@ -1937,8 +1937,21 @@ api.post(
     if (!accessibleSession) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
-    return c.json({ delivered }, 200);
+    // A newly admitted legacy rename records the tenant it was verified under, so an offline CLI
+    // catch-up can replay it under that tenant. The DO re-checks the committed title and owner
+    // under its lock; an old unmarked record stays deferred.
+    const result =
+      accessibleSession.organizationId === null
+        ? await stub.notifyPersonalSessionRenamed(kiloUserId, parsed.data, bodyParse.data.title)
+        : await stub.notifyOrganizationSessionRenamed(
+            kiloUserId,
+            accessibleSession.organizationId,
+            parsed.data,
+            bodyParse.data.title
+          );
+    return result === null
+      ? c.json({ success: false, error: 'session_not_found' }, 404)
+      : c.json(result, 200);
   }
 );
 

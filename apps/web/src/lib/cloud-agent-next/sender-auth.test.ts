@@ -13,7 +13,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
   stsServiceTokenFrom: jest.fn(),
   stsCallerToken: jest.fn(),
-  stsTokenFailure: () => ({ errorName: 'FixtureMintFailure' }),
+  stsTokenFailure: jest.fn(() => ({ errorName: 'FixtureMintFailure' })),
 }));
 jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
   readInternalApiSecret: jest.fn(),
@@ -42,6 +42,11 @@ function harness(overrides: Record<string, string | undefined> = {}) {
     jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
   );
   mint.mockImplementation(async (_environment, request: ServiceTokenRequest) => request.scope);
+  const credentialFailure = jest.mocked(
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
+      .stsTokenFailure
+  );
+  credentialFailure.mockImplementation(() => ({ errorName: 'FixtureMintFailure' }));
   const legacyRead = jest.mocked(
     jest.requireMock<typeof LegacyCredential>('@kilocode/web-shared/lib/internal-api-secret')
       .readInternalApiSecret
@@ -50,7 +55,7 @@ function harness(overrides: Record<string, string | undefined> = {}) {
   const fetch = jest.spyOn(globalThis, 'fetch');
   const { CloudAgentNextClient } = jest.requireActual<typeof Trpc>('./cloud-agent-client');
   const internal = jest.requireActual<typeof Internal>('./cloud-agent-internal-api');
-  return { mint, legacyRead, fetch, CloudAgentNextClient, internal };
+  return { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient, internal };
 }
 
 afterEach(() => {
@@ -71,6 +76,12 @@ describe('Cloud Agent Next Web sender', () => {
       mode: 'code',
       model: 'fixture-model',
       githubRepo: 'owner/repo',
+    });
+  const send = (client: Trpc.CloudAgentNextClient) =>
+    client.sendMessage({
+      cloudAgentSessionId: sessionId,
+      messageId: 'msg_fixture',
+      payload: { type: 'prompt', prompt: 'fixture', mode: 'code', model: 'fixture-model' },
     });
 
   const sendMessage = (client: Trpc.CloudAgentNextClient) =>
@@ -189,6 +200,80 @@ describe('Cloud Agent Next Web sender', () => {
     expect(mint.mock.calls).toEqual([
       ['development', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
     ]);
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the base local STS error for session preparation', async () => {
+    const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    mint.mockRejectedValueOnce(new Error('fixture local mint failure'));
+    credentialFailure.mockReturnValueOnce({
+      errorName: 'ServiceTokenError',
+      reason: 'unavailable',
+    });
+
+    await expect(prepare(new CloudAgentNextClient(userBearer))).rejects.toMatchObject({
+      cause: {
+        message: 'No STS service token for cloud-agent-next:session.prepare; try again',
+      },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('answers an unavailable local send mint as retryable without contacting the Worker', async () => {
+    const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    mint.mockRejectedValueOnce(new Error('fixture local mint failure'));
+    credentialFailure.mockReturnValueOnce({
+      errorName: 'ServiceTokenError',
+      reason: 'unavailable',
+    });
+
+    await expect(
+      send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }))
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cloud Agent is temporarily unavailable. Try again.',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps a local send denial non-retryable', async () => {
+    const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    mint.mockRejectedValueOnce(new Error('fixture local denial'));
+    credentialFailure.mockReturnValueOnce({
+      errorName: 'ServiceTokenError',
+      reason: 'denied',
+      deniedReason: 'scope_not_allowed',
+    });
+
+    await expect(
+      send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }))
+    ).rejects.toMatchObject({
+      cause: {
+        name: 'ServiceSenderCredentialError',
+        failure: { kind: 'refused', reason: 'scope_not_allowed' },
+      },
+    });
+    expect(fetch).not.toHaveBeenCalled();
     expect(legacyRead).not.toHaveBeenCalled();
   });
 

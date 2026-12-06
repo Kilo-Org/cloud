@@ -15,6 +15,7 @@ import type {
   SendMessageInput,
 } from './cloud-agent-client';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
@@ -1187,6 +1188,135 @@ describe('CloudAgentNextClient sensitive error reporting', () => {
     expect(captured).not.toContain('follow-up-github-secret');
     expect(captured).not.toContain('follow-up-git-secret');
     expect(captured).not.toContain('auth-token');
+  });
+});
+
+describe('CloudAgentNextClient send credential failures', () => {
+  const input = {
+    cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+    messageId: 'msg_12345678901212345678901234',
+    payload: {
+      type: 'prompt',
+      prompt: 'fixture prompt',
+      mode: 'code',
+      model: 'kilo/test-model',
+    },
+  } satisfies SendMessageInput;
+
+  function credentialError(kind: 'refused' | 'unavailable'): Error {
+    return new TRPCClientError(`Service credential ${kind}: fixture`, {
+      cause: new ServiceSenderCredentialError({
+        kind,
+        reason: kind === 'unavailable' ? 'unavailable' : 'invalid_auth',
+      }),
+    });
+  }
+
+  function rejectSend(error: Error): void {
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ sendMessageV2: { mutate } });
+  }
+
+  it('does not report a send whose credential mint is temporarily unavailable', async () => {
+    const error = credentialError('unavailable');
+    rejectSend(error);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(new CloudAgentNextClient('auth-token').sendMessage(input)).rejects.toMatchObject(
+        {
+          code: 'SERVICE_UNAVAILABLE',
+          cause: error,
+        }
+      );
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        '[cloud-agent] Send could not mint its service credential',
+        {
+          event: 'cloud_agent_send_credential_unavailable',
+          endpoint: 'sendMessage',
+          reason: 'unavailable',
+        }
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('answers a temporarily unavailable send credential with a retryable error', async () => {
+    const error = credentialError('unavailable');
+    rejectSend(error);
+
+    await expect(new CloudAgentNextClient('auth-token').sendMessage(input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cloud Agent is temporarily unavailable. Try again.',
+      cause: error,
+    });
+  });
+
+  it('leaves the shared mapper unchanged for other procedures', () => {
+    const error = credentialError('unavailable');
+    let thrown: unknown;
+    try {
+      realCloudAgentClientModule.rethrowCloudAgentError(error);
+    } catch (caught) {
+      thrown = caught;
+    }
+
+    expect(thrown).toBe(error);
+  });
+
+  it('still captures and rethrows a temporarily unavailable prepare credential', async () => {
+    const error = credentialError('unavailable');
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+
+    await expect(
+      new CloudAgentNextClient('auth-token').prepareSession({
+        prompt: 'fixture prompt',
+        mode: 'code',
+        model: 'kilo/test-model',
+      })
+    ).rejects.toBe(error);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+      extra: {
+        kilocodeOrganizationId: undefined,
+        cloneFromKiloSessionId: undefined,
+        operationKey: undefined,
+        createdOnPlatform: undefined,
+        clientProvenance: undefined,
+        model: 'kilo/test-model',
+        mode: 'code',
+      },
+    });
+  });
+
+  it('still reports and keeps a refused sender configuration', async () => {
+    const error = credentialError('refused');
+    rejectSend(error);
+    await expect(new CloudAgentNextClient('auth-token').sendMessage(input)).rejects.toBe(error);
+
+    expect(mockCaptureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'sendMessage' },
+      extra: {
+        cloudAgentSessionId: input.cloudAgentSessionId,
+        messageId: input.messageId,
+        payloadType: 'prompt',
+      },
+    });
+    let thrown: unknown;
+    try {
+      realCloudAgentClientModule.rethrowCloudAgentError(error);
+    } catch (caught) {
+      thrown = caught;
+    }
+    expect(thrown).toBe(error);
   });
 });
 

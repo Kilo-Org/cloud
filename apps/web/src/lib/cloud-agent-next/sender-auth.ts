@@ -5,6 +5,7 @@ import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.se
 import {
   isWebStsWorkload,
   type ServiceSenderAuth,
+  serviceSenderCredentialError,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
@@ -77,14 +78,21 @@ async function legacyHeaders() {
 async function mint(
   variable: SenderSwitch,
   request: CloudAgentScope,
-  resolved: ResolvedSender
+  resolved: ResolvedSender,
+  procedure?: string
 ): Promise<string> {
   if (resolved === 'local-sts') {
     // Dynamic on purpose: a legacy deployment never loads the token client. A development read
     // mints only from the loopback issuer `STS_URL` names, never from production.
-    const { stsCallerToken } = await import('@kilocode/web-shared/lib/sts-service-tokens');
+    const { stsCallerToken, stsTokenFailure } =
+      await import('@kilocode/web-shared/lib/sts-service-tokens');
     const token = await withinBudget(
-      stsCallerToken('development', request).catch(() => {
+      stsCallerToken('development', request).catch((error: unknown) => {
+        // Only the send path classifies this as a retryable credential failure; every other
+        // caller keeps the scope-specific base error it had before the switch.
+        if (procedure === 'sendMessageV2') {
+          throw serviceSenderCredentialError(stsTokenFailure(error));
+        }
         throw new Error(`No STS service token for ${request.scope}; try again`);
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
@@ -131,8 +139,10 @@ export async function cloudAgentTrpcHeaders(
       ? procedure === 'prepareSession'
       : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
   const [actionCredential, bypassCredential] = await Promise.all([
-    action && mint(TRPC_SWITCH, action, resolved),
-    bypass ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved) : undefined,
+    action && mint(TRPC_SWITCH, action, resolved, procedure),
+    bypass
+      ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure)
+      : undefined,
   ]);
   return {
     ...(actionCredential && { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: actionCredential }),

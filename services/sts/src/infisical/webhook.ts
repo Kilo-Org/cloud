@@ -123,9 +123,9 @@ export class WebhookGate {
   private lastLoadAt: number | null = null;
   /** When the latest failed load started while no key was loaded; null once one is. */
   private failedAt: number | null = null;
-  /** Whether the latest load failed while another key stayed loaded; cleared by a newer load. */
-  private reloadFailed = false;
-  /** The error that latest load threw, answered as 503 until a newer load succeeds. */
+  /** Highest load sequence that failed; `failedSeq > loadedSeq` iff a newer load than `loaded` failed. */
+  private failedSeq = 0;
+  /** The error that `failedSeq` threw, answered as 503 until a load with `seq >= failedSeq` succeeds. */
   private reloadError: unknown = null;
   /** Monotonic sequence of load starts, breaking equal-millisecond ties cleanly. */
   private loadSeq = 0;
@@ -133,7 +133,6 @@ export class WebhookGate {
   private loadedSeq = 0;
   /** Count of all loads currently awaiting `loadSecret()`. */
   private loadsInFlight = 0;
-
   constructor(private readonly options: { now: () => number }) {}
 
   /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
@@ -147,17 +146,20 @@ export class WebhookGate {
     const outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
     if (!this.mayReload(now)) {
-      // A peer request may have installed a newer key while `check()` was running: recheck once.
-      if (this.loaded !== null && this.loaded.key !== key) {
-        const rechecked = await this.check(body, signature, this.loaded.key, now, request);
+      // A peer request may have installed a newer key while `check()` was running: recheck until
+      // the currently installed key has been tested.
+      let checkedKey = key;
+      while (this.loaded !== null && this.loaded.key !== checkedKey) {
+        checkedKey = this.loaded.key;
+        const rechecked = await this.check(body, signature, checkedKey, now, request);
         if (rechecked.status !== 'rejected' || rechecked.reason !== 'bad_signature') {
           return rechecked;
         }
       }
-      // A reload is in flight, the latest reload failed, or the held key is past its TTL: the
-      // refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
+      // A load is in flight, a load newer than `loaded` failed, or the held key is past its TTL:
+      // the refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
       const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
-      if (this.loadsInFlight > 0 || this.reloadFailed || stale) {
+      if (this.loadsInFlight > 0 || this.failedSeq > this.loadedSeq || stale) {
         throw this.reloadError ?? new Error('webhook secret reload is in progress or cooling down');
       }
       return outcome;
@@ -216,10 +218,15 @@ export class WebhookGate {
     } catch (error) {
       if (this.loaded === null) {
         this.failedAt = Math.max(this.failedAt ?? now, now);
-      } else if (seq > this.loadedSeq && seq >= this.loadSeq) {
-        // The held key still serves, but the latest load failed: a refusal may be a rotated key.
-        this.reloadFailed = true;
+      }
+      if (seq > this.loadedSeq && seq > this.failedSeq) {
+        // A load strictly newer than the installed key failed: a refusal may be a rotated key.
+        this.failedSeq = seq;
         this.reloadError = error;
+      }
+      // If a newer load already installed a fresh key while this older load failed, serve it.
+      if (this.loaded !== null && seq < this.loadedSeq) {
+        return this.loaded.key;
       }
       throw error;
     } finally {
@@ -229,8 +236,9 @@ export class WebhookGate {
       this.loaded = { key, at: now };
       this.loadedSeq = seq;
       this.failedAt = null;
-      this.reloadFailed = false;
-      this.reloadError = null;
+      if (this.loadedSeq >= this.failedSeq) {
+        this.reloadError = null;
+      }
     }
     return this.loaded?.key ?? key;
   }

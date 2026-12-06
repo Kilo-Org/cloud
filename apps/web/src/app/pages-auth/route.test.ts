@@ -24,6 +24,7 @@ describe('GET /pages-auth', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       PAGES_DEV_AUTH_SECRET: 'p'.repeat(40),
+      PAGES_AUTH_ACCEPT: 'legacy-only',
     });
     jest.clearAllMocks();
     mockedGetUser.mockResolvedValue({ id: 'user-1' } as never);
@@ -61,6 +62,78 @@ describe('GET /pages-auth', () => {
     expect(callbackPath).toBe(`/pages-auth${queryOf(PAGES_DEV, STATE)}`);
     // Sign-in drops a callback path it does not recognize.
     expect(isValidCallbackPath(callbackPath ?? '')).toBe(true);
+  });
+
+  test('a challenge survives the sign-in round trip into the code', async () => {
+    const challenge = 'C'.repeat(43);
+    const query = `?${new URLSearchParams({
+      audience: PAGES_DEV,
+      state: STATE,
+      challenge,
+    }).toString()}`;
+
+    const response = await enter(query);
+    expect(response.status).toBe(303);
+
+    const signInUrl = mockedGetUser.mock.calls[0]?.[0] ?? '';
+    const callbackPath = new URL(signInUrl, 'http://localhost:3000').searchParams.get(
+      'callbackPath'
+    );
+    expect(new URL(callbackPath ?? '', 'http://localhost:3000').searchParams.get('challenge')).toBe(
+      challenge
+    );
+
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+      userId: 'user-1',
+      audience: PAGES_DEV,
+      state: STATE,
+      challenge,
+    });
+  });
+
+  test('a deployment without a secret is admitted when STS acceptance is on', async () => {
+    process.env.PAGES_DEV_AUTH_SECRET = '';
+    process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
+
+    const response = await enter(queryOf(PAGES_DEV, STATE));
+    expect(response.status).toBe(303);
+  });
+
+  test('an unknown acceptance mode answers 503 before judging the link', async () => {
+    process.env.PAGES_AUTH_ACCEPT = 'dual';
+
+    for (const query of ['', queryOf(PAGES_DEV, STATE)]) {
+      const response = await enter(query);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain('temporarily unavailable');
+    }
+    expect(mockedGetUser).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['a short challenge', 'C'.repeat(42)],
+    ['a challenge with other characters', `${'C'.repeat(42)}/`],
+  ])('refuses %s without asking anyone to sign in', async (_name, challenge) => {
+    const response = await enter(
+      `?${new URLSearchParams({ audience: PAGES_DEV, state: STATE, challenge }).toString()}`
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('location')).toBeNull();
+    expect(mockedGetUser).not.toHaveBeenCalled();
+  });
+
+  test('refuses a repeated challenge without asking anyone to sign in', async () => {
+    const challenge = 'C'.repeat(43);
+    const params = new URLSearchParams({ audience: PAGES_DEV, state: STATE, challenge });
+    const response = await enter(
+      `?${params.toString()}&challenge=${encodeURIComponent(challenge)}`
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('location')).toBeNull();
+    expect(mockedGetUser).not.toHaveBeenCalled();
   });
 
   test.each([

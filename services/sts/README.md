@@ -735,7 +735,7 @@ Workloads with a policy, all over `worker-binding`:
 | `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only |
 | `kilo-ops` | production | `services/kilo-ops/wrangler.jsonc`; production reads the STS bundle only; the `dev` block keeps the `SECRETS_SOURCE` selector |
 | `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms. A `SESSION_INGEST_CALLER_AUTH=legacy` rollback must restore and deploy the `INTERNAL_API_SECRET` grant first, because the scoped proxy reads it over STS |
-| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its two secrets from the bundle only, over the `STS` binding |
+| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its four secrets from the bundle only, over the `STS` binding |
 
 A Worker's workload is its top-level config `name`, because STS authorizes on `props.caller` and the
 config check requires that to be the top-level name; its own secrets live in `/workloads/<name>`.
@@ -801,6 +801,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-cloud-agent-e2e` | production | `cloud-agent-e2e` | `cloud-agent-e2e.yml` | `workflow_dispatch` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
@@ -848,6 +849,14 @@ Out-of-band alerting stays outside STS, like its bootstrap credentials:
 | `sts-deployment-watch.yml` | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring. |
 | `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
 | `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
+
+The Cloud Agent e2e policy (`ci-cloud-agent-e2e`, GitHub environment `cloud-agent-e2e`,
+`workflow_dispatch`) delivers the Cloudflare Access service token of the e2e Worker's ingress
+(D35/D39); only the tests job reads the bundle. `cloud-agent-e2e.yml` may not gain an
+`on: workflow_call` trigger, and the environment admits deployments from `main` only. It holds no
+`cloudflare-deploy` grant: the deploy job may be dispatched from another branch (its own guard
+keeps it to `main`), and a deploy grant is `main`-only while production and staging share one
+Cloudflare account. Restoring the nightly schedule adds `schedule` to the policy's events.
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in
@@ -3223,20 +3232,23 @@ STS revoke; that live leases keep their sessions through several sweeps; that th
 paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
 no sweep row or log line carries a lease username, a password or a host.
 
-### Signed JWKS snapshot signer migration
+### Signed JWKS snapshot
 
-Deploy the key-set object with `signSnapshot` while `JWKS_SNAPSHOT_SIGNER` is
-unset (`worker`). Once that version serves all traffic, deploy the reviewed
-configuration change to `JWKS_SNAPSHOT_SIGNER=key-set`. Keep the bootstrap
-secret until a serving snapshot verifies against the existing public pin and
-the observation window is clean. The key-set object refuses to persist a
-bootstrap key that does not match `JWKS_SNAPSHOT_PUBLIC_KEY`. The HTTP route
-returns an unavailable response if the selected key-set object cannot sign;
-it does not automatically fall back to signing in the HTTP Worker.
+`/.well-known/jwks-snapshot` is signed by the key-set object alone: the HTTP
+Worker has no signing path and no fallback. `TokenKeySetDO` keeps the key in its
+own storage under `snapshot-signing-key:<version>` and never generates one,
+because the snapshot verifier pins `JWKS_SNAPSHOT_PUBLIC_KEY`, the same key this
+object checks a bootstrap against. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
+stays as the bootstrap seed: a fresh or rebuilt object imports it once, verifies
+its signature against the public pin, and stores it. Without the secret a fresh
+object cannot sign, and a generated replacement would sign snapshots no verifier
+accepts.
 
-If the first key-set request refuses the bootstrap, restore `worker` mode in
-configuration before removing the bootstrap binding. Compare the configured
-public key against the verifier's existing pin and restore the matching
-private key using the approved secret workflow. Do not change the verifier pin
-to match an accidental replacement. A rejected bootstrap import writes no
-key, so correcting the binding and switching back to `key-set` is sufficient.
+The route answers 404 when `JWKS_SNAPSHOT_KEY_VERSION` is empty or unset and 503
+when the key-set object cannot sign; it never serves a partial or unsigned body.
+It does not fall back to signing in the HTTP Worker.
+
+If the object refuses the bootstrap, it stores nothing: compare the configured
+public key against the verifier's existing pin and restore the matching private
+key using the approved secret workflow. Do not change the verifier pin to match
+an accidental replacement. Correcting the binding is then sufficient.

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
+  UTS_SIGNUP_PATH,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
@@ -20,6 +23,12 @@ describe('the sign-up contract', () => {
   it('names the create scope and path UTS calls', () => {
     expect(UTS_SIGN_IN_CREATE_SCOPE).toBe('web:uts-sign-in.create');
     expect(UTS_SIGN_IN_CREATE_PATH).toBe('/api/internal/uts/sign-in/create');
+  });
+
+  it('names the create card and its display mode', () => {
+    expect(UTS_SIGNUP_PATH).toBe('/signin/create');
+    expect(UTS_SIGNIN_MODE_PARAM).toBe('mode');
+    expect(UTS_SIGNIN_MODE_SIGNUP).toBe('signup');
   });
 
   it('accepts an OAuth create with its optional profile facts', () => {

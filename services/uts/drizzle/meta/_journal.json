@@ -278,8 +278,22 @@
     {
       "idx": 39,
       "version": "7",
-      "when": 1796495000000,
-      "tag": "0039_drop_exchange_ci_token",
+      "when": 1796506514968,
+      "tag": "0039_sign_in_pending_signups",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796506516452,
+      "tag": "0040_sign_in_pending_signups_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796507000000,
+      "tag": "0041_drop_exchange_ci_token",
       "breakpoints": true
     }
   ]

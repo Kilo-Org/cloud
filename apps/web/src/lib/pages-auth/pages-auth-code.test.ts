@@ -26,6 +26,12 @@ describe('pages-auth-code', () => {
     expect(await verifyPagesAuthCode(await createPagesAuthCode(grant))).toEqual(grant);
   });
 
+  test('a code carries an optional challenge', async () => {
+    const challenge = 'C'.repeat(43);
+    const bound = { ...grant, challenge };
+    expect(await verifyPagesAuthCode(await createPagesAuthCode(bound))).toEqual(bound);
+  });
+
   test('a code is good for a minute and no longer', async () => {
     const code = await createPagesAuthCode(grant);
 
@@ -66,6 +72,9 @@ describe('pages-auth-code', () => {
     { ...grant, state: 'short' },
     { ...grant, state: `${'A'.repeat(42)}/` },
     { ...grant, state: 7 },
+    { ...grant, challenge: 'short' },
+    { ...grant, challenge: `${'C'.repeat(42)}/` },
+    { ...grant, challenge: 7 },
   ])('a signed payload with an unusable field is refused: %j', async payload => {
     const code = await createSignedToken({ ...payload, purpose: 'pages-auth' });
 

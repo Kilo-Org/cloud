@@ -2414,7 +2414,7 @@ hold full rollout, and it is one-way, because those routines were the old Worker
   their row-local transition clauses without the cross-table lookups;
 - 23 authority-hold and subject-import/mirror routines held for slice 12B, until the bulk import
   completes;
-- `uts.exchange_ci_token`, dropped with its grant by migration `0039_drop_exchange_ci_token.sql`.
+- `uts.exchange_ci_token`, dropped with its grant by migration `0041_drop_exchange_ci_token.sql`.
 
 The cross-table guard triggers are removed by plan decision: a trigger that refuses one table's
 write because of another table's rows cannot be seen by the Drizzle store that writes them, so

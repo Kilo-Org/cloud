@@ -1825,6 +1825,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
+    'web:pages-auth.exchange': 'U1 Pages sign-in exchange',
+    'web:pages-auth.organization-members.read': 'U1 Pages member search',
     'community-contributions-dashboard:opencode.sync': 'CI',
     [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
       'STS internal relay mint; never granted to external policies',

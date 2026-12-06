@@ -1812,6 +1812,63 @@ export const signInFlows = uts.table(
   ]
 );
 
+export const signInPendingSignups = uts.table(
+  'sign_in_pending_signups',
+  {
+    id: uuid().primaryKey().notNull().defaultRandom(),
+    /** The one Web user id the create makes from this row; reused on every retry. */
+    admissionId: uuid('admission_id').notNull(),
+    provider: signInProvider().notNull(),
+    /** The provider subject, or the mail address an email code or link proved. */
+    subject: text().notNull(),
+    email: email('email').notNull(),
+    emailProven: boolean('email_proven').notNull(),
+    method: authMethod().notNull(),
+    /** Whether the start that proved the identity already passed Turnstile. */
+    turnstilePassed: boolean('turnstile_passed').notNull(),
+    clientId: text('client_id'),
+    hostedDomain: text('hosted_domain'),
+    name: text('name'),
+    imageUrl: text('image_url'),
+    returnTo: text('return_to').notNull(),
+    cookieHash: sha256('cookie_hash').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    unique('sign_in_pending_signups_admission_key').on(table.admissionId),
+    unique('sign_in_pending_signups_cookie_key').on(table.cookieHash),
+    index('sign_in_pending_signups_expires_idx').using('btree', table.expiresAt),
+    check(
+      'sign_in_pending_signups_lifetime',
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+    ),
+    check(
+      'sign_in_pending_signups_return_to_check',
+      sql`((length(return_to) <= 4096) AND (return_to ~ '^/([^/\\\\]|$)'::text) AND (return_to !~ '[[:cntrl:]]'::text))`
+    ),
+    check(
+      'sign_in_pending_signups_subject_check',
+      sql`((length(subject) >= 1) AND (length(subject) <= 320))`
+    ),
+    check(
+      'sign_in_pending_signups_method_check',
+      sql`(method = ANY (ARRAY['oauth'::uts.auth_method, 'email_code'::uts.auth_method, 'email_link'::uts.auth_method]))`
+    ),
+    check(
+      'sign_in_pending_signups_profile_check',
+      sql`(((name IS NULL) OR (length(name) <= 256)) AND ((image_url IS NULL) OR (length(image_url) <= 2048)) AND ((hosted_domain IS NULL) OR (length(hosted_domain) <= 253)) AND ((client_id IS NULL) OR (length(client_id) <= 512)))`
+    ),
+    check(
+      'sign_in_pending_signups_consumed_shape',
+      sql`((consumed_at IS NULL) OR (consumed_at >= created_at))`
+    ),
+  ]
+);
+
 export const browserSessions = uts.table(
   'browser_sessions',
   {

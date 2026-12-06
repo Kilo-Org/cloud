@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-import { renderLocalWorker } from './worker.js';
+import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -67,9 +67,8 @@ void test('local Session Ingest accepts the Cloud Agent Next binding beside the 
 });
 
 void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/cloud-agent-next'), 0);
-  assert.equal(config.vars?.RUNTIME_HANDLE_ISSUER, 'uts');
-  assert.equal(config.vars?.SANDBOX_GRANT_ISSUER, 'uts');
+  assert.equal(localWorkers['cloud-agent-next']?.vars?.RUNTIME_HANDLE_ISSUER, 'uts');
+  assert.equal(localWorkers['cloud-agent-next']?.vars?.SANDBOX_GRANT_ISSUER, 'uts');
 });
 
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {

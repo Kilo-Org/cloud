@@ -947,6 +947,52 @@ export async function listSettledSchedulerRuns(db: D1Database, limit: number): P
 }
 
 /**
+ * Records one dead-lane row per lane whose scheduler work settled without producing the
+ * `case_results` rows its chunks owe: a chunk can complete after a billed provider stop
+ * without writing a result. One statement covers every lane, and its guards (`running`,
+ * scheduler-initialized, zero unsettled chunks — the same rule as
+ * {@link hasUnsettledChunks}) make it commit only on a settled snapshot, so it can never
+ * kill a lane with live work. `INSERT OR IGNORE` keeps an existing cause.
+ */
+export const SETTLED_INCOMPLETE_LANE_FAILURE_SQL = `
+  INSERT OR IGNORE INTO run_lane_failures (
+    run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+  )
+  SELECT ?, json_extract(lane.value, '$.model'), json_extract(lane.value, '$.variant'),
+    CAST(json_extract(lane.value, '$.rep') AS INTEGER), 0, 0, ?, 'ambiguous_execution'
+  FROM json_each(?) AS lane
+  WHERE EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ? AND status = 'running')
+    AND EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = ?)
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = ? AND ${UNSETTLED_CHUNK_PREDICATE}
+    )
+`;
+
+/** Statement for {@link SETTLED_INCOMPLETE_LANE_FAILURE_SQL}; exported for honest tests. */
+export function recordSettledIncompleteLanesStatement(
+  db: D1Database,
+  input: {
+    runId: string;
+    lanes: readonly { model: string; variant: string; rep: number }[];
+    failedAtIso: string;
+  }
+): D1PreparedStatement {
+  return db
+    .prepare(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)
+    .bind(
+      input.runId,
+      input.failedAtIso,
+      JSON.stringify(
+        input.lanes.map(lane => ({ model: lane.model, variant: lane.variant, rep: lane.rep }))
+      ),
+      input.runId,
+      input.runId,
+      input.runId
+    );
+}
+
+/**
  * The per-run paid-execution ledger insert, prepared so it can join the global case fence
  * in one D1 batch (`beginPaidCaseGeneration`, src/run.ts). It never creates an attempt the
  * case run did not grant: with `requireClaimedCaseRun`, the row is written only while the

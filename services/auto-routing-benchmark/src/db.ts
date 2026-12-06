@@ -1042,6 +1042,11 @@ export async function adoptReusableCaseResult(
   return 'none';
 }
 
+/** SQL for {@link laneCaseExpectations}; shared with the settled-lane snapshot batch. */
+export const LANE_CASE_EXPECTATIONS_SQL = `SELECT model, variant, rep,
+  SUM(json_array_length(case_ids)) AS n
+  FROM scheduler_chunks WHERE run_id = ? GROUP BY model, variant, rep`;
+
 /**
  * Cases each lane is expected to produce, from its materialized chunks. A run whose
  * chunks hold only the slots that actually need measuring (a paid request after reuse)
@@ -1053,10 +1058,7 @@ export async function laneCaseExpectations(
   runId: string
 ): Promise<Map<string, number>> {
   const rows = await db
-    .prepare(
-      `SELECT model, variant, rep, SUM(json_array_length(case_ids)) AS n
-      FROM scheduler_chunks WHERE run_id = ? GROUP BY model, variant, rep`
-    )
+    .prepare(LANE_CASE_EXPECTATIONS_SQL)
     .bind(runId)
     .all<{ model: string; variant: string; rep: number; n: number }>();
   return new Map(
@@ -1879,21 +1881,17 @@ export async function deferPaidCancellation(
 
 export type LaneCaseCount = { model: string; variant: string; rep: number; n: number };
 
+/** SQL for {@link countCaseResultsByLane}; shared with the settled-lane snapshot batch. */
+export const COUNT_CASE_RESULTS_BY_LANE_SQL = `SELECT model, variant, rep, COUNT(*) AS n
+  FROM case_results WHERE run_id = ? GROUP BY model, variant, rep`;
+
 /** Per-lane case counts for run-completion accounting. Variant is storage form. */
 export async function countCaseResultsByLane(
   db: D1Database,
   runId: string
 ): Promise<LaneCaseCount[]> {
-  return drizzle(db)
-    .select({
-      model: caseResults.model,
-      variant: caseResults.variant,
-      rep: caseResults.rep,
-      n: count(),
-    })
-    .from(caseResults)
-    .where(eq(caseResults.run_id, runId))
-    .groupBy(caseResults.model, caseResults.variant, caseResults.rep);
+  const rows = await db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId).all<LaneCaseCount>();
+  return rows.results;
 }
 
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
@@ -3261,12 +3259,17 @@ export async function recordLaneFailure(
   await recordLaneFailureStatement(drizzle(db), { ...row, failedAtIso });
 }
 
+/** SQL for {@link listLaneFailures}; shared with the settled-lane snapshot batch. */
+export const LIST_LANE_FAILURES_SQL = `SELECT run_id, model, variant, rep, chunk, shard,
+  failed_at, failure_class FROM run_lane_failures WHERE run_id = ?`;
+
 /** Lane-death records of a run, at (model, variant, rep, chunk, shard) granularity. */
 export async function listLaneFailures(
   db: D1Database,
   runId: string
 ): Promise<RunLaneFailureRow[]> {
-  return drizzle(db).select().from(runLaneFailures).where(eq(runLaneFailures.run_id, runId));
+  const rows = await db.prepare(LIST_LANE_FAILURES_SQL).bind(runId).all<RunLaneFailureRow>();
+  return rows.results;
 }
 
 /**

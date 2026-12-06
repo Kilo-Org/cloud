@@ -161,6 +161,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cloudEnvironments.list',
       'organizations.cloudAgentNext.getSandboxStatus',
       'organizations.cloudAgentNext.getSession',
+      'organizations.cloudAgentNext.getSessionMessagesPage',
       'organizations.cloudAgentNext.getWorktreeChanges',
       'organizations.cloudAgentNext.getWorktreeFile',
       'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery',
@@ -468,6 +469,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cliSessionsV2.search',
       'cloudAgentNext.getSession',
       'organizations.cloudAgentNext.getSession',
+      'organizations.cloudAgentNext.getSessionMessagesPage',
     ],
     'kilo-api:cloud-agent.sessions.write': [
       'activeSessions.createWebTicket',

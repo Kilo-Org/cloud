@@ -8,7 +8,7 @@ import {
   parseKiloGatewayChatCompletionStream,
 } from './kilo-api-client';
 import type { KiloGatewayToolDefinition, KiloGatewayToolName } from './kilo-api-client';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { buildWebMcpToolDefinitions } from './web-mcp-tools';
 
 const jsonRequestBodySchema = z.record(z.string(), z.unknown());

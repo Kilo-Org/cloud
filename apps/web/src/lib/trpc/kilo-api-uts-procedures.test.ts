@@ -297,17 +297,21 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('organizations.cloudAgentNext requires separate permission for history hydration', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(
-        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
-      )
-    ).toBeUndefined();
+  test('the personal history page hydrates under its own scope and the organization page reads passively', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
     ).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
       allowedClients: ['kilo-mobile', 'kilo-extension'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
       requiresSession: true,
     });
   });
@@ -556,15 +560,14 @@ describe('policy table against the router', () => {
     // * `kiloChat.getToken` is replaced by the Chat-audience grant-bound mint.
     // The rest are still served to the legacy bearer only: the Web receiver cannot route them for
     // a UTS grant yet (hosted deletion needs its dedicated grant; passkey management and current
-    // session retirement need the issuer's device inventory; the selected-organization history
-    // read and the personal pending read need their own worker-forwarded scopes).
+    // session retirement need the issuer's device inventory; the personal pending read needs its
+    // own worker-forwarded scope).
     const LEGACY_ONLY: Readonly<Record<string, true>> = Object.fromEntries(
       [
         'activeSessions.widgetCredential',
         'cliSessionsV2.delete',
         'cloudAgentNext.getPendingInteractions',
         'kiloChat.getToken',
-        'organizations.cloudAgentNext.getSessionMessagesPage',
         'user.deletePasskey',
         'user.renamePasskey',
         'user.revokeCurrentDeviceSession',

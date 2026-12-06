@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const template = JSON.parse(readFileSync(new URL('template.egress.json', import.meta.url), 'utf8'));
+const journaldEvents = JSON.parse(
+  readFileSync(new URL('journald-events.fixture.json', import.meta.url), 'utf8')
+);
 const resources = template.Resources;
 const ofType = type => Object.entries(resources).filter(([, resource]) => resource.Type === type);
 const zone = index => ({ 'Fn::Select': [index, { 'Fn::GetAZs': '' }] });
@@ -310,6 +313,8 @@ test('the instance role writes only the egress log group and has no S3 access', 
   // The log group Arn attribute ends with :* for its streams; a second suffix matches nothing.
   assert.deepEqual(statement.Resource, getAtt('EgressLogGroup', 'Arn'));
   assert.doesNotMatch(JSON.stringify(statement.Resource), /:\*/);
+  // Group-level actions belong to the flow-log role; the service writes streams only.
+  assert.doesNotMatch(JSON.stringify(statement), /CreateLogGroup|DescribeLogGroups/);
   for (const action of [statement.Action].flat()) {
     assert.match(action, /^logs:/);
     assert.doesNotMatch(action, /^s3:/);
@@ -319,13 +324,25 @@ test('the instance role writes only the egress log group and has no S3 access', 
   assert.equal(resources.EgressLogGroup.Properties.RetentionInDays, 30);
 });
 
-test('a denial metric filter and its alarm count refused requests', () => {
+test('the denial filter selects a collector denial and not a normal request', () => {
   const filter = resources.DenialMetricFilter.Properties;
   assert.deepEqual(filter.LogGroupName, ref('EgressLogGroup'));
-  // The CloudWatch agent publishes each journald entry as {"body":{"MESSAGE":"..."}}.
-  assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
 
-  const filterMatch = (pattern, record) => {
+  // The fixture holds sanitized copies of the events that the documented CloudWatch agent
+  // journald collector publishes: the journal fields are a JSON body, and the service line is
+  // the string in body.MESSAGE.
+  const collected = name => {
+    const record = journaldEvents[name];
+    assert.equal(typeof record?.body?.MESSAGE, 'string', name);
+    return record;
+  };
+  const serviceLine = record => JSON.parse(record.body.MESSAGE);
+  assert.equal(serviceLine(collected('denied')).event, 'github_egress_denied');
+  assert.equal(serviceLine(collected('request')).event, 'github_egress_request');
+
+  // The template uses a JSON field equality with an asterisk wildcard on each side.
+  assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
+  const matches = (pattern, record) => {
     const parsed = /^\{ \$\.([\w.]+) = "(.*)" \}$/.exec(pattern);
     assert.ok(parsed, `the test supports the documented JSON filter shape: ${pattern}`);
     const [, field, glob] = parsed;
@@ -334,19 +351,11 @@ test('a denial metric filter and its alarm count refused requests', () => {
     const expression = glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
     return new RegExp(`^${expression}$`).test(value);
   };
-  const journald = message => ({
-    body: { MESSAGE: message, PRIORITY: '6', _SYSTEMD_UNIT: 'github-egress.service' },
-  });
-  assert.equal(
-    filterMatch(filter.FilterPattern, journald(JSON.stringify({ event: 'github_egress_denied' }))),
-    true
-  );
-  assert.equal(
-    filterMatch(filter.FilterPattern, journald(JSON.stringify({ event: 'stream_error' }))),
-    false
-  );
-  // Raw service stdout is not the event the collector publishes.
-  assert.equal(filterMatch(filter.FilterPattern, { event: 'github_egress_denied' }), false);
+  // A denied request increments the metric; a normal request does not.
+  assert.equal(matches(filter.FilterPattern, collected('denied')), true);
+  assert.equal(matches(filter.FilterPattern, collected('request')), false);
+  // The raw stdout line has no collector envelope, so the filter does not select it.
+  assert.equal(matches(filter.FilterPattern, serviceLine(collected('denied'))), false);
 
   assert.deepEqual(filter.MetricTransformations, [
     {
@@ -394,9 +403,18 @@ test('VPC flow logs publish to their own log group', () => {
     },
   ]);
 
-  // Writes are scoped to the streams; the group-level describe action needs the bare group ARN.
+  // Writes are scoped to the streams; the group-level actions need the bare group ARN, and
+  // DescribeLogGroups has no resource-level scope.
   const policy = resources.FlowLogRole.Properties.Policies[0].PolicyDocument.Statement;
   assert.deepEqual(policy, [
+    {
+      Effect: 'Allow',
+      Action: ['logs:CreateLogGroup', 'logs:DescribeLogStreams'],
+      Resource: {
+        'Fn::Sub':
+          'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${FlowLogGroup}',
+      },
+    },
     {
       Effect: 'Allow',
       Action: ['logs:CreateLogStream', 'logs:PutLogEvents'],
@@ -404,15 +422,13 @@ test('VPC flow logs publish to their own log group', () => {
     },
     {
       Effect: 'Allow',
-      Action: ['logs:DescribeLogStreams'],
-      Resource: {
-        'Fn::Sub':
-          'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${FlowLogGroup}',
-      },
+      Action: ['logs:DescribeLogGroups'],
+      Resource: '*',
     },
   ]);
   assert.doesNotMatch(JSON.stringify(policy[0].Resource), /:\*/);
   assert.doesNotMatch(JSON.stringify(policy[1].Resource), /:\*/);
+  assert.equal(policy[2].Resource, '*');
 });
 
 test('CloudTrail and GuardDuty stay off unless the account does not already cover them', () => {

@@ -241,20 +241,23 @@ update that stack to the full template.
      --change-set-type IMPORT \
      --template-body file://eip-only.json \
      --resources-to-import file://resources-to-import.json
+   aws cloudformation wait change-set-create-complete \
+     --region us-east-1 --stack-name github-egress --change-set-name import-addresses
    aws cloudformation describe-change-set --region us-east-1 --stack-name github-egress \
      --change-set-name import-addresses
    aws cloudformation execute-change-set --region us-east-1 --stack-name github-egress \
      --change-set-name import-addresses
+   aws cloudformation wait stack-import-complete --region us-east-1 --stack-name github-egress
    ```
 
-4. Update the stack to the full template. CloudFormation creates the other resources and keeps the
-   two imported allocations, so the NAT gateways use the retained addresses:
+4. Update the stack to the full template. `deploy` creates a change set and waits for the update;
+   the two imported allocations stay in place, so the NAT gateways use the retained addresses:
 
    ```sh
-   aws cloudformation update-stack \
+   aws cloudformation deploy \
      --region us-east-1 \
      --stack-name github-egress \
-     --template-body file://services/github-egress/deploy/aws/template.egress.json \
+     --template-file services/github-egress/deploy/aws/template.egress.json \
      --capabilities CAPABILITY_IAM \
      --parameter-overrides \
        AmiId=ami-0123456789abcdef0 \

@@ -870,6 +870,13 @@
               "Statement": [
                 {
                   "Effect": "Allow",
+                  "Action": ["logs:CreateLogGroup", "logs:DescribeLogStreams"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${FlowLogGroup}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
                   "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
                   "Resource": {
                     "Fn::GetAtt": ["FlowLogGroup", "Arn"]
@@ -877,10 +884,8 @@
                 },
                 {
                   "Effect": "Allow",
-                  "Action": ["logs:DescribeLogStreams"],
-                  "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${FlowLogGroup}"
-                  }
+                  "Action": ["logs:DescribeLogGroups"],
+                  "Resource": "*"
                 }
               ]
             }

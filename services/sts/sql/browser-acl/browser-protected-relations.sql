@@ -1,4 +1,4 @@
--- Shared by lease setup and the CI privilege check, inside their transactions.
+-- Loaded by the CI privilege check, inside its transaction.
 CREATE TEMP TABLE browser_protected_relations (
   schema_name name NOT NULL,
   relation_name name NOT NULL,

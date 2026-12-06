@@ -4,7 +4,6 @@ import {
   OCSF_CLASS,
   type AuditEvent,
   type DbMigrationLeaseTarget,
-  type LeaseGrant,
   type SecretName,
   type StsEnvironment,
   type WorkloadName,
@@ -17,7 +16,6 @@ import type {
   DbMigrationLeaseDenial,
   DeployTokenDenial,
   GithubAppTokenDenial,
-  LeaseDenial,
   TokenDenial,
 } from './denials';
 
@@ -199,8 +197,8 @@ export function managerDuplicateValuesEvent(input: {
 }
 
 /**
- * `workload:<value>` for every value of one grant list, such as `o11y:O11Y_CF_AE_API_TOKEN`; a lease
- * grant carries its limits, `bouncer-watch:replica-read:9000:3600:2`, so a changed limit shows.
+ * `workload:<value>` for every value of one grant list, such as `o11y:O11Y_CF_AE_API_TOKEN`; a
+ * deploy-token grant carries its limits, so a changed limit shows.
  */
 function grantKeys(
   snapshot: PolicySnapshotEntry[],
@@ -460,8 +458,8 @@ export function tokenKeyRevokedEvent(input: {
   });
 }
 
-/** Who asked for a lease: the policy workload, how it proved itself, and a CI caller's run. */
-export type LeaseAuditCaller = {
+/** Who asked for a mint: the policy workload, how it proved itself, and a CI caller's run. */
+export type MintAuditCaller = {
   workload: WorkloadName;
   /** `worker-binding`, or the OIDC provider. */
   identity: string;
@@ -469,208 +467,8 @@ export type LeaseAuditCaller = {
   run: GithubRun | null;
 };
 
-/**
- * One lease STS handed to its caller (design 4.5): the grant, Infisical's lease id and expiry, and
- * the lifetime it asked for. Never the role's name or password.
- */
-export function leaseCreatedEvent(input: {
-  environment: StsEnvironment;
-  caller: LeaseAuditCaller;
-  grant: LeaseGrant;
-  leaseId: string;
-  ttlSeconds: number;
-  /** The lifetime the caller asked for; null when it took the policy default. */
-  requestedTtlSeconds: number | null;
-  clamped: boolean;
-  expiresAt: number;
-}): AuditEvent {
-  const { caller } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.created',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.create,
-      outcome: 'success',
-      actor: { kind: 'workload', id: caller.workload },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        grant: input.grant,
-        leaseId: input.leaseId,
-        ttlSeconds: input.ttlSeconds,
-        ...(input.requestedTtlSeconds === null
-          ? {}
-          : { requestedTtlSeconds: input.requestedTtlSeconds }),
-        clamped: input.clamped,
-        expiresAt: new Date(input.expiresAt).toISOString(),
-        ...runAttributes(caller.run),
-      },
-    },
-  });
-}
-
-/**
- * Why a lease was revoked: its caller asked (`caller`), or STS revoked one it could not hand over
- * (`late`: the creation outlasted its budget; `expiry_mismatch`: Infisical's expiry is not the
- * lifetime asked for; `audit_failed`: the creation row could not be written).
- */
-export type LeaseRevokeCause = 'caller' | 'late' | 'expiry_mismatch' | 'audit_failed';
-
-/**
- * What the revocation at Infisical gave: `revoked`; `gone` (Infisical no longer had the lease: it
- * had expired and Infisical revoked it, or it was revoked before); `revoke_failed` (Infisical could
- * not be reached, refused, or answered that its revocation statement failed; the lease object
- * retries, past the lease's expiry, and a later row records success); `unconfirmed` (no attempt
- * succeeded within a day of the lease's expiry: the object stopped trying, and a person must end
- * the role's sessions).
- */
-export type LeaseRevocationResult = 'revoked' | 'gone' | 'revoke_failed' | 'unconfirmed';
-
-/**
- * Set on a `gone` that followed a recorded `revoke_failed`: Infisical deletes such a lease only once
- * a revocation succeeded, but a forced delete at Infisical looks the same, so the row says so.
- */
-export type LeaseRevocationDetail = 'gone_after_failure';
-
-export function leaseRevokedEvent(input: {
-  environment: StsEnvironment;
-  caller: LeaseAuditCaller;
-  grant: LeaseGrant;
-  leaseId: string;
-  cause: LeaseRevokeCause;
-  result: LeaseRevocationResult;
-  detail?: LeaseRevocationDetail;
-}): AuditEvent {
-  const { caller } = input;
-  const failed = input.result === 'revoke_failed' || input.result === 'unconfirmed';
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.revoked',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: failed ? 'failure' : 'success',
-      outcomeDetail: failed ? input.result : input.cause,
-      actor:
-        input.cause === 'caller'
-          ? { kind: 'workload', id: caller.workload }
-          : { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        grant: input.grant,
-        leaseId: input.leaseId,
-        cause: input.cause,
-        result: input.result,
-        ...(input.detail === undefined ? {} : { detail: input.detail }),
-        ...runAttributes(caller.run),
-      },
-    },
-  });
-}
-
-/**
- * One sweep of one replica that changed something (README "Replica sessions"): `ended` sessions of
- * lease roles that are gone, blocked or past `VALID UNTIL` (written when it ended at least one, or
- * when it is the first sweep to succeed after failures), or `failed` (the first failure of a
- * streak, and the one that is logged as an error). `replica` is the Hyperdrive binding name; no
- * row carries a role name, a host or a credential.
- */
-export type ReplicaSweepResult =
-  | { result: 'ended'; sessions: number; afterFailures: number }
-  | { result: 'failed'; consecutiveFailures: number; detail: string };
-
-export function leaseReplicaSweptEvent(input: {
-  environment: StsEnvironment;
-  replica: string;
-  sweep: ReplicaSweepResult;
-}): AuditEvent {
-  const { sweep } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.replica_swept',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: sweep.result === 'ended' ? 'success' : 'failure',
-      outcomeDetail: sweep.result,
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        replica: input.replica,
-        result: sweep.result,
-        ...(sweep.result === 'ended'
-          ? { sessions: sweep.sessions, afterFailures: sweep.afterFailures }
-          : { consecutiveFailures: sweep.consecutiveFailures, detail: sweep.detail.slice(0, 200) }),
-      },
-    },
-  });
-}
-
-/** `count` identical refused lease or revoke requests in the minute starting at `windowStart`. */
-export function leaseDeniedEvent(input: {
-  environment: StsEnvironment;
-  denial: LeaseDenial;
-  count: number;
-  windowStart: string;
-  overflow: boolean;
-}): AuditEvent {
-  const { denial } = input;
-  const claims = Object.keys(denial.claims)
-    .sort()
-    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.denied',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId:
-        denial.leaseId === undefined ? OCSF_API_ACTIVITY.create : OCSF_API_ACTIVITY.delete,
-      outcome: 'denied',
-      outcomeDetail: denial.reason,
-      actor: {
-        kind: denial.channel === 'worker-binding' ? 'workload' : 'service',
-        id: denial.actor,
-      },
-      attributes: {
-        environment: input.environment,
-        channel: denial.channel,
-        reason: denial.reason,
-        workload: denial.actor,
-        ...(denial.grant === undefined ? {} : { grant: denial.grant }),
-        ...(denial.leaseId === undefined ? {} : { leaseId: denial.leaseId }),
-        count: input.count,
-        windowStart: input.windowStart,
-        overflow: input.overflow,
-        claims,
-      },
-    },
-  });
-}
-
 /** Who asked for a Cloudflare deploy token: a verified GitHub job of a policy workload. */
-export type DeployTokenAuditCaller = LeaseAuditCaller & { run: GithubRun };
+export type DeployTokenAuditCaller = MintAuditCaller & { run: GithubRun };
 
 /**
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
@@ -1030,7 +828,7 @@ export function deployTokenScriptCheckFailedEvent(input: {
 }
 
 /** Who asked for a GitHub App installation token: a verified GitHub job of a policy workload. */
-export type GithubAppTokenAuditCaller = LeaseAuditCaller & { run: GithubRun };
+export type GithubAppTokenAuditCaller = MintAuditCaller & { run: GithubRun };
 
 /**
  * One GitHub App installation token STS handed to its caller: the installation, the exact
@@ -1202,7 +1000,7 @@ export function deployTokenDeniedEvent(input: {
 }
 
 /** Who asked for a CI DB migration lease: a verified GitHub job of a policy workload. */
-export type DbMigrationLeaseAuditCaller = LeaseAuditCaller & { run: GithubRun };
+export type DbMigrationLeaseAuditCaller = MintAuditCaller & { run: GithubRun };
 
 /** Why STS drops a CI DB migration login. */
 export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';

@@ -549,7 +549,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   expect((await send(noWorkload)).status).toBe(401);
   const wrongRoute = new Headers(captured);
   wrongRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(ghToken)}`);
-  expect((await send(wrongRoute, expected, ghToken)).status).toBe(401);
+  expect((await send(wrongRoute, expected, ghToken)).status).toBe(403);
   const revoked = new Headers(captured);
   revoked.set(
     GIT_TOKEN_USER_ASSERTION_HEADER,
@@ -667,14 +667,12 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   expect(await send(noWorkload)).toBe(401);
   const otherRoute = new Headers(captured);
   otherRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(bbToken)}`);
-  expect(await send(otherRoute, bbToken)).toBe(401);
+  expect(await send(otherRoute, bbToken)).toBe(403);
   expect(await send(await withProof({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }))).toBe(401);
   expect(await send(await withProof({ ...claims, org: undefined }))).toBe(403);
   expect(await send(await withProof({ ...claims, sid: undefined }))).not.toBe(200);
   expect(await send(await withProof({ ...claims, scope: disconnectScope }))).not.toBe(200);
   expect(await send(captured, bbList, '{}')).toBe(400);
-  env.USER_BEARER_ACCEPT = undefined;
-  expect(await send(captured)).toBe(401);
   env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   expect(mockList).not.toHaveBeenCalled();
 
@@ -731,6 +729,10 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
 it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound proofs without dispatch', async () => {
   process.env[senderFlag] = 'sts';
   const { env, sent, nextAuthGet, mint, resign } = await fixture('legacy-and-sts');
+  // The UTS gate classifies an `at+jwt` bearer and then needs its feed to verify it; without a
+  // feed it reports `server_misconfigured` before it can refuse the forged signature.
+  const uts = await utsFixture();
+  env.UTS_FEED = uts.feed;
   mockDisconnect.mockResolvedValue(undefined);
   const admitted = jest.spyOn(console, 'log');
   await disconnectStoredGitHubUserAuthorization(userId, expected);
@@ -795,7 +797,8 @@ it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound
   ]) {
     const headers = new Headers(captured);
     headers.set(GIT_TOKEN_USER_ASSERTION_HEADER, replacement);
-    expect((await send({ headers })).status).toBe(401);
+    const response = await send({ headers });
+    expect(response.status).toBe(401);
   }
   expect(mockDisconnect).not.toHaveBeenCalled();
   expect(mockGitHub).not.toHaveBeenCalled();

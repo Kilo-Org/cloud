@@ -174,6 +174,16 @@ function localAppSecrets(): Record<string, string | undefined> {
   };
 }
 
+/**
+ * The shared value every local Worker and apps/web must agree on, read from the same app env files
+ * the Web dev server loads. Undefined when the local env files do not set it.
+ */
+export function localSharedAppSecret(
+  name: 'NEXTAUTH_SECRET' | 'INTERNAL_API_SECRET'
+): string | undefined {
+  return localAppSecrets()[name];
+}
+
 export function localFixtureValues(
   workloads: Record<string, { secrets: string[] }>
 ): Record<string, Record<string, string>> {

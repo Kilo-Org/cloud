@@ -55,12 +55,12 @@ void test('local Benchmark mints its bot tokens at UTS', () => {
   assert.equal(offset.vars?.KILO_CLI_API_URL, 'http://localhost:3007');
 });
 
-void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
+void test('local Session Ingest accepts both bearer families without a selector', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
   assert.equal(
     config.vars?.USER_BEARER_ACCEPT,
-    'legacy-and-uts',
-    'the local feed must not narrow Session Ingest to UTS-only'
+    undefined,
+    'the removed selector must not come back: every receiver accepts both families'
   );
 });
 

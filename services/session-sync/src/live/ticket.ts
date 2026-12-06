@@ -14,7 +14,6 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   AUTH_CLOCK_SKEW_SECONDS,
   authorizeUtsAccount,
-  syncBearerAcceptance,
   syncSigningKey,
   verifyGrant,
   type Principal,
@@ -188,11 +187,13 @@ export async function mintTicket(
 ): Promise<{ ticket: string; expiresAt: string }> {
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) throw new LiveTicketError(401, 'unauthenticated', 'A sync grant is required');
-  const acceptance = syncBearerAcceptance(env);
-  if (!env.ENVIRONMENT || acceptance === null) {
+  if (!env.ENVIRONMENT) {
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  if (!acceptance.legacy || userBearerFamily(token) === 'uts') {
+  // A UTS grant mints its own one-use ticket at the issuer; a direct access token must never
+  // become a reusable Worker ticket. `POST /v1/auth/exchange` keeps returning the UTS credential
+  // unchanged until the mobile client moves to issuer live tickets.
+  if (userBearerFamily(token) === 'uts') {
     throw new LiveTicketError(401, 'invalid_grant', 'A legacy sync grant is required');
   }
   const credential = await verifyGrant(token, env, ctx).catch(() => {
@@ -222,9 +223,6 @@ export async function mintCloudAgentRunnerTicket(
   ctx?: SecretsExecutionContext
 ): Promise<{ ticket: string; expiresAt: string }> {
   try {
-    if (!syncBearerAcceptance(env)?.legacy) {
-      throw new LiveTicketError(503, 'auth_unavailable', 'Signed presence tickets are unavailable');
-    }
     return await mintSignedLiveTicket(
       env,
       credential,
@@ -340,9 +338,6 @@ export async function verifyTicket(
   source: 'client' | 'upgrade' | 'command' = 'client'
 ): Promise<LiveTicket | undefined> {
   if (!env.ENVIRONMENT) return undefined;
-  const acceptance = syncBearerAcceptance(env);
-  if (acceptance === null) return undefined;
-  if (source === 'client' && !acceptance.legacy) return undefined;
   const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   let type: string | undefined;
@@ -367,15 +362,10 @@ export async function verifyTicket(
     return undefined;
   }
   const ticket = parsed.data;
-  if (type === LEGACY_TICKET_TYPE && ticket.sid === undefined && acceptance.legacy) return ticket;
+  if (type === LEGACY_TICKET_TYPE && ticket.sid === undefined) return ticket;
   if (source === 'command' && type === COMMAND_HANDOFF_TYPE && ticket.sid === undefined)
     return ticket;
-  if (
-    source === 'upgrade' &&
-    type === SOCKET_HANDOFF_TYPE &&
-    ticket.sid !== undefined &&
-    acceptance.uts
-  ) {
+  if (source === 'upgrade' && type === SOCKET_HANDOFF_TYPE && ticket.sid !== undefined) {
     return ticket;
   }
   return undefined;

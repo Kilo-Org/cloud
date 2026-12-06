@@ -318,8 +318,8 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
     reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
-    signals: { 'helper-call': 4, 'auth-library-import': 1, 'helper-import': 2 },
-    pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
+    signals: { 'helper-call': 4, 'helper-import': 2 },
+    pins: ["'@kilocode/web-shared/lib/user/server'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
     reason: `${sharedWeb}: inspects a bearer's scope hint and calls the injected Gateway UTS verifier`,
@@ -340,9 +340,11 @@ const EXCEPTIONS = {
       'getUserFromRuntimeUtsBearer',
     ],
   },
-  'packages/web-shared/src/lib/ai-gateway/typesafe/handler.ts': {
-    reason: sharedWeb,
+  'services/latency-ingest/src/ingest.ts': {
+    reason:
+      'verifies the legacy Kilo JWT for the latency-ingest resource before any sample is read',
     signals: { 'helper-call': 1, 'helper-import': 1 },
+    pins: ["'@kilocode/worker-utils/kilo-token-policy'", 'verifyKiloTokenForResource'],
   },
   'packages/web-shared/src/lib/tokens.ts': {
     reason: sharedWeb,

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import {
@@ -6,10 +6,7 @@ import {
   verifyUserOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import {
-  KILO_API_BEARER_ACCEPT_ENV,
-  KILO_API_UTS_SCOPES,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
   UTS_FIXTURE_ISSUER,
@@ -56,14 +53,12 @@ const OWNED_SESSION = { kiloSessionId };
 
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
 });
 
 beforeEach(() => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({
@@ -79,11 +74,6 @@ beforeEach(() => {
   mockedVerifyUser.mockResolvedValue(OWNED_SESSION);
   mockedVerifyOrg.mockResolvedValue(OWNED_SESSION);
   mockedSign.mockResolvedValue({ ticket: 'signed-ticket', expiresAt: 1_800_000_000 });
-});
-
-afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
 });
 
 function ticketRequest(body: unknown, token: string | null): NextRequest {

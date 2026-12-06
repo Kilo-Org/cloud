@@ -32,32 +32,26 @@ async function metadata(overrides: Partial<GitAssertionEnv> = {}) {
 }
 
 describe('gitBrowserResourceMetadata', () => {
-  it('advertises only the scopes of the routes that accept UTS', async () => {
-    const served = await metadata({
-      GITHUB_USER_TOKEN_BEARER_ACCEPT: 'legacy-and-uts',
-      BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT: 'legacy-only',
-    });
+  it('advertises every UTS assertion route scope', async () => {
+    const served = await metadata();
     expect(served.status).toBe(200);
-    expect(served.scopes).toEqual([GITHUB_SCOPE]);
+    expect(served.scopes).toEqual([
+      'git-token-service:github-user-authorizations.disconnect',
+      GITHUB_SCOPE,
+      'git-token-service:bitbucket.workspace-access-token',
+      GITLAB_SCOPE,
+      'git-token-service:bitbucket.code-review.pull-request',
+      'git-token-service:bitbucket.code-review.webhooks.ensure',
+      'git-token-service:bitbucket.code-review.webhooks.delete',
+      'git-token-service:bitbucket.repositories.read',
+    ]);
   });
 
-  it('advertises every accepting route, and no disabled one', async () => {
-    const served = await metadata({
-      GITHUB_USER_TOKEN_BEARER_ACCEPT: 'uts-only',
-      BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT: 'legacy-only',
-      GITLAB_CREDENTIALS_BEARER_ACCEPT: 'legacy-and-uts',
-    });
-    expect(served.status).toBe(200);
-    expect(served.scopes.sort()).toEqual([GITHUB_SCOPE, GITLAB_SCOPE].sort());
-  });
-
-  it('answers 404 while no route accepts UTS', async () => {
-    for (const mode of [undefined, 'legacy-only']) {
-      const served = await metadata({ USER_BEARER_ACCEPT: mode });
-      expect(served.status).toBe(404);
-      expect(served.cacheControl).toBe('no-store');
-      expect(served.scopes).toEqual([]);
-    }
+  it('answers 404 while the deployment has no UTS configuration', async () => {
+    const served = await metadata({ UTS_FEED: undefined });
+    expect(served.status).toBe(404);
+    expect(served.cacheControl).toBe('no-store');
+    expect(served.scopes).toEqual([]);
   });
 });
 

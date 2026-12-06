@@ -1604,21 +1604,6 @@ describe('Cloud Agent presence runner tickets', () => {
     }
   );
 
-  it('returns 503 when the current policy disables signed tickets', async () => {
-    const h = await hosted();
-    const response = await h.request(
-      '/v1/presence/ticket',
-      { role: 'runner' },
-      {
-        overrides: { USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' },
-      }
-    );
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({
-      error: { code: 'auth_unavailable', message: expect.any(String) },
-    });
-  });
-
   it('returns 429 and records a denial without credential or identity data', async () => {
     const h = await hosted();
     const warn = vi.spyOn(console, 'warn');

@@ -11,6 +11,7 @@ import {
   localGitAssertionJwks,
   localGitEnvelopeVars,
   localIdentityFiles,
+  localSharedAppSecret,
   localWebJwk,
   privateFile,
 } from './state';
@@ -51,7 +52,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
       AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
@@ -86,17 +86,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     useDevVars: true,
   },
-  'event-service': { feed: true },
+  'event-service': { caller: 'event-service', feed: true },
   'git-token-service': {
     caller: 'git-token-service-dev',
     profile: 'dev',
-    // The broker's UTS receiver needs the issuer feed, and its Web receiver admits the STS
-    // service token beside the legacy assertion the local Web signs with the shared JWKS.
-    feed: true,
-    vars: {
-      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    },
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',
@@ -129,7 +123,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'session-ingest',
     feed: true,
     vars: {
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
       // The local Cloud Agent Next worker sends the same binding props as production; keep the
       // shared-key arm for the remaining local Web callers.
@@ -138,9 +131,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // resource origin, so the strict production value would answer every web-route request
       // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
       SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
-      SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     },
   },
   'session-sync': {
@@ -148,6 +138,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     profile: 'local',
     vars: { SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'false' },
+  },
+  'latency-ingest': {
+    feed: true,
+    profile: 'local',
+    useDevVars: true,
   },
   'user-data-export': {
     caller: 'user-data-export',
@@ -271,6 +266,8 @@ export function renderLocalWorker(
   }
   if (service === 'git-token-service') {
     Object.assign(vars, localGitEnvelopeVars(false));
+    // The receiver verifies Web's legacy assertion with this deployment's JWKS; locally the key
+    // pair is generated, so the checked-in production public key cannot be used.
     vars.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = localGitAssertionJwks();
   }
   if (!isAuthWorker) {
@@ -279,25 +276,6 @@ export function renderLocalWorker(
     vars.STS_ISSUER = stsOrigin;
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
-  }
-  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
-  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
-  // acceptance so local sessions can export and the Web relay can mint a ticket.
-  if (local.feed && service !== 'session-ingest' && service !== 'git-token-service') {
-    vars.USER_BEARER_ACCEPT = 'uts-only';
-  }
-  if (service === 'git-token-service') {
-    // Every Git broker route the local Web reaches keeps both arms: the STS service token and the
-    // Web-signed legacy assertion, and the UTS workflow proof for grant-bound reads.
-    for (const acceptVar of [
-      'USER_BEARER_ACCEPT',
-      'GITHUB_USER_TOKEN_BEARER_ACCEPT',
-      'GITLAB_CREDENTIALS_BEARER_ACCEPT',
-      'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT',
-      'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
-    ]) {
-      vars[acceptVar] = 'legacy-and-uts';
-    }
   }
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
@@ -402,6 +380,17 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
+  // Event Service reads its legacy signer as a plain development binding (WORKER_ENV below), so
+  // the env file carries the same value apps/web signs with; without it a local legacy bearer
+  // never verifies. The other newly dual-accept Workers read theirs from the STS bundle.
+  if (service === 'event-service') {
+    const secret = localSharedAppSecret('NEXTAUTH_SECRET');
+    if (secret !== undefined) {
+      const existing = readFileSync(varsPath, 'utf8');
+      const without = existing.replace(/^NEXTAUTH_SECRET=.*\n?/gm, '');
+      writeFileSync(varsPath, `${without}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
+    }
+  }
   if (service === 'sts') {
     const identities = Object.fromEntries(
       Object.entries(localIdentityFiles()).map(([caller, file]) => [

@@ -57,12 +57,11 @@ async function setup(checkIdentity: AttributionIdentityCheck) {
   return harnessWith(await createUtsFixture(), checkIdentity);
 }
 
-type Overrides = { mode?: string; feed?: UtsFixture['feed'] | undefined; noLegacySecret?: true };
+type Overrides = { feed?: UtsFixture['feed'] | undefined; noLegacySecret?: true };
 
 function environment(fixture: UtsFixture, overrides: Overrides = {}): HonoContext['Bindings'] {
   return {
     ENVIRONMENT: 'development',
-    USER_BEARER_ACCEPT: 'mode' in overrides ? overrides.mode : 'legacy-and-uts',
     UTS_FEED: 'feed' in overrides ? overrides.feed : fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://unused-in-these-cases' },
     NEXTAUTH_SECRET: {
@@ -109,43 +108,7 @@ async function call(
   return { ...harness, response, status: response.status, calls: harness.downstreamCalls() };
 }
 
-describe('the attribution UTS arm is off by default', () => {
-  it('refuses a signed UTS bearer with the legacy answer and never reads the feed', async () => {
-    const harness = await setup(jest.fn(admitsMember));
-    const token = await readToken(harness.fixture);
-    const env = environment(harness.fixture, { mode: undefined });
-
-    const response = await harness.app.request(
-      '/attributions/whoami',
-      { headers: { Authorization: `Bearer ${token}` } },
-      env
-    );
-
-    expect(response.status).toBe(401);
-    expect(harness.downstreamCalls()).toBe(0);
-    expect(harness.fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
-  });
-
-  it('keeps the legacy answer for a bearer the HS256 check refuses while the arm is off', async () => {
-    const harness = await setup(admitsMember);
-    const env = environment(harness.fixture, { mode: undefined });
-
-    const response = await harness.app.request(
-      '/attributions/whoami',
-      { headers: { Authorization: 'Bearer not-a-signed-token' } },
-      env
-    );
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({
-      success: false,
-      error: 'Invalid or expired token',
-    });
-    expect(harness.fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
-  });
-});
-
-describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
+describe('the attribution UTS arm', () => {
   it('admits a signed token for the route scope and reports the live membership role', async () => {
     const checkIdentity = jest.fn(admitsMember);
     const harness = await setup(checkIdentity);

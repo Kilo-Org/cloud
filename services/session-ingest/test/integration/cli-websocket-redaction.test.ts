@@ -37,7 +37,6 @@ it('strips query and header canaries before the internal upgrade and never forwa
   });
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://unused' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
     USER_CONNECTION_DO: { idFromName: (id: string) => id, get: () => ({ fetch: forward }) },

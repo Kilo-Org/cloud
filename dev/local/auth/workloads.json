@@ -1,6 +1,11 @@
 {
   "auto-routing": {
-    "secrets": ["AUTO_ROUTING_DECISION_SECRET", "INTERNAL_API_SECRET", "OPENROUTER_API_KEY"],
+    "secrets": [
+      "AUTO_ROUTING_DECISION_SECRET",
+      "INTERNAL_API_SECRET",
+      "OPENROUTER_API_KEY",
+      "NEXTAUTH_SECRET"
+    ],
     "scopes": [
       "auto-routing-benchmark:routing-tables.read",
       "auto-routing-benchmark:client-eval.execute",
@@ -47,7 +52,7 @@
     "scopes": []
   },
   "kilo-chat-local": {
-    "secrets": [],
+    "secrets": ["NEXTAUTH_SECRET"],
     "scopes": []
   },
   "kilo-mcp": {
@@ -75,11 +80,11 @@
     "scopes": []
   },
   "session-sync": {
-    "secrets": ["SESSION_SYNC_SECRET"],
+    "secrets": ["SESSION_SYNC_SECRET", "NEXTAUTH_SECRET"],
     "scopes": []
   },
   "user-data-export": {
-    "secrets": [],
+    "secrets": ["NEXTAUTH_SECRET"],
     "scopes": ["web:user-data-exports.ready"]
   },
   "cloud-agent-next": {
@@ -177,5 +182,9 @@
       "cloud-agent-e2e:callbacks.read",
       "cloud-agent-e2e:callbacks.delete"
     ]
+  },
+  "event-service": {
+    "secrets": ["NEXTAUTH_SECRET"],
+    "scopes": []
   }
 }

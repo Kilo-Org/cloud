@@ -30,7 +30,7 @@ import {
   ORGANIZATION_ID_HEADER,
   verifyKiloSessionToken,
 } from './auth';
-import { MCP_SCOPE, scopeTokens } from './auth/http';
+import { MCP_SCOPE } from './auth/http';
 import {
   callCatalogEndpoint,
   executeProtectedCall,
@@ -38,8 +38,8 @@ import {
   requestProtectedCall,
 } from './call';
 import { MCP_DELEGATED_READ_PATHS, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import { isUtsBearer } from './uts/bearer';
 import { isGuardedRow } from './search';
-import { createDefaultHandler } from './oauth/consent';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
 import { onError, tokenExchangeCallback } from './oauth/provider-hooks';
 import {
@@ -56,7 +56,6 @@ import {
 } from './oauth/session-lifetime';
 import {
   callArgsSchema,
-  clientRegistrationSchema,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
   searchArgsSchema,
@@ -78,11 +77,10 @@ import {
   readUtsRequest,
   delegationRefusalResponse,
   usesOrgPendingInteractions,
-  usesUts,
+  utsConfigured,
   utsChallenge,
   type McpUtsEnv,
 } from './uts/runtime';
-import { isUtsBearer } from './uts/bearer';
 import { DelegationRefused } from './uts/delegation';
 import {
   JsonRpcFailure,
@@ -97,8 +95,6 @@ import {
 } from './types';
 import OAuthProvider, {
   getOAuthApi,
-  type ClientRegistrationCallbackOptions,
-  type ClientRegistrationCallbackResult,
   type OAuthProviderOptions,
   type ResolveExternalTokenInput,
   type ResolveExternalTokenResult,
@@ -1073,48 +1069,31 @@ export const apiHandler = {
 } satisfies ExportedHandler<Env>;
 
 /**
- * DCR guard (RFC 7591). The library hands the raw, untrusted client metadata to
- * this callback before storing the client: zod rejects a malformed body and a
- * declared `scope` this server does not issue is refused rather than
- * broadened. Public/loopback clients stay registerable (no
- * `disallowPublicClientRegistration`).
+ * UTS owns authorization: the legacy consent UI and its apps/web device pairing are never served,
+ * for the canonical routes or any alias that reaches the provider without a UTS-specific route.
  */
-export function clientRegistrationCallback(
-  options: ClientRegistrationCallbackOptions
-): ClientRegistrationCallbackResult | void {
-  const parsed = clientRegistrationSchema.safeParse(options.clientMetadata);
-  if (!parsed.success) {
-    return {
-      code: 'invalid_client_metadata',
-      description: `Invalid client metadata: ${describeZodIssues(parsed.error)}`,
-    };
-  }
-  const unsupported = scopeTokens(parsed.data.scope ?? '').filter(scope => scope !== MCP_SCOPE);
-  if (unsupported.length > 0) {
-    return {
-      code: 'invalid_client_metadata',
-      description: `Unsupported scope(s): ${unsupported.join(', ')}. This server supports only "${MCP_SCOPE}".`,
-    };
-  }
-}
+const defaultHandler: ExportedHandler<Env> = {
+  async fetch(): Promise<Response> {
+    return new Response('Not found', { status: 404 });
+  },
+};
 
 /**
- * The library's external-token resolver: a bearer that is not one of this
- * provider's own access tokens is validated as the signed-in app's Kilo
- * session token, so the app connects with the session it already has — no key
- * pasted and no URL typed. The organization the client sent on
- * `ORGANIZATION_ID_HEADER` is a context selector only (the bearer is the
- * authorization), and apps/web re-checks membership on every proxied call.
+ * The library's external-token resolver: a bearer that is not one of this provider's own access
+ * tokens is validated as the signed-in app's Kilo session token, so the app connects with the
+ * session it already has - no key pasted and no URL typed. During dual-accept both families work: a
+ * UTS bearer is left to the UTS route and its verifier, and every other bearer takes this legacy
+ * path. The organization the client sent on `ORGANIZATION_ID_HEADER` is a context selector only
+ * (the bearer is the authorization), and apps/web re-checks membership on every proxied call.
  *
- * On a verified identity the returned props are exactly the ones the API
- * handler forwards to apps/web. Anything else returns `null`, which the library
- * turns into a generic `invalid_token` challenge. No `audience` is supplied
- * because `resourceMetadata.resource` is unset.
+ * On a verified identity the returned props are exactly the ones the API handler forwards to
+ * apps/web. Anything else returns `null`, which the library turns into a generic `invalid_token`
+ * challenge. No `audience` is supplied because `resourceMetadata.resource` is unset.
  */
 export async function resolveExternalToken(
   input: ResolveExternalTokenInput<Env>
 ): Promise<ResolveExternalTokenResult | null> {
-  if (usesUts(input.env) && isUtsBearer(input.token)) return null;
+  if (isUtsBearer(input.token)) return null;
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
@@ -1141,36 +1120,13 @@ export async function resolveExternalToken(
 }
 
 /**
- * Every non-/mcp path (including the browser-facing authorize UI) is owned by
- * the consent handler, rebuilt per request so its Durable-Object store and
- * analytics are bound to that request's env.
- */
-const defaultHandler: ExportedHandler<Env> = {
-  async fetch(request, env, ctx): Promise<Response> {
-    // In UTS mode the legacy consent UI (and its apps/web device pairing) is
-    // never served, for the canonical routes or any alias that reaches the
-    // provider without a UTS-specific route.
-    if (usesUts(env)) return new Response('Not found', { status: 404 });
-    const analytics = createMcpAnalytics({ env, ctx });
-    const consent = createDefaultHandler({
-      store: getKiloMcpOAuthStoreStub(env),
-      webBaseUrl: env.WEB_BASE_URL,
-      analytics,
-    });
-    const fetchHandler = consent.fetch;
-    if (!fetchHandler) return new Response('Not found', { status: 404 });
-    return fetchHandler(request, env, ctx);
-  },
-};
-
-/**
  * The worker: `@cloudflare/workers-oauth-provider` owns the OAuth 2.1 protocol
  * endpoints (token, DCR, metadata) and the /mcp audience check; this module
  * supplies the /mcp JSON-RPC handler and the browser consent handler. Leaving
  * `resource`/`authorization_servers` unset makes the library derive the issuer
  * from the request origin, matching this worker's dynamic dev/prod issuer.
  */
-const providerOptions: OAuthProviderOptions<Env> = {
+export const providerOptions: OAuthProviderOptions<Env> = {
   apiRoute: '/mcp',
   apiHandler,
   defaultHandler,
@@ -1188,9 +1144,8 @@ const providerOptions: OAuthProviderOptions<Env> = {
     scopes_supported: [MCP_SCOPE],
     bearer_methods_supported: ['header'],
   },
-  clientRegistrationCallback,
-  resolveExternalToken,
   tokenExchangeCallback: options => tokenExchangeCallback(options),
+  resolveExternalToken,
 };
 
 function fetchWithProvider(
@@ -1239,7 +1194,7 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
   const utsEnv = env as unknown as McpUtsEnv;
   const authorizationRoute = mcpAuthorizationRoute(request, utsEnv);
   if (authorizationRoute !== null) return withCorsHeaders(authorizationRoute);
-  if (usesUts(env) && request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
+  if (request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
     const auth = await readUtsRequest(request, utsEnv, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
@@ -1265,7 +1220,7 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       return handler(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
-    return response.status === 401
+    return response.status === 401 && utsConfigured(utsEnv)
       ? withCorsHeaders(utsChallenge(request, utsEnv, response))
       : response;
   }

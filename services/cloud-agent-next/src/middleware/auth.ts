@@ -656,26 +656,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
         c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
-      // The personal hydrator is a query (GET /trpc/getSessionMessagesPage). Web routes the
-      // organization-bound history page under the passive read grant, so a token whose signed
-      // scope is that read selects the read route; only the hydrator's own scope selects the
-      // effectful one. Neither scope falls back to the other.
-      const historyPageRouting =
-        family === 'uts' && token !== null && pathname === '/trpc/getSessionMessagesPage'
-          ? readRoutingClaims(token)
-          : undefined;
-      const historyPageReadGrant =
-        historyPageRouting?.claims?.scope === 'kilo-api:cloud-agent.sessions.read';
-      const kiloApiHistoryReadOperation =
-        c.req.method === 'GET' &&
-        pathname === '/trpc/getSessionMessagesPage' &&
-        historyPageReadGrant
-          ? 'sessions.read'
-          : null;
+      // The personal hydrator is a query (GET /trpc/getSessionMessagesPage). It is admitted only
+      // under its own signed kilo-api scope and only while the Worker switch is on; the passive
+      // read scope never selects it.
       const kiloApiHistoryHydrateOperation =
-        c.req.method === 'GET' &&
-        pathname === '/trpc/getSessionMessagesPage' &&
-        !historyPageReadGrant
+        c.req.method === 'GET' && pathname === '/trpc/getSessionMessagesPage'
           ? 'sessions.history.hydrate'
           : null;
       const kiloApiWriteOperation =
@@ -710,7 +695,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiWriteOperation ||
           kiloApiReadOperation ||
           kiloApiPrepareOperation ||
-          kiloApiHistoryReadOperation ||
           kiloApiHistoryHydrateOperation)
           ? (botRoute ?? readRoutingClaims(token))
           : undefined;
@@ -722,7 +706,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? (kiloApiPrepareOperation ??
             kiloApiWriteOperation ??
             kiloApiReadOperation ??
-            kiloApiHistoryReadOperation ??
             kiloApiHistoryHydrateOperation)
           : null;
       // sendMessage may look up the model through getSession before submitting a new turn.

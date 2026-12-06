@@ -32,7 +32,7 @@ function parseRetryAfterSeconds(headers: Headers): number | undefined {
  * The retry delay of an admin read: React Query's exponential default, raised to the wait the
  * route named when it refused with one.
  */
-export function adminRetryDelay(attemptIndex: number, error: unknown): number {
+export function adminRetryDelay(attemptIndex: number, error: Error): number {
   const fallback = Math.min(1_000 * 2 ** attemptIndex, 30_000);
   return error instanceof AdminApiError && error.retryAfterSeconds !== undefined
     ? Math.max(error.retryAfterSeconds * 1000, fallback)

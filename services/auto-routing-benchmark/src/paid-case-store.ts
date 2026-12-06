@@ -3030,6 +3030,18 @@ export function failUnavailablePaidRequestStatements(
 }
 
 const PROGRESS_CASE_STATUSES = ['queued', 'running', 'reused', 'done', 'failed', 'paused'] as const;
+type ProgressUsageRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+  billed: number;
+  billed_microdollars: number;
+  covered: number;
+  covered_microdollars: number;
+};
+
 type ProgressCaseRow = {
   engine_identity: string;
   model: string;
@@ -3073,16 +3085,8 @@ export async function readPaidBenchmarkProgress(
     requestId: string;
     cursor?: string;
     limit?: number;
-    /**
-     * Counts a caller already read for this request in the same pass (the settle path), so a
-     * progress poll does not group the request's rows a second time. Used only while the request
-     * is still `active`; a request another invocation paused or settled always counts fresh.
-     */
-    counts?: Partial<Record<PaidBenchmarkRequestCaseRowStatus | 'total', number>>;
   }
 ): Promise<PaidBenchmarkProgress> {
-  const request = await readPaidBenchmarkRequest(db, input.requestId);
-  if (!request) return { status: 'empty' };
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const cursor = input.cursor ? decodeCursor(input.cursor) : null;
   const cursorPredicate = cursor
@@ -3110,20 +3114,16 @@ export async function readPaidBenchmarkProgress(
         cursor[4],
       ]
     : [];
-  // A precomputed count belongs to the read that produced it, not to the request now: a
-  // concurrent pause or settle commits different rows, so only a still-active request may
-  // reuse it. Every non-active status counts fresh.
-  const precomputedCounts = request.status === 'active' ? input.counts : undefined;
-  const [countRows, cases, usage, pending] = await Promise.all([
-    precomputedCounts
-      ? Promise.resolve(null)
-      : db
-          .prepare(
-            `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
-            WHERE request_id = ? GROUP BY status`
-          )
-          .bind(input.requestId)
-          .all<{ status: PaidBenchmarkRequestCaseRowStatus; count: number }>(),
+  // One D1 batch runs every read in a single transaction, so the request row, the counts and
+  // the case page are one snapshot: no concurrent settle can land between them.
+  const batchResults = await db.batch([
+    db.prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?').bind(input.requestId),
+    db
+      .prepare(
+        `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
+        WHERE request_id = ? GROUP BY status`
+      )
+      .bind(input.requestId),
     db
       .prepare(
         `SELECT engine_identity, model, variant, rep, case_id, status, covered_by_kilo, reason
@@ -3131,8 +3131,7 @@ export async function readPaidBenchmarkProgress(
         WHERE request_id = ? ${cursorPredicate}
         ORDER BY engine_identity, model, variant, rep, case_id LIMIT ?`
       )
-      .bind(input.requestId, ...cursorBindings, limit + 1)
-      .all<ProgressCaseRow>(),
+      .bind(input.requestId, ...cursorBindings, limit + 1),
     // Billed and pending are scoped to THIS request only: `usage.request_id` for a pool
     // charge, and `model.pool_request_id` for an in-flight admitted call. A shared case
     // therefore never bills B for A's call, and B's pending never counts A's outstanding
@@ -3166,18 +3165,7 @@ export async function readPaidBenchmarkProgress(
         WHERE staged.request_id = ? AND staged.status <> 'reused'
         GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`
       )
-      .bind(input.requestId, input.requestId)
-      .all<{
-        engine_identity: string;
-        model: string;
-        variant: string;
-        rep: number;
-        case_id: string;
-        billed: number;
-        billed_microdollars: number;
-        covered: number;
-        covered_microdollars: number;
-      }>(),
+      .bind(input.requestId, input.requestId),
     // Admitted calls this request owns (`model.pool_request_id`), without a native
     // receipt yet. `admitted` is only the small in-flight set, so
     // IX_paid_model_requests_state bounds it. Kilo-covered calls are excluded because
@@ -3188,13 +3176,23 @@ export async function readPaidBenchmarkProgress(
         WHERE model.state = 'admitted' AND model.platform_covered = 0
           AND model.pool_request_id = ?`
       )
-      .bind(input.requestId)
-      .all<{ owner_pending: number | null }>(),
+      .bind(input.requestId),
   ]);
+  const request = batchResults[0]?.results[0] as PaidBenchmarkRequestRow | undefined;
+  if (!request) return { status: 'empty' };
+  const countRows = batchResults[1] as
+    | { results: { status: PaidBenchmarkRequestCaseRowStatus; count: number }[] }
+    | undefined;
+  const cases = batchResults[2] as { results: ProgressCaseRow[] } | undefined;
+  const usage = batchResults[3] as { results: ProgressUsageRow[] } | undefined;
+  const pending = batchResults[4] as { results: { owner_pending: number | null }[] } | undefined;
+  const usageRows = usage?.results ?? [];
+  const caseRows = cases?.results ?? [];
+  const pendingRows = pending?.results ?? [];
   // The aggregate is two indexed branches (own charges, shared Kilo coverage), so a case
   // can appear twice: merge by case, summing the disjoint counters.
-  const usageByCase = new Map<string, (typeof usage.results)[number]>();
-  for (const row of usage.results) {
+  const usageByCase = new Map<string, ProgressUsageRow>();
+  for (const row of usageRows) {
     const id = paidCaseRunId({
       engineIdentity: row.engine_identity,
       model: row.model,
@@ -3220,10 +3218,10 @@ export async function readPaidBenchmarkProgress(
     }),
     { billed: 0, covered: 0, coveredMicrodollars: 0 }
   );
-  const countMap: Partial<Record<string, number>> =
-    precomputedCounts ??
-    Object.fromEntries((countRows?.results ?? []).map(row => [row.status, Number(row.count)]));
-  const page = cases.results.slice(0, limit);
+  const countMap: Partial<Record<string, number>> = Object.fromEntries(
+    (countRows?.results ?? []).map(row => [row.status, Number(row.count)])
+  );
+  const page = caseRows.slice(0, limit);
   const fields = {
     id: request.id,
     estimateMicrodollars: request.estimate_microdollars,
@@ -3232,7 +3230,7 @@ export async function readPaidBenchmarkProgress(
     billedModelRequests: usageTotals.billed,
     kiloCoveredModelRequests: usageTotals.covered,
     kiloCoveredMicrodollars: usageTotals.coveredMicrodollars,
-    pendingModelRequests: Number(pending.results[0]?.owner_pending ?? 0),
+    pendingModelRequests: Number(pendingRows[0]?.owner_pending ?? 0),
     counts: Object.fromEntries(
       PROGRESS_CASE_STATUSES.map(status => [status, countMap[status] ?? 0])
     ) as Record<(typeof PROGRESS_CASE_STATUSES)[number], number>,
@@ -3265,7 +3263,7 @@ export async function readPaidBenchmarkProgress(
       };
     }),
     nextCursor:
-      cases.results.length > limit && page.length > 0 ? encodeCursor(page[page.length - 1]) : null,
+      caseRows.length > limit && page.length > 0 ? encodeCursor(page[page.length - 1]) : null,
   };
   switch (request.status) {
     case 'preparing':

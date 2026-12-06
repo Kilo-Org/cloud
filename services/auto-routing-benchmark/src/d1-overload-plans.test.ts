@@ -32,6 +32,7 @@ import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measuremen
 import { dispatchScheduler, paidRunIdForRequest } from './run';
 import {
   finishPaidBenchmarkRequest,
+  progressFor,
   reconcilePaidPayerReceipts,
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
@@ -1007,31 +1008,15 @@ describe('terminal-incomplete paid close', () => {
     const request = sqlite
       .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
       .get() as unknown as PaidBenchmarkRequestRow;
-    type SettleCounts = {
-      total: number;
-      queued: number;
-      running: number;
-      done: number;
-      reused: number;
-      failed: number;
-      paused: number;
-    };
-    const countsSink: { counts?: SettleCounts } = {};
 
     const closed = await finishPaidBenchmarkRequest(
       { BENCH_DB: db } as unknown as Parameters<typeof finishPaidBenchmarkRequest>[0],
       request,
-      terminalPlan(),
-      { countsSink }
+      terminalPlan()
     );
 
     expect(closed?.status).toBe('failed');
-    // The progress read must not be handed the pre-close snapshot (two queued rows).
-    expect(countsSink.counts).toBeUndefined();
-    const progress = await readPaidBenchmarkProgress(db, {
-      requestId: 'request-1',
-      counts: countsSink.counts,
-    });
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-1' });
     expect(progress).toMatchObject({
       status: 'failed',
       counts: expect.objectContaining({ queued: 0, running: 0, failed: 2 }),
@@ -1044,50 +1029,111 @@ describe('terminal-incomplete paid close', () => {
     expect(rows).toEqual([{ status: 'failed', n: 2 }]);
   });
 
-  it('ignores a pre-close count snapshot once another invocation paused the request', async () => {
+  it('reads one atomic snapshot through a single D1 batch', async () => {
+    insertRequest('request-1', { status: 'active', planCases: 2 });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'done' });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-b', status: 'queued' });
+
+    const batchSizes: number[] = [];
+    const base = sqliteD1(sqlite);
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'batch')
+          return (statements: D1PreparedStatement[]) => {
+            batchSizes.push(statements.length);
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-1' });
+
+    expect(progress).toMatchObject({ status: 'active', counts: { queued: 1, done: 1 } });
+    expect(progress.status === 'empty' ? [] : progress.cases.map(row => row.status)).toEqual([
+      'done',
+      'queued',
+    ]);
+    // Request, counts, case page, usage and pending are one transaction: a single five-statement
+    // batch, never a request read outside it.
+    expect(batchSizes).toEqual([5]);
+  });
+
+  it('reports one atomic snapshot when another invocation paused the request', async () => {
     insertRequest('request-1', { status: 'active', planCases: 2 });
     insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
     insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-b', status: 'queued' });
-    const db = sqliteD1(sqlite);
+
+    let paused = false;
+    const base = sqliteD1(sqlite);
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            // Another invocation commits a pause after this read's counts statement is
+            // prepared but before the batch runs: the snapshot must show one consistent state.
+            if (!paused && sql.includes('GROUP BY status')) {
+              paused = true;
+              sqlite
+                .prepare(
+                  "UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = 'request-1'"
+                )
+                .run();
+              sqlite
+                .prepare(
+                  "UPDATE paid_benchmark_request_cases SET status = 'paused' WHERE request_id = 'request-1'"
+                )
+                .run();
+            }
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-1' });
+
+    // Status and counts are one snapshot: the request is paused in both, never active with
+    // paused rows (or the reverse).
+    expect(progress).toMatchObject({ status: 'paused', counts: { queued: 0, paused: 2 } });
+  });
+
+  it('groups the counts once per active poll even with a live run', async () => {
+    const runId = paidRunIdForRequest('efficient', 'request-1');
+    insertRun(runId, { status: 'running' });
+    insertRequest('request-1', { status: 'active', planCases: 2 });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-b', status: 'queued' });
     const request = sqlite
       .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
       .get() as unknown as PaidBenchmarkRequestRow;
-    type SettleCounts = {
-      total: number;
-      queued: number;
-      running: number;
-      done: number;
-      reused: number;
-      failed: number;
-      paused: number;
-    };
-    const countsSink: { counts?: SettleCounts } = {};
 
-    // No deterministic run exists, so the settle hands its read to the progress read unchanged.
-    const unsettled = await finishPaidBenchmarkRequest(
-      { BENCH_DB: db } as unknown as Parameters<typeof finishPaidBenchmarkRequest>[0],
+    let countGroups = 0;
+    const base = sqliteD1(sqlite);
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            if (sql.includes('GROUP BY status')) countGroups += 1;
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const progress = await progressFor(
+      { BENCH_DB: db } as unknown as Env,
       request,
       terminalPlan(),
-      { countsSink }
+      {}
     );
-    expect(unsettled?.status).toBe('active');
-    expect(countsSink.counts).toMatchObject({ queued: 2 });
 
-    // Another invocation pauses between that read and the progress read.
-    sqlite
-      .prepare("UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = 'request-1'")
-      .run();
-    sqlite
-      .prepare(
-        "UPDATE paid_benchmark_request_cases SET status = 'paused' WHERE request_id = 'request-1'"
-      )
-      .run();
-
-    const progress = await readPaidBenchmarkProgress(db, {
-      requestId: 'request-1',
-      counts: countsSink.counts,
-    });
-    // A non-active request counts fresh: the pre-pause `queued` snapshot is not its state.
-    expect(progress).toMatchObject({ status: 'paused', counts: { queued: 0, paused: 2 } });
+    expect(progress).toMatchObject({ status: 'active', counts: { queued: 2 } });
+    // The sync batch does not count; the single atomic snapshot groups once, and the live run
+    // reuses it instead of scanning the same rows again.
+    expect(countGroups).toBe(1);
   });
 });

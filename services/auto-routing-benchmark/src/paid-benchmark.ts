@@ -627,33 +627,37 @@ export async function finishPaidBenchmarkRequest(
   env: PaidBenchmarkEnv,
   request: PaidBenchmarkRequestRow,
   plan: PaidBenchmarkPlan,
-  options: {
-    now?: number;
-    /**
-     * Receives the latest request counts this settle already read, so a caller that
-     * immediately renders progress does not group the same rows again.
-     */
-    countsSink?: { counts?: RequestCounts };
-  } = {}
+  options: { now?: number } = {}
 ): Promise<PaidBenchmarkRequestRow | null> {
   if (request.status !== 'active') return request;
-  // A mutating close changes the request's rows. Handing a pre-close snapshot to the caller's
-  // progress read would then report work that no longer exists, so only an unchanged request
-  // passes its counts on; a closed one clears them for a fresh read.
-  const handOffCounts = (counts?: RequestCounts) => {
-    if (options.countsSink) options.countsSink.counts = counts;
-  };
   // Display rows follow the canonical runs before anything is counted. A case that has
   // conclusively finished unusable is already terminal, so without this the request would
   // wait forever on a `queued` row nobody can measure again.
   await env.BENCH_DB.batch(
     syncPaidRequestCaseDisplayStatements(env.BENCH_DB, { requestId: request.id, now: options.now })
   );
-  const counts = await readRequestCounts(env.BENCH_DB, request.id);
-  if (counts.total < planSlotCount(plan)) {
-    handOffCounts(counts);
-    return request;
-  }
+  return settleActiveRequestWithCounts(
+    env,
+    request,
+    plan,
+    await readRequestCounts(env.BENCH_DB, request.id),
+    options
+  );
+}
+
+/**
+ * Settle one active request from counts already read for it. Returns the same `request` object
+ * when nothing needed writing (so a caller holding an exact snapshot can answer with it), and a
+ * freshly read row whenever it closed, settled or completed the request.
+ */
+async function settleActiveRequestWithCounts(
+  env: PaidBenchmarkEnv,
+  request: PaidBenchmarkRequestRow,
+  plan: PaidBenchmarkPlan,
+  counts: RequestCounts,
+  options: { now?: number }
+): Promise<PaidBenchmarkRequestRow | null> {
+  if (counts.total < planSlotCount(plan)) return request;
   if (counts.queued > 0 || counts.running > 0) {
     // The status read below is only a cheap gate: `counts` may be stale by a settle that also
     // completed the run. The close therefore commits as one guarded batch that re-proves the
@@ -665,10 +669,7 @@ export async function finishPaidBenchmarkRequest(
     const run = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
       .bind(runId)
       .first<{ status: string }>();
-    if (run === null || (run.status !== 'failed' && run.status !== 'completed')) {
-      handOffCounts(counts);
-      return request;
-    }
+    if (run === null || (run.status !== 'failed' && run.status !== 'completed')) return request;
     await env.BENCH_DB.batch(
       closeTerminalIncompletePaidRequestStatements(env.BENCH_DB, {
         requestId: request.id,
@@ -680,21 +681,15 @@ export async function finishPaidBenchmarkRequest(
       })
     );
     const closed = await readPaidBenchmarkRequest(env.BENCH_DB, request.id);
-    if (closed?.status === 'failed') {
-      handOffCounts(undefined);
-      return closed;
-    }
+    if (closed?.status === 'failed') return closed;
     // The guard deferred (a live successor or a recoverable pending output), or the in-batch
     // sync settled the remaining rows. Only the latter may fall through to completion.
     const settled = await readRequestCounts(env.BENCH_DB, request.id);
     if (settled.total < planSlotCount(plan) || settled.queued > 0 || settled.running > 0) {
-      handOffCounts(settled);
       return closed ?? request;
     }
-    handOffCounts(undefined);
     return finishTerminalPaidRequest(env, closed ?? request, settled, options);
   }
-  handOffCounts(undefined);
   return finishTerminalPaidRequest(env, request, counts, options);
 }
 
@@ -735,7 +730,7 @@ async function finishTerminalPaidRequest(
  * activate once fully staged, and settle when every slot is terminal. This never creates a
  * request; it only continues one the owner already confirmed.
  */
-async function progressFor(
+export async function progressFor(
   env: PaidBenchmarkEnv,
   request: PaidBenchmarkRequestRow,
   plan: PaidBenchmarkPlan,
@@ -759,14 +754,41 @@ async function progressFor(
       current = (await readPaidBenchmarkRequest(env.BENCH_DB, current.id)) ?? current;
     } else current = await activateIfFullyStaged(env, current, plan, options.now, staged.staged);
   }
-  // The settle just grouped this request's rows; hand those counts to the progress read so
-  // a poll does not scan them a second time.
-  const countsSink: { counts?: RequestCounts } = {};
-  await finishPaidBenchmarkRequest(env, current, plan, { now: options.now, countsSink });
+  // Any other status is honestly reported from one atomic snapshot: its status, counts and
+  // cases must agree while another invocation may be committing rows.
+  if (current.status !== 'active')
+    return readPaidBenchmarkProgress(env.BENCH_DB, {
+      requestId: request.id,
+      cursor: options.cursor,
+    });
+  // Display rows follow the canonical runs before the snapshot; the snapshot itself is atomic.
+  await env.BENCH_DB.batch(
+    syncPaidRequestCaseDisplayStatements(env.BENCH_DB, { requestId: current.id, now: options.now })
+  );
+  const snapshot = await readPaidBenchmarkProgress(env.BENCH_DB, {
+    requestId: request.id,
+    cursor: options.cursor,
+  });
+  if (snapshot.status !== 'active') return snapshot;
+  const { queued, running, reused, done, failed, paused } = snapshot.counts;
+  const counts: RequestCounts = {
+    total: queued + running + reused + done + failed + paused,
+    queued,
+    running,
+    reused,
+    done,
+    failed,
+    paused,
+  };
+  const settled = await settleActiveRequestWithCounts(env, current, plan, counts, {
+    now: options.now,
+  });
+  // No write was needed: the snapshot is still exact, so the live poll answers it as-is. A
+  // settle that did write is reported from a fresh atomic read of the committed rows.
+  if (settled === current) return snapshot;
   return readPaidBenchmarkProgress(env.BENCH_DB, {
     requestId: request.id,
     cursor: options.cursor,
-    counts: countsSink.counts,
   });
 }
 

@@ -140,8 +140,8 @@ function trackRemoteTokens(): Map<string, string | null> {
     async (input: { token?: string; registrations?: { id: string }[] }) => {
       await Promise.resolve(undefined);
       for (const token of unregisteredTokens(input)) {
-      rows.delete(token);
-    }
+        rows.delete(token);
+      }
       return { success: true };
     }
   );
@@ -683,8 +683,8 @@ describe('delivery registerTokens', () => {
       async (input: { token?: string; registrations?: { id: string }[] }) => {
         await deleteGate.promise;
         for (const token of unregisteredTokens(input)) {
-      rows.delete(token);
-    }
+          rows.delete(token);
+        }
         return { success: true };
       }
     );
@@ -980,8 +980,8 @@ describe('delivery registerTokens', () => {
         deleting.resolve(undefined);
         await deleteGate.promise;
         for (const token of unregisteredTokens(input)) {
-      rows.delete(token);
-    }
+          rows.delete(token);
+        }
         return { success: true };
       }
     );

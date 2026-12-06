@@ -36,6 +36,40 @@ export const TOMBSTONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 let attemptInFlight: Promise<ReconciliationAttemptOutcome> | null = null;
 let lastAttemptAtMs = 0;
 
+let upgradeCleanupInFlight: Promise<void> | null = null;
+
+/**
+ * Runs legacy-upgrade push cleanup inside this module's fence: the cleanup
+ * deletes the device push row with the legacy credential, so a same-account
+ * sign-in must not register a fresh Expo token (or reconcile) until it
+ * settles, or the in-flight legacy delete could retire the new row.
+ * `awaitLogoutReconciliationSettled` and reconciliation attempts wait it out.
+ */
+export function fenceLegacyUpgradeCleanup(work: () => Promise<void>): Promise<void> {
+  if (upgradeCleanupInFlight !== null) {
+    return upgradeCleanupInFlight;
+  }
+  upgradeCleanupInFlight = (async () => {
+    try {
+      await work();
+    } finally {
+      upgradeCleanupInFlight = null;
+    }
+  })();
+  return upgradeCleanupInFlight;
+}
+
+/** Awaits a fenced legacy-upgrade cleanup, if one is running. */
+async function awaitUpgradeCleanupSettled(): Promise<void> {
+  if (upgradeCleanupInFlight !== null) {
+    try {
+      await upgradeCleanupInFlight;
+    } catch {
+      // The cleanup reports its own failures; settling is all this wait owes.
+    }
+  }
+}
+
 export type ReconciliationAttemptOutcome =
   | { kind: 'in-flight' }
   | { kind: 'spacing-skipped' }
@@ -53,6 +87,7 @@ export type ReconciliationAttemptOutcome =
 export function resetLogoutReconciliationForTests(): void {
   attemptInFlight = null;
   lastAttemptAtMs = 0;
+  upgradeCleanupInFlight = null;
 }
 
 /**
@@ -77,6 +112,7 @@ export async function attemptLogoutReconciliation(
   // Serialize the whole read/cleanup/write attempt with scope-cleanup merges.
   // Capture auth before queueing so a later account change still fences it.
   attemptInFlight = chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
+    await awaitUpgradeCleanupSettled();
     const outcome = await runReconciliation(userId, epoch);
     return outcome;
   });
@@ -95,6 +131,7 @@ export async function attemptLogoutReconciliation(
  * current sign-in has settled.
  */
 export async function awaitLogoutReconciliationSettled(): Promise<void> {
+  await awaitUpgradeCleanupSettled();
   if (attemptInFlight) {
     await attemptInFlight;
   }

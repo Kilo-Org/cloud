@@ -2739,8 +2739,8 @@ describe('cold iOS background delivery', () => {
     registrations?: { id: string }[];
   }): string[] {
     if (input.token !== undefined) {
-    return [input.token];
-  }
+      return [input.token];
+    }
     return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
   }
   const native = {

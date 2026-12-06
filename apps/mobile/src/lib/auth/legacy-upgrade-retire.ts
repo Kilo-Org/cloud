@@ -8,6 +8,7 @@ import {
   uniqueTokens,
   upsertLogoutCleanupRecord,
 } from '@/lib/auth/logout-cleanup';
+import { fenceLegacyUpgradeCleanup } from '@/lib/auth/logout-reconciliation';
 import { WEB_BASE_URL } from '@/lib/config';
 import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
 import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
@@ -57,6 +58,14 @@ async function unregisterPushTokenWithLegacyCredential(
 export async function tombstoneLegacyUpgradePushRegistration(
   userId: string | null
 ): Promise<boolean> {
+  let present = false;
+  await fenceLegacyUpgradeCleanup(async () => {
+    present = await runLegacyUpgradePushRetirement(userId);
+  });
+  return present;
+}
+
+async function runLegacyUpgradePushRetirement(userId: string | null): Promise<boolean> {
   let legacyToken: string | null = null;
   try {
     legacyToken = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);

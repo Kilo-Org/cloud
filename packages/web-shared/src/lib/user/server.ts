@@ -961,7 +961,7 @@ type GetAuthResponse =
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
       /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
-      utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+      utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1781,7 +1781,12 @@ async function resolveKiloApiBearer(
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof claims.sid === 'string' && {
-      utsGrant: { sid: claims.sid, issuedAt: claims.iat, expiresAt: claims.exp },
+      utsGrant: {
+        sid: claims.sid,
+        issuedAt: claims.iat,
+        expiresAt: claims.exp,
+        ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
+      },
     }),
   };
 }

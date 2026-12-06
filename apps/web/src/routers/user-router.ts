@@ -1533,12 +1533,17 @@ export const userRouter = createTRPCRouter({
         ctx.utsGrant !== undefined &&
         !sessions.some(session => session.id === ctx.utsGrant?.sid)
       ) {
-        const issuedAt = new Date(ctx.utsGrant.issuedAt * 1000).toISOString();
+        // `auth_time` is the grant's sign-in moment; the access token's `iat`
+        // only dates this refresh, so it names last-seen, never sign-in.
+        const signedInAt = new Date(
+          (ctx.utsGrant.authenticatedAt ?? ctx.utsGrant.issuedAt) * 1000
+        ).toISOString();
+        const lastSeenAt = new Date(ctx.utsGrant.issuedAt * 1000).toISOString();
         sessions.unshift({
           id: DeviceSessionIdSchema.parse(ctx.utsGrant.sid),
           ...classifyDeviceSessionClient(ctx.headersList?.get('user-agent') ?? null),
-          created_at: issuedAt,
-          last_seen_at: issuedAt,
+          created_at: signedInAt,
+          last_seen_at: lastSeenAt,
           isCurrent: true,
         });
       }

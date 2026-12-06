@@ -195,7 +195,7 @@ export const KILO_API_UTS_SCOPES = {
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /**
-   * Organization creation and the settings, modes, groups and guardrails writes, and
+   * The organization settings, modes, groups and guardrails writes, and
    * `POST /api/organizations/[id]/guardrails/mcp-connections`.
    */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
@@ -253,6 +253,8 @@ export const KILO_API_UTS_SCOPES = {
   organizationsAuditRead: `${KILO_API_AUDIENCE}:organizations.audit.read`,
   organizationsBillingRead: `${KILO_API_AUDIENCE}:organizations.billing.read`,
   organizationsBillingWrite: `${KILO_API_AUDIENCE}:organizations.billing.write`,
+  /** Organization creation: an account-level write with no target organization yet. */
+  organizationsCreate: `${KILO_API_AUDIENCE}:organizations.create`,
   organizationsIntegrationsWrite: `${KILO_API_AUDIENCE}:organizations.integrations.write`,
   organizationsMembersWrite: `${KILO_API_AUDIENCE}:organizations.members.write`,
   /** The CLI's MCP connection guardrail report for one organization. */
@@ -625,6 +627,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
+  }),
+  // Organization creation acts on the caller's account before any organization exists, so the
+  // mobile grant carries it without an organization claim.
+  'kilo-api:organizations.create': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
   }),
   // Mutual organization writes: the mobile app and the BFF, plus the CLI's stored grants. The
   // CLI is kept out of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP

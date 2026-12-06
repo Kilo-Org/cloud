@@ -266,6 +266,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'spendAlerts.get',
     ],
     'kilo-api:organizations.billing.write': ['spendAlerts.save'],
+    'kilo-api:organizations.create': ['organizations.create'],
     'kilo-api:organizations.integrations.write': [
       'discord.uninstallApp',
       'githubApps.connectUserAuthorization',
@@ -303,7 +304,6 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'platformIntegrations.listSetupStatus',
     ],
     'kilo-api:organizations.write': [
-      'organizations.create',
       'organizations.groups.create',
       'organizations.groups.delete',
       'organizations.groups.updateDetails',
@@ -531,10 +531,11 @@ export const UTS_SCOPE_SAMPLES = [
   ['kilo-api:organizations.audit.read', 'organizations.auditLogs.list'],
   ['kilo-api:organizations.billing.read', 'organizations.autoTopUp.getConfig'],
   ['kilo-api:organizations.billing.write', 'spendAlerts.save'],
+  ['kilo-api:organizations.create', 'organizations.create'],
   ['kilo-api:organizations.integrations.write', 'discord.uninstallApp'],
   ['kilo-api:organizations.members.write', 'organizations.members.deleteInvite'],
   ['kilo-api:organizations.read', 'cloudAgentSettings.canManage'],
-  ['kilo-api:organizations.write', 'organizations.create'],
+  ['kilo-api:organizations.write', 'organizations.update'],
   ['kilo-api:profile.read', 'user.getMe'],
   ['kilo-api:profile.write', 'user.setNotificationPreferences'],
   ['kilo-api:pull-requests.merge', 'githubPrReview.disableAutoMerge'],

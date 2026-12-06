@@ -303,7 +303,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   create: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(CreateGroupInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await createOrganizationGroup({
@@ -334,7 +334,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   updateDetails: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateGroupDetailsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await updateOrganizationGroupDetails({
@@ -401,7 +401,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   delete: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(GroupIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       return await deleteOrganizationGroup({

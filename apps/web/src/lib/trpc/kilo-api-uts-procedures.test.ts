@@ -362,6 +362,37 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
   });
 
+  test('organization creation takes the account-only scope and never an organization', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.create'),
+        null,
+        crypto.randomUUID()
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsCreate,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+  });
+
+  test('an organization settings write binds the signed organization and keeps the CLI out', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'organizations.update'), null, organizationId)
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsWrite,
+      allowedClients: ['kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+      organizationId,
+    });
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'organizations.update'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsWrite,
+      allowedClients: ['kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+    });
+  });
+
   test('an organization-bound declaration binds the verified tenant', () => {
     const path = 'organizations.cloudAgentNext.getSandboxStatus';
     const organizationId = crypto.randomUUID();

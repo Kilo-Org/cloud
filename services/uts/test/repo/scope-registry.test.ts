@@ -489,6 +489,21 @@ describe('the UTS scope registry', () => {
     expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
   });
 
+  it('issues organization creation only to a live account-level mobile grant', () => {
+    const scope = 'kilo-api:organizations.create';
+    expect(utsScopeEntry(scope)).toMatchObject({
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      delegable: false,
+    });
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
+    expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
+    expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBeNull();
+  });
+
   it('lists the Kilo MCP catalog scope for third-party clients and the CLI, delegating only the Kilo API MCP read', () => {
     expect(utsScopeEntry(KILO_MCP_CATALOG_READ_SCOPE)).toEqual({
       audience: 'kilo-mcp',

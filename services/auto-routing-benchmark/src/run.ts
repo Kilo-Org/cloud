@@ -182,7 +182,11 @@ import {
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
-import { isValidNewCaseResult, settleProfileRunAttempts } from './profile-failure-history';
+import {
+  isValidNewCaseResult,
+  settleProfileRunAttempts,
+  type SettleProfileAttempt,
+} from './profile-failure-history';
 import { pickClassifierWinner } from './winner';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { fetchBenchmarkUserToken, type BenchmarkTokenAudience } from './benchmark-token';
@@ -4620,6 +4624,29 @@ function settledEntryFailures(
   });
 }
 
+/**
+ * Whether this attempt could own a copied measurement: it actually ran, and its pair has at
+ * least one valid row in the run. Only such an attempt needs copy history to be classified
+ * without counting a copy as fresh progress.
+ */
+function eligibleAttemptHasValidRow(
+  attempt: SettleProfileAttempt,
+  rows: readonly CaseResultRow[]
+): boolean {
+  if (
+    attempt.enqueued === false ||
+    attempt.cancelled === true ||
+    attempt.payerFailure === true ||
+    attempt.fenced === true
+  ) {
+    return false;
+  }
+  const variant = variantToStorage(attempt.entry.variant);
+  return rows.some(
+    row => row.model === attempt.entry.model && row.variant === variant && isValidNewCaseResult(row)
+  );
+}
+
 async function finalizeRunIfComplete(
   env: Env,
   runId: string,
@@ -4671,8 +4698,9 @@ async function finalizeRunIfComplete(
   // Only a decider run settles attempts, and its copy detection must read the same
   // SQLite snapshot as `rows`: a recovery grader can overwrite a slot between two D1
   // calls, and the slots query would then see a row this finalization never read. If that
-  // read fails, fall back to the plain results with no copy history: an absent history must
-  // never be read as fresh progress, and the run must still publish, release and complete.
+  // read fails, fall back to the plain results with no copy history: the settle sites below
+  // then record only the attempts that cannot own a copy, and the run must still publish,
+  // release and complete.
   let rows: CaseResultRow[];
   let copiedSlots: ReadonlySet<string> | null = null;
   if (kind === 'decider') {
@@ -4696,11 +4724,6 @@ async function finalizeRunIfComplete(
         })
       );
       rows = await getCaseResults(env.BENCH_DB, runId);
-      // With no valid row, nothing can be a copied measurement: recording attempts is safe
-      // and keeps a dead lane's failure and streak instead of leaving the profile `running`
-      // for the orphan sweep. One valid row keeps `null`, so a possible copy is never counted
-      // as fresh progress.
-      if (!rows.some(isValidNewCaseResult)) copiedSlots = new Set();
     }
   } else {
     rows = await getCaseResults(env.BENCH_DB, runId);
@@ -4772,11 +4795,34 @@ async function finalizeRunIfComplete(
         if (done) completePairs.push(entry);
         else releasedPairs.push(entry);
       }
-      // A missing copy history skips attempt recording entirely: an empty slot set
-      // would count every copy as fresh progress. Publication, release and completion
-      // below still run, so an unrecorded attempt leaves the streak untouched rather
-      // than advancing it from an unknown snapshot.
-      if (copiedSlots !== null) {
+      const attempts: SettleProfileAttempt[] = enqueuedModels.map(m => {
+        const entry = { model: m.model, variant: variantFromStorage(m.variant) };
+        const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+        const failure = stopped?.failure ?? null;
+        const pairComplete = completePairs.some(
+          done => done.model === entry.model && done.variant === entry.variant
+        );
+        return {
+          entry,
+          enqueued: m.enqueued,
+          failure,
+          gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+          // Per pair, never per run: a pair whose every materialized slot produced a
+          // result is a real attempt and resets its own streak, even when a sibling pair
+          // in the same request was paused or died. Only an incomplete pair is
+          // `cancelled`, which neither extends nor breaks the streak.
+          cancelled: !pairComplete && failure === null,
+          fenced: false,
+        };
+      });
+      // Without copy history, record only attempts that cannot own a copy. A valid row could
+      // be a copied measurement, so an eligible attempt with one stays unrecorded (the streak
+      // keeps its value); an attempt with no valid row still records its failure and backoff.
+      const historyFreeAttempts =
+        copiedSlots === null
+          ? attempts.filter(attempt => !eligibleAttemptHasValidRow(attempt, rows))
+          : attempts;
+      if (copiedSlots !== null || historyFreeAttempts.length > 0) {
         // Record the attempt so a fresh valid measurement (a zero score included) counts as
         // progress. A pair whose lane actually died behind six proven zero-progress runs is a
         // model failure on a user-paid run too; a run stopped by a pause, a no-funds hold or
@@ -4788,27 +4834,8 @@ async function finalizeRunIfComplete(
           engineIdentity: state.engineIdentity,
           repetitions: state.repetitions,
           rows,
-          copiedSlots,
-          attempts: enqueuedModels.map(m => {
-            const entry = { model: m.model, variant: variantFromStorage(m.variant) };
-            const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
-            const failure = stopped?.failure ?? null;
-            const pairComplete = completePairs.some(
-              done => done.model === entry.model && done.variant === entry.variant
-            );
-            return {
-              entry,
-              enqueued: m.enqueued,
-              failure,
-              gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
-              // Per pair, never per run: a pair whose every materialized slot produced a
-              // result is a real attempt and resets its own streak, even when a sibling pair
-              // in the same request was paused or died. Only an incomplete pair is
-              // `cancelled`, which neither extends nor breaks the streak.
-              cancelled: !pairComplete && failure === null,
-              fenced: false,
-            };
-          }),
+          copiedSlots: copiedSlots ?? new Set<string>(),
+          attempts: historyFreeAttempts,
         }).catch(error => {
           console.warn(
             JSON.stringify({
@@ -4872,30 +4899,37 @@ async function finalizeRunIfComplete(
     // A deferred publication (`deferred` below) is an *outcome*, not a thrown error, so it is
     // handled after the catch: completing the run here would settle it over a measurement that
     // never became ready, and the settled-run sweep only looks at running runs.
+    const attempts: SettleProfileAttempt[] = enqueuedModels.map(m => {
+      const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+      return {
+        entry: { model: m.model, variant: variantFromStorage(m.variant) },
+        enqueued: m.enqueued,
+        failure: stopped?.failure ?? null,
+        gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+        cancelled: false,
+        fenced: false,
+      };
+    });
+    // Without copy history, an eligible attempt with a valid row could have that row counted
+    // as fresh progress, so the whole transition is skipped exactly as if settling threw. If
+    // no eligible attempt has a valid row, every recorded outcome is a failure and safe to
+    // settle without history.
+    const platformCopiedSlots =
+      copiedSlots ??
+      (attempts.some(attempt => eligibleAttemptHasValidRow(attempt, rows))
+        ? null
+        : new Set<string>());
     let publicationDeferred = false;
     try {
-      // Without the snapshot's slots, recording attempts would classify every copy as
-      // fresh progress. Skip the whole transition (as if settling threw): the run still
-      // completes and the settled-run sweep settles the rows it left `running`.
-      if (copiedSlots !== null) {
+      if (platformCopiedSlots !== null) {
         await settleProfileRunAttempts(env.BENCH_DB, {
           runId,
           router: state.router,
           engineIdentity: state.engineIdentity,
           repetitions: state.repetitions,
           rows,
-          copiedSlots,
-          attempts: enqueuedModels.map(m => {
-            const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
-            return {
-              entry: { model: m.model, variant: variantFromStorage(m.variant) },
-              enqueued: m.enqueued,
-              failure: stopped?.failure ?? null,
-              gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
-              cancelled: false,
-              fenced: false,
-            };
-          }),
+          copiedSlots: platformCopiedSlots,
+          attempts,
         });
         const remeasured = await settleRemeasuresForRun(
           env.BENCH_DB,

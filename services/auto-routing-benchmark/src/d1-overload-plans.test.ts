@@ -1061,7 +1061,7 @@ describe('paid settlement races', () => {
   });
 });
 
-describe('copy-history failure with no valid results', () => {
+describe('copy-history failure fault injection', () => {
   it('still records a dead platform lane and its failure streak', async () => {
     sqlite
       .prepare(
@@ -1125,6 +1125,77 @@ describe('copy-history failure with no valid results', () => {
     expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-lane'").get()).toEqual(
       { status: 'completed' }
     );
+  });
+});
+
+describe('copy-history failure with a mixed paid run', () => {
+  it('releases a cancelled pair and still fails a dead pair', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    insertRun('run-mixed', { purpose: 'user', status: 'running', repetitions: 1 });
+    sqlite.prepare("INSERT INTO scheduler_runs (run_id) VALUES ('run-mixed')").run();
+    for (const model of ['vendor/cancelled', 'vendor/dead']) {
+      sqlite
+        .prepare(
+          "INSERT INTO run_models (run_id, model, variant, enqueued) VALUES ('run-mixed', ?, '', 1)"
+        )
+        .run(model);
+      insertChunk(`chunk-${model}`, {
+        runId: 'run-mixed',
+        model,
+        caseIds: JSON.stringify(['case-a', 'case-b']),
+      });
+      insertProfile({ model, status: 'running', runId: 'run-mixed' });
+    }
+    // The cancelled pair holds one valid row (a copy candidate) and lost a canonical slot.
+    insertCaseResult('run-mixed', 'vendor/cancelled', 'case-a');
+    insertCaseRun({ model: 'vendor/cancelled', caseId: 'case-b', status: 'cancelled' });
+    // The dead pair's lane failed before writing any result, so it owns no copy candidate.
+    sqlite
+      .prepare(
+        `INSERT INTO run_lane_failures (
+          run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+        ) VALUES ('run-mixed', 'vendor/dead', '', 0, 0, 0, ?, 'provider_unavailable')`
+      )
+      .run(AT);
+
+    const probe = copyHistoryFailingD1();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchScheduler(dispatchEnv(probe.db))).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(probe.failures()).toBe(1);
+    // No valid row can be a copy, so the dead pair still records its failure and backoff
+    // instead of returning to the queue with its streak untouched.
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_class, failure_attempts FROM benchmark_profiles
+           WHERE model = 'vendor/dead'`
+        )
+        .get()
+    ).toEqual({ status: 'failed', failure_class: 'provider_unavailable', failure_attempts: 1 });
+    // The cancelled pair's valid row could be a copy, so it is never settled without history:
+    // it is released exactly as before.
+    expect(
+      sqlite
+        .prepare("SELECT status, run_id FROM benchmark_profiles WHERE model = 'vendor/cancelled'")
+        .get()
+    ).toEqual({ status: 'pending', run_id: null });
+    expect(
+      sqlite
+        .prepare(`SELECT model, outcome FROM profile_attempt_history WHERE run_id = 'run-mixed'`)
+        .all()
+    ).toEqual([{ model: 'vendor/dead', outcome: 'failed' }]);
+    expect(
+      sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-mixed'").get()
+    ).toEqual({ status: 'completed' });
   });
 });
 

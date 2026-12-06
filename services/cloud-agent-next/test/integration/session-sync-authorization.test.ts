@@ -118,6 +118,55 @@ describe('Session Sync binding-only authorization', () => {
   });
 });
 
+describe('Session Sync presence runner authorization', () => {
+  const originProof = 'a'.repeat(43);
+
+  /** Simulates a receiver on a Worker version that predates the presence-runner method. */
+  async function rejectGrant(f: Awaited<ReturnType<typeof fixture>>, error: Error) {
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'resolvePresenceRunnerGrant').mockRejectedValue(
+        error
+      );
+    });
+  }
+
+  function warnings(spy: { mock: { calls: unknown[][] } }) {
+    return spy.mock.calls.map(([line]) => line as Record<string, unknown>);
+  }
+
+  it('reports a receiver without the grant method as retryable skew, not a dependency failure', async () => {
+    const f = await fixture();
+    await rejectGrant(
+      f,
+      new Error('The RPC receiver does not implement the method "resolvePresenceRunnerGrant".')
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      f.service.authorizePresenceRunner({ handle: f.handle, originProof })
+    ).rejects.toThrow('Presence runner grant RPC is not available on the receiver');
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_runner_authorization_skew',
+      code: 'presence_runner_grant_rpc_unimplemented',
+    });
+    expect(
+      warnings(warn).some(line => line['event'] === 'session_sync_runner_authorization_failed')
+    ).toBe(false);
+  });
+
+  it('keeps other receiver faults as dependency failures', async () => {
+    const f = await fixture();
+    await rejectGrant(f, new Error('storage unavailable'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      f.service.authorizePresenceRunner({ handle: f.handle, originProof })
+    ).rejects.toThrow('storage unavailable');
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_runner_authorization_failed',
+      reason: 'dependency_failure',
+    });
+  });
+});
+
 describe('Session Sync descendant authorization', () => {
   const childId = 'ses_syntheticchild';
   const memberRoot = 'ses_syntheticmember';

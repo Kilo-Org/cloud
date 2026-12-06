@@ -19,6 +19,8 @@ import { queryClient } from '@/lib/query-client';
 import { AUTH_TOKEN_KEY, LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
 import { retireDeviceRemoteState } from '@/lib/auth/device-retire';
+import { buildAuthHeaders } from '@/lib/auth/auth-header';
+import { WEB_BASE_URL } from '@/lib/config';
 
 /**
  * Safe-retry records for remote cleanup that failed at logout (DEC-01).
@@ -293,14 +295,46 @@ async function chainLogoutCleanupRecords(
 }
 
 /**
- * Tombstone the push registration of a legacy-only install that upgraded to
- * the UTS-only build and starts signed out. The previous account's Expo push
- * row stays live on the server until an authenticated call retires it, and
- * the legacy credential that could have made that call is gone from this
- * build: the record makes the next sign-in of that account retire the row
- * through the ordinary reconciliation, and expires with the other records.
- * Returns true when a legacy credential was present (and is now retired
- * locally), so the caller runs this exactly once per upgrade.
+ * Best-effort retirement of the device push row with the legacy credential an
+ * upgraded install still holds, before that credential is deleted. The call
+ * mirrors the single (unbatched) tRPC wire format the legacy link used. Any
+ * failure — an expired session, a refused legacy bearer, no network — leaves
+ * the tombstone below to retire the row at the next authenticated chance.
+ */
+async function unregisterPushTokenWithLegacyCredential(
+  legacyToken: string,
+  pushToken: string
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, 10_000);
+  try {
+    const response = await fetch(`${WEB_BASE_URL}/api/trpc/user.unregisterPushToken`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...buildAuthHeaders(legacyToken) },
+      body: JSON.stringify({ token: pushToken }),
+      credentials: 'omit',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Retire the push registration of a legacy-only install that upgraded to the
+ * UTS-only build and starts signed out. While the legacy credential is still
+ * stored, one best-effort unregister runs with it; whatever it cannot finish
+ * is merged into that account's logout-cleanup record (never replacing work
+ * an earlier logout still owes), so the next sign-in of that account retires
+ * the row through the ordinary reconciliation. The legacy credential is
+ * deleted either way. Returns true when a legacy credential was present, so
+ * the caller runs this exactly once per upgrade.
  */
 export async function tombstoneLegacyUpgradePushRegistration(
   userId: string | null
@@ -314,18 +348,46 @@ export async function tombstoneLegacyUpgradePushRegistration(
   if (legacyToken === null || legacyToken === '') {
     return false;
   }
-  await chainLogoutCleanupRecords(records => [
-    ...records.filter(record => record.userId !== userId),
-    {
-      userId,
-      pushTokens: [],
-      pushLookupPending: true,
-      needsActivityUnregister: false,
-      activityTokens: [],
-      activityRegistrations: [],
-      failedAt: Date.now(),
-    },
-  ]);
+
+  let pushToken: string | null = null;
+  let pushLookupFailed = false;
+  try {
+    const outcome = await getDevicePushTokenOutcome();
+    if (outcome.kind === 'token') {
+      pushToken = outcome.token;
+    } else if (outcome.kind === 'lookup-failed') {
+      pushLookupFailed = true;
+    }
+  } catch {
+    pushLookupFailed = true;
+  }
+  const retired =
+    pushToken !== null && (await unregisterPushTokenWithLegacyCredential(legacyToken, pushToken));
+  if (retired) {
+    emitNotificationTokenUpdated('unregistered');
+  }
+  const needsPushUnregister = pushLookupFailed || (pushToken !== null && !retired);
+
+  if (needsPushUnregister) {
+    await chainLogoutCleanupRecords(records => {
+      const pending = logoutCleanupRecordFor(records, userId);
+      const record: LogoutCleanupRecord = {
+        userId,
+        pushTokens: uniqueTokens([
+          ...(pending?.pushTokens ?? []),
+          ...(pushToken !== null ? [pushToken] : []),
+        ]),
+        pushLookupPending: pushLookupFailed || (pending?.pushLookupPending ?? false),
+        needsActivityUnregister: pending?.needsActivityUnregister ?? false,
+        activityTokens: pending?.activityTokens ?? [],
+        activityRegistrations: pending?.activityRegistrations ?? [],
+        failedAt: Date.now(),
+      };
+      return hasLogoutCleanupObligation(record)
+        ? upsertLogoutCleanupRecord(records, record)
+        : records;
+    });
+  }
   await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY).catch(() => undefined);
   return true;
 }

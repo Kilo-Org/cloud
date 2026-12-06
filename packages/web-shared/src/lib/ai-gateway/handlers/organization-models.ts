@@ -49,6 +49,19 @@ function isRuntimeCatalogAttempt(authorization: string | null): boolean {
   );
 }
 
+// Unverified hint only: whether the presented UTS token names an organization at
+// all. It selects the bound policy below; the verifier proves the claim.
+function namesSignedOrganization(authorization: string | null): boolean {
+  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return false;
+  const token = extractBearerToken(authorization);
+  if (token === null || kiloApiBearerFamily(token) !== 'uts') return false;
+  try {
+    return z.uuid().safeParse(decodeJwt(token).org).success;
+  } catch {
+    return false;
+  }
+}
+
 // Unverified claims only select the CI bot verifier path, never admit a request.
 function isCiBotCatalogAttempt(authorization: string | null): boolean {
   return (
@@ -250,8 +263,13 @@ export async function handleOrganizationModelsRequest(
         data: await addAutoRoutingModels(result.data),
       };
     },
-    // The mobile app reads this catalogue through a UTS token bound to the organization, the same
-    // read the opted-in tRPC procedure admits.
-    { scope: KILO_API_UTS_SCOPES.organizationsRead, organizationId }
+    // A signed organization binds the token to the path organization, as on the
+    // other organization routes. A personal token (the mobile app's grant)
+    // carries none: it reaches the procedure without one and its membership
+    // check decides.
+    {
+      scope: KILO_API_UTS_SCOPES.organizationsRead,
+      ...(namesSignedOrganization(request.headers.get('authorization')) && { organizationId }),
+    }
   );
 }

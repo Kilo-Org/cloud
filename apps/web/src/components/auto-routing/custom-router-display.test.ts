@@ -1,9 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
+import { TRPCClientError } from '@trpc/client';
 import type {
   CustomRouterListEntry,
   PaidBenchmarkProgress,
 } from '@kilocode/auto-routing-contracts';
 import {
+  CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
   customRouterProgressRefetchInterval,
   entryRoutingStatus,
@@ -421,10 +423,9 @@ describe('custom router progress refetch interval', () => {
     }
   }
 
-  it('does not poll without a request or for an empty pool', () => {
+  it('does not poll an initial read that is still in flight', () => {
     expect(customRouterProgressRefetchInterval(undefined)).toBe(false);
     expect(customRouterProgressRefetchInterval(undefined, { isError: false })).toBe(false);
-    expect(customRouterProgressRefetchInterval(requestAt('empty'))).toBe(false);
   });
 
   it('retries a failed first read until the pool data recovers', () => {
@@ -435,7 +436,9 @@ describe('custom router progress refetch interval', () => {
     expect(customRouterProgressRefetchInterval(requestAt('active'), { isError: true })).toBe(
       CUSTOM_ROUTERS_POLL_INTERVAL_MS
     );
-    expect(customRouterProgressRefetchInterval(requestAt('paused'), { isError: true })).toBe(false);
+    expect(customRouterProgressRefetchInterval(requestAt('paused'), { isError: true })).toBe(
+      CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS
+    );
   });
 
   it('polls while a request is staging or measuring', () => {
@@ -447,9 +450,36 @@ describe('custom router progress refetch interval', () => {
     );
   });
 
-  it('stops polling once the request settles', () => {
-    for (const status of ['paused', 'failed', 'completed'] as const) {
-      expect(customRouterProgressRefetchInterval(requestAt(status))).toBe(false);
+  it('refreshes a settled request slowly so cross-tab writes are discovered', () => {
+    for (const status of ['empty', 'paused', 'failed', 'completed'] as const) {
+      expect(customRouterProgressRefetchInterval(requestAt(status))).toBe(
+        CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS
+      );
     }
+  });
+
+  it('raises the cadence to the worker Retry-After during an overload', () => {
+    const overload = TRPCClientError.from({
+      error: {
+        code: -32603,
+        message: 'Benchmark service is temporarily overloaded.',
+        data: {
+          code: 'SERVICE_UNAVAILABLE',
+          httpStatus: 503,
+          zodError: null,
+          retryAfterSeconds: 30,
+        },
+      },
+    });
+
+    expect(customRouterProgressRefetchInterval(requestAt('active'), { error: overload })).toBe(
+      30_000
+    );
+    expect(customRouterProgressRefetchInterval(undefined, { isError: true, error: overload })).toBe(
+      30_000
+    );
+    expect(customRouterProgressRefetchInterval(requestAt('paused'), { error: overload })).toBe(
+      CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS
+    );
   });
 });

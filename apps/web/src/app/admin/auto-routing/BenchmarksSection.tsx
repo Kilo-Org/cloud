@@ -36,6 +36,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminRetryDelay } from './admin-fetch';
 import { toast } from 'sonner';
 import { ChevronDown, ChevronRight, Play, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -1217,6 +1218,7 @@ export function RunSummariesPanel({ run, router }: { run: BenchmarkRun; router: 
     queryFn: () => fetchBenchmarkRunSummaries(run.id, router),
     staleTime: running ? 0 : Infinity,
     refetchInterval: running ? RUNS_POLL_INTERVAL_MS : false,
+    retryDelay: adminRetryDelay,
   });
   const summaries = summariesQuery.data?.summaries ?? [];
   const modelTotals = resolveModelTotals(summaries, summariesQuery.data?.modelTotals);
@@ -1851,6 +1853,7 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
   const configQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-config', router],
     queryFn: () => fetchBenchmarkConfig(router),
+    retryDelay: adminRetryDelay,
   });
 
   // One request per poll: the worker reports whether any run of this router is
@@ -1862,16 +1865,19 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
       query.state.data && responseRunningRunIds(query.state.data).length > 0
         ? RUNS_POLL_INTERVAL_MS
         : false,
+    retryDelay: adminRetryDelay,
   });
 
   const registryQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-registry', router],
     queryFn: () => fetchBenchmarkRegistry(router),
+    retryDelay: adminRetryDelay,
   });
 
   const routingTableQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-routing-table', router],
     queryFn: () => fetchBenchmarkRoutingTable(router),
+    retryDelay: adminRetryDelay,
   });
 
   // Undefined while a newly selected filter loads, so switching filters is not

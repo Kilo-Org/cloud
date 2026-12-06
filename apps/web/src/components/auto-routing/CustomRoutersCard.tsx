@@ -21,6 +21,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
+import { benchmarkRetryDelay } from './benchmark-display';
 import {
   BASE_ROUTER_OPTIONS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
@@ -221,8 +222,10 @@ function CustomRouterItem({
       needsProgress
         ? customRouterProgressRefetchInterval(current.state.data, {
             isError: current.state.status === 'error',
+            error: current.state.error,
           })
         : false,
+    retryDelay: benchmarkRetryDelay,
   });
   // The list poll is what observes another tab or another viewer starting or finishing a
   // benchmark. When an entry's routing status moves, this card's own progress read is stale,

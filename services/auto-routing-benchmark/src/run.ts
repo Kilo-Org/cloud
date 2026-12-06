@@ -4706,20 +4706,15 @@ async function finalizeRunIfComplete(
         const key = exactPairKey(row.model, variantFromStorage(row.variant));
         measuredByPair.set(key, (measuredByPair.get(key) ?? 0) + 1);
       }
-      // A late grader can complete a pair between the lane accounting and this result read: its
-      // last case run turns usable after the accounting still saw it cancelled. The accounting
-      // set is then stale, and releasing on it would unpublish a pair that measured everything.
-      // Re-read the cancelled slots only when that race can change a verdict, so the common
-      // settle path keeps its one accounting read.
+      // The cancellation set was read before the results, so it can be stale in either
+      // direction: a late grader can make a cancelled slot usable, and a pause can cancel a slot
+      // that was clean at accounting time. Whenever the run may publish a pair, re-read the
+      // cancelled slots (one primary-key seek for the whole run) and decide on that state.
       let effectiveCancelledPairKeys = cancelledPairKeys;
       if (
         enqueuedModels.some(model => {
           const key = exactPairKey(model.model, variantFromStorage(model.variant));
-          return (
-            !deadPairKeys.has(key) &&
-            cancelledPairKeys.has(key) &&
-            (measuredByPair.get(key) ?? 0) >= expected
-          );
+          return !deadPairKeys.has(key) && (measuredByPair.get(key) ?? 0) >= expected;
         })
       ) {
         effectiveCancelledPairKeys = new Set<string>();

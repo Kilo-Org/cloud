@@ -26,6 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
@@ -146,7 +147,8 @@ function paidBenchmarkError(result: {
     return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message });
   }
   // The worker's retryable overload (its D1 is busy). The UI offers the same request again, and
-  // the wait the worker named is repeated when it sent one.
+  // the wait the worker named is repeated when it sent one — as typed error data so the browser
+  // backoff can honour it too.
   if (status === 503) {
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -154,11 +156,16 @@ function paidBenchmarkError(result: {
         retryAfterSeconds === undefined
           ? error.message
           : `Benchmark service is temporarily overloaded. Try again in ${retryAfterSeconds}s.`,
+      ...(retryAfterSeconds === undefined ? {} : { cause: new RetryAfterError(retryAfterSeconds) }),
     });
   }
   if (status === 404) return new TRPCError({ code: 'NOT_FOUND', message: error.message });
   if (status === 429) {
-    return new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
+    return new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: error.message,
+      ...(retryAfterSeconds === undefined ? {} : { cause: new RetryAfterError(retryAfterSeconds) }),
+    });
   }
   if (status === 400 || status === 422) {
     return new TRPCError({ code: 'BAD_REQUEST', message: error.message });

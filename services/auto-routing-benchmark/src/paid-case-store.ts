@@ -3074,8 +3074,9 @@ export async function readPaidBenchmarkProgress(
     cursor?: string;
     limit?: number;
     /**
-     * Counts a caller already read for this request in the same pass (the settle path),
-     * so a progress poll does not group the request's rows a second time.
+     * Counts a caller already read for this request in the same pass (the settle path), so a
+     * progress poll does not group the request's rows a second time. Used only while the request
+     * is still `active`; a request another invocation paused or settled always counts fresh.
      */
     counts?: Partial<Record<PaidBenchmarkRequestCaseRowStatus | 'total', number>>;
   }
@@ -3109,8 +3110,12 @@ export async function readPaidBenchmarkProgress(
         cursor[4],
       ]
     : [];
+  // A precomputed count belongs to the read that produced it, not to the request now: a
+  // concurrent pause or settle commits different rows, so only a still-active request may
+  // reuse it. Every non-active status counts fresh.
+  const precomputedCounts = request.status === 'active' ? input.counts : undefined;
   const [countRows, cases, usage, pending] = await Promise.all([
-    input.counts
+    precomputedCounts
       ? Promise.resolve(null)
       : db
           .prepare(
@@ -3216,7 +3221,7 @@ export async function readPaidBenchmarkProgress(
     { billed: 0, covered: 0, coveredMicrodollars: 0 }
   );
   const countMap: Partial<Record<string, number>> =
-    input.counts ??
+    precomputedCounts ??
     Object.fromEntries((countRows?.results ?? []).map(row => [row.status, Number(row.count)]));
   const page = cases.results.slice(0, limit);
   const fields = {

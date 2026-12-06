@@ -17,6 +17,8 @@ import {
   beginCasePage,
   benchmarkProgressRefetchInterval,
   benchmarkRequestErrorCopy,
+  benchmarkRetryDelay,
+  trpcRetryAfterMs,
   blockedModelCopy,
   casePageState,
   failCasePage,
@@ -35,6 +37,21 @@ import {
 function clientError(code: TRPC_ERROR_CODE_KEY, message: string) {
   return TRPCClientError.from<RootRouter>({
     error: { code: -32600, message, data: { code, httpStatus: 400, zodError: null } },
+  });
+}
+
+function retryAfterClientError(seconds: number) {
+  return TRPCClientError.from<RootRouter>({
+    error: {
+      code: -32603,
+      message: 'Benchmark service is temporarily overloaded.',
+      data: {
+        code: 'SERVICE_UNAVAILABLE',
+        httpStatus: 503,
+        zodError: null,
+        retryAfterSeconds: seconds,
+      },
+    },
   });
 }
 
@@ -529,5 +546,28 @@ describe('benchmark progress refetch interval', () => {
         BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
       );
     }
+  });
+});
+
+describe('worker Retry-After backoff', () => {
+  it('reads the typed wait from the error data only', () => {
+    expect(trpcRetryAfterMs(retryAfterClientError(5))).toBe(5_000);
+    expect(trpcRetryAfterMs(clientError('SERVICE_UNAVAILABLE', 'busy'))).toBeNull();
+    expect(trpcRetryAfterMs(new Error('busy'))).toBeNull();
+  });
+
+  it('waits at least the worker Retry-After before retrying', () => {
+    expect(benchmarkRetryDelay(0, retryAfterClientError(5))).toBe(5_000);
+    expect(benchmarkRetryDelay(3, retryAfterClientError(5))).toBe(8_000);
+    expect(benchmarkRetryDelay(0, clientError('SERVICE_UNAVAILABLE', 'busy'))).toBe(1_000);
+  });
+
+  it('raises a fast progress poll to the worker wait during an overload', () => {
+    expect(
+      benchmarkProgressRefetchInterval(progress('preparing'), { error: retryAfterClientError(5) })
+    ).toBe(5_000);
+    expect(benchmarkProgressRefetchInterval(progress('preparing'))).toBe(
+      BENCHMARK_PROGRESS_POLL_INTERVAL_MS
+    );
   });
 });

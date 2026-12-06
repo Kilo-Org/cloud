@@ -915,6 +915,33 @@ describe('paid settlement races', () => {
     );
   });
 
+  it('releases a pair whose slot is cancelled after the accounting read', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    seedPaidRun(['vendor/d']);
+    insertResults('vendor/d', CASES);
+
+    const cancelledReads: string[] = [];
+    const db = lateGradingD1(() => {
+      insertCaseRun({ model: 'vendor/d', caseId: CASES[0] as string, status: 'cancelled' });
+    }, cancelledReads);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await dispatchScheduler(dispatchEnv(db));
+    } finally {
+      warn.mockRestore();
+    }
+
+    // The pair was clean at accounting time and a pause cancelled a canonical slot before the
+    // result read: the fresh cancellation set must release it instead of publishing a gap.
+    expect(profileRow('vendor/d')).toEqual({ status: 'pending', run_id: null });
+    expect(cancelledReads).toHaveLength(2);
+  });
+
   it('keeps one cancelled-slot read when no pair can be made complete by results', async () => {
     sqlite
       .prepare(
@@ -1015,5 +1042,52 @@ describe('terminal-incomplete paid close', () => {
       )
       .all() as { status: string; n: number }[];
     expect(rows).toEqual([{ status: 'failed', n: 2 }]);
+  });
+
+  it('ignores a pre-close count snapshot once another invocation paused the request', async () => {
+    insertRequest('request-1', { status: 'active', planCases: 2 });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-b', status: 'queued' });
+    const db = sqliteD1(sqlite);
+    const request = sqlite
+      .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
+      .get() as unknown as PaidBenchmarkRequestRow;
+    type SettleCounts = {
+      total: number;
+      queued: number;
+      running: number;
+      done: number;
+      reused: number;
+      failed: number;
+      paused: number;
+    };
+    const countsSink: { counts?: SettleCounts } = {};
+
+    // No deterministic run exists, so the settle hands its read to the progress read unchanged.
+    const unsettled = await finishPaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof finishPaidBenchmarkRequest>[0],
+      request,
+      terminalPlan(),
+      { countsSink }
+    );
+    expect(unsettled?.status).toBe('active');
+    expect(countsSink.counts).toMatchObject({ queued: 2 });
+
+    // Another invocation pauses between that read and the progress read.
+    sqlite
+      .prepare("UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = 'request-1'")
+      .run();
+    sqlite
+      .prepare(
+        "UPDATE paid_benchmark_request_cases SET status = 'paused' WHERE request_id = 'request-1'"
+      )
+      .run();
+
+    const progress = await readPaidBenchmarkProgress(db, {
+      requestId: 'request-1',
+      counts: countsSink.counts,
+    });
+    // A non-active request counts fresh: the pre-pause `queued` snapshot is not its state.
+    expect(progress).toMatchObject({ status: 'paused', counts: { queued: 0, paused: 2 } });
   });
 });

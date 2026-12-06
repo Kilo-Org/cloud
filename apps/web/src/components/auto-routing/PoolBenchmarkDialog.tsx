@@ -31,6 +31,7 @@ import {
   beginCasePage,
   benchmarkProgressRefetchInterval,
   benchmarkRequestErrorCopy,
+  benchmarkRetryDelay,
   casePageState,
   keepStartNotice,
   failCasePage,
@@ -83,7 +84,9 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
 
   const progressQuery = useQuery({
     ...trpc.customRouterBenchmarks.progress.queryOptions({ slug, organizationId, requestId }),
-    refetchInterval: current => benchmarkProgressRefetchInterval(current.state.data),
+    refetchInterval: current =>
+      benchmarkProgressRefetchInterval(current.state.data, { error: current.state.error }),
+    retryDelay: benchmarkRetryDelay,
   });
   // A quote is a read of the whole pool's missing work. Issue one only when the
   // pool has no benchmark request to show, or the owner explicitly asks.
@@ -91,10 +94,12 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   const quoteQuery = useQuery({
     ...trpc.customRouterBenchmarks.quote.queryOptions({ slug, organizationId }),
     enabled: quoteEnabled,
+    retryDelay: benchmarkRetryDelay,
   });
   const tableQuery = useQuery({
     ...trpc.customRouterBenchmarks.table.queryOptions({ slug, organizationId }),
     enabled: tab === 'routing-table',
+    retryDelay: benchmarkRetryDelay,
   });
 
   const startMutation = useMutation(

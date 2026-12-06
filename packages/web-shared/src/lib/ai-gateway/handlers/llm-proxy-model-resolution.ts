@@ -2,7 +2,6 @@ import {
   isOrganizationBot,
   organizationBotUsageUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
-import type { SignedInGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
@@ -164,10 +163,10 @@ function rejected(
 }
 
 /** The principal every personal accounting field of this request names. */
-function routingPrincipalKiloUserId(caller: SignedInGatewayCaller): string {
+function routingPrincipalKiloUserId(caller: RoutingCaller): string {
   return isOrganizationBot(caller.botId) && caller.organizationId
     ? organizationBotUsageUserId(caller.organizationId)
-    : caller.user.id;
+    : caller.userId;
 }
 
 // Custom routers and signed CLI decisions bill an account, so they never fall through to
@@ -332,8 +331,13 @@ async function resolveAutoModelId(
     // The classifier uses Kilo's paid credential. Unauthenticated callers
     // must never spend classification without a user to attribute it to.
     if (caller.kind !== 'signed-in') return null;
+    const routingCaller = {
+      userId: caller.user.id,
+      organizationId: caller.organizationId ?? null,
+      botId: caller.botId,
+    };
     const owner = {
-      userId: routingPrincipalKiloUserId(caller),
+      userId: routingPrincipalKiloUserId(routingCaller),
       organizationId: caller.organizationId ?? null,
     };
     const deniedModelIds = await autoRoutingDenials(
@@ -399,7 +403,10 @@ async function resolveAutoModelId(
       },
       decide: async (router, deniedModelIds, aliasTargets) => {
         const outcome = await fetchCustomRouterDecision({
-          ...decisionRequest(ctx, caller),
+          ...decisionRequest(ctx, {
+            ...caller,
+            userId: routingPrincipalKiloUserId(caller),
+          }),
           router: router.baseRouter,
           customRouter: reference,
           // The same definition the deny policy above was derived from, so the worker cannot

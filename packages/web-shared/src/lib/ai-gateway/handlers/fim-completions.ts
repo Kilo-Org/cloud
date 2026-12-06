@@ -148,7 +148,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const bouncer = signedInBouncerRequest({
     ip: bareIpLiteral(rawClientIp(request)),
     ja4Digest: usageBase.context.fraudHeaders.http_x_vercel_ja4_digest,
-    userId: user.id,
+    userId:
+      isOrganizationBot(caller.botId) && organizationId
+        ? organizationBotUsageUserId(organizationId)
+        : user.id,
     organizationId,
     feature,
   });

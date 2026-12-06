@@ -463,6 +463,11 @@ export async function handleLlmProxyRequest(
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
+  // Every personal accounting field names the request's principal, never the funding member.
+  const principalKiloUserId =
+    isOrganizationBot(botId) && organizationId
+      ? organizationBotUsageUserId(organizationId)
+      : user.id;
 
   // Resolve the header-derived usage fields once here so decide, usage, and the
   // classifier-overhead billing below share one read.
@@ -478,7 +483,7 @@ export async function handleLlmProxyRequest(
     : signedInBouncerRequest({
         ip: clientIp,
         ja4Digest,
-        userId: user.id,
+        userId: principalKiloUserId,
         organizationId,
         feature,
       });
@@ -656,10 +661,6 @@ export async function handleLlmProxyRequest(
     benchmark.state.admitted = true;
   }
 
-  const principalKiloUserId =
-    caller.kind === 'signed-in' && isOrganizationBot(caller.botId) && organizationId
-      ? organizationBotUsageUserId(organizationId)
-      : user.id;
   const {
     attempt,
     providerContext,

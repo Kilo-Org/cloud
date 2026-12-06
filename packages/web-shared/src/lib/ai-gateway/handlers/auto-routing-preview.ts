@@ -216,7 +216,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const bouncer = signedInBouncerRequest({
       ip: bareIpLiteral(ipAddress),
       ja4Digest,
-      userId: user.id,
+      userId: principalKiloUserId,
       organizationId,
       feature,
     });

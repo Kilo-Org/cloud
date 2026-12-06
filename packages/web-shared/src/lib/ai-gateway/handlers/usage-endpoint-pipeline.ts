@@ -286,7 +286,7 @@ export async function handleUsageEndpointRequest<Body>(
       ? signedInBouncerRequest({
           ip: bouncerIp,
           ja4Digest,
-          userId: user.id,
+          userId: principalKiloUserId,
           organizationId,
           feature,
         })

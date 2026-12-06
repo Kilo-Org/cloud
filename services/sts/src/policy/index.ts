@@ -88,10 +88,8 @@ import userDataExportPolicy from '../../policy/user-data-export.yaml';
 import utsLoginRotationPolicy from '../../policy/uts-login-rotation.yaml';
 import utsPolicy from '../../policy/uts.yaml';
 import webPolicy from '../../policy/web.yaml';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { loadPolicies, type PolicyIndex } from './load';
-import { POLICY_FILES, type PolicyFile } from './registry';
-import type { Policy } from './schema';
+import type { PolicyFile } from './registry';
 
 const sources: Record<PolicyFile, string> = {
   'ai-gateway.yaml': aiGatewayPolicy,
@@ -212,13 +210,3 @@ export const policyIndex: PolicyIndex = {
     load().workloadHash(environment, workload, vercelTarget),
   registered: () => load().registered(),
 };
-
-export function policyFor(environment: StsEnvironment, workload: string): Policy | null {
-  return policyIndex.get(environment, workload);
-}
-
-export function workloadPolicyHash(environment: StsEnvironment, workload: string): Promise<string> {
-  return policyIndex.workloadHash(environment, workload);
-}
-
-export { POLICY_FILES };

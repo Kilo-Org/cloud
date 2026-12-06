@@ -15,7 +15,7 @@ import type { ServiceSenderStsEnvironment, ServiceSenderToken } from './service-
  * This module imports no STS code, so a `legacy` deployment never loads the token client or the
  * Vercel OIDC exchange; `service-sender-sts.ts` holds them and is imported only for an STS send.
  */
-const ServiceSenderAuthSchema = z.preprocess(
+export const ServiceSenderAuthSchema = z.preprocess(
   value => (value === '' ? undefined : value),
   z.enum(['legacy', 'sts']).default('legacy')
 );
@@ -145,6 +145,7 @@ export async function serviceSenderHeaders(config: {
       return config.legacyHeaders();
     case 'refused':
       console.error(`${config.label}: invalid sender configuration; request refused`, {
+        variable: config.variable,
         reason: sender.reason,
       });
       throw new ServiceSenderCredentialError({ kind: 'refused', reason: sender.reason });
@@ -159,7 +160,10 @@ export async function serviceSenderHeaders(config: {
         })
       );
       if (read.kind === 'failed') {
-        console.error(`${config.label}: no STS token; request refused`, read.failure);
+        console.error(`${config.label}: no STS token; request refused`, {
+          variable: config.variable,
+          ...read.failure,
+        });
         throw new ServiceSenderCredentialError({
           // A denial is STS policy and cannot be retried; every other failure is a mint that may
           // succeed on a later attempt.

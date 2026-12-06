@@ -1,10 +1,5 @@
-import {
-  createWorkerServiceTokens,
-  ServiceTokenError,
-  type MintBinding,
-  type ServiceTokenRequest,
-  type ServiceTokens,
-} from '@kilocode/service-token-client';
+import type { MintBinding, ServiceTokenRequest } from '@kilocode/service-token-client';
+import { readStsToken, senderAuth } from './sts-sender';
 
 /**
  * The credential a Worker presents to one of the web app's `/api/internal/*` routes (design 6.5:
@@ -18,18 +13,11 @@ import {
  *   has the binding, STS grants the scope, and the receiving route accepts STS.
  * Any other value sends nothing.
  */
-export type WebInternalAuthMode = 'sts' | 'legacy';
-
 export type WebInternalAuthEnv = {
   WEB_INTERNAL_AUTH?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding;
 };
-
-export function webInternalAuthMode(value: string | undefined): WebInternalAuthMode | null {
-  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
-  return value === 'sts' ? 'sts' : null;
-}
 
 /**
  * The credential environment of a deployment: production pins `sts`, so `WEB_INTERNAL_AUTH` only
@@ -89,14 +77,6 @@ export type LegacyWebInternalCredential = {
   format?: (secret: string) => string;
 };
 
-/** One token client per isolate, keyed by the binding object. */
-let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  if (tokens?.binding !== binding) tokens = { binding, client: createWorkerServiceTokens(binding) };
-  return tokens.client;
-}
-
 function unavailable(
   target: ServiceTokenRequest,
   reason: WebInternalCredentialFailure,
@@ -128,26 +108,29 @@ export async function resolveWebInternalCredential(
   target: ServiceTokenRequest,
   secret: () => Promise<string | null | undefined>
 ): Promise<WebInternalServiceCredential> {
-  const mode = webInternalAuthMode(env.WEB_INTERNAL_AUTH);
+  const mode = senderAuth(env.WEB_INTERNAL_AUTH);
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {
     const value = await secret();
     return value ? { kind: 'legacy', secret: value } : unavailable(target, 'secret_missing');
   }
-  if (env.STS === undefined) return unavailable(target, 'sts_binding_missing');
-  try {
-    return { kind: 'sts', token: await tokensFor(env.STS).get(target) };
-  } catch (error) {
-    if (!(error instanceof ServiceTokenError)) {
-      return unavailable(target, 'token_unavailable', {
-        error_name: error instanceof Error ? error.name : typeof error,
+  const read = await readStsToken(env.STS, target);
+  if (read.kind === 'token') return { kind: 'sts', token: read.token };
+  switch (read.reason) {
+    case 'sts_binding_missing':
+      return unavailable(target, 'sts_binding_missing');
+    case 'token_denied':
+      return unavailable(target, 'token_denied', {
+        denied_reason: read.deniedReason ?? 'unknown',
       });
-    }
-    return error.reason === 'denied'
-      ? unavailable(target, 'token_denied', { denied_reason: error.deniedReason ?? 'unknown' })
-      : unavailable(target, 'token_unavailable', {
-          retry_after_seconds: error.retryAfterSeconds ?? 0,
-        });
+    case 'token_unavailable':
+      return unavailable(
+        target,
+        'token_unavailable',
+        read.errorName === undefined
+          ? { retry_after_seconds: read.retryAfterSeconds ?? 0 }
+          : { error_name: read.errorName }
+      );
   }
 }
 

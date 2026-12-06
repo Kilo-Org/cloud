@@ -1,7 +1,7 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
-import { workloadPolicyHash } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import type { WorkloadBundle } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
@@ -31,7 +31,7 @@ async function bundle(): Promise<WorkloadBundle> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await workloadPolicyHash('staging', 'o11y'),
+    policyHash: await policyIndex.workloadHash('staging', 'o11y'),
     stale: false,
   };
 }

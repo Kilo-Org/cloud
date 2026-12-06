@@ -2,8 +2,8 @@
 # called by deploy-production.yml and run in GitHub environment release-kilo-mcp. The
 # jobs mint short-lived Kilo Maintainer installation tokens from STS rather than reading a
 # raw App private key; the release jobs install nothing and run no candidate code before it.
-# The production event exception is scoped to this workload (M64,
-# usesKiloMcpReleaseBundleException in src/policy/schema.ts).
+# The production event exception is scoped to this workload (M64, a pinned entry in
+# PINNED_POLICIES in src/policy/schema.ts).
 workload: ci-kilo-mcp-release
 environments: [production]
 identity:

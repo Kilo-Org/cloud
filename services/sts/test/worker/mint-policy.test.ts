@@ -6,7 +6,7 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_DENIED_PROBE,
-  STS_ENVIRONMENTS,
+  type STS_ENVIRONMENTS,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
@@ -24,7 +24,7 @@ import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import { getBundleStub } from '../../src/dos/stubs';
 import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
-import { workloadPolicyHash } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
   defaultMintAuthority,
@@ -171,7 +171,7 @@ describe('UTS grants of the shipped web policy', () => {
         UTS_KILO_WEB_CLIENT_KEY: { value: 'fixture-value', version: 1, id: 'fixture-id' },
       },
       missing: [],
-      policyHash: await workloadPolicyHash('staging', 'web'),
+      policyHash: await policyIndex.workloadHash('staging', 'web'),
       fetchedAt: new Date().toISOString(),
       stale: false,
       generation: 1,

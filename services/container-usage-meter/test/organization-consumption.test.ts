@@ -694,9 +694,7 @@ describe('native organization compute accounting', () => {
     const pending: Promise<unknown>[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (!(url instanceof URL)) throw new Error('Expected a resolved alert URL');
-      expect(url.href).toBe(
-        'https://app.kilo.ai/api/internal/organizations/compute-balance-alert'
-      );
+      expect(url.href).toBe('https://app.kilo.ai/api/internal/organizations/compute-balance-alert');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
       expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
       expect(JSON.parse(init?.body as string)).toEqual({ organizationId: f.orgId });

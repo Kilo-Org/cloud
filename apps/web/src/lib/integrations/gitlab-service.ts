@@ -1,5 +1,5 @@
 import 'server-only';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   platform_access_token_credentials,
@@ -1041,9 +1041,17 @@ export async function getOrCreateProjectAccessToken(
   ).token;
 }
 
-export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {
-  const outcome = await enrollGitLabForgeGrant(owner, userId, (integration, projectId, actor) =>
-    provisionGitLabProjectAccessToken(integration, projectId, actor, true)
+export async function enrollSelectedGitLabProjects(
+  owner: AgentConfigOwner,
+  userId: string,
+  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>
+) {
+  const outcome = await enrollGitLabForgeGrant(
+    owner,
+    userId,
+    (integration, projectId, actor) =>
+      provisionGitLabProjectAccessToken(integration, projectId, actor, true),
+    onCommitInTx
   );
   if (outcome === 'denied') {
     throw new TRPCError({

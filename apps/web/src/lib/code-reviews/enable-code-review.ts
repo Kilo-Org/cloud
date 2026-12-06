@@ -5,7 +5,7 @@ import {
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import { TRPCError } from '@trpc/server';
-import type { StagedWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
+import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
@@ -43,19 +43,15 @@ export async function setCodeReviewEnabled(params: {
       { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
-      // Stage the reviewer work-grant settlement first, without revoking the previous
-      // grants. A staging failure leaves `runtime_state` matching the previous enable
-      // state with no retry record. Restore only the flag under the same fence as an
-      // enrolment failure and fail retryably: the forge binding still names the
-      // previous revision. Publish the staged retirements only after enrolment also
-      // commits the new forge binding; an enrolment failure restores the flag and the
-      // previous work-grant state and drops the staged outbox rows, so toggling again
-      // re-runs staging and enrolment from the previous state instead of reporting a
-      // success that stranded stale work grants.
-      let staged: StagedWorkGrantSettlement = { outcome: 'dropped', retirements: [] };
-      try {
-        staged = await written.stageDeferredRetirements();
-      } catch (error) {
+      // Run the reviewer work-grant settlement inside enrolment's final fenced
+      // transaction, so the `runtime_state` swap and outbox retirements commit
+      // atomically with the forge binding; publish the retirements only after that
+      // commit. When enrolment never reaches its binding write, settle standalone
+      // instead. Any failure before the atomic commit leaves the previous enable
+      // state, binding and grants in step: restore only the flag and fail retryably,
+      // so toggling again re-runs settlement and enrolment from the previous state.
+      let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+      const settleAndThrow = async (error: unknown): Promise<never> => {
         await settleFailedCodeReviewWrite({
           owner: params.owner,
           platform: params.platform,
@@ -63,6 +59,8 @@ export async function setCodeReviewEnabled(params: {
           writtenConfigRevision: written?.config_revision,
           writtenUpdatedAt: written?.updated_at,
           inserted: false,
+          // A failed enable restores only the flag: the rest of the row is this toggle's own
+          // write and must not be rolled back with it.
           restore: 'is_enabled',
         });
         throw error instanceof TRPCError
@@ -72,34 +70,29 @@ export async function setCodeReviewEnabled(params: {
               message: 'Code review could not finish enabling. Try again.',
               cause: error,
             });
-      }
+      };
       try {
-        await enrollSelectedGitLabProjects(params.owner, params.createdBy);
-      } catch (error) {
-        await settleFailedCodeReviewWrite({
-          owner: params.owner,
-          platform: params.platform,
-          previousConfig: written?.predecessor ?? existingConfig,
-          writtenConfigRevision:
-            staged.outcome === 'staged' ? staged.configRevision : written?.config_revision,
-          writtenUpdatedAt: staged.outcome === 'staged' ? staged.updatedAt : written?.updated_at,
-          inserted: false,
-          // A failed enable restores only the flag: the rest of the row is this toggle's own
-          // write and must not be rolled back with it.
-          restore: 'is_enabled',
-          ...(staged.outcome === 'staged'
-            ? {
-                stagedWorkGrantSettlement: {
-                  previousRuntimeState:
-                    (written?.predecessor ?? existingConfig)?.runtime_state ?? null,
-                  retirementGrantIds: staged.retirements.map(retirement => retirement.grant_id),
-                },
-              }
-            : {}),
+        await enrollSelectedGitLabProjects(params.owner, params.createdBy, async tx => {
+          settlement = await written.runDeferredSettlement(tx);
+          return settlement.outcome !== 'superseded';
         });
-        throw error;
+      } catch (error) {
+        await settleAndThrow(error);
       }
-      await written.publishStagedRetirements(staged.retirements);
+      if (settlement.outcome === 'none') {
+        try {
+          settlement = await written.runDeferredSettlement();
+        } catch (error) {
+          await settleAndThrow(error);
+        }
+      }
+      if (settlement.outcome === 'superseded') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Code review settings were changed by a newer save. Reload and try again.',
+        });
+      }
+      await written.publishStagedRetirements(settlement.retirements);
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }

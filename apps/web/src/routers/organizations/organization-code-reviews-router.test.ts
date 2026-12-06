@@ -838,7 +838,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     expect(stored?.config_revision).toBe(before?.config_revision);
   });
 
-  it('keeps the previous reviewer grant active when GitLab enrolment fails after staging', async () => {
+  it('keeps the previous reviewer grant active when GitLab enrolment fails', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const grantId = crypto.randomUUID();
     const target = `review-installation:${crypto.randomUUID()}`;
@@ -882,8 +882,8 @@ describe('organization review agent router: patchReviewConfig', () => {
     const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
     expect(stored?.config).toEqual(before?.config);
     expect(stored?.config_revision).toBe(before?.config_revision);
-    // The staged settlement swapped the grant state and inserted the old grant's outbox
-    // retirement; the enrolment rollback must undo both, keeping the previous grant active.
+    // The settlement runs inside enrolment's binding transaction, so a failed enrolment
+    // staged no grant swap and inserted no outbox retirement: the previous grant stays active.
     expect(stored?.runtime_state).toEqual(runtimeState);
     expect(
       await db
@@ -891,6 +891,111 @@ describe('organization review agent router: patchReviewConfig', () => {
         .from(work_grant_root_retirements)
         .where(eq(work_grant_root_retirements.grant_id, grantId))
     ).toEqual([]);
+  });
+
+  it('commits the reviewer grant swap inside the enrolment transaction and stages the old grant retirement', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const grantId = crypto.randomUUID();
+    const target = `review-installation:${crypto.randomUUID()}`;
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+      runtime_state: {
+        uts_work_grants: { [target]: grantId },
+        uts_work_grant_integrations: { [target]: crypto.randomUUID() },
+        uts_work_grant_authorizers: { [target]: owner.id },
+      },
+    });
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async (...args: unknown[]) => {
+      const onCommitInTx = args[2];
+      if (typeof onCommitInTx !== 'function') throw new Error('missing commit callback');
+      await db.transaction(async tx => {
+        expect(await onCommitInTx(tx)).toBe(true);
+      });
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      selectedRepositoryDelta: { add: [303], remove: [101] },
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [202, 303] })
+    );
+    expect(stored?.runtime_state?.uts_work_grants).toEqual({});
+    const retirements = await db
+      .select()
+      .from(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+    expect(retirements).toHaveLength(1);
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grantId));
+  });
+
+  it('refuses a GitLab patch superseded by a newer save without rolling the newer save back', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const newerConfig = {
+      review_style: 'balanced',
+      focus_areas: [],
+      model_slug: 'test-model',
+      repository_selection_mode: 'selected',
+      selected_repository_ids: [555],
+    };
+    mockEnrollSelectedGitLabProjects.mockImplementationOnce(async () => {
+      await db
+        .update(agent_configs)
+        .set({ config: newerConfig, config_revision: 99 })
+        .where(
+          and(
+            eq(agent_configs.owned_by_organization_id, organization.id),
+            eq(agent_configs.platform, 'gitlab')
+          )
+        );
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        selectedRepositoryDelta: { add: [303], remove: [101] },
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Code review settings were changed by a newer save. Reload and try again.',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toEqual(newerConfig);
+    expect(stored?.config_revision).toBe(99);
   });
 
   // A webhook sync can fail after the selection is already stored. The form

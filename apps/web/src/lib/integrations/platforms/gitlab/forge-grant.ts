@@ -10,7 +10,7 @@ import {
   platform_integrations,
   type PlatformIntegration,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   GITLAB_CREDENTIALS_READ_SCOPE,
@@ -48,7 +48,14 @@ export async function enrollGitLabForgeGrant(
     integration: PlatformIntegration,
     projectId: string,
     actor: GitLabCredentialActor
-  ) => Promise<{ token: string; credentialId: string; credentialVersion: number }>
+  ) => Promise<{ token: string; credentialId: string; credentialVersion: number }>,
+  /**
+   * Runs inside the final fenced transaction, after every enrolment check passes and before
+   * the binding write, so a caller's companion write commits atomically with the binding.
+   * Return false to abort the binding write (`connection_changed`); a throw rolls the whole
+   * transaction back.
+   */
+  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>
 ): Promise<GitLabForgeGrantEnrollment> {
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
@@ -178,6 +185,7 @@ export async function enrollGitLabForgeGrant(
       };
     }
     if (rows.length !== projectIds.length) return false;
+    if (onCommitInTx && !(await onCommitInTx(tx))) return false;
     await tx
       .update(platform_integrations)
       .set({

@@ -1328,6 +1328,21 @@ describe('CloudAgentNextClient.deleteSession', () => {
       success: false,
     });
   });
+
+  it('forwards the Kilo session id a forwarded personal grant must name', async () => {
+    const kiloSessionId = 'ses_12345678901234567890123456';
+    const mutate =
+      jest.fn<
+        (input: { sessionId: string; kiloSessionId?: string }) => Promise<{ success: boolean }>
+      >();
+    mutate.mockResolvedValue({ success: true });
+    mockCreateTRPCClient.mockReturnValueOnce({ deleteSession: { mutate } });
+
+    await expect(
+      new CloudAgentNextClient('auth-token').deleteSession(sessionId, kiloSessionId)
+    ).resolves.toEqual({ success: true });
+    expect(mutate).toHaveBeenCalledWith({ sessionId, kiloSessionId });
+  });
 });
 
 describe('CloudAgentNextClient.deleteSession visible failures', () => {

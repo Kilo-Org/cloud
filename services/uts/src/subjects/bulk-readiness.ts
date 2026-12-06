@@ -34,7 +34,6 @@ export function bulkReadinessDeps(
   context: WaitUntil,
   importContinuity?: ImportContinuity
 ): BulkImportDeps | null {
-  if (!config.webBrowserSignIn) return null;
   const raw = env.UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?.trim();
   const providers = ProviderList.safeParse(raw ? raw.split(',').map(item => item.trim()) : []);
   if (!providers.success) return null;

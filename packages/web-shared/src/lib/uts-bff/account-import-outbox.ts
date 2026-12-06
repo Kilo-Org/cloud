@@ -79,8 +79,8 @@ export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: stri
 export async function admitUtsImportPage(
   tx: DrizzleTransaction,
   subjects: UtsImportSubject[]
-): Promise<number> {
-  if (subjects.length === 0) return 0;
+): Promise<void> {
+  if (subjects.length === 0) return;
   const copy = webAccountCopyEnabled();
   // Account deletion takes the user row first, then scrubs the outbox row. Recheck under the
   // corresponding share lock so a late scan or callback cannot restore an ID erased by deletion.
@@ -101,11 +101,11 @@ export async function admitUtsImportPage(
     .for('share');
   const allowed = new Set(live.map(row => row.id));
   const eligible = subjects.filter(subject => allowed.has(subject.user_id));
-  if (eligible.length === 0) return 0;
+  if (eligible.length === 0) return;
   const reopen = copy
     ? sql`${refused} OR (${outbox.status} = 'completed' AND ${outbox.source_version} IS NULL)`
     : refused;
-  const rows = await tx
+  await tx
     .insert(outbox)
     .values(eligible)
     .onConflictDoUpdate({
@@ -118,9 +118,7 @@ export async function admitUtsImportPage(
         enqueued_at: sql`CASE WHEN ${reopen} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
         attempts: sql`CASE WHEN ${reopen} THEN 0 ELSE ${outbox.attempts} END`,
       },
-    })
-    .returning({ signaled: outbox.signaled_during_claim });
-  return rows.reduce((queued, row) => queued + (row.signaled ? 0 : 1), 0);
+    });
 }
 
 function scopeFilter(scope: UtsImportScope) {

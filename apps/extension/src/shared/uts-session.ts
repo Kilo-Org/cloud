@@ -88,14 +88,6 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
         subject: current.account.subject,
       });
     }
-    if (minted.refreshToken !== undefined) {
-      await writeSession(target.environment, {
-        account: current.account,
-        keys,
-        kind: 'active',
-        refreshToken: minted.refreshToken,
-      });
-    }
     const profile = minted.tokens.get('kilo-api:profile.read');
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
@@ -251,14 +243,6 @@ export function utsAccessToken(
       minted.account.subject !== expected.subject
     ) {
       throw new UtsAuthError('issuer');
-    }
-    if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
-      await writeSession(target.environment, {
-        account: current.account,
-        keys,
-        kind: 'active',
-        refreshToken: minted.refreshToken,
-      });
     }
     const token = minted.tokens.get(scope);
     if (token === undefined) {

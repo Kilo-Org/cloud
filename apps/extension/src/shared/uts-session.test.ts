@@ -1,9 +1,5 @@
 /* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
-import {
-  FirstPartyRefreshTokenSchema,
-  UTS_REFRESH_TOKEN_PREFIX,
-  encodeBase64Url,
-} from '@kilocode/uts-contracts';
+import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';
@@ -288,9 +284,7 @@ describe('extension account session commitment', () => {
       throw new Error('expected a signed-in status');
     }
     const account = { grantId: signed.grantId, subject };
-    // A distinct canonical credential: the same bytes as the sign-in grant would need no rewrite.
-    const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(21)}Q${'A'.repeat(43)}`;
-    expect(FirstPartyRefreshTokenSchema.safeParse(rotated).success).toBe(true);
+    store.writeSession.mockClear();
     const requests: URLSearchParams[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
@@ -310,8 +304,6 @@ describe('extension account session commitment', () => {
             token_type: 'Bearer',
           },
         ],
-        refresh_token: rotated,
-        refresh_token_expires_in: 3600,
         scope: tokenScope,
         token_type: 'Bearer',
       });
@@ -331,10 +323,8 @@ describe('extension account session commitment', () => {
     expect(
       attributesSchema.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')))
     ).toMatchObject({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' });
-    expect(store.writeSession).toHaveBeenCalledWith(
-      'development',
-      expect.objectContaining({ refreshToken: rotated })
-    );
+    // A first-party refresh keeps its grant, so it never rewrites the stored refresh credential.
+    expect(store.writeSession).not.toHaveBeenCalled();
   });
 
   it('refuses a token for a grant that is no longer the stored one', async context => {

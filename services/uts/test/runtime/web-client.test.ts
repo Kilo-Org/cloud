@@ -1277,7 +1277,7 @@ describe('browser-session API', () => {
 
 describe('authorize for kilo-web', () => {
   /** The Web sign-in, which serves the kilo-web authorization. */
-  const cutover: UtsConfig = { ...config, webBrowserSignIn: true };
+  const cutover: UtsConfig = config;
   const approved = async (_request: Request, pending: PendingAuthorization) => {
     expect(pending.client).toEqual({
       kind: 'confidential_web',
@@ -1399,16 +1399,6 @@ describe('authorize for kilo-web', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Location')).toBeNull();
   });
-
-  it('answers 503 on the page, before any sign-in, without the Web sign-in', async () => {
-    const { response, calls } = await authorize(authorizeUrl(), true, undefined, {
-      ...config,
-      webBrowserSignIn: undefined,
-    });
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Location')).toBeNull();
-    expect(calls).toEqual([]);
-  });
 });
 
 describe('authorization-server metadata for kilo-web', () => {
@@ -1478,7 +1468,7 @@ describe('a kilo-web scope that needs a step-up', () => {
       new Request(url),
       '/authorize',
       oauthDeps(grants.access, {
-        config: { ...config, webBrowserSignIn: true },
+        config,
         scopes,
         web: webDeps(fakeSessions(), { scopes }),
       })

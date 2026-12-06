@@ -6370,22 +6370,14 @@ describe('User', () => {
         else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
-      it('does not read the import relation when scrubbing is unset', async () => {
+      it('scrubs the import relation even when the issuer flag is unset', async () => {
         delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-        const neverEnabled = await insertTestUser();
-        const optedIn = await insertTestUser();
+        const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
         );
         try {
-          await softDeleteUser(neverEnabled.id);
-          const [deleted] = await db
-            .select()
-            .from(kilocode_users)
-            .where(eq(kilocode_users.id, neverEnabled.id));
-          expect(deleted.google_user_name).toBe('Deleted User');
-          process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-          await expect(softDeleteUser(optedIn.id)).rejects.toThrow(
+          await expect(softDeleteUser(user.id)).rejects.toThrow(
             'UTS account import cleanup failed'
           );
         } finally {

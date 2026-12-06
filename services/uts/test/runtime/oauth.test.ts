@@ -1064,7 +1064,7 @@ describe('authorization endpoint', () => {
       scope: KILO_EXTENSION_ORG_AGENT_SCOPES.join(' '),
       org: orgId,
     };
-    const depsFor = (approvedOrg: string | null, enabled = true) => ({
+    const depsFor = (approvedOrg: string | null) => ({
       ...oauthDeps(grants.access, {
         handoff: async () => ({
           status: 'approved',
@@ -1081,12 +1081,8 @@ describe('authorization endpoint', () => {
       config: {
         ...config,
         environment: 'production' as const,
-        extensionReleaseClient: true,
-        extensionSelectedOrg: enabled ? (true as const) : undefined,
       },
     });
-    const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
-    expect(off.searchParams.get('error')).toBe('invalid_request');
     const uncorrelated = redirectOf(
       await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId))
     );
@@ -1256,7 +1252,7 @@ describe('authorization endpoint', () => {
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
     // The kilo-web authorization is served with the Web sign-in.
     const deps = oauthDeps(grants.access, {
-      config: { ...config, webBrowserSignIn: true },
+      config,
       handoff: inOrg,
     });
     deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
@@ -1292,7 +1288,7 @@ describe('authorization endpoint', () => {
     let webPending: PendingAuthorization | undefined;
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
     const deps = oauthDeps(fakeGrants().access, {
-      config: { ...config, webBrowserSignIn: true },
+      config,
       handoff: async (_request, pending) => {
         webPending = pending;
         return { status: 'denied' };

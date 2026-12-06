@@ -167,16 +167,6 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil
   ): Promise<RecordCheckResult>;
   /**
-   * Rechecks a token this gate admitted against the held revocation feed, with the 60 s head-age
-   * limit of a long-lived credential and no signature work. `record` comes from that admission
-   * only; a deployment without UTS configuration answers 503.
-   */
-  checkAdmitted(
-    record: UtsTokenRecord,
-    env: UserBearerEnv,
-    waitUntil: WaitUntil
-  ): Promise<RecordCheckResult>;
-  /**
    * Re-checks a browser session or access-token record the Worker authenticated earlier (a
    * one-use ticket it redeemed, an attachment it already verified) against the held revocation
    * feed, with the long-credential head-age limit. Grants nothing: it only says the feed revokes
@@ -439,13 +429,6 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
-    },
-
-    async checkAdmitted(record, env, waitUntil) {
-      const configured = utsConfig(env);
-      if ('error' in configured)
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
       return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
     },
 

@@ -404,6 +404,63 @@ describe('attemptLogoutReconciliation', () => {
     ]);
   });
 
+  it('chunks activity cleanup at 100 tokens per request', async () => {
+    const tokens = Array.from({ length: 250 }, (_, index) => `activity-${index}`);
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: tokens,
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenNthCalledWith(1, {
+      activityTokens: tokens.slice(0, 100),
+    });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenNthCalledWith(2, {
+      activityTokens: tokens.slice(100, 200),
+    });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenNthCalledWith(3, {
+      activityTokens: tokens.slice(200),
+    });
+  });
+
+  it('retains only the activity chunk whose cleanup failed', async () => {
+    const tokens = Array.from({ length: 150 }, (_, index) => `activity-${index}`);
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: tokens,
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+      ({ activityTokens }: { activityTokens: string[] }) =>
+        activityTokens[0] === 'activity-0'
+          ? Promise.reject(new Error('offline'))
+          : Promise.resolve({ expo: null, activity: [] })
+    );
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledTimes(2);
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+      makeRecord({
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: tokens.slice(0, 100),
+        activityRegistrations: [],
+      }),
+    ]);
+  });
+
   it('retains only the activity registrations the server reports pending', async () => {
     cleanupMock.readState.records = [
       makeRecord({

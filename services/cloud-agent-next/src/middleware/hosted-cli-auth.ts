@@ -171,7 +171,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         bindStream(
           response,
           decision.claims.exp * 1000,
-          async () => (await gate.checkAdmitted(record, feedEnv, waitUntil)).ok
+          async () => (await gate.checkTokenRecord(record, feedEnv, waitUntil)).ok
         ),
     };
   } catch {

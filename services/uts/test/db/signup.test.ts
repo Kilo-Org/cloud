@@ -346,7 +346,6 @@ const ROUTE_CONFIG: UtsConfig = {
   endpoints: UTS_ENDPOINTS.development,
   jurisdiction: 'eu',
   relyingParty: { rpId: 'localhost', origins: [ISSUER] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };

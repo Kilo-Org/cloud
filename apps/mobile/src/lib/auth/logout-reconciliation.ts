@@ -374,6 +374,62 @@ type ActivityReconciliation = {
   registrations: ObservedRegistrationVersion[];
 };
 
+/** The server's per-request token limit for both the lookup and the versioned delete. */
+const ACTIVITY_TOKENS_PER_REQUEST = 100;
+
+/** The record's activity tokens in at-most-limit chunks: the server refuses more per request. */
+function activityTokenChunks(tokens: readonly string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let start = 0; start < tokens.length; start += ACTIVITY_TOKENS_PER_REQUEST) {
+    chunks.push(tokens.slice(start, start + ACTIVITY_TOKENS_PER_REQUEST));
+  }
+  return chunks;
+}
+
+/** What one chunk attempt left outstanding, and the versions it still names. */
+type ActivityChunkRetention = {
+  tokens: string[];
+  registrations: ObservedRegistrationVersion[];
+};
+
+/** Retires one at-most-100-token chunk, returning only the part that stays outstanding. */
+async function reconcileActivityChunk(
+  tokens: readonly string[],
+  recorded: readonly ObservedRegistrationVersion[]
+): Promise<ActivityChunkRetention> {
+  try {
+    const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+      activityTokens: [...tokens],
+    });
+    if (activity.length === 0) {
+      // The server holds none for this account: an earlier attempt, or the
+      // row's own retirement, already removed them.
+      return { tokens: [], registrations: [] };
+    }
+    const answer = await trpcClient.user.unregisterActivityToken.mutate({
+      registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })),
+    });
+    if (answer.success) {
+      return { tokens: [], registrations: [] };
+    }
+    // Only the versioned arm answers `success: false`, and it names the rows it still holds.
+    const pending = new Set(
+      'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : []
+    );
+    const retained = activity.filter(version => pending.has(version.id));
+    return {
+      tokens: [...new Set(retained.map(version => version.token))],
+      registrations: retained,
+    };
+  } catch {
+    // A failed lookup or delete is retryable: keep only this chunk as recorded.
+    return {
+      tokens: [...tokens],
+      registrations: recorded.filter(version => tokens.includes(version.token)),
+    };
+  }
+}
+
 /**
  * Attempts the outstanding activity-token unregisters recorded at logout, returning the part that
  * stays outstanding. Only the record's `activityTokens` are retried — never the current session's
@@ -383,7 +439,8 @@ type ActivityReconciliation = {
  * form, and a row's version moves on every update. The attempt therefore reads the current versions
  * before deleting, instead of trusting the ones captured at logout: that also covers a legacy
  * record written before versions were persisted, which has none. The server answers `success: false`
- * with the ids it still holds; those are kept, so the next attempt names them again.
+ * with the ids it still holds; those are kept, so the next attempt names them again. Requests carry
+ * at most 100 tokens each, so a failed chunk keeps only its own tokens and versions.
  */
 async function reconcileActivityUnregister(
   record: LogoutCleanupRecord
@@ -402,37 +459,12 @@ async function reconcileActivityUnregister(
       registrations: record.activityRegistrations,
     };
   }
-  try {
-    const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
-      activityTokens: record.activityTokens,
-    });
-    if (activity.length === 0) {
-      // The server holds none for this account: an earlier attempt, or the
-      // row's own retirement, already removed them.
-      return { done: true, tokens: [], registrations: [] };
-    }
-    const answer = await trpcClient.user.unregisterActivityToken.mutate({
-      registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })),
-    });
-    if (answer.success) {
-      return { done: true, tokens: [], registrations: [] };
-    }
-    // Only the versioned arm answers `success: false`, and it names the rows it still holds.
-    const pending = new Set(
-      'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : []
-    );
-    const retained = activity.filter(version => pending.has(version.id));
-    return {
-      done: false,
-      tokens: [...new Set(retained.map(version => version.token))],
-      registrations: retained,
-    };
-  } catch {
-    // A failed lookup or delete is retryable: keep the part as recorded.
-    return {
-      done: false,
-      tokens: record.activityTokens,
-      registrations: record.activityRegistrations,
-    };
-  }
+  const retained = await Promise.all(
+    activityTokenChunks(record.activityTokens).map(chunk =>
+      reconcileActivityChunk(chunk, record.activityRegistrations)
+    )
+  );
+  const tokens = retained.flatMap(chunk => chunk.tokens);
+  const registrations = retained.flatMap(chunk => chunk.registrations);
+  return { done: tokens.length === 0, tokens, registrations };
 }

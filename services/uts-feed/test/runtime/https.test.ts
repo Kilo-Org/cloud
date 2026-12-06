@@ -639,7 +639,7 @@ describe('conditional answers', () => {
     expect(await changed.text()).toBe(head);
   });
 
-  it('sends the list as immutable under its hash, and 304 on a match without a feed read', async () => {
+  it('sends the list as immutable under its hash, and 304 only once the list exists', async () => {
     await serveStsKeySet();
     const reads = feedReads();
     const env = envOf({}, reads.binding);
@@ -647,13 +647,19 @@ describe('conditional answers', () => {
     const first = await get(`/revocation/list/${listHash}`, env, headers);
     expect(first.headers.get('ETag')).toBe(`"${listHash}"`);
     expect(first.headers.get('Cache-Control')).toBe('private, max-age=600, immutable');
-    const reads304 = reads.calls.length;
     const again = await get(`/revocation/list/${listHash}`, env, {
       ...headers,
       'If-None-Match': `"${listHash}"`,
     });
     expect(again.status).toBe(304);
-    expect(reads.calls.length).toBe(reads304);
+    expect(again.headers.get('ETag')).toBe(`"${listHash}"`);
+    // A well-formed hash that names no stored list answers 404 even when If-None-Match matches it.
+    const absentHash = await feedListHash(new Uint8Array(new TextEncoder().encode('absent-list')));
+    const absent = await get(`/revocation/list/${absentHash}`, env, {
+      ...headers,
+      'If-None-Match': `"${absentHash}"`,
+    });
+    expect(absent.status).toBe(404);
     // A malformed hash never gets a 304, so a bad name still answers 404.
     const bad = await get('/revocation/list/x', env, { ...headers, 'If-None-Match': '"x"' });
     expect(bad.status).toBe(404);

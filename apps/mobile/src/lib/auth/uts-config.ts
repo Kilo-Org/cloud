@@ -41,14 +41,6 @@ export const LATENCY_INGEST_SCOPE = 'latency-ingest:telemetry.write';
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
 
 /**
- * Scopes the sign-in does not ask the grant for even though the link routes them.
- * Empty today: the pending-interactions read is part of the baseline grant, so a
- * refresh can mint it (the organization-bound form still needs its own
- * organization grant; the personal form the grant holds serves the personal read).
- */
-const DEFERRED_SCOPES: ReadonlySet<string> = new Set();
-
-/**
  * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside
  * `/api/trpc`. One grant holds them all: the issuer admits a first-party client up to
  * `UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES`, and every scope is registered for `kilo-mobile`.
@@ -64,9 +56,6 @@ export const MOBILE_SCOPES: readonly string[] = [
     KILO_MCP_CATALOG_INVOKE_SCOPE,
   ]),
 ];
-
-/** The scopes the sign-in asks the grant for: the routed set without the switch-gated ones. */
-const GRANT_SCOPES: readonly string[] = MOBILE_SCOPES.filter(scope => !DEFERRED_SCOPES.has(scope));
 
 /**
  * A development origin on the local network. A phone on the LAN reaches the dev server by its
@@ -99,7 +88,7 @@ function isLanDevelopmentOrigin(origin: string): boolean {
  * environment does not register stays refused at exchange (`mobileAccessToken`).
  */
 function scopesNameIssuerServices(): boolean {
-  return GRANT_SCOPES.every(scope => {
+  return MOBILE_SCOPES.every(scope => {
     try {
       resourceOfAudience(audienceOfScope(scope));
       return true;
@@ -119,14 +108,14 @@ export function mobileUtsConfig() {
   if (
     !environment ||
     !scopesNameIssuerServices() ||
-    GRANT_SCOPES.length > UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES
+    MOBILE_SCOPES.length > UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES
   ) {
     throw new Error('Mobile sign-in is unavailable for this API environment or scope set');
   }
   return {
     environment,
     issuer: UTS_ENDPOINTS[environment].issuer,
-    scopes: GRANT_SCOPES,
+    scopes: MOBILE_SCOPES,
     unattestedLoopback:
       __DEV__ &&
       environment === 'development' &&

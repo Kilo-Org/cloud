@@ -1106,6 +1106,8 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         scoped: c.get('utsSessionReaderUserId'),
         userId: c.get('userId'),
         organization: c.get('utsSessionReaderOrganizationId'),
+        sessionDeleteUserId: c.get('utsSessionDeleteUserId'),
+        hostedDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
         hasToken: c.get('authToken') !== undefined,
       })
     );
@@ -1201,6 +1203,38 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     // The read does not widen to another read procedure.
     expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(403);
     expect((await request(write, { path: '/trpc/listWorkspaceArtifacts' })).status).toBe(401);
+  });
+
+  it('admits a write grant on both personal delete procedures and no read grant', async () => {
+    const write = await mint(writeClaims);
+    for (const [route, identity] of [
+      ['deleteSession', 'sessionDeleteUserId'],
+      ['deleteHostedWorkspaceSession', 'hostedDeleteUserId'],
+    ] as const) {
+      const options = { path: `/trpc/${route}`, method: 'POST' };
+      const admitted = await request(write, options);
+      expect(admitted.status, route).toBe(200);
+      // The personal handler runs on the delete identity alone, never a general user identity.
+      await expect(admitted.json()).resolves.toEqual({
+        [identity]: readClaims.sub,
+        hasToken: false,
+      });
+      expect((await request(await mint(), options)).status, route).toBe(403);
+      // A personal delete names no organization, so an organization-bearing grant stays refused.
+      const organization = await mint({
+        ...writeClaims,
+        org: '22222222-2222-4222-8222-222222222222',
+      });
+      expect((await request(organization, options)).status, route).toBe(403);
+    }
+    for (const outside of [
+      { path: '/trpc/deleteSession?batch=1', method: 'POST' },
+      { path: '/trpc/deleteSession', method: 'GET' },
+      { path: '/trpc/deleteSession,deleteHostedWorkspaceSession?batch=1', method: 'POST' },
+    ]) {
+      expect((await request(write, outside)).status).toBe(401);
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
   it('keeps the audiences isolated', async () => {

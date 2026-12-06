@@ -6280,7 +6280,6 @@ export const web_browser_continuations = pgTable(
       enum: [
         'oauth_start',
         'uts_start',
-        'conversion',
         'legacy_sign_in',
         'passkey_start',
         'passkey_current',
@@ -13972,25 +13971,6 @@ export const uts_account_import_outbox = web_uts_import_schema.table(
     index('uts_import_outbox_oldest_idx')
       .on(table.enqueued_at)
       .where(sql`${table.status} = 'pending'`),
-  ]
-);
-
-export const uts_account_import_checkpoint = web_uts_import_schema.table(
-  'uts_account_import_checkpoint',
-  {
-    mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
-    scan: text().notNull(),
-    cursor: integer(),
-    high_water: integer(),
-    finished: boolean().notNull().default(false),
-    candidate_count: bigint({ mode: 'number' }).notNull().default(0),
-    eligible_count: bigint({ mode: 'number' }).notNull().default(0),
-    queued_count: bigint({ mode: 'number' }).notNull().default(0),
-    refusal_counts: jsonb().$type<Record<string, number>>().notNull().default({}),
-  },
-  table => [
-    primaryKey({ columns: [table.mode, table.scan] }),
-    check('uts_import_checkpoint_mode_check', sql`${table.mode} IN ('dry-run', 'canary', 'all')`),
   ]
 );
 

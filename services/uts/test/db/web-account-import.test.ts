@@ -98,7 +98,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       throw new Error('An account import must not publish revocations');
     },
   };
-  let authoritySyncEnabled = false;
   const scopes: string[] = [];
   const tokens = new Map<string, string>();
   let lastStatus: number | undefined;
@@ -137,7 +136,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
         return checked;
       }
       const imported = await handleInternalRequest(request, pathname, {
-        authoritySyncEnabled,
         bulkRequested: false,
         serviceTokens,
         canary,
@@ -184,9 +182,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     ],
   };
 
-  expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'unavailable' });
   expect(await operator.checkAccount(appUserId)).toEqual({ exists: false });
-  authoritySyncEnabled = true;
   expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'imported' });
   expect(await operator.checkAccount(appUserId)).toEqual({ exists: true });
   expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'already_imported' });
@@ -247,7 +243,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     (await owner.query('SELECT account_id, credential_id FROM uts.passkey_credentials')).rows
   ).toEqual([{ account_id: appUserId, credential_id: credentialId }]);
   expect(scopes).toEqual([
-    UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
@@ -336,7 +331,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     }),
     UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
     {
-      authoritySyncEnabled,
       bulkRequested: false,
       serviceTokens,
       canary,

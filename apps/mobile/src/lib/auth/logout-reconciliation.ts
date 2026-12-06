@@ -186,7 +186,10 @@ export async function hasPendingActivityUnregister(userId: string | null): Promi
  * belong to this session still owes that token an unregister (a recorded token,
  * or a pending lookup that may resolve to it). Registering now would let the
  * later retry read the fresh row's current version and delete the row this
- * session just wrote. The store answers follow `hasPendingActivityUnregister`.
+ * session just wrote. Only the record of the signed-in account parks the
+ * token: an unknown-owner record may belong to another account, and parking
+ * on it would block this account's registration until the 30-day expiry. The
+ * store answers follow `hasPendingActivityUnregister`.
  */
 export async function hasPendingPushUnregister(userId: string, token: string): Promise<boolean> {
   const read = await readLogoutCleanupStore();
@@ -199,8 +202,7 @@ export async function hasPendingPushUnregister(userId: string, token: string): P
   const records = read.status === 'records' ? read.records : [];
   return records.some(
     record =>
-      (record.userId === null || record.userId === userId) &&
-      (record.pushLookupPending || record.pushTokens.includes(token))
+      record.userId === userId && (record.pushLookupPending || record.pushTokens.includes(token))
   );
 }
 

@@ -12,6 +12,73 @@ import { fenceLegacyUpgradeCleanup } from '@/lib/auth/logout-reconciliation';
 import { WEB_BASE_URL } from '@/lib/config';
 import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
 import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
+import * as z from 'zod';
+
+const legacyTokenPayloadSchema = z.object({ kiloUserId: z.string().optional() });
+
+const legacyGetMeResponseSchema = z.object({
+  result: z.object({ data: z.object({ id: z.string() }) }),
+});
+
+const LEGACY_IDENTITY_TIMEOUT_MS = 5_000;
+
+/**
+ * Best-effort durable id of the account a legacy credential belongs to. The
+ * token is a Kilo API JWT whose payload carries `kiloUserId`; decode-only,
+ * because the server already accepted the credential at sign-in and the app
+ * holds no signing secret. A non-JWT or malformed token falls back to asking
+ * the API with that credential, so the tombstone records a known owner
+ * whenever the credential can name one instead of an unknown owner that no
+ * later account can retry under its own auth.
+ */
+async function resolveLegacyOwner(legacyToken: string): Promise<string | null> {
+  const decoded = readLegacyJwtUserId(legacyToken);
+  return decoded ?? (await readLegacyUserIdFromApi(legacyToken));
+}
+
+function readLegacyJwtUserId(token: string): string | null {
+  try {
+    const segments = token.split('.');
+    if (segments.length !== 3) {
+      return null;
+    }
+    const payloadSegment = segments[1];
+    if (payloadSegment === undefined) {
+      return null;
+    }
+    const base64 = payloadSegment.replaceAll('-', '+').replaceAll('_', '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    const parsed = legacyTokenPayloadSchema.safeParse(JSON.parse(atob(padded)));
+    return parsed.success ? (parsed.data.kiloUserId ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readLegacyUserIdFromApi(legacyToken: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, LEGACY_IDENTITY_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${WEB_BASE_URL}/api/trpc/user.getMe`, {
+      method: 'GET',
+      headers: buildAuthHeaders(legacyToken),
+      credentials: 'omit',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const parsed = legacyGetMeResponseSchema.safeParse(await response.json());
+    return parsed.success ? parsed.data.result.data.id : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Best-effort retirement of the device push row with the legacy credential an
@@ -75,6 +142,11 @@ async function runLegacyUpgradePushRetirement(userId: string | null): Promise<bo
   if (legacyToken === null || legacyToken === '') {
     return false;
   }
+  // With no cached identity, the credential itself names the former account:
+  // resolve it BEFORE the unregister and the delete, so the tombstone is
+  // owner-known and that account's next sign-in can retry it under its own
+  // auth instead of leaving an unknown-owner record for 30 days.
+  const owner = userId ?? (await resolveLegacyOwner(legacyToken));
 
   let pushToken: string | null = null;
   let pushLookupFailed = false;
@@ -97,9 +169,9 @@ async function runLegacyUpgradePushRetirement(userId: string | null): Promise<bo
 
   if (needsPushUnregister) {
     await chainLogoutCleanupRecords(records => {
-      const pending = logoutCleanupRecordFor(records, userId);
+      const pending = logoutCleanupRecordFor(records, owner);
       const record: LogoutCleanupRecord = {
-        userId,
+        userId: owner,
         pushTokens: uniqueTokens([
           ...(pending?.pushTokens ?? []),
           ...(pushToken !== null ? [pushToken] : []),

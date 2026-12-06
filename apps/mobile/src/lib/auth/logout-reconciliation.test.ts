@@ -685,15 +685,25 @@ describe('attemptLogoutReconciliation', () => {
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(false);
   });
 
-  it('parks Expo registration while a record still owes that token an unregister', async () => {
-    // A failed legacy-upgrade retirement leaves a pending lookup: registering
-    // the device token now would let the retry delete the fresh UTS row by
-    // its current version.
-    cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
+  it('parks Expo registration for the signed-in account and not for an unknown owner', async () => {
+    // A failed retirement leaves a record that owes this token an unregister.
+    // When the record belongs to the signed-in account, registering now would
+    // let the retry delete the fresh UTS row by its current version.
+    cleanupMock.readState.records = [makeRecord({ userId: 'u1', pushLookupPending: true })];
     await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[device]')).resolves.toBe(true);
 
+    // An unknown-owner record may belong to another account. Parking on it
+    // would block this account's registration until the 30-day expiry, so it
+    // never parks a signed-in user.
+    cleanupMock.readState.records = [makeRecord({ userId: null, pushLookupPending: true })];
+    await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[device]')).resolves.toBe(false);
+
     cleanupMock.readState.records = [
-      makeRecord({ pushLookupPending: false, pushTokens: ['ExponentPushToken[other]'] }),
+      makeRecord({
+        userId: 'u1',
+        pushLookupPending: false,
+        pushTokens: ['ExponentPushToken[other]'],
+      }),
     ];
     await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[device]')).resolves.toBe(false);
     await expect(hasPendingPushUnregister('u1', 'ExponentPushToken[other]')).resolves.toBe(true);

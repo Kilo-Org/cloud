@@ -1872,6 +1872,78 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(runStatus(runId)).toBe('completed');
   });
 
+  it('backs off judged recovery whose judge setup fails and still grades the exact output', async () => {
+    vi.mocked(createSystemOneClient).mockRejectedValue(new Error('Missing judge credentials'));
+    const judged = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION)
+      .filter(benchCase => benchCase.check.kind === 'judged')
+      .slice(0, 10);
+    expect(judged).toHaveLength(10);
+    const exact = exactBenchCase();
+    const runId = insertRun({ runId: 'zz-judge-setup', models: ['vendor/setup'] });
+    for (const benchCase of judged) {
+      insertPendingOutput({
+        runId,
+        model: 'vendor/setup',
+        caseId: benchCase.id,
+        payload: gradeablePendingPayload('judged output'),
+      });
+    }
+    insertPendingOutput({
+      runId,
+      model: 'vendor/setup',
+      caseId: exact.id,
+      payload: gradeablePendingPayload(exact.check.value),
+    });
+
+    const now = Date.now();
+    for (const benchCase of judged) {
+      await expect(
+        processJob(env, {
+          runId,
+          kind: 'decider',
+          model: 'vendor/setup',
+          rep: 0,
+          caseIds: [benchCase.id],
+          recoverOutput: true,
+        })
+      ).rejects.toThrow();
+      const row = sqlite
+        .prepare(
+          `SELECT grading_token, grading_lease_until FROM pending_decider_outputs
+          WHERE run_id = ? AND case_id = ?`
+        )
+        .get(runId, benchCase.id) as {
+        grading_token: string | null;
+        grading_lease_until: number;
+      };
+      // The lease was held before the judge lookup ran, so its failure backs the row off
+      // instead of leaving it at the head of every sweep.
+      expect(row.grading_token).toBeNull();
+      expect(Number(row.grading_lease_until)).toBeGreaterThan(now);
+    }
+
+    const next = await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10);
+    expect(next[0]).toMatchObject({ run_id: runId, case_id: exact.id });
+
+    await processJob(env, {
+      runId,
+      kind: 'decider',
+      model: 'vendor/setup',
+      rep: 0,
+      caseIds: [exact.id],
+      recoverOutput: true,
+    });
+    expect(caseResult(runId, 'vendor/setup', exact.id)).toMatchObject({
+      score: 1,
+      exit_code: 0,
+    });
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = ?')
+        .get(runId)
+    ).toEqual({ n: 10 });
+  });
+
   it('plans the settled-lane insert on indexes only', () => {
     const detail = plan(SETTLED_INCOMPLETE_LANE_FAILURE_SQL);
     expect(detail).not.toMatch(/SCAN (scheduler_chunks|chunk|c)\b/);

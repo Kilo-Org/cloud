@@ -2286,7 +2286,7 @@ async function recordDeciderOutput(
   output: StoredDeciderOutput,
   judge: DeciderJudge | null,
   engineIdentity: string,
-  options: { retryBackoffMs?: number } = {}
+  options: { retryBackoffMs?: number; initJudge?: () => Promise<DeciderJudge> } = {}
 ): Promise<number> {
   const pendingKey = {
     run_id: key.runId,
@@ -2308,6 +2308,17 @@ async function recordDeciderOutput(
     throw new DeciderGraderRetryError('This case is already being graded.');
   }
   let failed = false;
+  let resolvedJudge: DeciderJudge | null = null;
+  let judgeResolved = false;
+  const resolveJudge = async (): Promise<DeciderJudge | null> => {
+    if (!judgeResolved) {
+      // Judge-client initialization is deferred until after the lease is held, so a setup
+      // failure is recorded as a failed grade (and backs off) instead of escaping unleased.
+      resolvedJudge = judge ?? (options.initJudge ? await options.initJudge() : null);
+      judgeResolved = true;
+    }
+    return resolvedJudge;
+  };
   try {
     const { result, retried } = output;
     let grade: { score: number | null; costUsd: number; graderError: string | null };
@@ -2334,7 +2345,9 @@ async function recordDeciderOutput(
         ? await gradeDeciderOutput(benchCase.check, {
             userPrompt: benchCase.userPrompt,
             output: result.text,
-            judge,
+            // Judge setup runs only when a judged answer must be graded, and after the lease:
+            // a failing client lookup becomes this attempt's failure, so it backs off.
+            judge: benchCase.check.kind === 'judged' ? await resolveJudge() : null,
           })
         : { score: 0, costUsd: 0, graderError: null };
     }
@@ -2538,18 +2551,19 @@ async function recoverPendingOutputJob(
     );
     return;
   }
-  const judge =
-    benchCase.check.kind === 'judged'
-      ? createDeciderJudge(await createSystemOneClient(env, ctx))
-      : null;
   const graderCostUsd = await recordDeciderOutput(
     env,
     { runId: message.runId, model: message.model, variant, rep: message.rep, caseId },
     benchCase,
     pending,
-    judge,
+    null,
     state.engineIdentity,
-    { retryBackoffMs: RECOVERY_GRADING_RETRY_BACKOFF_MS }
+    {
+      retryBackoffMs: RECOVERY_GRADING_RETRY_BACKOFF_MS,
+      ...(benchCase.check.kind === 'judged'
+        ? { initJudge: async () => createDeciderJudge(await createSystemOneClient(env, ctx)) }
+        : {}),
+    }
   );
   console.log(
     JSON.stringify({

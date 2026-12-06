@@ -244,10 +244,12 @@ describe('token key-set object', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     // Every shard is down: a read can answer only from a document already marked stale.
     vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
-    const during = await runInDurableObject(keySet(), async instance => {
+    const during = await runInDurableObject(keySet(), async (instance, state) => {
       const invalidation = instance.invalidate(0);
       const outcome = await instance.read(second);
       await invalidation;
+      // Clear the due alarm before returning so workerd does not rebuild while shards are down.
+      await state.storage.deleteAlarm();
       return outcome;
     });
     expect(during).toMatchObject({ status: 'ok', stale: true });
@@ -256,8 +258,11 @@ describe('token key-set object', () => {
   it('answers stale for a read whose rebuild an invalidation overlaps', async () => {
     const list = [unusedKid()];
     await read(list);
-    await keySet().invalidate(0);
-    await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+    // In one turn of the object, so its own alarm cannot rebuild the document before the read.
+    await runInDurableObject(keySet(), async (instance, state) => {
+      await instance.invalidate(0);
+      await state.storage.deleteAlarm();
+    });
 
     const getJwks = TokenSignerDO.prototype.getJwks;
     const held = Promise.withResolvers<void>();
@@ -278,7 +283,7 @@ describe('token key-set object', () => {
       return jwks;
     });
 
-    const outcome = await runInDurableObject(keySet(), async instance => {
+    const outcome = await runInDurableObject(keySet(), async (instance, state) => {
       const pendingRead = instance.read(list);
       await held.promise;
       // The change note for a shard that already answered must still make the build stale.
@@ -288,6 +293,8 @@ describe('token key-set object', () => {
       release.resolve();
       const result = await pendingRead;
       await invalidation;
+      // Clear the due alarm before returning so workerd does not rebuild the stale document.
+      await state.storage.deleteAlarm();
       return result;
     });
     expect(outcome).toMatchObject({ status: 'ok', stale: true });
@@ -358,8 +365,10 @@ describe('token key-set object', () => {
     const list = [unusedKid()];
     await read(list);
     // A stale document, rebuilt by the alarm: it is clean again, and no read has marked it.
-    await keySet().invalidate(0);
-    await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+    await runInDurableObject(keySet(), async (instance, state) => {
+      await instance.invalidate(0);
+      await state.storage.deleteAlarm();
+    });
     await runInDurableObject(keySet(), instance => instance.alarm());
 
     const outcome = await runInDurableObject(keySet(), async (instance, state) => {
@@ -550,9 +559,13 @@ describe('token key-set object', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const before = kids(await read());
     const builtAt = (await storedDocument())?.builtAt ?? 0;
-    // Every shard is down before the change note, so the alarm's rebuild fails too.
+    // Every shard is down before the change note, so the read's rebuild fails too.
     vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
-    await keySet().invalidate(0);
+    // In one turn of the object, so its own alarm cannot rebuild before the assertions below.
+    await runInDurableObject(keySet(), async (instance, state) => {
+      await instance.invalidate(0);
+      await state.storage.deleteAlarm();
+    });
     expect((await storedDocument())?.stale).toBe(true);
 
     const fallback = await keySet().read([]);

@@ -268,19 +268,23 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
-    '%s does not admit UTS for procedures without a matching receiver',
+    '%s admits the transcript page only through a mapped receiver',
     prefix => {
-      // The personal hydrator is admitted under its own scope (mobile); its organization route is not.
+      // The personal hydrator is admitted under its own scope (mobile and extension); the
+      // organization transcript read is a passive read under the shared read scope.
       expect(
         kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
       ).toEqual({
         scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-        allowedClients: ['kilo-mobile'],
+        allowedClients: ['kilo-extension', 'kilo-mobile'],
       });
       if (prefix === 'organizations.cloudAgentNext') {
         expect(
           kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
-        ).toBeUndefined();
+        ).toEqual({
+          scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+          allowedClients: ['kilo-extension', 'kilo-mobile'],
+        });
       }
       expect(
         kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getWorktreeChanges`))
@@ -441,7 +445,7 @@ describe('managed personal Agent history over UTS', () => {
     );
     expect(kiloApiUtsProcedurePolicy(calls('query', hydrateRead))).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-      allowedClients: ['kilo-mobile'],
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
     });
     // The passive read scope never admits the effectful hydrator.
     expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).not.toBe(
@@ -449,10 +453,15 @@ describe('managed personal Agent history over UTS', () => {
     );
   });
 
-  test('the organization transcript read stays unlisted', () => {
+  test('the organization transcript read takes the passive read scope', () => {
     expect(
-      KILO_API_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']
-    ).toBeUndefined();
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
   });
 });
 

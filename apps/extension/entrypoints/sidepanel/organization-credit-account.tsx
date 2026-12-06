@@ -3,15 +3,14 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { z } from 'zod';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import { fetchKiloOrganizations } from '@/src/shared/kilo-api-client';
 import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { getSelectableOrganizationId } from '@/src/shared/organization-selection';
 import { getOrganizationsQueryKey } from '@/src/shared/side-panel-query-options';
+import type { AccountCredential } from '@/src/shared/account-credential';
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow: FetchLike = (input, init) => fetch(input, init);
 const selectedOrganizationIdSchema = z.string();
 
@@ -21,17 +20,20 @@ interface UseOrganizationCreditAccountResult {
   selectedOrganizationId: string;
 }
 
-export const useOrganizationCreditAccount = (token: string): UseOrganizationCreditAccountResult => {
+export const useOrganizationCreditAccount = (
+  credential: AccountCredential,
+  token: string
+): UseOrganizationCreditAccountResult => {
   const [organizationOptions, setOrganizationOptions] = useState<KiloOrganizationOption[]>([]);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
   const selectedOrganizationIdRef = useRef('');
   const { data: organizations, isError } = useQuery({
-    queryFn: ({ signal }) =>
+    queryFn: async ({ signal }) =>
       fetchKiloOrganizations({
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         signal,
-        token,
+        token: await credential.tokenFor('kilo-api:organizations.read'),
       }),
     queryKey: getOrganizationsQueryKey(token),
   });

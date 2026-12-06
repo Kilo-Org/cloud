@@ -122,7 +122,7 @@ export type UtsConfig = {
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
   /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
-  extensionReleaseClient: boolean;
+  extensionReleaseClient?: boolean;
   /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
   extensionSelectedOrg?: true;
   /** Serves the `kilo-web` authorization without creating UTS-only accounts. */

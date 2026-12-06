@@ -13,12 +13,14 @@ describe('build target', () => {
 
   it('pins exactly the issuer and resources of each environment', () => {
     expect(UTS_TARGETS.dev).toStrictEqual({
+      apiBaseUrl: 'http://localhost:3000',
       environment: 'development',
       gatewayResource: 'http://localhost:3010',
       issuer: 'http://localhost:8800',
       resource: 'http://localhost:3000',
     });
     expect(UTS_TARGETS.production).toStrictEqual({
+      apiBaseUrl: 'https://app.kilo.ai',
       environment: 'production',
       gatewayResource: 'https://ai-gateway.kilo.ai',
       issuer: 'https://uts.kiloapps.io',

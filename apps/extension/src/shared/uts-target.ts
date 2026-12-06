@@ -10,10 +10,19 @@ import {
 
 /** The issuer, resources and callback family one build signs in with. */
 export interface UtsTarget {
+  /** The HTTP origin profile and credential fetches use; may carry a stack offset. */
+  readonly apiBaseUrl: string;
   readonly environment: UtsEnvironment;
+  /** The canonical OAuth audience indicator, never an offset URL. */
   readonly gatewayResource: string;
   readonly issuer: string;
+  /** The canonical OAuth audience indicator, never an offset URL. */
   readonly resource: string;
+}
+
+function transportBase(resource: string): string {
+  const configured = import.meta.env.VITE_KILO_API_BASE_URL;
+  return configured !== undefined && configured.length > 0 ? configured : resource;
 }
 
 function pinnedTarget(environment: UtsEnvironment): UtsTarget {
@@ -39,14 +48,26 @@ function pinnedTarget(environment: UtsEnvironment): UtsTarget {
     if (resource === null || gatewayResource === null) {
       throw new Error(`No Kilo API or gateway resource origin is registered in ${environment}.`);
     }
-    return { environment, gatewayResource, issuer: localIssuer, resource };
+    return {
+      apiBaseUrl: transportBase(resource),
+      environment,
+      gatewayResource,
+      issuer: localIssuer,
+      resource,
+    };
   }
   const resource = resourceOriginOf(environment, KILO_API_AUDIENCE);
   const gatewayResource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   if (resource === null || gatewayResource === null) {
     throw new Error(`No Kilo API or gateway resource origin is registered in ${environment}.`);
   }
-  return { environment, gatewayResource, issuer: UTS_ENDPOINTS[environment].issuer, resource };
+  return {
+    apiBaseUrl: transportBase(resource),
+    environment,
+    gatewayResource,
+    issuer: UTS_ENDPOINTS[environment].issuer,
+    resource,
+  };
 }
 
 /** The exact target of each environment; neither can reach the other's issuer or resource. */

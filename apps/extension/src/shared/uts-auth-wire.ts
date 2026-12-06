@@ -354,7 +354,7 @@ export async function readProfile(
   token: string,
   account: AccountIdentity
 ): Promise<string> {
-  const response = await fetch(`${target.resource}/api/profile`, {
+  const response = await fetch(`${target.apiBaseUrl}/api/profile`, {
     cache: 'no-store',
     credentials: 'omit',
     headers: { Authorization: `Bearer ${token}` },

@@ -45,7 +45,7 @@ export const utsCredential = (
   signal?: AbortSignal,
   organization?: { readonly account: UtsAccount; readonly organizationId: string }
 ): AccountCredential => ({
-  apiBaseUrl: target.resource,
+  apiBaseUrl: target.apiBaseUrl,
   identity: `uts:${account.grantId}`,
   tokenFor: (scope, path) => {
     const controller = signal ?? new AbortController().signal;

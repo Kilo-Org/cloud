@@ -217,8 +217,8 @@ export function signInUts(
 
 /**
  * A live access token for one scope: the cached one while it has more than a minute left,
- * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, and
- * a rotated refresh credential is written back before the token is returned.
+ * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, so at
+ * most one mint runs per account.
  */
 export function utsAccessToken(
   target: UtsTarget,

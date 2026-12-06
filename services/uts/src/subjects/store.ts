@@ -80,7 +80,6 @@ export type EmailSyncInput = SyncCommon & {
   subject: string;
   primaryEmail: string;
   move?: 'unconfirmed';
-  revokeEmailAccess?: boolean;
 };
 export type MembershipSyncInput = SyncCommon & {
   subject: string;

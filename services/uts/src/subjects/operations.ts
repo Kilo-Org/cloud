@@ -275,7 +275,6 @@ async function syncOf(
           subject: request.subject,
           primaryEmail: request.primary_email,
           move: request.move?.kind,
-          revokeEmailAccess: true,
         })
       );
       return { operationId: request.operation_id, row };

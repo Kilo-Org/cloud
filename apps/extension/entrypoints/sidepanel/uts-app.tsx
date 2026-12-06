@@ -29,6 +29,7 @@ import {
 import { resetAnalyticsUser } from '@/src/shared/analytics';
 import { retireUtsOrgSessions, revokeRetiredUtsOrgSessions } from '@/src/shared/uts-org-session';
 import {
+  isStoredSessionCorrupt,
   readSession,
   sessionChanges,
   utsSessionStore,
@@ -755,9 +756,16 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     update({ kind: 'checking' });
     void (async () => {
       try {
-        await navigator.locks.request(utsSessionStore(target.environment), () =>
-          writeSession(target.environment)
-        );
+        await navigator.locks.request(utsSessionStore(target.environment), async () => {
+          /*
+           * The failed check may have raced a sign-in that stored a healthy record since, so the
+           * record is re-read inside the lock: only corrupt data is deleted, and a failed read
+           * deletes nothing at all.
+           */
+          if (await isStoredSessionCorrupt(target.environment)) {
+            await writeSession(target.environment);
+          }
+        });
       } catch {
         /* A store that refuses the reset stays recoverable: the check reports it again. */
       } finally {

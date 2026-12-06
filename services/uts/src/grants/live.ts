@@ -134,12 +134,13 @@ export async function handleGrantsLiveRequest(
   const parsed = GrantsLiveRequestSchema.safeParse(body);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
   let live: GrantPair[];
+  const deadline = Promise.withResolvers<typeof TIMED_OUT>();
+  const timer = setTimeout(() => deadline.resolve(TIMED_OUT), GRANTS_LIVE_DEADLINE_MS);
   try {
-    const deadline = scheduler
-      .wait(GRANTS_LIVE_DEADLINE_MS)
-      .then((): typeof TIMED_OUT => TIMED_OUT);
-    const answer = await Promise.race([deps.read(parsed.data.pairs), deadline]);
+    const pending = deps.read(parsed.data.pairs);
+    const answer = await Promise.race([pending, deadline.promise]);
     if (answer === TIMED_OUT) {
+      void pending.catch(() => undefined);
       console.error(JSON.stringify({ event: 'uts.grants_live.timed_out' }));
       return unavailable(RETRY_AFTER_SECONDS);
     }
@@ -157,6 +158,8 @@ export async function handleGrantsLiveRequest(
     return error.failure === 'retryable'
       ? unavailable(RETRY_AFTER_SECONDS)
       : jsonResponse({ error: 'server_error' }, 500);
+  } finally {
+    clearTimeout(timer);
   }
   return jsonResponse(GrantsLiveAnswerSchema.parse({ live }), 200);
 }

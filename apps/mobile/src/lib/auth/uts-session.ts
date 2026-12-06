@@ -110,7 +110,8 @@ async function readRecord() {
   throw new MobileUtsError('stored_grant_invalid');
 }
 
-async function clearRevokedRecord(refreshToken: string, key?: string): Promise<void> {
+/** Revokes the retired credential and deletes its widget key; a failure keeps the durable record. */
+async function revokeRetiredCredential(refreshToken: string, key?: string): Promise<void> {
   const nativeKey = nativeWidgetKeySchema.safeParse(key);
   const retireWidgetKey = async (): Promise<void> => {
     if (!nativeKey.success) {
@@ -132,7 +133,25 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<v
       throw result.reason;
     }
   }
+}
+
+/**
+ * Clears the stored record; `false` when a replacement session owns the store now. Callers must
+ * serialize it with sign-in writes: a sign-in that lands while a revocation runs keeps its record.
+ */
+async function deleteRetiredRecord(refreshToken: string): Promise<boolean> {
+  const current = await readRecord().catch(() => null);
+  if (current === null || current.refreshToken !== refreshToken) {
+    return false;
+  }
   await deleteStoredValue(storeKey(), storageOptions());
+  return true;
+}
+
+/** Revokes the retired credential, then removes its record; `false` when a replacement owns it. */
+async function clearRevokedRecord(refreshToken: string, key?: string): Promise<boolean> {
+  await revokeRetiredCredential(refreshToken, key);
+  return deleteRetiredRecord(refreshToken);
 }
 
 async function refresh(input: { key: string; refreshToken: string; scope: string }) {
@@ -222,11 +241,21 @@ export async function restoreMobileGrant(
     return null;
   }
   if (record.kind === 'revoking') {
-    // A signed-out launch retries the durable retirement: the issuer revocation and the local
-    // widget-key deletion settle before the record clears. A failure keeps it for the next
-    // launch or reconnect; the device stays signed out either way.
-    await clearRevokedRecord(record.refreshToken, record.key).catch(() => undefined);
-    await clearIdentityHint();
+    // A signed-out launch never waits on the issuer: a slow or offline network must not stall the
+    // launch loader. The durable record and hint settle behind it; a failure keeps them for the
+    // next launch or sign-in, and the device stays signed out either way.
+    void (async () => {
+      try {
+        await revokeRetiredCredential(record.refreshToken, record.key);
+        // The delete joins the auth-transition queue, so a sign-in that lands meanwhile keeps its
+        // own record and hint.
+        if (await chainSave('auth-transition', () => deleteRetiredRecord(record.refreshToken))) {
+          await clearIdentityHint();
+        }
+      } catch {
+        /* The durable record stays for the next attempt. */
+      }
+    })();
     return null;
   }
   const { key, refreshToken } = record;
@@ -239,19 +268,19 @@ export async function restoreMobileGrant(
     await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
-    if (isScopeRefusal(error)) {
+    if (isScopeRefusal(error) && isCurrentAuthEpoch(epoch) && isRestoreCurrent()) {
+      // A superseded restore must not overwrite a newer record: only the current auth transition
+      // retires the grant. A storage failure must not mask the refusal this restore reports.
       if (
         owner?.epoch === epoch &&
         owner.session.refreshToken === refreshToken &&
-        active === owner &&
-        isCurrentAuthEpoch(epoch) &&
-        isRestoreCurrent()
+        active === owner
       ) {
         active = undefined;
       }
       // The refusal is terminal: retire the record and hint before the provider reports the
       // session ended, so a later offline launch cannot restore signed-in UI.
-      await retireRefusedGrant(record);
+      await retireRefusedGrant(record).catch(() => undefined);
     }
     if (!isScopeRefusal(error) && isOfflineRestoreCandidate(error) && isRestoreCurrent()) {
       // Offline launch: the grant cannot mint a token, but the stored report and the

@@ -225,7 +225,9 @@ describe('mobile UTS grant ownership', () => {
     await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
     expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
     expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
-    expect(deps.store.has(grantKey)).toBe(false);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
   });
 
   it('retries a durable revoking record on a signed-out launch and keeps it until both parts settle', async () => {
@@ -236,11 +238,18 @@ describe('mobile UTS grant ownership', () => {
     await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
     expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
     // The local key is still held, so the record waits for the next signed-out launch.
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalled();
+    });
     expect(deps.store.get(grantKey)).toContain('"kind":"revoking"');
 
     await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
-    expect(widgetKeyMock.deleteUtsWidgetKey.mock.calls).toEqual([[nativeKey], [nativeKey]]);
-    expect(deps.store.has(grantKey)).toBe(false);
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey.mock.calls).toEqual([[nativeKey], [nativeKey]]);
+    });
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
   });
 
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {
@@ -251,7 +260,9 @@ describe('mobile UTS grant ownership', () => {
     await retireMobileGrant();
     expect(await restoreMobileGrant(currentAuthEpoch(), () => true)).toBeNull();
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
-    expect(deps.store.has(grantKey)).toBe(false);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
     await persistMobileGrant(
       { ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` },
       new AbortController().signal

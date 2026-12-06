@@ -15,7 +15,6 @@ import {
   listOrgSessions,
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
-  orgRecordKey,
   readOrgSession,
   retiringRecordKey,
   utsOrgSessionStore,
@@ -61,7 +60,6 @@ async function clearOrgGrant(
  * scopes the grant carries and proves the token still names this account and organization.
  * A record whose exchange failed is revoked here, so it cannot block the next authorization.
  */
-// eslint-disable-next-line max-params -- target, account and organization are separate inputs
 async function checkOrgGrant(
   target: UtsTarget,
   accountId: string,
@@ -370,7 +368,7 @@ export async function retireUtsOrgSessions(
   await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
     const records = await listOrgSessions(target.environment, accountId);
     await Promise.all(
-      records.map(async record => {
+      records.map(async ({ record }) => {
         if (record.kind !== 'active') {
           return;
         }
@@ -405,25 +403,29 @@ export async function revokeRetiredUtsOrgSessions(
   await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
     const records = await listOrgSessions(target.environment, accountId);
     await Promise.all(
-      records.map(async record => {
+      records.map(async ({ key, record }) => {
         const identity = { accountId, organizationId: record.organizationId };
-        const grantId =
-          record.kind === 'active' ? record.account.grantId : (record.grantId ?? null);
         try {
           if (record.kind === 'active') {
             /* The live slot is still occupied: move it before any remote call. */
             await moveOrgSessionToRetiring(target.environment, identity, {
               accountId,
-              grantId,
+              grantId: record.account.grantId,
               kind: 'revoking',
               organizationId: record.organizationId,
               refreshToken: record.refreshToken,
             });
+            await revokeGrant(target, record.refreshToken);
+            /* The move stored the record at its retiring key; delete exactly that row. */
+            await deleteOrgRecord(
+              target.environment,
+              retiringRecordKey(identity, record.account.grantId)
+            );
+          } else {
+            await revokeGrant(target, record.refreshToken);
+            /* A revoking row can sit at the live key or any retiring key: delete its own key. */
+            await deleteOrgRecord(target.environment, key);
           }
-          await revokeGrant(target, record.refreshToken);
-          /* A revoking record can sit at the live key or at its retiring key; clear both. */
-          await deleteOrgRecord(target.environment, orgRecordKey(accountId, record.organizationId));
-          await deleteOrgRecord(target.environment, retiringRecordKey(identity, grantId));
         } catch {
           /* The durable record stays for the next attempt. */
         }

@@ -176,14 +176,7 @@ function settledMailbox(
 }
 
 export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Promise<SyncRow> {
-  const {
-    subject,
-    primaryEmail: email,
-    actor,
-    sourceVersion: version,
-    workload,
-    revokeEmailAccess,
-  } = request;
+  const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
   const operationId = request.operationId.toLowerCase();
   const input = { ...request, operationId };
   const unconfirmed = request.move === 'unconfirmed';
@@ -233,8 +226,6 @@ export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Prom
   });
   if (effect.kind === 'replay')
     return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
-  if ((unconfirmed || effect.kind === 'held') && revokeEmailAccess !== true)
-    rejectAuthorityEffect('40001');
   const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
   let result: Settled;
@@ -291,14 +282,7 @@ async function syncMailboxRows(
   input: EmailSyncInput,
   unconfirmed: boolean
 ): Promise<SyncRow> {
-  const {
-    subject,
-    primaryEmail: email,
-    sourceVersion: version,
-    operationId,
-    actor,
-    revokeEmailAccess,
-  } = input;
+  const { subject, primaryEmail: email, sourceVersion: version, operationId, actor } = input;
   const versionString = String(version);
   const before = BigInt(version);
   const target = eq(a.id, subject);
@@ -376,7 +360,7 @@ async function syncMailboxRows(
       sourceVersion: version,
       removedEmailMethods: removed.rowCount,
     });
-    if (revokeEmailAccess && removed.rowCount !== 0) {
+    if (removed.rowCount !== 0) {
       const settlement = await settleEmailRemoval(tx, input);
       feedEntries = settlement.feedEntries;
       if (settlement.recoveryRequired) outcome = 'refused';

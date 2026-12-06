@@ -18,11 +18,7 @@ import {
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
-import {
-  orgSsoRequired,
-  selectedOrgMembershipIsCurrent,
-  selectedOrgSsoIsCurrent,
-} from '../subjects/selected-sso';
+import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
 const account = accounts;
@@ -105,20 +101,7 @@ export async function exchangeDelegated(
           eq(grant.orgId, orgId)
         )
       );
-    const ssoRequired = await orgSsoRequired(tx, accountId, orgId);
-    if (
-      !source ||
-      (ssoRequired
-        ? !(await selectedOrgSsoIsCurrent(
-            tx,
-            accountId,
-            orgId,
-            source.connection,
-            source.organization,
-            source.activation
-          ))
-        : !(await selectedOrgMembershipIsCurrent(tx, accountId, orgId)))
-    )
+    if (!source || !(await selectedOrgAuthorityIsCurrent(tx, accountId, orgId, source)))
       return { outcome: 'invalid_grant' };
   }
   if (

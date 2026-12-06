@@ -10,8 +10,7 @@ import { deviceSessions, refreshGrants } from '../db/schema';
 import {
   CLI_ORG_PERMISSION_POLICY_SCOPE,
   cliOrgGrantAuthorityIsCurrent,
-  orgSsoRequired,
-  selectedOrgMembershipIsCurrent,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -60,12 +59,8 @@ async function grantProofIsCurrent(
   }
 ) {
   if (source.orgId === null) return false;
-  /* An extension grant for a non-SSO organization still needs a live membership at every step. */
-  if (
-    source.clientId === 'kilo-extension' &&
-    !(await orgSsoRequired(tx, source.accountId, source.orgId))
-  ) {
-    return await selectedOrgMembershipIsCurrent(tx, source.accountId, source.orgId);
+  if (source.clientId === 'kilo-extension') {
+    return selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, source);
   }
   const check =
     source.clientId === KILO_CLI_CLIENT_ID

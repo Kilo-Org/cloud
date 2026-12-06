@@ -101,7 +101,7 @@ import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { ensureInternalBotAccount, handleInternalBotAccount } from './bot-token/ci-account';
-import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
+import { handleSandboxRequest, type SandboxRouteDeps } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
 import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
 import { runtimeTokenStore } from './session-ingest-runtime/store';
@@ -209,9 +209,9 @@ function sandboxRouteDeps(
   ctx: ExecutionContext,
   config: UtsConfig,
   mint: MintOptions
-): SandboxRoutes {
+): SandboxRouteDeps {
   const binding = identityStoreBinding(env);
-  const deps: SandboxRouteDeps = {
+  return {
     config,
     callers: mint.serviceTokens,
     sign: mint.signer ?? signerAccess(env, config),
@@ -219,7 +219,6 @@ function sandboxRouteDeps(
     publish: feedPublisher(env, config, ctx),
     now: () => Date.now(),
   };
-  return { status: 'on', deps };
 }
 
 /**
@@ -237,10 +236,7 @@ function runtimeTokenDeps(
     config,
     callers: mint.botTokenCallers,
     sign: mint.signer ?? signerAccess(env, config),
-    mint: {
-      status: 'on',
-      store: binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
-    },
+    mint: binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -679,7 +675,6 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
-      securityEnabled: true,
     });
   }
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {

@@ -11,8 +11,7 @@ import { UTS_OAUTH_PROVIDERS } from './signin-methods';
  * session set, a primary email, an organization's SSO setup and a membership. UTS also hands the
  * app one event of its own, `user.created`, for each account a UTS sign-in creates.
  *
- * Workers call the mint Worker's named entrypoint `SubjectRevocation` with the bodies below. The
- * web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
+ * The web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
  * `uts` and the scope of the route; each STS token carries one scope.
  */
 
@@ -62,20 +61,17 @@ export const SubjectOperationSchema = z.enum([
 ]);
 export type SubjectOperation = z.infer<typeof SubjectOperationSchema>;
 
-/** Each subject operation's RPC method, its STS scope and the reasons it accepts. */
+/** Each subject operation's STS scope and the reasons it accepts. */
 export const UTS_SUBJECT_OPERATIONS = {
   revoke: {
-    method: 'revokeSubject',
     scope: 'uts:subjects.revoke',
     reasons: ['access_block', 'account_recovery', 'account_reset', 'account_deleted'],
   },
   unblock: {
-    method: 'unblockSubject',
     scope: 'uts:subjects.revoke',
     reasons: ['access_unblock'],
   },
   'end-browser-sessions': {
-    method: 'endBrowserSessions',
     scope: 'uts:browser-sessions.end',
     // `sign_out`: the user's own sign out everywhere from a browser with no UTS session handle.
     reasons: [
@@ -87,18 +83,16 @@ export const UTS_SUBJECT_OPERATIONS = {
     ],
   },
   'end-device-sessions': {
-    method: 'endDeviceSessions',
     scope: 'uts:device-sessions.end',
     reasons: ['apple_consent_revoked'],
   },
   'revoke-api-credentials': {
-    method: 'revokeApiCredentials',
     scope: 'uts:api-credentials.revoke',
     reasons: ['staff_api_reset'],
   },
 } as const satisfies Record<
   SubjectOperation,
-  { method: string; scope: string; reasons: readonly [string, ...string[]] }
+  { scope: string; reasons: readonly [string, ...string[]] }
 >;
 
 /** Whether `reason` is one the operation accepts; any other is `reason_not_allowed`. */
@@ -108,8 +102,8 @@ export function reasonAllowed(operation: SubjectOperation, reason: string): bool
 }
 
 /**
- * The body of every subject operation, over HTTPS and RPC alike. `reason` is checked against the
- * operation after this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
+ * The body of every subject operation over HTTPS. `reason` is checked against the operation after
+ * this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
  */
 export const SubjectOperationRequestSchema = z.strictObject({
   operation_id: z.uuid(),

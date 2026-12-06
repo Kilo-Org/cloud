@@ -1,11 +1,7 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, authorityHolds, browserSessions } from '../db/schema';
-import {
-  orgSsoRequired,
-  selectedOrgMembershipIsCurrent,
-  selectedOrgSsoFromBrowser,
-} from '../subjects/selected-sso';
+import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { byteaParameter } from './session-queries';
 
 /**
@@ -85,18 +81,18 @@ export async function readIssuerBrowserSession(
   }
   const authTime = new Date(live.authTime);
   if (selected !== undefined) {
-    const ssoOnly =
-      selected.requireSso || (await orgSsoRequired(tx, live.accountId, selected.organizationId));
-    const current = ssoOnly
-      ? (await selectedOrgSsoFromBrowser(
-          tx,
-          live.sessionId,
-          live.accountId,
-          selected.organizationId,
-          authTime.toISOString()
-        )) !== null
-      : await selectedOrgMembershipIsCurrent(tx, live.accountId, selected.organizationId);
-    if (!current) return null;
+    const authority = await selectedCliOrgAuthority(tx, live.accountId, selected.organizationId);
+    if (
+      (selected.requireSso || authority.kind !== 'open') &&
+      (await selectedOrgSsoFromBrowser(
+        tx,
+        live.sessionId,
+        live.accountId,
+        selected.organizationId,
+        authTime.toISOString()
+      )) === null
+    )
+      return null;
   }
   return {
     sessionId: live.sessionId,

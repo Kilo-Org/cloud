@@ -1795,31 +1795,23 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
-  it.each([
-    ['absent', false],
-    ['on', true],
-  ] as const)(
-    'maintains expired delegations only when the selector is %s',
-    async (_selector, runtimeDelegations) => {
-      const { id } = await issue();
-      await owner.query(
-        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
-        [id]
-      );
-      const proof = randomHash();
-      await owner.query(
-        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
-        [proof, id]
-      );
-      await withIdentityStore(db.url('uts_app_a'), context, store =>
-        runMaintenance(store, { runtimeDelegations })
-      );
-      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
-      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
-      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
-      expect(proofs.rowCount).toBe(0);
-    }
-  );
+  it('maintains expired delegations', async () => {
+    const { id } = await issue();
+    await owner.query(
+      "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+      [id]
+    );
+    const proof = randomHash();
+    await owner.query(
+      "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+      [proof, id]
+    );
+    await withIdentityStore(db.url('uts_app_a'), context, store => runMaintenance(store));
+    const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(left.rowCount).toBe(0);
+    const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+    expect(proofs.rowCount).toBe(0);
+  });
 
   it('deletes the eligible expired lease and skips one that is locked', async () => {
     await owner.query('DELETE FROM uts.runtime_delegations WHERE deadline <= now()');

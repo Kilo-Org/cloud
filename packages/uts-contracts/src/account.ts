@@ -147,10 +147,9 @@ export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
 export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
 
 /**
- * The `PatLookup` port as a verifier's binding exposes it. The result crosses a deploy boundary,
- * so the caller validates it with `UtsPatLookupResultSchema` and then disposes it. `signal` is the
- * verifier's own lookup deadline, which the HTTPS client passes into its fetch, its body read and
- * its credential wait.
+ * A verifier's PAT lookup: the lowercase-hex SHA-256 of the whole PAT in, an answer the caller
+ * validates with `UtsPatLookupResultSchema`. `signal` is the verifier's own lookup deadline, which
+ * the HTTPS client passes into its fetch, its body read and its credential wait.
  */
 export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
 
@@ -186,5 +185,5 @@ export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
 ]);
 export type UtsBotKeyLookupResult = z.infer<typeof UtsBotKeyLookupResultSchema>;
 
-/** The `BotKeyLookup` entrypoint as a verifier's binding exposes it. */
+/** A verifier's bot-key lookup, validated by the caller with `UtsBotKeyLookupResultSchema`. */
 export type BotKeyLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };

@@ -9,11 +9,7 @@ import {
   runtimeDelegationRevokedKeys as revokedKeys,
 } from '../db/schema';
 import type { DelegatedExchangeInput } from '../grants/store';
-import {
-  orgSsoRequired,
-  selectedOrgMembershipIsCurrent,
-  selectedOrgSsoIsCurrent,
-} from '../subjects/selected-sso';
+import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 
 type Exchange = DelegatedExchangeInput;
 type GrantAuthority = {
@@ -97,15 +93,5 @@ export async function selectedOrgCurrent(
 ) {
   if (clientId !== 'kilo-extension' || orgId === null) return true;
   if (grant === undefined || grant.boundOrg !== orgId.toLowerCase()) return false;
-  if (!(await orgSsoRequired(tx, accountId, orgId))) {
-    return await selectedOrgMembershipIsCurrent(tx, accountId, orgId);
-  }
-  return selectedOrgSsoIsCurrent(
-    tx,
-    accountId,
-    orgId,
-    grant.connection,
-    grant.organization,
-    grant.activation
-  );
+  return selectedOrgAuthorityIsCurrent(tx, accountId, orgId, grant);
 }

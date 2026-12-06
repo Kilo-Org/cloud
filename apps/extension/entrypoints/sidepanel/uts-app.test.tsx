@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
   clearAccountScopedState:
     vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
+  corrupt: false,
   failingRemovals: new Set<string>(),
   lockNames: [] as string[],
   migrate: vi.fn<() => Promise<void>>(),
@@ -83,6 +84,7 @@ vi.mock('@/src/shared/uts-org-session', () => ({
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
+  isStoredSessionCorrupt: async () => state.corrupt,
   readSession: async () => state.stored,
   sessionChanges: () => {
     state.channel ??= new EventTarget();
@@ -145,6 +147,7 @@ const renderApp = () => {
 
 beforeEach(() => {
   state.channel = undefined;
+  state.corrupt = false;
   state.failingRemovals = new Set();
   state.lockNames = [];
   state.clearAccountScopedState.mockReset();
@@ -415,6 +418,7 @@ describe('UTS panel account lifecycle', () => {
       { canSignOut: false, kind: 'unavailable', storage: 'unreadable' },
       { kind: 'signedOut' },
     ];
+    state.corrupt = true;
     state.stored = undefined;
     renderApp();
 
@@ -426,6 +430,21 @@ describe('UTS panel account lifecycle', () => {
       expect(state.writeSession).toHaveBeenCalled();
     });
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+  });
+
+  it('does not clear a session Reset re-reads as intact', async () => {
+    state.nextChecks = [
+      { canSignOut: false, kind: 'unavailable', storage: 'unreadable' },
+      { kind: 'signedOut' },
+    ];
+    state.stored = undefined;
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.writeSession).not.toHaveBeenCalled();
   });
 
   it('completes local sign-out when the organization revocation fails', async () => {

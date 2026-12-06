@@ -27,7 +27,7 @@ function setup(stored: RuntimeTokenResult, nowSeconds: number) {
       signed.push(...claims);
       return { status: 'signed', tokens: claims.map(() => 'signed-token') };
     },
-    mint: { status: 'on', store: async () => stored },
+    mint: async () => stored,
     nowSeconds: () => nowSeconds,
   };
   const request = new Request(`https://uts.example${SESSION_INGEST_RUNTIME_TOKEN_PATH}`, {

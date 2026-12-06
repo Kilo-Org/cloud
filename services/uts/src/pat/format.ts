@@ -13,46 +13,15 @@ import { createBotKeyString, createPatString, parseBotKey, parsePat } from '@kil
  *   without padding.
  *
  * `@kilocode/verify` owns creation and parsing (`createPatString`, `createBotKeyString`,
- * `parsePat`, `parseBotKey`); this module adds the deterministic byte-body form its test vectors
- * use and the hash and reference forms UTS stores. The checksum lets a verifier refuse a mistyped
- * or made-up value offline, and lets secret scanners match the format with few false positives.
- * UTS stores the SHA-256 of the whole value and its last four characters.
+ * `parsePat`, `parseBotKey`); this module adds the hash and reference forms UTS stores. The
+ * checksum lets a verifier refuse a mistyped or made-up value offline, and lets secret scanners
+ * match the format with few false positives. UTS stores the SHA-256 of the whole value and its
+ * last four characters.
  */
 
 export const PAT_PREFIX = 'kilo_pat_';
-export const BOT_KEY_PREFIX = 'kilo_bot_';
 
 export type SecretKind = 'pat' | 'bot_key';
-
-const PREFIXES: Readonly<Record<SecretKind, string>> = { pat: PAT_PREFIX, bot_key: BOT_KEY_PREFIX };
-const RANDOM_BYTES = 32;
-
-const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c >>> 0;
-});
-
-function crc32(text: string): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < text.length; i++) {
-    crc = (CRC_TABLE[(crc ^ text.charCodeAt(i)) & 0xff] ?? 0) ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function checksum(prefixAndBody: string): string {
-  const bytes = Buffer.alloc(4);
-  bytes.writeUInt32BE(crc32(prefixAndBody));
-  return bytes.toString('base64url');
-}
-
-/** The secret of `kind` whose body encodes `randomBytes` (32 bytes). */
-export function secretOfBytes(kind: SecretKind, randomBytes: Uint8Array): string {
-  if (randomBytes.byteLength !== RANDOM_BYTES) throw new Error('expected 32 random bytes');
-  const head = `${PREFIXES[kind]}${Buffer.from(randomBytes).toString('base64url')}`;
-  return `${head}${checksum(head)}`;
-}
 
 /** A new secret from 32 bytes of `crypto.getRandomValues`. UTS shows it once. */
 export function createSecret(kind: SecretKind): string {

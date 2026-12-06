@@ -348,20 +348,30 @@ export async function deleteOrgRecord(environment: UtsEnvironment, key: string):
   await writeAt(environment, key);
 }
 
-/** Every organization grant of one account, for a remote retirement before deletion. */
+export interface KeyedOrgSession {
+  readonly key: string;
+  readonly record: OrgSessionRecord;
+}
+
+/** Every organization grant of one account, with the key it is stored at, for remote retirement. */
 export async function listOrgSessions(
   environment: UtsEnvironment,
   accountId: string
-): Promise<readonly OrgSessionRecord[]> {
+): Promise<readonly KeyedOrgSession[]> {
   const database = await openStore(environment);
   try {
-    const { promise, resolve, reject } = Promise.withResolvers<unknown[]>();
+    const { promise, resolve, reject } = Promise.withResolvers<{
+      keys: IDBValidKey[];
+      values: unknown[];
+    }>();
     const transaction = database.transaction(objectStore);
-    const request = transaction.objectStore(objectStore).getAll();
+    const store = transaction.objectStore(objectStore);
+    const keysRequest = store.getAllKeys();
+    const valuesRequest = store.getAll();
     transaction.addEventListener(
       'complete',
       () => {
-        resolve(request.result);
+        resolve({ keys: keysRequest.result, values: valuesRequest.result });
       },
       { once: true }
     );
@@ -372,15 +382,31 @@ export async function listOrgSessions(
       },
       { once: true }
     );
-    const records = await promise;
-    return records.flatMap(value => {
-      const parsed = parsedRecord(value);
-      if (parsed === undefined) {
-        return [];
+    const { keys, values } = await promise;
+    const entryAt = (key: IDBValidKey, index: number): KeyedOrgSession | undefined => {
+      const parsed = recordSchema.safeParse(values[index]);
+      if (!parsed.success) {
+        return undefined;
       }
-      const subject = parsed.kind === 'active' ? parsed.account.subject : parsed.accountId;
-      return subject === accountId ? [parsed] : [];
+      const stored = parsed.data;
+      const record =
+        stored.kind === 'revoking'
+          ? stored
+          : (() => {
+              const pair = keysSchema.safeParse(stored.keys);
+              return pair.success ? { ...stored, keys: pair.data } : undefined;
+            })();
+      if (record === undefined) {
+        return undefined;
+      }
+      const subject = record.kind === 'active' ? record.account.subject : record.accountId;
+      return subject === accountId ? { key: recordKeySchema.parse(key), record } : undefined;
+    };
+    const found = keys.flatMap((key, index) => {
+      const entry = entryAt(key, index);
+      return entry === undefined ? [] : [entry];
     });
+    return found;
   } finally {
     database.close();
   }

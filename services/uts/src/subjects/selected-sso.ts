@@ -116,6 +116,33 @@ export async function selectedCliOrgAuthority(tx: UtsDb, subject: string, orgId:
   } as const;
 }
 
+/**
+ * Whether the selected organization still permits the account, under one lock. An organization
+ * that requires SSO needs the proof to match its current connection; any other organization needs
+ * an active membership.
+ */
+export async function selectedOrgAuthorityIsCurrent(
+  tx: UtsDb,
+  subject: string,
+  orgId: string,
+  proof: { connection: string | null; organization: string | null; activation: string | null }
+): Promise<boolean> {
+  const authority = await selectedCliOrgAuthority(tx, subject, orgId);
+  switch (authority.kind) {
+    case 'open':
+      return true;
+    case 'required':
+      return (
+        authority.connection === proof.connection &&
+        authority.organization === proof.organization &&
+        authority.activation === proof.activation
+      );
+    case 'not_member':
+    case 'invalid_sso':
+      return false;
+  }
+}
+
 export async function cliOrgGrantAuthorityIsCurrent(
   tx: UtsDb,
   subject: string,
@@ -142,27 +169,6 @@ export async function orgSsoRequired(tx: UtsDb, subject: string, orgId: string):
     .from(orgSsoPolicies)
     .where(eq(orgSsoPolicies.orgId, orgId));
   return policy?.enforcement === 'required';
-}
-
-/**
- * Whether a selected organization that does not require SSO still has the account as an active
- * member. It takes the same locks a selected-SSO check does, so a membership removal cannot
- * commit between the check and the write that depends on it.
- */
-export async function selectedOrgMembershipIsCurrent(
-  tx: UtsDb,
-  subject: string,
-  orgId: string
-): Promise<boolean> {
-  await lockSelectedOrgAuthority(tx, subject, orgId);
-  const membership = alias(orgMemberships, 'selected_member');
-  const [member] = await tx
-    .select({ status: membership.status, account: accounts.status })
-    .from(membership)
-    .innerJoin(accounts, eq(accounts.id, membership.accountId))
-    .where(and(eq(membership.orgId, orgId), eq(membership.accountId, subject)))
-    .for('share', { of: membership, noWait: true });
-  return member?.status === 'active' && member.account === 'active';
 }
 
 export async function selectedOrgSsoIsCurrent(

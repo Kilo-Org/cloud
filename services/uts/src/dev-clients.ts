@@ -19,7 +19,7 @@ import type { MetadataFetcher } from './third-party/metadata';
  *   whose public keys this URL serves. The tokens carry the STS service-token profile of
  *   `@kilocode/sts-contracts` (phase 2): `EdDSA`, `typ` `at+jwt`, audience `uts`, `sub`
  *   `service:<workload>`, `client_id` and `req` the workload, one scope, an `env` of a configured
- *   STS environment, at most 5 minutes. `@kilocode/verify` replaces this once it is on this branch.
+ *   STS environment, at most 5 minutes.
  */
 
 const DevVarsSchema = z.looseObject({

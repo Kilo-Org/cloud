@@ -32,15 +32,12 @@ import type { RuntimeTokenStore } from './store';
  * parent does not mint, and the log line names why.
  */
 
-export type RuntimeTokenService =
-  | { status: 'off' }
-  | { status: 'on'; store: RuntimeTokenStore | null };
-
 export type RuntimeTokenDeps = {
   config: UtsConfig;
   callers: ServiceTokenVerifier;
   sign: SignerAccess;
-  mint: RuntimeTokenService;
+  /** Null until the identity store's primary config is bound; every call then answers 503. */
+  mint: RuntimeTokenStore | null;
   nowSeconds: () => number;
 };
 
@@ -53,7 +50,6 @@ export async function handleRuntimeTokenRequest(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  if (deps.mint.status !== 'on') return jsonResponse({ error: 'not_found' }, 404);
 
   const check = await deps.callers(
     request.headers.get('Authorization'),
@@ -87,7 +83,7 @@ export async function handleRuntimeTokenRequest(
     );
     return jsonResponse({ error: 'insufficient_scope' }, 403);
   }
-  const store = deps.mint.store;
+  const store = deps.mint;
   if (store === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
       'Retry-After': String(NO_VERIFIER_RETRY_SECONDS),

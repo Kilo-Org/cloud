@@ -384,7 +384,6 @@ describe('sandbox grant issue and mint', () => {
               actor,
               primaryEmail: `new-${email}`,
               move: 'unconfirmed',
-              revokeEmailAccess: true,
             });
       expect(result).toMatchObject({
         outcome: 'refused',

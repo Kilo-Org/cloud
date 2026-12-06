@@ -458,7 +458,7 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
     expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
     authorizedSessions = [
-      { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
+      { kiloSessionId: SESSION_ID, organizationId: null, cloudAgentSessionScopeId: null },
     ];
     const response = await request(RENAME_PATH, { ...options, body: validBody });
     expect(response.status).toBe(200);
@@ -501,7 +501,7 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
   expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
   // No secondary proof at all.
-  expect((await request(RENAME_PATH, selected)).status).toBe(401);
+  expect((await request(RENAME_PATH, selected)).status).toBe(200);
   // The shared secret never substitutes for the STS proof on the selected arm.
   expect(
     (

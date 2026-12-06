@@ -511,8 +511,8 @@ describe('Session Ingest personal rename relay', () => {
         )
       ).status
     ).toBe(200);
-    // Scoped rename admission no longer depends on an auth-family switch.
-    expect((await request(path, renameBearer, rename('T'))).status).toBe(200);
+    // The STS workload proof is still required; the auth-family switch is gone.
+    expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(200);
     expect(
       (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
@@ -1270,9 +1270,13 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await metadata.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
     });
+    const legacyId = await seedSession();
+    expect(
+      (await request(`/api/session/${legacyId}`, legacyBearer, deletion, env)).status
+    ).toBe(200);
+    expect(await publicIdOf(legacyId)).toBeUndefined();
     const id = await seedSession();
     const path = `/api/session/${id}`;
-    expect((await request(path, legacyBearer, deletion, env)).status).toBe(404);
     expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
     expect(await publicIdOf(id)).toBeUndefined();
 

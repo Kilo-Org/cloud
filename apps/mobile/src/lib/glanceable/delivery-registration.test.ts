@@ -75,6 +75,19 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(),
   deleteItemAsync: vi.fn(),
 }));
+// A delete mints its authorization from the grant, which a Node test has none of. The suite drives
+// the signed-in token through `setActiveToken`, so the mock mints exactly that token and refuses
+// once the epoch has moved.
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: async () => {
+    const { getActiveToken } = await import('@/lib/auth/token-owner');
+    const active = getActiveToken();
+    if (active === null) {
+      throw new Error('not authenticated');
+    }
+    return active.token;
+  },
+}));
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';

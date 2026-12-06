@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { i18n } from '@/i18n';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
 import {
   type ModelOption,
@@ -70,7 +71,16 @@ class TranscriptionModelsFetchError extends Error {
  * plain `Error` and grouping as an unattributed app-error event.
  */
 export async function fetchTranscriptionModels(organizationId?: string): Promise<ModelOption[]> {
-  const token = await gatewayAccessToken();
+  // The endpoint answers unfiltered when auth is missing, so a signed-out grant still reads the
+  // catalogue; only a keystore failure escapes, because it names a device that cannot be trusted.
+  let token: string | null = null;
+  try {
+    token = await gatewayAccessToken();
+  } catch (error) {
+    if (!(error instanceof MobileUtsError)) {
+      throw error;
+    }
+  }
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
@@ -81,7 +91,7 @@ export async function fetchTranscriptionModels(organizationId?: string): Promise
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
+        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
         ...(organizationId ? { 'X-KiloCode-OrganizationId': organizationId } : {}),
       },
     });

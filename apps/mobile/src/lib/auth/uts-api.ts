@@ -18,6 +18,11 @@ function originOf(audience: string): string {
   return origin;
 }
 
+/** The app origin the environment registers for the Kilo API (development may be reached on the LAN). */
+export function kiloApiOrigin(): string {
+  return originOf(KILO_API_AUDIENCE);
+}
+
 /**
  * A token for one `kilo-api` scope, addressed to the app origin the environment registers for the
  * API. Every REST route the app calls on that origin takes the same bearer family the tRPC link
@@ -25,6 +30,15 @@ function originOf(audience: string): string {
  */
 export function kiloApiAccessToken(scope: string, epoch = currentAuthEpoch()): Promise<string> {
   return mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch);
+}
+
+/** A token for one `kilo-api` scope, bound to the organization whose route reads it. */
+export function kiloApiOrganizationAccessToken(
+  organizationId: string,
+  scope: string,
+  epoch = currentAuthEpoch()
+): Promise<string> {
+  return mobileAccessToken(scope, kiloApiOrigin(), epoch, organizationId);
 }
 
 /** The AI gateway origin the selected environment registers. */

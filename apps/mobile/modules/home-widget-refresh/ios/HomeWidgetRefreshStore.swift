@@ -354,7 +354,20 @@ enum HomeWidgetRefreshStore {
   /// token nor its refresh token is usable, the widget keeps the last snapshot
   /// and stops waking until the app installs a replacement.
   static func refreshable() -> Bool {
-    guard let config = context(), let grant = HomeWidgetUts.grant(config) else { return true }
+    guard let config = context() else { return true }
+    guard let grant = HomeWidgetUts.grant(config) else {
+      // A pre-UTS config carries no child grant this build can renew: drop the credential and
+      // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
+      _ = locked { defaults in
+        SecItemDelete(keyQuery as CFDictionary)
+        defaults.removeObject(forKey: "homeWidgetRefreshAt")
+        defaults.removeObject(forKey: "homeWidgetRefreshDelay")
+        defaults.removeObject(forKey: "homeWidgetGeneration")
+        defaults.removeObject(forKey: "homeWidgetUtsPending")
+        defaults.synchronize()
+      }
+      return false
+    }
     return HomeWidgetUtsPolicy.canRefresh(
       accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
       refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,

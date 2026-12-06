@@ -21,7 +21,10 @@ const getItemAsync = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 const cryptoMock = vi.hoisted(() => ({ next: 0 }));
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
 

@@ -35,7 +35,7 @@ function isSignInActive(signal: AbortSignal): boolean {
  * device-bound key. A probe or key-creation failure must never fail the
  * sign-in, so it falls back to the app-only signer and no widget scope.
  */
-async function createWidgetSigner(
+export async function createWidgetSigner(
   environment: UtsEnvironment
 ): Promise<{ key: string; thumbprint: string } | null> {
   try {
@@ -119,7 +119,8 @@ async function authorizeWithKey(
     return null;
   }
   // Consent includes exchange authority; the app only requests access tokens for its own scopes.
-  const auth = tokenSelection(widget ? [...scopes, KILO_API_HOME_WIDGET_SCOPE] : scopes);
+  const requestedScopes = widget ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
+  const auth = tokenSelection(requestedScopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');

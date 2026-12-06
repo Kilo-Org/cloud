@@ -1,4 +1,5 @@
 import {
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
@@ -18,6 +19,8 @@ import { z } from 'zod';
 
 import { addUtsAttestation } from './uts-attestation';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { createWidgetSigner } from './uts-login';
+import { deleteUtsWidgetKey } from './uts-widget-key';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
@@ -69,11 +72,18 @@ async function postJson<T>(path: string, body: unknown, parse: (value: unknown) 
   }
 }
 
-/** `POST /signin/native/email/start`: send the six-digit sign-in code to an address. */
-export async function startNativeEmailSignIn(email: string): Promise<void> {
-  await postJson(UTS_NATIVE_EMAIL_START_PATH, { client_id: KILO_MOBILE_CLIENT_ID, email }, value =>
-    UtsNativeEmailStartResponseSchema.parse(value)
+/**
+ * `POST /signin/native/email/start`: send the six-digit sign-in code to an address. `withCode`
+ * false means codes are stopped for the address and only the emailed link carries the sign-in, so
+ * the caller must not open the code form.
+ */
+export async function startNativeEmailSignIn(email: string): Promise<{ withCode: boolean }> {
+  const started = await postJson(
+    UTS_NATIVE_EMAIL_START_PATH,
+    { client_id: KILO_MOBILE_CLIENT_ID, email },
+    value => UtsNativeEmailStartResponseSchema.parse(value)
   );
+  return { withCode: started.with_code };
 }
 
 /**
@@ -108,10 +118,10 @@ type NativeAuthorizationBody = {
   resource: string[];
 };
 
-function authorizationBody(method: NativeSignInProof['method']): NativeAuthorizationBody {
-  const { scopes } = mobileUtsConfig();
-  // The widget scope is part of the grant when the device can hold its key; the widget exchange
-  // names it explicitly later, so the sign-in only needs the app's own scopes.
+function authorizationBody(
+  method: NativeSignInProof['method'],
+  scopes: readonly string[]
+): NativeAuthorizationBody {
   return {
     method,
     client_id: KILO_MOBILE_CLIENT_ID,
@@ -128,6 +138,18 @@ function authorizationBody(method: NativeSignInProof['method']): NativeAuthoriza
   };
 }
 
+/** Best-effort delete of a signing key whose sign-in never became a session. */
+async function discardWidgetSigner(signer: { key: string } | null): Promise<void> {
+  if (signer === null) {
+    return;
+  }
+  try {
+    await deleteUtsWidgetKey(signer.key);
+  } catch {
+    // The key is unreachable or already gone; the next sign-in creates a fresh one.
+  }
+}
+
 /**
  * Finish a native sign-in: bind the proof to a fresh PKCE verifier and DPoP key, settle it for the
  * authorization code the issuer returns, and exchange that code for the grant's tokens exactly as
@@ -138,19 +160,26 @@ export async function completeNativeSignIn(
   challenge: UtsNativeChallengeResponse | undefined,
   signal: AbortSignal
 ): Promise<MobileUtsSession | null> {
-  const { scopes } = mobileUtsConfig();
+  const { environment, scopes } = mobileUtsConfig();
   // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts while the prior step awaits
   if (signal.aborted) {
     return null;
   }
+  // Match the browser sign-in: a platform that can hold the widget's device-bound key signs in
+  // with it and asks for the widget scope, so the home widget can renew without the app open.
+  const signer = await createWidgetSigner(environment);
+  const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
   const [key, verifier, state] = await Promise.all([
-    createDpopKey(),
+    signer?.key ?? createDpopKey(),
     randomOAuthValue(),
     randomOAuthValue(),
   ]);
-  const [codeChallenge, jkt] = await Promise.all([sha256Base64url(verifier), dpopThumbprint(key)]);
+  const [codeChallenge, jkt] = await Promise.all([
+    sha256Base64url(verifier),
+    signer?.thumbprint ?? dpopThumbprint(key),
+  ]);
   const common = {
-    ...authorizationBody(proof.method),
+    ...authorizationBody(proof.method, requestedScopes),
     code_challenge: codeChallenge,
     dpop_jkt: jkt,
     state,
@@ -161,9 +190,19 @@ export async function completeNativeSignIn(
   );
   // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
   if (signal.aborted) {
+    await discardWidgetSigner(signer);
     return null;
   }
-  return exchangeNativeCode({ key, verifier, code, scopes, signal });
+  let session: MobileUtsSession | null = null;
+  try {
+    session = await exchangeNativeCode({ key, verifier, code, scopes: requestedScopes, signal });
+    return session;
+  } finally {
+    // A sign-in the caller never persists must not leave its signing key behind.
+    if (session === null) {
+      await discardWidgetSigner(signer);
+    }
+  }
 }
 
 /**

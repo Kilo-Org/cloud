@@ -31,7 +31,12 @@ import {
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { persistLoginDrafts, restoreLoginDrafts, type SsoRecoveryDraft } from '@/lib/login-draft';
+import {
+  persistLoginDrafts,
+  restoreLoginDrafts,
+  retireLoginAttempt,
+  type SsoRecoveryDraft,
+} from '@/lib/login-draft';
 import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
@@ -62,6 +67,15 @@ export function LoginScreen() {
   useEffect(() => {
     if (token != null) {
       signedInRef.current = true;
+      // The attempt is complete: retire its persisted draft so the next signed-out mount starts
+      // blank instead of restoring the address that just signed in.
+      void (async () => {
+        try {
+          await retireLoginAttempt();
+        } catch {
+          // Retirement is best-effort: an in-memory retirement still hides the draft.
+        }
+      })();
     }
   }, [token]);
 
@@ -78,6 +92,9 @@ export function LoginScreen() {
     }
     signingIn.current = true;
     setPhase('starting');
+    // The browser handoff supersedes any native sheet still open.
+    const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
+    abortPendingNativeSignIn();
     const controller = new AbortController();
     try {
       await signInWithUts(controller.signal);

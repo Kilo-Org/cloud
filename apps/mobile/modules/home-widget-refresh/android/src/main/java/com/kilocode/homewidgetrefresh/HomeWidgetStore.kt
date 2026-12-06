@@ -214,6 +214,12 @@ internal object HomeWidgetStore {
   @Synchronized fun data(context: Context): JSONObject? = prefs(context).getString("data", null)?.let { JSONObject(it) }
   @Synchronized fun schedule(context: Context, replace: Boolean = false) {
     val current = config(context)
+    if (current != null && current.optJSONObject("uts") == null) {
+      // A pre-UTS config carries no child grant this build can renew: retire it, keeping the
+      // frame the widget already shows, so it stops waking forever.
+      disableBackground(context)
+      return
+    }
     if (current == null || suspended(context) || exhausted(current)) {
       WorkManager.getInstance(context).cancelUniqueWork(WORK)
       return
@@ -269,6 +275,10 @@ internal object HomeWidgetStore {
     synchronized(this) {
       if (suspended(context)) return null
       config = config(context) ?: return null
+      if (config.optJSONObject("uts") == null) {
+        disableBackground(context)
+        return null
+      }
       generation = generation(context)
     }
     val endpoint = config.text("endpoint")?.let { URL(it) } ?: return null

@@ -687,7 +687,7 @@ describe('useNativeAuth email code', () => {
   });
 
   it('sends the code to the trimmed, lowercased address', async () => {
-    mockStartEmailSignIn.mockResolvedValue(undefined);
+    mockStartEmailSignIn.mockResolvedValue({ withCode: true });
     const resultRef = await mountNativeAuth();
     let accepted = false;
     await act(async () => {

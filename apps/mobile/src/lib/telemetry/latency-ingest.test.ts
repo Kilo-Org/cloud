@@ -11,6 +11,7 @@ const config = vi.hoisted(() => ({
 const fetchMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/config', () => ({
+  WEB_BASE_URL: 'https://api.example.com',
   get LATENCY_INGEST_URL() {
     return config.latencyIngestUrl;
   },

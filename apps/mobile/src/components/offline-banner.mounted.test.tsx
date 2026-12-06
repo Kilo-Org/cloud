@@ -92,7 +92,9 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
 }));
 // The capability read reaches the hook that owns the shared memberships
 // options, and that hook reads the auth token; only the token matters here.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 vi.mock('@/components/security-agent/audit-report-button', () => ({
   AuditReportButton: 'AuditReportButton',
 }));

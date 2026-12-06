@@ -291,9 +291,10 @@ async function fetchOrganizationModels(
 }
 
 export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
-  const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
+  const { kiloApiOrganizationAccessToken } = await import('@/lib/auth/uts-api');
   const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
-  const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
+  // The route reads one organization's defaults, and the receiver refuses a personal token there.
+  const token = await kiloApiOrganizationAccessToken(organizationId, ORGANIZATIONS_SCOPE);
   const response = await fetch(`${WEB_BASE_URL}/api/organizations/${organizationId}/defaults`, {
     credentials: 'omit',
     redirect: 'error',

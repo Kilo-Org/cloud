@@ -56,6 +56,9 @@ vi.mock('@trpc/tanstack-react-query', () => ({
 // The credential store and organization selection are native module graphs the Node test project
 // cannot load; the link resolves them lazily, so the mocks speak for both.
 vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: utsMocks.mobileAccessToken }));
+// The origin comes from the environment table, which a test build has no expo config to resolve;
+// the mocked origin is the one the assertions below name on every minted credential.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiOrigin: () => 'https://api.example.com' }));
 vi.mock('@/lib/auth/secure-store', () => ({ getItemAsync: utsMocks.getStoredValue }));
 vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 
@@ -110,9 +113,12 @@ function batchOptions(index = 0): LinkOptions {
   return options;
 }
 
-/** Link call 0 is the unsupported-route fallback; the scoped single links follow. */
+/**
+ * Link call 0 is the unsupported-route fallback. Each scope then builds a GET link and a
+ * single-request link, in table order, so the scoped single links sit at 2 + 2 * index.
+ */
 function singleOptions(index = 0): LinkOptions {
-  const options = httpLinkMock.mock.calls[index + 1]?.[0];
+  const options = httpLinkMock.mock.calls[2 + 2 * index]?.[0];
   if (options === undefined) {
     throw new Error('single link options were not captured');
   }
@@ -197,10 +203,10 @@ describe('unbatched routing', () => {
     expect(condition({ path: 'kiloPass.getState', context: {} })).toBe(false);
   });
 
-  it('gives every routed scope a batch link and a single link', () => {
+  it('gives every routed scope a batch link, a GET link, and a single link', () => {
     expect(httpBatchLinkMock.mock.calls.length).toBeGreaterThan(0);
-    // The fallback link is the only single link without a batch partner.
-    expect(httpLinkMock.mock.calls.length).toBe(httpBatchLinkMock.mock.calls.length + 1);
+    // The fallback is the only single-style link without a batch partner.
+    expect(httpLinkMock.mock.calls.length).toBe(httpBatchLinkMock.mock.calls.length * 2 + 1);
   });
 });
 

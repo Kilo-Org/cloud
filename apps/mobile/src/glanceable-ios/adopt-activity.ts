@@ -59,6 +59,15 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
     // of scope until the next read answers.
     return { kind: 'unreadable' };
   }
+  // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
+  // card belongs to a session this device no longer holds, so it is never adopted.
+  const grant = await hasStoredMobileGrant();
+  if (grant === false) {
+    return { kind: 'signedOut' };
+  }
+  if (grant === undefined) {
+    return { kind: 'unreadable' };
+  }
   return { kind: 'account', ctx: { userId, organizationId } };
 }
 

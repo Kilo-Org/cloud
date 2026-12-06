@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
+import { kiloApiOrigin } from './uts-api';
 import {
   MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES,
   mobileUtsProcedureScopes,
@@ -61,8 +62,8 @@ async function requestHeaders(
     : null;
   const token =
     organizationId === null
-      ? await mobileAccessToken(scope, WEB_BASE_URL, epoch)
-      : await mobileAccessToken(scope, WEB_BASE_URL, epoch, organizationId);
+      ? await mobileAccessToken(scope, kiloApiOrigin(), epoch)
+      : await mobileAccessToken(scope, kiloApiOrigin(), epoch, organizationId);
   if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
     throw new MobileUtsError('superseded');
   }
@@ -74,11 +75,31 @@ async function requestHeaders(
  * single link carries the calls `createMobileUtsTrpcLink` splits out (see `UNBATCHED_PROCEDURES`
  * in `@/lib/trpc`).
  */
+/** The organization pending read is admitted as a plain GET, never a POST. */
+const MOBILE_UTS_GET_PROCEDURES: ReadonlySet<string> = new Set([
+  'organizations.cloudAgentNext.getPendingInteractions',
+]);
+
 function scopedLink(
   scope: string,
   fetchImpl: typeof fetch,
-  mode: 'batch' | 'single'
+  mode: 'batch' | 'single' | 'get'
 ): TRPCLink<MobileRouter> {
+  if (mode === 'get') {
+    return httpLink({
+      url: WEB_BASE_URL + url,
+      headers: ({ op }) => requestHeaders(scope, [op]),
+      fetch: (input, init) =>
+        fetchImpl(requestUrl.parse(input), {
+          method: init?.method,
+          headers: init?.headers,
+          body: requestBody.parse(init?.body),
+          signal: init?.signal ?? undefined,
+          credentials: 'omit',
+          redirect: 'error',
+        }),
+    });
+  }
   if (mode === 'batch') {
     return httpBatchLink({
       url: WEB_BASE_URL + url,
@@ -128,10 +149,14 @@ export function createMobileUtsTrpcLink(
     rest = splitLink({
       condition: op => paths.has(op.path),
       true: splitLink({
-        // A procedure that leaves the batch gets the same scope's credential on its own request.
-        condition: op => op.context.skipBatch === true || unbatched.has(op.path),
-        true: scopedLink(scope, fetchImpl, 'single'),
-        false: scopedLink(scope, fetchImpl, 'batch'),
+        condition: op => MOBILE_UTS_GET_PROCEDURES.has(op.path),
+        true: scopedLink(scope, fetchImpl, 'get'),
+        false: splitLink({
+          // A procedure that leaves the batch gets the same scope's credential on its own request.
+          condition: op => op.context.skipBatch === true || unbatched.has(op.path),
+          true: scopedLink(scope, fetchImpl, 'single'),
+          false: scopedLink(scope, fetchImpl, 'batch'),
+        }),
       }),
       false: rest,
     });

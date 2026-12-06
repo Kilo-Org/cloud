@@ -43,10 +43,33 @@ export const MOBILE_SCOPES: readonly string[] = [
   ...new Set([
     ...Object.values(MOBILE_UTS_PROCEDURE_SCOPES),
     EVENT_SCOPE,
+    EXA_SCOPE,
     GATEWAY_SCOPE,
     SESSION_SYNC_SCOPE,
   ]),
 ];
+
+/**
+ * A development origin on the local network. A phone on the LAN reaches the dev server by its
+ * address, which no environment registers, so development resolves the environment itself and
+ * keeps the issuer's own endpoints.
+ */
+function isLanDevelopmentOrigin(origin: string): boolean {
+  try {
+    const { hostname, protocol } = new URL(origin);
+    return (
+      protocol === 'http:' &&
+      (hostname === 'localhost' ||
+        hostname === '127.0.0.1' ||
+        hostname === '10.0.2.2' ||
+        hostname.startsWith('10.') ||
+        hostname.startsWith('192.168.') ||
+        /^172\.(?:1[6-9]|2\d|3[01])\./u.test(hostname))
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Every scope this build asks for must be expressible as the exact RFC 8707 resource indicator
@@ -68,11 +91,12 @@ function scopesNameIssuerServices(): boolean {
 }
 
 export function mobileUtsConfig() {
-  const environment = UtsEnvironmentSchema.options.find(
-    candidate =>
-      (__DEV__ || candidate !== 'development') &&
-      resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL
-  );
+  const environment =
+    UtsEnvironmentSchema.options.find(
+      candidate =>
+        (__DEV__ || candidate !== 'development') &&
+        resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL
+    ) ?? (__DEV__ && isLanDevelopmentOrigin(WEB_BASE_URL) ? 'development' : undefined);
   if (
     !environment ||
     !scopesNameIssuerServices() ||

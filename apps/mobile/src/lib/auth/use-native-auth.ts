@@ -7,9 +7,12 @@ import { toast } from 'sonner-native';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
-import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useAuth } from '@/lib/auth/auth-context';
-import { type AuthErrorMessageKey, mapErrorKey } from '@/lib/auth/auth-error-messages';
+import {
+  type AuthErrorMessageKey,
+  mapErrorKey,
+  signupStepUpMessage,
+} from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { authenticateWithPasskey } from '@/lib/auth/passkey-client';
 import { type SsoRecovery, useSsoRecovery } from '@/lib/auth/use-sso-recovery';
@@ -28,6 +31,16 @@ const emailAddressSchema = z.email().max(254);
 // Module-level guard — GoogleSignin.configure() is cheap but re-calling it
 // on every button press is pointless.
 let googleSignInConfigured = false;
+
+// The native sign-in a browser sign-in supersedes: one screen starts it, so the screen cancels it
+// when the person switches to the browser instead.
+let activeNativeController: AbortController | undefined = undefined;
+
+/** Aborts the native sign-in in progress, if any (the browser handoff owns sign-in from then on). */
+export function abortPendingNativeSignIn(): void {
+  activeNativeController?.abort();
+  activeNativeController = undefined;
+}
 
 function ensureGoogleConfigured() {
   if (googleSignInConfigured) {
@@ -97,6 +110,11 @@ function refusalMessage(): string {
   return i18n.t('login.couldNotCompleteSignIn');
 }
 
+/** No UTS account holds this identity: the browser sign-in page is where sign-up/link lives. */
+function isLinkRequired(error: unknown): boolean {
+  return error instanceof MobileUtsError && error.code === 'link_required';
+}
+
 /**
  * Apple, Google, email-code and passkey sign-in, all settled by the issuer's native endpoints
  * (`/signin/native/challenge`, `/signin/native/email/start`, `/signin/native/token`) so the app
@@ -156,7 +174,8 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
   );
 
   const announceSignedIn = useCallback(() => {
-    announcingToast.success(i18n.t('login.accountCreated'));
+    // A native sign-in only settles an existing account, and the browser return carries no
+    // created flag: an ordinary returning sign-in must not be announced as a new account.
     if (pendingLink) {
       binding?.onPendingLinkResolved();
     }
@@ -167,6 +186,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       return;
     }
     const controller = new AbortController();
+    activeNativeController = controller;
     try {
       const challenge = await requestNativeChallenge('apple');
       if (challenge.method !== 'apple') {
@@ -206,8 +226,15 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         handleSsoError('', undefined);
         return;
       }
+      if (isLinkRequired(error)) {
+        reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
+        return;
+      }
       reportFailure(refusalMessage());
     } finally {
+      if (activeNativeController === controller) {
+        activeNativeController = undefined;
+      }
       finishAction('apple');
     }
   }, [
@@ -224,6 +251,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       return;
     }
     const controller = new AbortController();
+    activeNativeController = controller;
     try {
       ensureGoogleConfigured();
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
@@ -255,8 +283,15 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         handleSsoError('', undefined);
         return;
       }
+      if (isLinkRequired(error)) {
+        reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
+        return;
+      }
       reportFailure(refusalMessage());
     } finally {
+      if (activeNativeController === controller) {
+        activeNativeController = undefined;
+      }
       finishAction('google');
     }
   }, [
@@ -273,6 +308,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       return;
     }
     const controller = new AbortController();
+    activeNativeController = controller;
     try {
       const challenge = await requestNativeChallenge('passkey');
       if (challenge.method !== 'passkey') {
@@ -297,8 +333,15 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         handleSsoError('', undefined);
         return;
       }
+      if (isLinkRequired(error)) {
+        reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
+        return;
+      }
       reportFailure(refusalMessage());
     } finally {
+      if (activeNativeController === controller) {
+        activeNativeController = undefined;
+      }
       finishAction('passkey');
     }
   }, [
@@ -326,7 +369,13 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         return false;
       }
       try {
-        await startNativeEmailSignIn(email);
+        const started = await startNativeEmailSignIn(email);
+        if (!started.withCode) {
+          // Sign-in codes are stopped for this address: only the emailed link carries the
+          // sign-in, and that link completes on the browser sign-in page, not in the app.
+          setEmailErrorKey('authErrors.signupStepUp');
+          return false;
+        }
         return true;
       } catch (error) {
         if (error instanceof MobileUtsError && error.code === 'sso_required') {
@@ -349,6 +398,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         return { ok: false, message: i18n.t('login.couldNotCompleteSignIn') };
       }
       const controller = new AbortController();
+      activeNativeController = controller;
       try {
         const session = await completeNativeSignIn(
           { method: 'email_otp', email, code },
@@ -365,8 +415,18 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         if (error instanceof MobileUtsError && error.code === 'sso_required') {
           handleSsoError(email, undefined);
         }
+        if (isLinkRequired(error)) {
+          return {
+            ok: false,
+            message: signupStepUpMessage(undefined, { apple: false, google: false }, 'code'),
+            recovery: 'options',
+          };
+        }
         return { ok: false, message: refusalMessage() };
       } finally {
+        if (activeNativeController === controller) {
+          activeNativeController = undefined;
+        }
         finishAction('otp-verify');
       }
     },

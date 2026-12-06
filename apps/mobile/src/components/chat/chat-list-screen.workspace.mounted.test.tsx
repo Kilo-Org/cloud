@@ -54,7 +54,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ authEpoch: 0, token: 'token' }),
+  useAuth: () => ({ hasSession: true, authEpoch: 0, token: 'token' }),
 }));
 vi.mock('@/lib/auth/logout-cleanup', () => ({
   unregisterActivityTokensAndTombstone: vi.fn(),

@@ -15,6 +15,24 @@ import { trpcClient } from '@/lib/trpc';
 // refresh or a sign-in publishes a different token, which lifts the block.
 let refusedToken: string | null = null;
 
+/** The row a registration answered for one token: the exact version a delete may retire. */
+export type ObservedRegistration = { id: string; updatedAt: string };
+
+const observedRegistrations = new Map<string, ObservedRegistration>();
+
+/**
+ * Record the registration row the server answered, so a later delete names the version it
+ * observed instead of the token form a UTS delivery grant may not use.
+ */
+export function noteObservedRegistration(
+  token: string,
+  registration: ObservedRegistration | undefined
+): void {
+  if (registration !== undefined) {
+    observedRegistrations.set(token, registration);
+  }
+}
+
 /** The token a delete would send now, or null when the delete cannot authorize. */
 export async function readUnregisterAuthToken(): Promise<string | null> {
   try {
@@ -35,6 +53,7 @@ function noteUnregisterFailure(token: string, error: unknown): void {
 
 export function _resetUnregisterSessionForTests(): void {
   refusedToken = null;
+  observedRegistrations.clear();
 }
 
 /** Every token in the given record sets, once, in first-seen order. */
@@ -63,7 +82,11 @@ export async function deleteActivityTokens(
   const results = await Promise.all(
     tokens.map(async token => {
       try {
-        await trpcClient.user.unregisterActivityToken.mutate({ token, sessionId });
+        const observed = observedRegistrations.get(token);
+        await trpcClient.user.unregisterActivityToken.mutate(
+          observed === undefined ? { token, sessionId } : { registrations: [observed] }
+        );
+        observedRegistrations.delete(token);
         for (const record of records) {
           record.delete(token);
         }

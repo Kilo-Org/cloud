@@ -39,7 +39,9 @@ vi.mock('@/lib/trpc', async () => {
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://settings.test' }));
 // The scope title reads the shared memberships hook, which reads the auth
 // token; mock it so this suite does not load the real auth module.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 // The hand-off helper imports the browser launcher and toast, which reach
 // native modules this project cannot load; these states never open it.
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));

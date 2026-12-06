@@ -18,7 +18,9 @@ const storage = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn
 const auth = vi.hoisted(() => ({ token: 'token' as string | undefined }));
 const navigation = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
 
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...auth, hasSession: auth.token != null }),
+}));
 vi.mock('@/lib/auth/logout-cleanup', () => ({ unregisterActivityTokensAndTombstone: vi.fn() }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: storage.read,

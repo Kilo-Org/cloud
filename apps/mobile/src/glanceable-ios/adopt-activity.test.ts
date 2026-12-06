@@ -72,6 +72,7 @@ describe('adoptPushStartedActivity', () => {
 
   it('sweeps before handing a card to the server', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
     mocks.getItemAsync.mockImplementation((key: string) =>
       Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : 'org-9')
     );
@@ -89,7 +90,20 @@ describe('adoptPushStartedActivity', () => {
     );
   });
 
+  it('retires a card whose identity hint outlived its grant', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
+    );
+
+    await adoptPushStartedActivity();
+
+    expect(await restoredScope()).toEqual({ kind: 'signedOut' });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
   it('rebuilds the followed session cards with the stored scope', async () => {
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
     mocks.getItemAsync.mockImplementation((key: string) =>
       Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
     );
@@ -179,6 +193,7 @@ describe('adoptPushStartedActivity', () => {
 
   it('reads the stored account once for a launch that can adopt', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
     mocks.getItemAsync.mockImplementation((key: string) =>
       Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
     );

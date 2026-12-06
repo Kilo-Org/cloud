@@ -296,6 +296,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setPendingDeepLink(parkedLaunchHref, 'universal-link');
         }
         clearSessionScopedState();
+      } catch (error) {
+        // A grant that could not be published must not keep minting: revoke it and
+        // delete its signing key, so the next attempt starts from nothing.
+        const { discardMobileSession } = await import('@/lib/auth/uts-login');
+        await discardMobileSession(session);
+        throw error;
       } finally {
         restoreUtsFences?.();
       }

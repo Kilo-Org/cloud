@@ -1328,9 +1328,7 @@ describe('db migration lease drop and create races', () => {
       drop_retry_at: start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_LEASE_QUERY_TIMEOUT_MS,
     });
 
-    vi.setSystemTime(
-      start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_LEASE_QUERY_TIMEOUT_MS + 1
-    );
+    vi.setSystemTime(start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_LEASE_QUERY_TIMEOUT_MS + 1);
     await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
     expect(await leaseRow()).toMatchObject({ drop_cause: null });
   });

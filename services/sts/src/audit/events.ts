@@ -144,9 +144,7 @@ const DENIED_KINDS = {
   deploy_token: {
     type: 'ai.kilo.sts.deploy_token.denied',
     activityId: (denial: DeployTokenDenial) =>
-      denialOperation(denial) === 'revoke'
-        ? OCSF_API_ACTIVITY.delete
-        : OCSF_API_ACTIVITY.create,
+      denialOperation(denial) === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
     actorKind: () => 'service',
     attributes: (denial: DeployTokenDenial) => {
       const attributes: AuditEvent['data']['attributes'] = {
@@ -169,9 +167,7 @@ const DENIED_KINDS = {
   db_migration_lease: {
     type: 'ai.kilo.sts.db_migration_lease.denied',
     activityId: (denial: DbMigrationLeaseDenial) =>
-      denialOperation(denial) === 'revoke'
-        ? OCSF_API_ACTIVITY.delete
-        : OCSF_API_ACTIVITY.create,
+      denialOperation(denial) === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
     actorKind: () => 'service',
     attributes: (denial: DbMigrationLeaseDenial) => {
       const attributes: AuditEvent['data']['attributes'] = {

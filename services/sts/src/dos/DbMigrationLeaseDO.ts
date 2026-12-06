@@ -860,7 +860,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     const pending = this.#commitUnconfirmed(row, caller, now).finally(() => {
       this.#dropping.delete(row.leaseId);
     });
-    this.#dropping.set(row.leaseId, pending.then((): 'retry' => 'retry'));
+    this.#dropping.set(
+      row.leaseId,
+      pending.then((): 'retry' => 'retry')
+    );
     return await pending;
   }
 

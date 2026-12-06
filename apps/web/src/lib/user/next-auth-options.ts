@@ -1509,7 +1509,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             )
               return redirectUrlForCode('LINKING-FAILED');
           }
-        } else if (browserAttempt?.mode !== 'signup') {
+        } else {
           linkingSession = await getAccountLinkingSession(browserAttempt?.linkFingerprint);
           isAccountLinking =
             linkingSession && linkingSession.targetProvider === accountInfo.provider;

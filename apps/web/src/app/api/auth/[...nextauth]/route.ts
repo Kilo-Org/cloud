@@ -7,7 +7,6 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
-import { isBrowserSignupReturn, legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionResponse,
@@ -210,6 +209,41 @@ async function nextAuthHandler(
   );
 }
 
+/**
+ * The entry an outstanding legacy sign-up magic link must restart at, or null. A pre-deploy
+ * sign-up link carries a token and a `signup=true` after-sign-in callback; the retired signup
+ * bridge no longer completes it, and a plain-text refusal leaves NextAuth's client spinning.
+ */
+async function retiredSignupEmailLink(request: NextRequest): Promise<string | null> {
+  let token = request.nextUrl.searchParams.get('token');
+  let callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+  if (request.method === 'POST') {
+    const form = await request
+      .clone()
+      .formData()
+      .catch(() => null);
+    if (form !== null) {
+      const [value, duplicate] = form.getAll('callbackUrl');
+      if (callbackUrl === null && typeof value === 'string' && duplicate === undefined)
+        callbackUrl = value;
+      if (token === null) {
+        const bodyToken = form.get('token');
+        token = typeof bodyToken === 'string' ? bodyToken : null;
+      }
+    }
+  }
+  if (token === null || token === '' || callbackUrl === null) return null;
+  try {
+    const target = new URL(callbackUrl, request.nextUrl.origin);
+    return target.pathname === '/users/after-sign-in' &&
+      target.searchParams.get('signup') === 'true'
+      ? '/users/sign_up'
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
@@ -242,6 +276,29 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     hasScopedBrowserAuthority(cookie) ||
     (hasBrowserBinding(cookie) &&
       (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
+  // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
+  // at the create entry without settling anything. The client that exchanges it expects JSON `url`.
+  // The old signup bridge admitted an `ended` authority, and an orphan authority cookie reads as
+  // `unbound`; both are signed out, like no authority at all.
+  if (provider === 'email' && (action === 'signin' || action === 'callback')) {
+    const retired = await retiredSignupEmailLink(request);
+    if (retired !== null) {
+      const held = hasScopedBrowserAuthority(cookie) || hasBrowserBinding(cookie);
+      const selected = held
+        ? await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))
+        : null;
+      if (
+        selected === null ||
+        selected.kind === 'initial' ||
+        selected.kind === 'ended' ||
+        selected.kind === 'unbound'
+      ) {
+        return request.method === 'GET'
+          ? browserSessionResponse({ status: 303, location: retired })
+          : browserSessionResponse({ status: 200, json: { url: retired } });
+      }
+    }
+  }
   if (scoped && action === 'signout') {
     return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
@@ -263,25 +320,10 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       }`,
     });
   }
-  let signup = false;
-  if (
-    request.method === 'POST' &&
-    (action === 'signin' || (action === 'callback' && provider === 'email'))
-  ) {
-    const form = await request
-      .clone()
-      .formData()
-      .catch(() => null);
-    const [callbackUrl, duplicate] = form?.getAll('callbackUrl') ?? [];
-    if (typeof callbackUrl === 'string' && duplicate === undefined) {
-      const location = legacyBrowserReturnPath(callbackUrl, new URL(NEXTAUTH_URL).origin);
-      signup = isBrowserSignupReturn(location);
-    }
-  }
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && !signup && action === 'callback') {
+  if (!scoped && !link && action === 'callback') {
     return browserSessionResponse({
       status: 400,
       text: 'The sign-in moved. Start the sign-in again.',
@@ -299,7 +341,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link && !signup) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -313,7 +355,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        signup ? 'signup' : link ? 'link' : 'reauth'
+        link ? 'link' : 'reauth'
       );
       const environment = utsBrowserSessionEnvironment();
       return environment === null ||

@@ -76,6 +76,31 @@ it('keeps the legacy attribution authorization header bytes', async () => {
   expect(mockStsToken).not.toHaveBeenCalled();
 });
 
+it.each([undefined, 'legacy'] as const)(
+  'pins the confirmed production sender to STS when the switch is %s',
+  async mode => {
+    setRuntime({
+      ...PRODUCTION,
+      AI_ATTRIBUTION_ADMIN_SENDER_AUTH: mode,
+      AI_ATTRIBUTION_ADMIN_SECRET: SECRET,
+    });
+    const secretRead = installSecretReadSpy();
+    mockStsToken.mockResolvedValue(TOKEN);
+
+    await getFileAttributionEvents(fixture).catch(() => undefined);
+
+    expect(mockStsToken).toHaveBeenCalledWith('production', {
+      audience: 'ai-attribution',
+      scope: 'ai-attribution:admin.read',
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(headers.has('x-admin-secret')).toBe(false);
+    expect(secretRead).not.toHaveBeenCalled();
+  }
+);
+
 it('sends nothing when the selected credential cannot be read', async () => {
   setRuntime({ AI_ATTRIBUTION_ADMIN_SENDER_AUTH: undefined });
   installServerSecretRead(

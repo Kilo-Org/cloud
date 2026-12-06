@@ -152,8 +152,8 @@ BEGIN
     END IF;
   END IF;
 
-  -- Future functions created by `migration_role` are not executable by PUBLIC (matching
-  -- `services/sts/sql/leases/setup.sql`). Touches zero existing objects or privileges.
+  -- Future functions created by `migration_role` are not executable by PUBLIC. Touches zero
+  -- existing objects or privileges.
   IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', mig_oid, 'USAGE') THEN
     EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
     granted_inherit := true;

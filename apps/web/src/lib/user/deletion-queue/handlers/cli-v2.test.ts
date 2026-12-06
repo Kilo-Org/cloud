@@ -168,6 +168,45 @@ describe('handleCliV2Sessions', () => {
     }
   );
 
+  it.each([undefined, 'legacy'] as const)(
+    'pins leaf erasure to STS in confirmed production when the switch is %s',
+    async mode => {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      };
+      delete env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH;
+      if (mode !== undefined) env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH = mode;
+      jest.replaceProperty(process, 'env', env);
+      const user = await insertTestUser();
+      const sessionId = newSessionId(`pinned-${mode ?? 'unset'}`);
+      await insertSession(user.id, sessionId);
+      const fixtureBearer = `synthetic-workload-assertion-${mode ?? 'unset'}`;
+      const mint = jest.mocked(serviceSenderToken).mockReset();
+      mint.mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
+      mockDeletionFetch(async () => {
+        await deleteSessionRow(user.id, sessionId);
+        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
+      });
+
+      await expect(
+        handleCliV2Sessions({
+          request: { user_id: user.id } as UserDeletionRequest,
+          step: runningStep(),
+          context: handlerContext(),
+        })
+      ).resolves.toEqual({
+        kind: 'succeeded',
+        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+      });
+      expect(mint).toHaveBeenCalledWith('production', {
+        audience: 'session-ingest',
+        scope: 'session-ingest:account-erasure.delete-leaf',
+      });
+    }
+  );
+
   describe.each([
     { name: 'disabled', enabled: false },
     { name: 'enabled', enabled: true },

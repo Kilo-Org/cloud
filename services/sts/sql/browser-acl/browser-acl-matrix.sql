@@ -78,12 +78,7 @@ BEGIN
   INTO violation
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
-  JOIN (
-    SELECT oid, rolname FROM pg_temp.browser_acl_roles
-    UNION
-    SELECT oid, rolname FROM pg_roles
-    WHERE pg_has_role('kilo_lease_replica_read'::regrole, oid, 'SET')
-  ) r ON has_any_column_privilege(r.oid, c.oid, 'SELECT')
+  JOIN pg_temp.browser_acl_roles r ON has_any_column_privilege(r.oid, c.oid, 'SELECT')
   WHERE c.oid IN (SELECT oid FROM pg_temp.browser_protected_views)
      OR (c.relkind = 'm' AND n.nspname <> 'information_schema' AND NOT starts_with(n.nspname::text, 'pg_')
          AND NOT EXISTS (
@@ -98,5 +93,5 @@ BEGIN
 END
 $$;
 
-SELECT format('PASS browser ACL (%s): no unauthorized table privileges or browser-reachable routines or views', :'setup_order');
+SELECT 'PASS browser ACL: no unauthorized table privileges or browser-reachable routines or views';
 ROLLBACK;

@@ -1304,8 +1304,8 @@ test('production manual and automatic benchmark paths alone select the guarded p
     readFileSync(new URL('../../../.github/workflows/deploy-workers.yml', import.meta.url), 'utf8')
   );
   for (const [job, variable] of [
-    ['deploy-manual', 'inputs.worker'],
-    ['deploy-changed', 'matrix.worker'],
+    ['deploy-manual-sts', 'inputs.worker'],
+    ['deploy-changed-sts', 'matrix.worker'],
   ]) {
     const steps = workflow.jobs[job].steps;
     // Every upload sits behind the bundle gate: a skip runs neither the
@@ -1319,7 +1319,7 @@ test('production manual and automatic benchmark paths alone select the guarded p
     );
     assert.equal(guarded[0].run, 'pnpm run deploy');
     assert.equal(guarded[0]['working-directory'], `\${{ ${variable} }}`);
-    assert.equal(guarded[0].env.CLOUDFLARE_API_TOKEN, '${{ secrets.CLOUDFLARE_API_TOKEN }}');
+    assert.equal(guarded[0].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
     assert.equal(
       workflow.jobs[job]['timeout-minutes'],
       `\${{ ${variable} == 'services/cloud-agent-next' && 90 || ${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}`

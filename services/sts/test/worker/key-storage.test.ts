@@ -64,7 +64,7 @@ describe('generated keys live in KV storage', () => {
   it('has no SQL table that held key material', async () => {
     await getSignerStub(env, config).getJwks();
     expect(await tables(getSignerStub(env, config))).not.toContain('signing_key');
-    await getBundleStub(env, config, 'o11y').putBundle(await bundle());
+    await getBundleStub(env, config, 'o11y').putBundleV2({ ...(await bundle()), generation: 1 });
     expect(await tables(getBundleStub(env, config, 'o11y'))).not.toContain('bundle_key');
     await getRefresherStub(env, config).webhookSecret();
     const refresherTables = await tables(getRefresherStub(env, config));
@@ -88,7 +88,7 @@ describe('generated keys live in KV storage', () => {
     const stub = () => getBundleStub(env, config, 'o11y');
     const bound = await runInDurableObject(stub(), async (instance, state) => {
       const spy = boundValues(state);
-      await instance.putBundle(await bundle());
+      await instance.putBundleV2({ ...(await bundle()), generation: 1 });
       spy.stop();
       return spy.values;
     });

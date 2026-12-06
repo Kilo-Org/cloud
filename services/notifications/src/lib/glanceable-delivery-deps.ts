@@ -53,7 +53,6 @@ export function selectWidgetTargets<
   return [...newest.values()];
 }
 
-
 /**
  * Per-refresh I/O dependencies, shared by every entrypoint through the user DO. `ctx` is that
  * Durable Object's state: secret reads run under its lifetime.

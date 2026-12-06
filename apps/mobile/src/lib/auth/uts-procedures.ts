@@ -26,5 +26,4 @@ export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
   return paths;
 }
 
-
 export { MOBILE_UTS_PROCEDURE_SCOPES };

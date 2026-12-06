@@ -283,7 +283,6 @@ describe('mobile UTS procedure coverage', () => {
     expect(RATCHET).toEqual([]);
   });
 
-
   it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {
     expect([...RATCHET].sort()).toEqual([...RATCHET]);
   });

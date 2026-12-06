@@ -15,8 +15,6 @@ const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
 
-
-
 /**
  * The headers for one request's operations, all of one scope. The personal grant
  * serves organization procedures too: the receiver admits it there and decides by

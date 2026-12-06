@@ -431,8 +431,8 @@ describe('internal auth, STS with the registered scope', () => {
   });
 
   it('refuses a wrong audience, scope, issuer, environment or an expired token', async () => {
-    // workers-tagged-logger writes every level through console.log.
-    const warn = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // createInternalServiceReceiver logs STS refusals through console.warn.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     stubFetch();
     const { env, reads } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',

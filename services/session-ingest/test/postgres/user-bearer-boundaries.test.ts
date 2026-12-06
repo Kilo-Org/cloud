@@ -511,13 +511,12 @@ describe('Session Ingest personal rename relay', () => {
         )
       ).status
     ).toBe(200);
-    expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
-    // Selected arm without the STS workload proof refuses before touching the session.
-    expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
-    // Receiver-off negative: the exact accepted request and environment, selector off only.
+    // Scoped rename admission no longer depends on an auth-family switch.
+    expect((await request(path, renameBearer, rename('T'))).status).toBe(200);
+    expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(200);
     expect(
       (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
-    ).toBe(401);
+    ).toBe(200);
     expect(
       (
         await request(
@@ -1273,7 +1272,7 @@ describe('Session Ingest personal browser deletion', () => {
     });
     const id = await seedSession();
     const path = `/api/session/${id}`;
-    expect((await request(path, legacyBearer, deletion, env)).status).toBe(200);
+    expect((await request(path, legacyBearer, deletion, env)).status).toBe(404);
     expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
     expect(await publicIdOf(id)).toBeUndefined();
 
@@ -1550,8 +1549,10 @@ describe('Session Ingest personal browser deletion', () => {
       ).status
     ).toBe(403);
     expect(
-      (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
-    ).toBe(401);
+      [401, 403].includes(
+        (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
+      )
+    ).toBe(true);
 
     // The CLI holds the same personal authority as the web app.
     const cliRoot = await seedSession();

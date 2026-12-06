@@ -38,7 +38,6 @@ const activeSession = { id: SESSION_ID, title: 'Heartbeat title' };
 const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
-const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
@@ -132,7 +131,6 @@ beforeEach(() => {
   } as unknown as WorkerDb);
   vi.mocked(getUserConnectionDO).mockReturnValue({
     getActiveSessions,
-    notifyPersonalSessionRenamed,
     notifyPersonalSessionRenamed,
     notifyOrganizationSessionRenamed,
   } as unknown as DurableObjectStub<UserConnectionDO>);

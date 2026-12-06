@@ -85,7 +85,13 @@ function fakeExchange(options: {
     const claims = claimsOf(base);
     return {
       kind: 'token',
-      token: unsignedJwt({ ...claims, exp: options.exp ?? claims.exp, aud: AUDIENCE, act: ACT }),
+      token: unsignedJwt({
+        ...claims,
+        jti: `tok-${calls.served}`,
+        exp: options.exp ?? claims.exp,
+        aud: AUDIENCE,
+        act: ACT,
+      }),
     };
   };
   return { calls, exchange };

@@ -13,9 +13,9 @@ import { EXTENSION_ORG_AGENT_SCOPES } from './uts-scopes';
 import {
   clearOrgSessions,
   deleteOrgRecord,
-  deleteOrgSession,
   listOrgSessions,
   listRetiringOrgSessions,
+  moveOrgSessionToRetiring,
   readOrgSession,
   retiringRecordKey,
   utsOrgSessionStore,
@@ -403,8 +403,7 @@ export async function clearUtsOrgSessions(
         };
         if (record.kind === 'active') {
           /* Move the primary slot before any remote call so no panel mints from it. */
-          await writeRetiringOrgSession(target.environment, identity, retiring);
-          await deleteOrgSession(target.environment, identity);
+          await moveOrgSessionToRetiring(target.environment, identity, retiring);
         }
         try {
           await revokeGrant(target, record.refreshToken);

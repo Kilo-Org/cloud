@@ -260,6 +260,41 @@ export async function deleteOrgSession(
   await deleteOrgRecord(environment, orgRecordKey(identity.accountId, identity.organizationId));
 }
 
+/** Moves one live grant to its revoking key in one transaction, then tells the store listeners. */
+export async function moveOrgSessionToRetiring(
+  environment: UtsEnvironment,
+  identity: OrgRecordIdentity,
+  record: Extract<OrgSessionRecord, { kind: 'revoking' }>
+): Promise<void> {
+  const checked = recordSchema.parse(record);
+  const database = await openStore(environment);
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const transaction = database.transaction(objectStore, 'readwrite');
+    transaction.addEventListener(
+      'complete',
+      () => {
+        resolve();
+      },
+      { once: true }
+    );
+    transaction.addEventListener(
+      'abort',
+      () => {
+        reject(transaction.error);
+      },
+      { once: true }
+    );
+    const store = transaction.objectStore(objectStore);
+    store.put(checked, retiringRecordKey(identity, record.grantId ?? null));
+    store.delete(orgRecordKey(identity.accountId, identity.organizationId));
+    await promise;
+  } finally {
+    database.close();
+  }
+  notify(environment, { accountId: identity.accountId, organizationId: identity.organizationId });
+}
+
 export async function writeRetiringOrgSession(
   environment: UtsEnvironment,
   identity: OrgRecordIdentity,

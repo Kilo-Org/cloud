@@ -754,28 +754,55 @@ export const holdConversationScrolledUp = (
  * panel's authorization window opens.
  */
 const devMailSchema = z.object({ link: z.string().min(1) });
-const LOCAL_UTS_ISSUER = process.env['UTS_ISSUER'] ?? 'http://localhost:8800';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function loopbackIssuer(value: string): URL {
+  const issuer = new URL(value);
+  if (!/^https?:$/.test(issuer.protocol) || !LOOPBACK_HOSTS.has(issuer.hostname)) {
+    throw new Error(`The local issuer must be loopback, not ${issuer.origin}`);
+  }
+  return issuer;
+}
 
 export const establishLocalUtsSession = async (
   context: BrowserContext,
   webOrigin: string
 ): Promise<void> => {
   const address = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
+  const issuer = loopbackIssuer(process.env['UTS_ISSUER'] ?? 'http://localhost:8800');
+  const fixtureBearer = process.env['UTS_DEV_FIXTURE_HANDOFF'];
+  if (fixtureBearer === undefined || fixtureBearer.length === 0) {
+    throw new Error('UTS_DEV_FIXTURE_HANDOFF is required to read the local sign-in mail');
+  }
   const page = await context.newPage();
   await page.goto(
     `${webOrigin}/users/sign_in?fakeUser=${encodeURIComponent(address)}&callbackPath=%2F`
   );
   /* Complete the issuer's own email sign-in; its link sets the browser session cookie. */
-  await page.goto(`${LOCAL_UTS_ISSUER}/signin`);
+  await page.goto(`${issuer.origin}/signin`);
   const emailInput = page.locator('input[type="email"]');
   await expect(emailInput.first()).toBeVisible();
   await emailInput.first().fill(address);
   await emailInput.first().press('Enter');
   const mailbox = await page.request.get(
-    `${LOCAL_UTS_ISSUER}/__dev/mail?to=${encodeURIComponent(address)}`
+    `${issuer.origin}/__dev/mail?to=${encodeURIComponent(address)}`,
+    { headers: { authorization: `Bearer ${fixtureBearer}` } }
   );
+  if (!mailbox.ok()) {
+    throw new Error(`The local sign-in mail answered ${mailbox.status()}`);
+  }
   const { link } = devMailSchema.parse(await mailbox.json());
-  await page.goto(link);
+  const linkUrl = new URL(link);
+  if (linkUrl.origin !== issuer.origin) {
+    throw new Error(`The sign-in link left the local issuer: ${linkUrl.origin}`);
+  }
+  await page.goto(linkUrl.href);
+  const confirmation = page.locator('form').first();
+  if ((await confirmation.count()) > 0) {
+    await confirmation.evaluate((form: HTMLFormElement) => {
+      form.requestSubmit();
+    });
+  }
   await page.close();
   await expect
     .poll(

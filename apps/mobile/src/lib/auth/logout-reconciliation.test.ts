@@ -217,21 +217,34 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
-  it('keeps a null-owned record when this account lookup finds no row', async () => {
-    // A cold legacy upgrade stored the tombstone with no cached identity. The
-    // lookup is owner-scoped, so another account finding no row proves
-    // nothing about the former account's row: the record stays until an
-    // account actually finds and deletes it, or it expires.
+  it('drops a null-owned pending lookup without a row lookup or delete', async () => {
+    // A cold legacy upgrade stored the tombstone with no cached identity. Its
+    // owner-scoped lookup can return the UTS row this session just registered,
+    // so it is never looked up or deleted; the pending lookup is dropped
+    // instead of re-reading a token that now names the signed-in account.
     cleanupMock.readState.records = [makeRecord({ userId: null, pushLookupPending: true })];
-    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
-      kind: 'token',
-      token: 'push-9',
-    });
-    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
+
+    const outcome = await attemptLogoutReconciliation('u2');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
+  });
+
+  it('keeps a null-owned recorded token without looking up or deleting its row', async () => {
+    // Recorded before the owner is known: the device token is stable across
+    // accounts, so deleting "its" row now could delete the signed-in account's
+    // fresh registration. The token stays until the 30-day expiry instead.
+    cleanupMock.readState.records = [
+      makeRecord({ userId: null, pushTokens: ['push-9'], pushLookupPending: false }),
+    ];
 
     const outcome = await attemptLogoutReconciliation('u2');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
     expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       expect.objectContaining({ userId: null, pushTokens: ['push-9'] }),

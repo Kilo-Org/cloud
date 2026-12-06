@@ -305,11 +305,21 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
  * A UTS delivery grant refuses the token form and retires exactly the row version it names, so
  * each attempt reads the token's current row first. A row the server no longer holds means the
  * token is already retired; a `success: false` answer keeps the token for the next attempt.
+ * Only a record with a known owner reaches this: a null-owned record is never looked up.
  */
 async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   lookupPending: boolean;
   outstandingTokens: string[];
 }> {
+  // A null-owned record may belong to any account, and the lookup below is
+  // owner-scoped to the signed-in one: the row it finds for the device token
+  // can be the UTS row this session just registered. Never look it up or
+  // delete it. The pending lookup is dropped because re-reading the device
+  // token would target whatever token is live now; a recorded token stays
+  // until the 30-day expiry retires the record.
+  if (record.userId === null) {
+    return { lookupPending: false, outstandingTokens: record.pushTokens };
+  }
   let lookupPending = record.pushLookupPending;
   const tokens = new Set(record.pushTokens);
   if (lookupPending) {
@@ -329,18 +339,11 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
     }
   }
 
-  // The lookup is owner-scoped: for a record whose owner is known (and is this
-  // session, or it would not be reconciled here) an absent row is retired. A
-  // null-owned record (a cold legacy upgrade with no cached identity) may
-  // belong to another account, whose row this session cannot see — an empty
-  // lookup must never discard it; only an account that finds and deletes the
-  // row, or the 30-day expiry, retires it.
-  const absentIsRetired = record.userId !== null;
+  // Only this session's own record reaches here, so an absent row is already
+  // retired: the lookup is owner-scoped and the row cannot belong to another
+  // account.
   const settled = await Promise.all(
-    [...tokens].map(async token => ({
-      token,
-      ok: await retirePushRegistration(token, absentIsRetired),
-    }))
+    [...tokens].map(async token => ({ token, ok: await retirePushRegistration(token) }))
   );
   return {
     lookupPending,
@@ -349,15 +352,14 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
 }
 
 /**
- * Retires one Expo push row by the version the server holds now. True when it
- * holds none only when `absentIsRetired`: the lookup is owner-scoped, so an
- * absent row for an unknown owner may belong to another account.
+ * Retires one Expo push row by the version the server holds now. True when the
+ * server holds none: the owner is known, so no row for that owner is retired.
  */
-async function retirePushRegistration(token: string, absentIsRetired: boolean): Promise<boolean> {
+async function retirePushRegistration(token: string): Promise<boolean> {
   try {
     const { expo } = await trpcClient.user.lookupDeliveryRegistrations.query({ expoToken: token });
     if (expo === null) {
-      return absentIsRetired;
+      return true;
     }
     const answer = await trpcClient.user.unregisterPushToken.mutate({
       registration: { id: expo.id, updatedAt: expo.updatedAt },

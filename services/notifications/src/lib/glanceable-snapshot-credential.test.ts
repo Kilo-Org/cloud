@@ -74,7 +74,10 @@ async function snapshot(vars: Record<string, unknown>) {
     ...vars,
   };
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const result = await glanceableDeliveryDeps(env as never, lifetime()).buildSnapshot(USER_ID, null);
+  const result = await glanceableDeliveryDeps(env as never, lifetime()).buildSnapshot(
+    USER_ID,
+    null
+  );
   return { result, requests, warn, env };
 }
 

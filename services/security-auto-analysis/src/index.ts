@@ -94,10 +94,7 @@ const receiver = createInternalServiceReceiver({
 
 const WEB_SCOPES = [...new Set(Object.values(WEB_ROUTES).map(route => route.scope))];
 const ALL_SCOPES = [
-  ...new Set([
-    ...WEB_SCOPES,
-    ...Object.values(CALLBACK_ROUTES).map(route => route.scope),
-  ]),
+  ...new Set([...WEB_SCOPES, ...Object.values(CALLBACK_ROUTES).map(route => route.scope)]),
 ];
 
 async function admitCallback(

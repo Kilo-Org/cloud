@@ -112,18 +112,13 @@ describe('readCodeReviewInfraSecret', () => {
       STS: sts.binding,
     };
 
-    expect(await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET')).toBe(
-      'bundle-value'
-    );
+    expect(await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-value');
     expect(store.get).not.toHaveBeenCalled();
   });
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(
-      await readCodeReviewInfraSecret(
-        { INTERNAL_API_SECRET: 'plain-value' },
-        'INTERNAL_API_SECRET'
-      )
+      await readCodeReviewInfraSecret({ INTERNAL_API_SECRET: 'plain-value' }, 'INTERNAL_API_SECRET')
     ).toBe('plain-value');
   });
 
@@ -146,10 +141,7 @@ describe('readCodeReviewInfraSecret', () => {
       /STS service binding is missing/
     );
     await expect(
-      readCodeReviewInfraSecret(
-        { ...env, SECRETS_SOURCE: 'infisical' },
-        'INTERNAL_API_SECRET'
-      )
+      readCodeReviewInfraSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'INTERNAL_API_SECRET')
     ).rejects.toThrow(/SECRETS_SOURCE/);
     expect(store.get).not.toHaveBeenCalled();
   });
@@ -176,9 +168,9 @@ describe('readCodeReviewInfraSecret', () => {
 
     // The reader returns the stored value unchanged; every caller keeps its own empty-value
     // policy.
-    expect(
-      await readCodeReviewInfraSecret(legacyEnv(store.secret), 'INTERNAL_API_SECRET')
-    ).toBe('');
+    expect(await readCodeReviewInfraSecret(legacyEnv(store.secret), 'INTERNAL_API_SECRET')).toBe(
+      ''
+    );
     expect(
       await readCodeReviewInfraSecret(
         { STS: sts.binding, SECRETS_SOURCE: 'sts' },

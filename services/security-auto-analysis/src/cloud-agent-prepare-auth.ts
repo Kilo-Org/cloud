@@ -1,7 +1,4 @@
-import type {
-  MintBinding,
-  ServiceTokensExecutionContext,
-} from '@kilocode/service-token-client';
+import type { MintBinding, ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { STS_CLOUD_AGENT_NEXT_SESSION_PREPARE } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';

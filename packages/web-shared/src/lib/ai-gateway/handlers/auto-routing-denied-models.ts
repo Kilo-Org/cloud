@@ -67,10 +67,7 @@ async function authorize(request: NextRequest): Promise<Response | null> {
   if (mode.sts && authorization?.includes(',')) {
     return Response.json({ error: 'invalid_request' }, { status: 400 });
   }
-  if (
-    mode.legacy &&
-    (!mode.sts || authorization === null || !route.isJwsBearer(authorization))
-  ) {
+  if (mode.legacy && (!mode.sts || authorization === null || !route.isJwsBearer(authorization))) {
     return legacyCheck(request, authorization);
   }
   const result = await route.verify(authorization);

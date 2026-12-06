@@ -29,9 +29,7 @@ type GatewayPolicyEnv = Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_AI_GATEWAY_
  * development. The resolved value decides the redirect and origin pins too, never the raw var.
  */
 function gatewaySenderAuth(env: GatewayPolicyEnv): string | undefined {
-  return env.STS_ENVIRONMENT === 'production'
-    ? 'sts'
-    : env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH;
+  return env.STS_ENVIRONMENT === 'production' ? 'sts' : env.AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH;
 }
 
 type PolicyCacheEntry = {

@@ -716,11 +716,10 @@ describe.each(EDGES.filter(edge => edge.variable === 'security sync sender'))(
 );
 
 describe.each(
-  EDGES.filter(
-    edge =>
-      // `apps/web` installs one sender for both edges; its legacy arm is gone, so the
-      // shared origin checks run on the sts path only.
-      ['security auto-analysis sender', 'session sync user erase sender'].includes(edge.variable)
+  EDGES.filter(edge =>
+    // `apps/web` installs one sender for both edges; its legacy arm is gone, so the
+    // shared origin checks run on the sts path only.
+    ['security auto-analysis sender', 'session sync user erase sender'].includes(edge.variable)
   )
 )('$name production origin', edge => {
   const variable =
@@ -775,7 +774,6 @@ describe.each(
     expect(String(url)).toBe(edge.url.replace(origin, loopback));
     expect(init?.redirect).toBe('error');
   });
-
 });
 
 describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_SENDER_AUTH'))(

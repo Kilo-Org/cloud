@@ -1421,5 +1421,4 @@ describe('redacted route label', () => {
     expect(line).not.toContain('secret.share.jwt.token');
     expect(line).not.toContain('/prefix');
   });
-
 });

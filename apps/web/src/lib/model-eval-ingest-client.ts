@@ -2,7 +2,10 @@ import 'server-only';
 import * as z from 'zod';
 import { STS_MODEL_EVAL_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { MODEL_EVAL_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
-import { resolveServiceSenderAuth, serviceSenderHeaders } from '@kilocode/web-shared/lib/service-sender-auth';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   fetchWithinBudget,
@@ -26,8 +29,7 @@ type ModelEvalSyncRequest = {
 };
 
 /** The Worker's production origin (`services/model-eval-ingest/wrangler.jsonc`). */
-const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN =
-  'https://model-eval-ingest.engineering-e11.workers.dev';
+const MODEL_EVAL_INGEST_PRODUCTION_ORIGIN = 'https://model-eval-ingest.engineering-e11.workers.dev';
 
 /**
  * The Worker's `/internal/sync` route admits only an STS `model-eval-ingest:internal.call`

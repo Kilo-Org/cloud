@@ -159,9 +159,7 @@ export function createServiceTokenVerifier() {
       label: contract.label ?? 'internal_service',
       scope: contract.scope,
       workloads: contract.workloads,
-      ...(contract.localWorkloads === undefined
-        ? {}
-        : { localWorkloads: contract.localWorkloads }),
+      ...(contract.localWorkloads === undefined ? {} : { localWorkloads: contract.localWorkloads }),
       legacyHeader: contract.legacyHeader ?? INTERNAL_API_KEY_HEADER,
     };
     let workload: string | undefined;

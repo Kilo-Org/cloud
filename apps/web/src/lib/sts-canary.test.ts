@@ -684,12 +684,18 @@ describe('stsCanaryVerifyUrl', () => {
       'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
       'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
     ],
-  ] as const)('pins the %s verify endpoint to the deployment own origin', (_name, runtime, url, expected) => {
-    expect(stsCanaryVerifyUrl(runtime, url)).toBe(expected);
-  });
+  ] as const)(
+    'pins the %s verify endpoint to the deployment own origin',
+    (_name, runtime, url, expected) => {
+      expect(stsCanaryVerifyUrl(runtime, url)).toBe(expected);
+    }
+  );
 
   it.each([
-    ['another environment origin', 'https://usage-ingest-staging.engineering-e11.workers.dev/usage'],
+    [
+      'another environment origin',
+      'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
+    ],
     ['another host', 'https://usage-ingest.example.test/usage'],
     ['another path', 'https://usage-ingest.engineering-e11.workers.dev/other'],
     ['a path suffix', 'https://usage-ingest.engineering-e11.workers.dev/usage/extra'],
@@ -703,6 +709,8 @@ describe('stsCanaryVerifyUrl', () => {
   });
 
   it('builds none outside Vercel, which has no STS publish environment', () => {
-    expect(stsCanaryVerifyUrl({}, 'https://usage-ingest.engineering-e11.workers.dev/usage')).toBeNull();
+    expect(
+      stsCanaryVerifyUrl({}, 'https://usage-ingest.engineering-e11.workers.dev/usage')
+    ).toBeNull();
   });
 });

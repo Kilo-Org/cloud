@@ -161,7 +161,6 @@ export function createExecutionCallbackStsCheck(): ExecutionCallbackStsCheck {
 /** The execution callback's STS check for this isolate, on the default scope registry. */
 export const executionCallbackStsCheck = createExecutionCallbackStsCheck();
 
-
 /** A request that names both credential families: refuse it, so the weaker one decides nothing. */
 export function mixedCredentials(): Response {
   logger.warn('Execution callback mixed credentials refused');

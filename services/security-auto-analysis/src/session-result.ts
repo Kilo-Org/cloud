@@ -117,11 +117,7 @@ async function fetchScopedAnalysisResult(
   if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
     return { kind: 'refused' };
   }
-  const read = await readStsToken(
-    env.STS,
-    STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
-    ctx
-  );
+  const read = await readStsToken(env.STS, STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ, ctx);
   if (read.kind !== 'token') {
     if (read.reason === 'token_unavailable') {
       throw new Error('Security analysis result credential unavailable');

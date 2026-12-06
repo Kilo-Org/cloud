@@ -385,10 +385,7 @@ describe('a fresh guard', () => {
   /** The guard alone on the dispatch route, so no key set carries over from other tests. */
   function guarded() {
     const hono = new Hono<{ Bindings: Env }>();
-    hono.use(
-      '*',
-      createBackendAuth<{ Bindings: Env }>()
-    );
+    hono.use('*', createBackendAuth<{ Bindings: Env }>());
     hono.post(REVIEW_ROUTES.dispatch.path, c => c.body(null, 202));
     return hono;
   }

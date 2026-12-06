@@ -102,7 +102,10 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   if (sts === undefined) {
     throw new Error('The STS service binding is required in sts mode');
   }
-  if (env.ENVIRONMENT === 'production' && !isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)) {
+  if (
+    env.ENVIRONMENT === 'production' &&
+    !isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)
+  ) {
     throw new Error(
       'CLOUD_AGENT_NEXT_URL must be https://cloud-agent-next.kilosessions.ai in production sts mode'
     );

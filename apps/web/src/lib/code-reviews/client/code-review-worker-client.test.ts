@@ -75,11 +75,7 @@ function setEnv(name: (typeof runtimeNames)[number], value: string | undefined):
 }
 
 /** A fresh client module: it resolves its switch from configuration when it loads. */
-async function loadClient(config: {
-  secret?: string;
-  url?: string;
-  runtime?: Runtime;
-}): Promise<{
+async function loadClient(config: { secret?: string; url?: string; runtime?: Runtime }): Promise<{
   client: typeof WorkerClientModule;
   ServiceTokenError: typeof ServiceTokenErrorClass;
 }> {

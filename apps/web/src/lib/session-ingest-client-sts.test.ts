@@ -221,22 +221,10 @@ describe('invalidateOrganizationSessionAccess, pinned sender', () => {
   });
 
   test.each([
-    [
-      'sts to a plaintext URL',
-      { url: 'http://ingest.test.example.com' },
-      'insecure_url',
-    ],
-    [
-      'sts to an unexpected host',
-      { url: 'https://ingest.example.test' },
-      'insecure_url',
-    ],
+    ['sts to a plaintext URL', { url: 'http://ingest.test.example.com' }, 'insecure_url'],
+    ['sts to an unexpected host', { url: 'https://ingest.example.test' }, 'insecure_url'],
     ['sts to a nondefault port', { url: `${INGEST_URL}:8443` }, 'insecure_url'],
-    [
-      'sts with URL userinfo',
-      { url: 'https://fixture@ingest.kilosessions.ai' },
-      'insecure_url',
-    ],
+    ['sts with URL userinfo', { url: 'https://fixture@ingest.kilosessions.ai' }, 'insecure_url'],
   ] as const)('%s fails the call; nothing is sent', async (_name, config, reason) => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const client = await loadClient(config);
@@ -256,8 +244,9 @@ describe('invalidateOrganizationSessionAccess, pinned sender', () => {
     const client = await loadClient({});
     // Read after the reset: `loadClient` reloads the registry, so this is the instance the
     // client itself imported.
-    const capture = jest.requireMock<{ captureException: jest.Mock }>('@sentry/nextjs')
-      .captureException;
+    const capture = jest.requireMock<{ captureException: jest.Mock }>(
+      '@sentry/nextjs'
+    ).captureException;
 
     await expect(
       client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID)

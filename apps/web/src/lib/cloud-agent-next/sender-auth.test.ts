@@ -39,8 +39,7 @@ function harness(overrides: Record<string, string | undefined> = {}) {
   });
   jest.resetModules();
   const mint = jest.mocked(
-    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
-      .stsCallerToken
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
   );
   mint.mockImplementation(async (_environment, request: ServiceTokenRequest) => request.scope);
   const legacyRead = jest.mocked(

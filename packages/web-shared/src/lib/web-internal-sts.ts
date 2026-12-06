@@ -95,7 +95,11 @@ export async function webInternalSenderCredential(
   // Confirmed Vercel production always mints: a stale or missing switch cannot return it to the
   // shared secret.
   const mode = webInternalSenderMode(
-    isConfirmedProductionRuntime() ? 'sts' : 'auth' in options ? options.auth : WEB_INTERNAL_SENDER_AUTH
+    isConfirmedProductionRuntime()
+      ? 'sts'
+      : 'auth' in options
+        ? options.auth
+        : WEB_INTERNAL_SENDER_AUTH
   );
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {

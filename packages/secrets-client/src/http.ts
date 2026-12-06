@@ -8,11 +8,7 @@ import {
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import {
-  FIRST_LOAD_DEADLINE_MS,
-  PendingIdentityDenialError,
-  createSecrets,
-} from './client';
+import { FIRST_LOAD_DEADLINE_MS, PendingIdentityDenialError, createSecrets } from './client';
 import type { Secrets } from './types';
 
 /**

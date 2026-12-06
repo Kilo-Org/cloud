@@ -317,7 +317,10 @@ describe('handleCliV2Sessions', () => {
   });
 
   it('requests erasure when the user has no CLI v2 sessions', async () => {
-    const mint = jest.mocked(stsCallerToken).mockReset().mockResolvedValueOnce('session-sync-token');
+    const mint = jest
+      .mocked(stsCallerToken)
+      .mockReset()
+      .mockResolvedValueOnce('session-sync-token');
     const user = await insertTestUser({ id: `oauth/sync-${crypto.randomUUID()}` });
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const outcome = await handleCliV2Sessions({

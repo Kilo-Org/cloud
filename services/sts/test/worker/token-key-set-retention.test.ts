@@ -269,7 +269,9 @@ it('keeps a list stored again while its eviction resolves the storage key', asyn
     await state.storage.deleteAlarm();
     return {
       lists: [
-        ...(await state.storage.list<{ revokedKids: string }>({ prefix: DOCUMENT_PREFIX })).values(),
+        ...(
+          await state.storage.list<{ revokedKids: string }>({ prefix: DOCUMENT_PREFIX })
+        ).values(),
       ]
         .map(document => document.revokedKids)
         .sort(),

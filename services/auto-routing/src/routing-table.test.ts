@@ -41,7 +41,6 @@ const SAMPLE_TABLE: RoutingTable = {
   },
 };
 
-
 /** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
 function mintingSts(secrets: Record<string, string | undefined>) {
   return {

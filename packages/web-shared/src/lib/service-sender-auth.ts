@@ -128,9 +128,7 @@ export function resolveServiceSenderAuth(config: {
   webOnly?: boolean;
 }): ServiceSenderAuth {
   const environment = stsEnvironmentOf(config.runtime);
-  const auth = SenderAuthSchema.safeParse(
-    environment === 'production' ? 'sts' : config.auth
-  );
+  const auth = SenderAuthSchema.safeParse(environment === 'production' ? 'sts' : config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
@@ -200,12 +198,10 @@ export async function serviceSenderHeaders(config: {
             })
           )
         )
-        .catch(
-          (error: unknown): ServiceSenderToken => ({
-            kind: 'failed',
-            failure: { errorName: error instanceof Error ? error.name : typeof error },
-          })
-        );
+        .catch((error: unknown): ServiceSenderToken => ({
+          kind: 'failed',
+          failure: { errorName: error instanceof Error ? error.name : typeof error },
+        }));
       if (read.kind === 'failed') {
         console.error(`${config.label}: no STS token; request refused`, {
           variable: config.variable,

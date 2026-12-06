@@ -163,7 +163,10 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
       API_URL
     );
     await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
-    await expect(write).rejects.toMatchObject({ reason: 'token_denied', deniedReason: 'unknown_scope' });
+    await expect(write).rejects.toMatchObject({
+      reason: 'token_denied',
+      deniedReason: 'unknown_scope',
+    });
   });
 
   it('sts without the STS binding refuses the write', async () => {

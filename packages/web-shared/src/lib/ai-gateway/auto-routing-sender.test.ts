@@ -8,7 +8,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
 }));
 
-
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import {
   BENCHMARK_ALIAS_PROMOTION_PATH,

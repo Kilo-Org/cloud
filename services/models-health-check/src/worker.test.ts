@@ -6,10 +6,7 @@ vi.mock('@kilocode/service-token-client', () => ({
   workerServiceTokensFor: () => ({ get: mint }),
 }));
 
-import {
-  MODELS_HEALTH_OUTCOME_HEADER,
-  STS_WEB_MODELS_HEALTH_READ,
-} from '@kilocode/sts-contracts';
+import { MODELS_HEALTH_OUTCOME_HEADER, STS_WEB_MODELS_HEALTH_READ } from '@kilocode/sts-contracts';
 import worker from './worker';
 
 const CANONICAL_ORIGIN = 'https://app.kilo.ai';
@@ -62,4 +59,3 @@ describe('the models health probe', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
-

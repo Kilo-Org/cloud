@@ -1,9 +1,5 @@
 import type { MintBinding } from '@kilocode/service-token-client';
-import {
-  STS_ISSUERS,
-  StsEnvironmentSchema,
-  type StsEnvironment,
-} from '@kilocode/sts-contracts';
+import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 
 /**
  * The STS settings the publish routes, the usage writer and the STS canary use. The canary keeps

@@ -71,15 +71,30 @@ describe('resolveServiceSenderAuth', () => {
     try {
       process.env.KILO_STS_WORKLOAD = 'ai-gateway';
       expect(
-        resolveServiceSenderAuth({ auth: 'sts', url: HTTPS_URL, runtime: PRODUCTION, webOnly: true })
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url: HTTPS_URL,
+          runtime: PRODUCTION,
+          webOnly: true,
+        })
       ).toEqual({ kind: 'refused', reason: 'not_web_workload' });
       // A legacy switch outside production keeps its rollback.
       expect(
-        resolveServiceSenderAuth({ auth: undefined, url: HTTPS_URL, runtime: PREVIEW, webOnly: true })
+        resolveServiceSenderAuth({
+          auth: undefined,
+          url: HTTPS_URL,
+          runtime: PREVIEW,
+          webOnly: true,
+        })
       ).toEqual({ kind: 'legacy' });
       delete process.env.KILO_STS_WORKLOAD;
       expect(
-        resolveServiceSenderAuth({ auth: 'sts', url: HTTPS_URL, runtime: PRODUCTION, webOnly: true })
+        resolveServiceSenderAuth({
+          auth: 'sts',
+          url: HTTPS_URL,
+          runtime: PRODUCTION,
+          webOnly: true,
+        })
       ).toEqual({ kind: 'sts', environment: 'production' });
     } finally {
       if (previous === undefined) delete process.env.KILO_STS_WORKLOAD;
@@ -163,10 +178,13 @@ describe('serviceSenderHeaders', () => {
   test('a failed mint is a typed retryable failure', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mint.mockRejectedValueOnce(
-      new ServiceTokenError({ reason: 'unavailable' }, {
-        audience: 'notifications',
-        scope: 'notifications:internal.call',
-      })
+      new ServiceTokenError(
+        { reason: 'unavailable' },
+        {
+          audience: 'notifications',
+          scope: 'notifications:internal.call',
+        }
+      )
     );
     const error = await caught({ kind: 'sts', environment: 'production' });
     expect((error as ServiceSenderCredentialError).failure).toEqual({
@@ -178,10 +196,13 @@ describe('serviceSenderHeaders', () => {
   test('an STS denial is a typed non-retryable failure', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mint.mockRejectedValueOnce(
-      new ServiceTokenError({ reason: 'denied', deniedReason: 'not_entitled' }, {
-        audience: 'notifications',
-        scope: 'notifications:internal.call',
-      })
+      new ServiceTokenError(
+        { reason: 'denied', deniedReason: 'not_entitled' },
+        {
+          audience: 'notifications',
+          scope: 'notifications:internal.call',
+        }
+      )
     );
     const error = await caught({ kind: 'sts', environment: 'production' });
     expect((error as ServiceSenderCredentialError).failure).toEqual({

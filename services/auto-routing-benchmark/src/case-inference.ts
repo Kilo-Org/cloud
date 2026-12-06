@@ -1199,12 +1199,9 @@ export async function createCaseInferenceDeps(
       : {
           gatewayToken: async signal => {
             if (gatewayMode !== 'sts') return null;
-            const read = await readStsToken(
-              env.STS,
-              STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
-              ctx,
-              { signal }
-            );
+            const read = await readStsToken(env.STS, STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, ctx, {
+              signal,
+            });
             return read.kind === 'token' ? read.token : null;
           },
         }),

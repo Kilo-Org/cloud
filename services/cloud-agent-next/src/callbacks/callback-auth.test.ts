@@ -137,10 +137,7 @@ describe('callbackAuth', () => {
       };
 
       expect(
-        await callbackAuth(
-          { ENVIRONMENT: 'production', STS, CALLBACK_SENDER_AUTH_WEB },
-          target
-        )
+        await callbackAuth({ ENVIRONMENT: 'production', STS, CALLBACK_SENDER_AUTH_WEB }, target)
       ).toEqual({
         kind: 'headers',
         headers: {

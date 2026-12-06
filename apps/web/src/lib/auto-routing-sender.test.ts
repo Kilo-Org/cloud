@@ -229,5 +229,4 @@ describe('the web sender', () => {
       mockWorkerUrl.value = 'https://auto-routing.kiloapps.io';
     }
   });
-
 });

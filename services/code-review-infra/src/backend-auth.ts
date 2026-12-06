@@ -151,7 +151,9 @@ function reviewRouteOf(c: Context): ReviewRouteName | null {
  * holds one STS verifier per environment, built on the first STS request, so its key set serves
  * every later request of the isolate. A fresh guard (tests) builds its own key set.
  */
-export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(): MiddlewareHandler<E> {
+export function createBackendAuth<
+  E extends { Bindings: BackendCredentialEnv },
+>(): MiddlewareHandler<E> {
   const receiver = createReceiver();
 
   return async (c, next) => {

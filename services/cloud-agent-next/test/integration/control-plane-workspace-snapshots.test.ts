@@ -2376,6 +2376,41 @@ describe('idle workspace disk checkpoint', () => {
     test.wrappers.forEach(socket => socket.close());
   });
 
+  it('keeps re-arming in the future while a create attempt owns an expired deadline', async () => {
+    const test = await setup();
+    await test.cold();
+    // A snapshot launch that times out and then retries its stop keeps the
+    // create attempt in flight for minutes after its deadline. The allocation
+    // stays `creating` and not connected, and every alarm-path re-arm used to
+    // land on that expired deadline, so the alarm fired again at once.
+    await runInDurableObject(test.sandbox, async instance => {
+      const state = await instance.getAllocationState();
+      instance['createInFlight'] = true;
+      await instance['writeAllocation'](
+        {
+          ...state,
+          kind: 'creating',
+          allocationId: crypto.randomUUID(),
+          createDeadlineAt: Date.now() - 60_000,
+          createAttempt: 1,
+          providerRef: 'mem_expired-deadline',
+        },
+        state
+      );
+    });
+    await runInDurableObject(test.sandbox, async (instance, ctx) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await instance['armAlarm'](await instance.getAllocationState());
+        // The idle-capture re-arm that follows every alarm handler.
+        await instance['captureIdleWorkspaceSnapshot']();
+        expect(await ctx.storage.getAlarm()).toBeGreaterThanOrEqual(
+          Date.now() + CONTROL_PLANE_TIMERS.sandbox.providerCreateMs - 1_000
+        );
+      }
+      expect((await instance.getAllocationState()).kind).toBe('creating');
+    });
+  });
+
   it.each([
     {
       name: 'expired',

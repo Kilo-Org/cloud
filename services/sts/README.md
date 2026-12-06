@@ -613,8 +613,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), `uts:grants.live.read` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` | none | production |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
-| `ai-gateway` | | `INTERNAL_API_SECRET` | custom staging only |
-| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
+| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | production only |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:bot-link.validate` | none | custom staging and production only |
 | `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
@@ -683,9 +682,9 @@ for production and its custom staging target. Only production holds `uts-feed:re
 `web` reads `INTERNAL_API_SECRET` from its bundle
 (`packages/web-shared/src/lib/sts-secret-reader.ts`), from `/workloads/web` if the name is there,
 else from `/shared`. The runtime reader enrolls it on the project's exact production target only;
-the custom staging target keeps its environment values. `ai-gateway` grants it to the custom
-staging target alone, because production no longer enrolls it; a rollback that re-admits the
-shared key there must restore this grant first.
+the custom staging target keeps its environment values. `ai-gateway` grants no staging secret: it
+reads bundle names only in a confirmed Vercel production deployment, so its custom staging target
+serves every name from the environment.
 
 `web` does not read `BOT_TOKEN_MINT_SECRET` from its bundle: a Vercel production deployment
 answers `410 use_uts_bot_token` on `POST /api/internal/bot-token` before it reads a credential,
@@ -695,12 +694,12 @@ grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
 `apps/web/src/production-secret-names.ts` (otherwise `sts-secret-reader.ts` reads the environment
 value instead of the STS bundle).
 
-`web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
-primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
-`POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
-`packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. Production grants them for reads; the runtime reader enrolls them on the exact
-production target only, and staging keeps its environment values. A
+`web` holds the four database URLs in staging and production, and `ai-gateway` in production alone
+(decision D67): `POSTGRES_URL`, the primary (`packages/db/src/database-url.ts`), and
+`POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read
+replicas of `packages/web-shared/src/lib/read-replicas.ts` that
+`packages/web-shared/src/lib/drizzle.ts` connects with. Only the exact production target reads
+them from the bundle; staging keeps its environment values. A
 granted name that comes back `missing` is a configuration error for the
 reader to report: a missing EU replica never routes EU reads to the primary. No other workload
 holds them: Workers reach the database through their Hyperdrive bindings.

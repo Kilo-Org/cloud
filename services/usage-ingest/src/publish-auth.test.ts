@@ -500,9 +500,9 @@ describe('protected-resource metadata', () => {
       STS_URL: LOCAL_STS_ISSUER,
       STS_ENVIRONMENT: 'staging',
     });
-    const challenge = (
-      await worker.fetch(publish(`Bearer ${SECRET}`), env)
-    ).headers.get('www-authenticate');
+    const challenge = (await worker.fetch(publish(`Bearer ${SECRET}`), env)).headers.get(
+      'www-authenticate'
+    );
     const named = /resource_metadata="([^"]+)"/.exec(challenge ?? '')?.[1];
     expect(named).toBe(`http://localhost:8787${RESOURCE_METADATA_PATH}`);
     const served = await worker.fetch(new Request(named ?? 'https://missing.test/'), env);

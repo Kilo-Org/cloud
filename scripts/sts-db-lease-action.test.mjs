@@ -349,8 +349,7 @@ test('refuses a lease answer whose fields cannot be written safely', () => {
     [
       'connectionUrl',
       leaseBody({
-        connectionUrl:
-          `postgresql://${ROLE_NAME}:@aws-0-eu-central-1.pooler.supabase.com:5432/postgres`,
+        connectionUrl: `postgresql://${ROLE_NAME}:@aws-0-eu-central-1.pooler.supabase.com:5432/postgres`,
       }),
     ],
   ]) {

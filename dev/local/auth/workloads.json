@@ -14,11 +14,7 @@
     ]
   },
   "auto-routing-benchmark": {
-    "secrets": [
-      "BENCHMARK_CASE_CAPABILITY_SECRET",
-      "INTERNAL_API_SECRET",
-      "OPENROUTER_API_KEY"
-    ],
+    "secrets": ["BENCHMARK_CASE_CAPABILITY_SECRET", "INTERNAL_API_SECRET", "OPENROUTER_API_KEY"],
     "scopes": [
       "web:auto-routing.pool-pins.write",
       "web:usage.receipts.read",

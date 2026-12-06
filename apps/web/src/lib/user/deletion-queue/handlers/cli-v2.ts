@@ -109,20 +109,16 @@ async function deleteLeafSession(
       and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
     );
   const result = scoped
-    ? await deletionFetch(
-        context,
-        `${erasureBaseUrl}/internal/account-erasure/delete-leaf`,
-        {
-          method: 'POST',
-          redirect: 'error',
-          headers: { ...credential, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requestId: context.requestId,
-            claimToken: context.claimToken,
-            sessionId,
-          }),
-        }
-      )
+    ? await deletionFetch(context, `${erasureBaseUrl}/internal/account-erasure/delete-leaf`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { ...credential, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestId: context.requestId,
+          claimToken: context.claimToken,
+          sessionId,
+        }),
+      })
     : await deletionFetch(
         context,
         `${erasureBaseUrl}/api/session/${encodeURIComponent(sessionId)}`,

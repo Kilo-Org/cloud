@@ -562,9 +562,13 @@ describe('the handoff origin pin', () => {
       })
     ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
     // The loopback issuer `STS_URL` names, not the deployment's staging environment.
-    expect(mintedWithin).toHaveBeenCalledWith(LOCAL_STS_ISSUER, STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
-      timeoutMs: 1_000,
-    });
+    expect(mintedWithin).toHaveBeenCalledWith(
+      LOCAL_STS_ISSUER,
+      STS_WEB_USAGE_RECORD_REGION_HANDOFF,
+      {
+        timeoutMs: 1_000,
+      }
+    );
     expect(secretRead).not.toHaveBeenCalled();
   });
 

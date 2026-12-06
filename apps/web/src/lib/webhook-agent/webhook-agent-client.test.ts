@@ -565,9 +565,8 @@ describe('webhook agent client credential in Vercel production', () => {
     mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.example.test';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
-    const { getWorkerTrigger: get, isWebhookAgentConfigured: configured } = await import(
-      './webhook-agent-client'
-    );
+    const { getWorkerTrigger: get, isWebhookAgentConfigured: configured } =
+      await import('./webhook-agent-client');
     const fetchSpy = jest.spyOn(global, 'fetch');
 
     // Not a destination: the validated base is null, so nothing is sent or advertised.
@@ -585,10 +584,8 @@ describe('webhook agent client credential in Vercel production', () => {
     mockConfig.WEBHOOK_AGENT_URL = 'https://hooks.kilosessions.ai';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
-    const {
-      buildInboundUrl: inbound,
-      isWebhookAgentConfigured: configured,
-    } = await import('./webhook-agent-client');
+    const { buildInboundUrl: inbound, isWebhookAgentConfigured: configured } =
+      await import('./webhook-agent-client');
 
     expect(configured()).toBe(true);
     expect(inbound('user-1', undefined, 'trigger')).toBe(

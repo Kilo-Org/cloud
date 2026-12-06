@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "कार्यपरिसराच्या तयारीची वेळ संपली",
       "errorWorkspaceSetupFailed": "वर्कस्पेस सेटअप अयशस्वी",
       "errorCredentialUpgradeRequired": "या सत्रात आवश्यक क्रेडेन्शियल अपग्रेड गहाळ आहे. पुढे जाण्यासाठी नवीन सत्र सुरू करा.",
+      "errorGithubInstallationTokenRejected": "GitHub ने रिपॉझिटरीसाठी क्रेडेन्शियल दिले नाही. थोड्या वेळाने पुन्हा प्रयत्न करा.",
       "errorAgentUnavailable": "एजंट उपलब्ध राहिला नाही",
       "errorBillingBlocked": "सॅंडबॉक्स बिलिंगसाठी अतिरिक्त क्रेडिट्स आवश्यक आहेत",
       "errorBillingUnavailable": "सॅंडबॉक्स बिलिंग किंवा क्षमता पडताळणी उपलब्ध नाही. थोड्या वेळाने पुन्हा प्रयत्न करा.",

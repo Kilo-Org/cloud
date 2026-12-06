@@ -2238,6 +2238,7 @@
       "errorPreparationTimeout": "Upłynął limit czasu przygotowania środowiska",
       "errorWorkspaceSetupFailed": "Konfiguracja przestrzeni roboczej nie powiodła się",
       "errorCredentialUpgradeRequired": "Ta sesja wymaga wymuszonego uaktualnienia poświadczeń. Rozpocznij nową sesję, aby kontynuować.",
+      "errorGithubInstallationTokenRejected": "GitHub nie wydał poświadczenia dla repozytorium. Spróbuj ponownie wkrótce.",
       "errorAgentUnavailable": "Agent stał się niedostępny",
       "errorBillingBlocked": "Rozliczanie piaskownicy wymaga dodatkowych kredytów",
       "errorBillingUnavailable": "Weryfikacja rozliczeń lub pojemności piaskownicy jest niedostępna. Spróbuj ponownie wkrótce.",

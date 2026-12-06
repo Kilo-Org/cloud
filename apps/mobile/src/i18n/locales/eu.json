@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Ingurumenaren prestaketaren denbora-muga gainditu da",
       "errorWorkspaceSetupFailed": "Lan-eremuaren konfigurazioak huts egin du",
       "errorCredentialUpgradeRequired": "Saio honi beharrezko kredentzial-berritzea falta zaio. Jarraitzeko, hasi saio berri bat.",
+      "errorGithubInstallationTokenRejected": "GitHub-ek ez zuen biltegirako kredentzialik eman. Saiatu zaitez lasterrago berriz.",
       "errorAgentUnavailable": "Agentea erabilkaitza bihurtu da",
       "errorBillingBlocked": "Sandbox-aren fakturazioak kreditu gehiago behar ditu",
       "errorBillingUnavailable": "Sandbox-aren fakturazioa edo edukieraren egiaztapena ez dago erabilgarri. Saiatu zaitez lasterrago berriz.",

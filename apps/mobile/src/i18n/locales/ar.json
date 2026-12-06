@@ -2292,6 +2292,7 @@
       "errorPreparationTimeout": "انتهت مهلة إعداد البيئة",
       "errorWorkspaceSetupFailed": "فشل إعداد مساحة العمل",
       "errorCredentialUpgradeRequired": "تنقص هذه الجلسة ترقية اعتماد مطلوبة. ابدأ جلسة جديدة للمتابعة.",
+      "errorGithubInstallationTokenRejected": "لم يصدر GitHub اعتمادًا للمستودع. حاول مجددًا قريبًا.",
       "errorAgentUnavailable": "لم يعد الوكيل متاحًا",
       "errorBillingBlocked": "تتطلب فوترة الصندوق الرملي رصيدًا إضافيًا",
       "errorBillingUnavailable": "تعذّر التحقق من فوترة الصندوق الرملي أو سعته. حاول مجددًا قريبًا.",

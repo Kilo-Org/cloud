@@ -73,6 +73,8 @@ const MESSAGE_KEYS = {
   'Importing session': 'agentChat.newSession.importingSession',
   'Warm workspace reused': 'agentChat.preparation.detailWarmWorkspaceReused',
   'Session restore incomplete': 'agentChat.preparation.stepRestoreIncomplete',
+  'GitHub did not issue a repository credential. Try again shortly':
+    'agentChat.preparation.errorGithubInstallationTokenRejected',
   'Preparation did not complete': 'agentChat.preparation.errorPreparationDidNotComplete',
 } satisfies Record<string, string>;
 
@@ -85,6 +87,7 @@ const ERROR_KEYS = {
   preparation_timeout: 'agentChat.preparation.errorPreparationTimeout',
   workspace_setup_failed: 'agentChat.preparation.errorWorkspaceSetupFailed',
   credential_upgrade_required: 'agentChat.preparation.errorCredentialUpgradeRequired',
+  github_installation_token_rejected: 'agentChat.preparation.errorGithubInstallationTokenRejected',
   // No copy of its own yet: a new key needs all 87 catalogs. It reads like a workspace failure.
   repository_access_failed: 'agentChat.preparation.errorWorkspaceSetupFailed',
   agent_unavailable: 'agentChat.preparation.errorAgentUnavailable',

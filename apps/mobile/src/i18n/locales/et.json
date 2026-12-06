@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Keskkonna ettevalmistus aegus",
       "errorWorkspaceSetupFailed": "Tööruumi seadistamine ebaõnnestus",
       "errorCredentialUpgradeRequired": "Selles seansis puudub nõutav volituse uuendus. Jätkamiseks alusta uut seanssi.",
+      "errorGithubInstallationTokenRejected": "GitHub ei väljastanud repositooriumi volitust. Proovi varsti uuesti.",
       "errorAgentUnavailable": "Agent pole enam saadaval",
       "errorBillingBlocked": "Liivakasti arveldus nõuab täiendavaid krediite",
       "errorBillingUnavailable": "Liivakasti arvelduse või mahutavuse kontroll pole saadaval. Proovi varsti uuesti.",

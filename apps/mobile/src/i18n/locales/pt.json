@@ -2852,6 +2852,7 @@
       "errorPreparationTimeout": "O tempo limite da preparação do ambiente foi excedido",
       "errorWorkspaceSetupFailed": "Falha na configuração da área de trabalho",
       "errorCredentialUpgradeRequired": "Falta uma atualização de credenciais obrigatória nesta sessão. Inicie uma nova sessão para continuar.",
+      "errorGithubInstallationTokenRejected": "O GitHub não emitiu uma credencial para o repositório. Tente novamente em breve.",
       "errorAgentUnavailable": "O agente ficou indisponível",
       "errorBillingBlocked": "A faturação da sandbox exige créditos adicionais",
       "errorBillingUnavailable": "A verificação de faturação ou capacidade da sandbox está indisponível. Tente novamente em breve.",

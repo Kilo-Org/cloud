@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "کاتی ئامادەکردنی ژینگە تەواو بوو",
       "errorWorkspaceSetupFailed": "ڕێکخستنی بۆشایی کار سەرکەوتوو نەبوو",
       "errorCredentialUpgradeRequired": "ئەم دانیشتنە نوێکردنەوەیەکی پێویستی شایستەیی لێ کەمیوە. بۆ بەردەوامبوون، دانیشتنێکی نوێ دەستپێبکە.",
+      "errorGithubInstallationTokenRejected": "GitHub شایستەیی بۆ کۆگا پێنەدا. بەم زووانە دووبارە هەوڵ بدە.",
       "errorAgentUnavailable": "بریکار بەردەست نەما",
       "errorBillingBlocked": "پارەدانی سەندبۆکس پێویستی بە کرێدیتی زیاتر هەیە",
       "errorBillingUnavailable": "پشکنینی پارەدان یان بڕی سەندبۆکس بەردەست نییە. بەم زووانە دووبارە هەوڵ بدە.",

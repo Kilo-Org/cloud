@@ -2184,6 +2184,7 @@
       "errorPreparationTimeout": "Đã quá thời gian chuẩn bị môi trường",
       "errorWorkspaceSetupFailed": "Thiết lập vùng làm việc thất bại",
       "errorCredentialUpgradeRequired": "Phiên này thiếu bản nâng cấp thông tin đăng nhập bắt buộc. Hãy bắt đầu phiên mới để tiếp tục.",
+      "errorGithubInstallationTokenRejected": "GitHub không cấp thông tin đăng nhập cho kho mã. Vui lòng thử lại sau ít phút.",
       "errorAgentUnavailable": "Agent đã không còn khả dụng",
       "errorBillingBlocked": "Việc thanh toán sandbox cần thêm tín dụng",
       "errorBillingUnavailable": "Không thể xác minh thanh toán hoặc dung lượng sandbox. Vui lòng thử lại sau ít phút.",

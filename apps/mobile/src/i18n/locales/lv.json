@@ -2799,6 +2799,7 @@
       "errorPreparationTimeout": "Vides sagatavošanai iestājās noilgums",
       "errorWorkspaceSetupFailed": "Darbvietas iestatīšana neizdevās",
       "errorCredentialUpgradeRequired": "Šai sesijai trūkst nepieciešamās akreditācijas datu atjauninājuma. Lai turpinātu, sāciet jaunu sesiju.",
+      "errorGithubInstallationTokenRejected": "GitHub neizsniedza repozitorija akreditācijas datus. Drīzumā mēģiniet vēlreiz.",
       "errorAgentUnavailable": "Aģents kļuva nepieejams",
       "errorBillingBlocked": "Smilškastes norēķināmās sistēmas darbībai nepieciešami papildu kredīti",
       "errorBillingUnavailable": "Smilškastes norēķinu vai ietilpības pārbaude nav pieejama. Drīzumā mēģiniet vēlreiz.",

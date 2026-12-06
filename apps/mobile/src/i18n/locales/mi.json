@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Kua pau te wā o te whakaritenga taiao",
       "errorWorkspaceSetupFailed": "I rahua te whakaritenga o te wāhi mahi",
       "errorCredentialUpgradeRequired": "Kua ngaro te whakapakari tūtohu e hiahiatia ana i tēnei nohonga. Tīmatahia tētahi nohonga hou hei haere tonu.",
+      "errorGithubInstallationTokenRejected": "Kāore a GitHub i tuku tūtohu mō te putunga waehere. Tāmata anō ā kō ake.",
       "errorAgentUnavailable": "Kua kore te kaiāwhina e wātea",
       "errorBillingBlocked": "E hiahiatia ana he tāpa inamata atu mō te utu pāpoke",
       "errorBillingUnavailable": "Kāore e wātea ana te tirotiro utu pāpoke, āhei rānei. Tāmata anō ā kō ake.",

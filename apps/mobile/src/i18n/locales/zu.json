@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Ukulungisa kwaphela isikhathi",
       "errorWorkspaceSetupFailed": "Ukusetha kwendawo yokusebenza kwehlulekile",
       "errorCredentialUpgradeRequired": "Le seshini ayinakho ukuthuthukiswa okudingekayo kwekredenshali. Qala iseshini entsha ukuze uqhubeke.",
+      "errorGithubInstallationTokenRejected": "I-GitHub ayikhiphanga ikredenshali yesitoreji. Zama futhi maduze.",
       "errorAgentUnavailable": "I-agent ayisatholakali",
       "errorBillingBlocked": "Inkokhelo yesandbox idinga ama-credit okwengeziwe",
       "errorBillingUnavailable": "Inkokhelo yesandbox noma ukuqinisekiswa kwamandla awo akutholakali. Zama futhi maduze.",

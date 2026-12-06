@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Përgatitjes së mjedisit i mbaroi koha",
       "errorWorkspaceSetupFailed": "Konfigurimi i hapësirës së punës dështoi",
       "errorCredentialUpgradeRequired": "Këtij sesioni i mungon një përmirësim i kërkuar i kredencialeve. Nis një sesion të ri për të vazhduar.",
+      "errorGithubInstallationTokenRejected": "GitHub nuk lëshoi një kredencial për depon. Provo së shpejti.",
       "errorAgentUnavailable": "Agjenti nuk është më i disponueshëm",
       "errorBillingBlocked": "Faturimi i sandbox-ut kërkon kredi shtesë",
       "errorBillingUnavailable": "Verifikimi i faturimit ose i kapacitetit të sandbox-ut nuk është i disponueshëm. Provo së shpejti.",

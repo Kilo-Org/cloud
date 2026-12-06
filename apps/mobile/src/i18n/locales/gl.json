@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "A preparación do contorno esgotou o tempo de espera",
       "errorWorkspaceSetupFailed": "Fallou a configuración do espazo de traballo",
       "errorCredentialUpgradeRequired": "Esta sesión carece dunha actualización de credenciais necesaria. Inicia unha nova sesión para continuar.",
+      "errorGithubInstallationTokenRejected": "GitHub non emitiu ningunha credencial para o repositorio. Téntao de novo nun momento.",
       "errorAgentUnavailable": "O axente deixou de estar dispoñible",
       "errorBillingBlocked": "O pagamento da sandbox require créditos adicionais",
       "errorBillingUnavailable": "A verificación de pagamento ou capacidade da sandbox non está dispoñible. Téntao de novo nun momento.",

@@ -2184,6 +2184,7 @@
       "errorPreparationTimeout": "Time-out bij omgevingsvoorbereiding",
       "errorWorkspaceSetupFailed": "Workspace-instelling is mislukt",
       "errorCredentialUpgradeRequired": "Deze sessie mist een vereiste upgrade van inloggegevens. Start een nieuwe sessie om verder te gaan.",
+      "errorGithubInstallationTokenRejected": "GitHub heeft geen inloggegevens voor de repository uitgegeven. Probeer het later opnieuw.",
       "errorAgentUnavailable": "De agent is niet meer beschikbaar",
       "errorBillingBlocked": "Sandbox-facturering vereist extra credits",
       "errorBillingUnavailable": "Sandbox-facturering of capaciteitsverificatie is niet beschikbaar. Probeer het later opnieuw.",

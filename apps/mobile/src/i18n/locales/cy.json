@@ -2958,6 +2958,7 @@
       "errorPreparationTimeout": "Mae paratoi'r amgylchedd wedi mynd dros ei amser",
       "errorWorkspaceSetupFailed": "Methodd gosod y weithfan",
       "errorCredentialUpgradeRequired": "Nid yw'r sesiwn hon wedi derbyn diweddariad credensialau gofynnol. Cychwynwch sesiwn newydd i barhau.",
+      "errorGithubInstallationTokenRejected": "Ni roddodd GitHub gredensial ar gyfer y storfa. Ceisiwch eto yn fuan.",
       "errorAgentUnavailable": "Nid yw'r asiant ar gael",
       "errorBillingBlocked": "Mae bilio'r blwch tywod yn gofyn am gredydau ychwanegol",
       "errorBillingUnavailable": "Nid yw gwirio bilio na chynhwysedd y blwch tywod ar gael. Ceisiwch eto yn fuan.",

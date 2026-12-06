@@ -2748,6 +2748,7 @@
       "errorPreparationTimeout": "వాతావరణ సిద్ధత సమయం ముగిసింది",
       "errorWorkspaceSetupFailed": "వర్క్‌స్పేస్ సెటప్ విఫలమైంది",
       "errorCredentialUpgradeRequired": "ఈ సెషన్‌లో అవసరమైన క్రెడెన్షియల్ అప్‌గ్రేడ్ లేదు. కొనసాగడానికి కొత్త సెషన్ ప్రారంభించండి.",
+      "errorGithubInstallationTokenRejected": "GitHub రిపోజిటరీ కోసం క్రెడెన్షియల్‌ను జారీ చేయలేదు. త్వరలో మళ్లీ ప్రయత్నించండి.",
       "errorAgentUnavailable": "ఏజెంట్ అందుబాటులో లేకుండా పోయింది",
       "errorBillingBlocked": "సాండ్‌బాక్స్ బిల్లింగ్‌కు అదనపు క్రెడిట్లు అవసరం",
       "errorBillingUnavailable": "సాండ్‌బాక్స్ బిల్లింగ్ లేదా కెపాసిటీ ధృవీకరణ అందుబాటులో లేదు. త్వరలో మళ్లీ ప్రయత్నించండి.",

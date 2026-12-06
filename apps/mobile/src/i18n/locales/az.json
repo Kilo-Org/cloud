@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Mühit hazırlığının vaxtı bitdi",
       "errorWorkspaceSetupFailed": "İş sahəsi quraşdırması uğursuz oldu",
       "errorCredentialUpgradeRequired": "Bu seansta tələb olunan kimlik sertifikatı yenilənməsi yoxdur. Davam etmək üçün yeni seans başladın.",
+      "errorGithubInstallationTokenRejected": "GitHub repozitoriya üçün kimlik sertifikatı vermədi. Bir azdan yenidən cəhd edin.",
       "errorAgentUnavailable": "Agent əlçatmaz oldu",
       "errorBillingBlocked": "Sandbox billing üçün əlavə kredit tələb olunur",
       "errorBillingUnavailable": "Sandbox billing və ya tutum yoxlanışı əlçatmazdır. Bir azdan yenidən cəhd edin.",

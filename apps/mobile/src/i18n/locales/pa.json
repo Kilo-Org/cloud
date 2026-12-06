@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "ਵਾਤਾਵਰਣ ਤਿਆਰੀ ਦਾ ਸਮਾਂ ਸਮਾਪਤ",
       "errorWorkspaceSetupFailed": "ਵਰਕਸਪੇਸ ਸੈੱਟਅੱਪ ਅਸਫਲ",
       "errorCredentialUpgradeRequired": "ਇਸ ਸੈਸ਼ਨ ਵਿੱਚ ਲੋੜੀਂਦਾ ਕ੍ਰੈਡੈਂਸ਼ੀਅਲ ਅੱਪਗ੍ਰੇਡ ਮੌਜੂਦ ਨਹੀਂ ਹੈ। ਜਾਰੀ ਰੱਖਣ ਲਈ ਨਵਾਂ ਸੈਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ।",
+      "errorGithubInstallationTokenRejected": "GitHub ਨੇ ਰਿਪੋਜ਼ਿਟਰੀ ਲਈ ਕ੍ਰੈਡੈਂਸ਼ੀਅਲ ਜਾਰੀ ਨਹੀਂ ਕੀਤਾ। ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
       "errorAgentUnavailable": "ਏਜੰਟ ਉਪਲਬਧ ਨਹੀਂ ਰਿਹਾ",
       "errorBillingBlocked": "ਸੈਂਡਬਾਕਸ ਬਿਲਿੰਗ ਲਈ ਵਾਧੂ ਕ੍ਰੈਡਿਟ ਲੋੜੀਦੇ ਹਨ",
       "errorBillingUnavailable": "ਸੈਂਡਬਾਕਸ ਬਿਲਿੰਗ ਜਾਂ ਸਮਰੱਥਾ ਪੁਸ਼ਟੀ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",

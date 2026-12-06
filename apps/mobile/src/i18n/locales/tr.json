@@ -2184,6 +2184,7 @@
       "errorPreparationTimeout": "Ortam hazırlama zaman aşımına uğradı",
       "errorWorkspaceSetupFailed": "Çalışma alanı kurulumu başarısız oldu",
       "errorCredentialUpgradeRequired": "Bu oturumda gerekli bir kimlik bilgisi yükseltmesi eksik. Devam etmek için yeni bir oturum başlatın.",
+      "errorGithubInstallationTokenRejected": "GitHub depo için kimlik bilgisi yayınlamadı. Kısa süre sonra tekrar deneyin.",
       "errorAgentUnavailable": "Aracı kullanılamaz hale geldi",
       "errorBillingBlocked": "Kum havuzu faturalandırması ek kredi gerektiriyor",
       "errorBillingUnavailable": "Kum havuzu faturalandırma veya kapasite doğrulaması kullanılamıyor. Kısa süre sonra tekrar deneyin.",

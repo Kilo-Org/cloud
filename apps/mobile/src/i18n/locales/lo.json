@@ -2702,6 +2702,7 @@
       "errorPreparationTimeout": "ການກຽມສະພາບແວດລ້ອມໝົດເວລາ",
       "errorWorkspaceSetupFailed": "ຕັ້ງຄ່າ Workspace ບໍ່ສຳເລັດ",
       "errorCredentialUpgradeRequired": "session ນີ້ຂາດການອັບເກຣດ credential ທີ່ຕ້ອງການ. ເລີ່ມ session ໃໝ່ເພື່ອສືບຕໍ່.",
+      "errorGithubInstallationTokenRejected": "GitHub ບໍ່ໄດ້ອອກ credential ສຳລັບ repository. ລອງໃໝ່ອີກບໍ່ດົນ.",
       "errorAgentUnavailable": "agent ບໍ່ສາມາດໃຊ້ງານໄດ້ອີກ",
       "errorBillingBlocked": "ການຊຳລະຄ່າ sandbox ຕ້ອງການເຄຣດິດເພີ່ມ",
       "errorBillingUnavailable": "ບໍ່ສາມາດກວດສອບການຊຳລະຄ່າ ຫຼື ຄວາມສາມາດຂອງ sandbox ໄດ້. ລອງໃໝ່ອີກບໍ່ດົນ.",

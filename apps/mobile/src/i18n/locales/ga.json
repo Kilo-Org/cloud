@@ -2905,6 +2905,7 @@
       "errorPreparationTimeout": "Chuaigh ullmhú na timpeallachta thar am",
       "errorWorkspaceSetupFailed": "Theip ar shocrú an spáis oibre",
       "errorCredentialUpgradeRequired": "Tá uasghrádú deimhnithe de dhíth ar an seisiún seo. Tosaigh seisiún nua chun dul ar aghaidh.",
+      "errorGithubInstallationTokenRejected": "Níor eisigh GitHub deimhniú don stór. Bain triail as arís go luath.",
       "errorAgentUnavailable": "Níl an gníomhaire ar fáil a thuilleadh",
       "errorBillingBlocked": "Teastaíonn creidmheasanna breise le haghaidh billeála an bhosca gainimh",
       "errorBillingUnavailable": "Níl fíorú billeála nó toilleadh an bhosca gainimh ar fáil. Bain triail as arís go luath.",

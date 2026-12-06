@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "ಪರಿಸರ ಸಿದ್ಧತೆಯ ಅವಧಿ ಮೀರಿದೆ",
       "errorWorkspaceSetupFailed": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸೆಟಪ್ ವಿಫಲವಾಗಿದೆ",
       "errorCredentialUpgradeRequired": "ಈ ಸೆಷನ್‌ನಲ್ಲಿ ಅಗತ್ಯ ಕ್ರೆಡೆನ್ಶಿಯಲ್ ಅಪ್‌ಗ್ರೇಡ್ ಇಲ್ಲ. ಮುಂದುವರಿಸಲು ಹೊಸ ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ.",
+      "errorGithubInstallationTokenRejected": "GitHub ರೆಪೊಸಿಟರಿಗೆ ಕ್ರೆಡೆನ್ಶಿಯಲ್ ನೀಡಿಲ್ಲ. ಕೆಲವೇ ಸಮಯದಲ್ಲಿ ಮರುಪ್ರಯತ್ನಿಸಿ.",
       "errorAgentUnavailable": "ಏಜೆಂಟ್ ಲಭ್ಯವಿಲ್ಲ",
       "errorBillingBlocked": "ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಬಿಲ್ಲಿಂಗ್‌ಗೆ ಹೆಚ್ಚುವರಿ ಕ್ರೆಡಿಟ್‌ಗಳು ಬೇಕಾಗಿವೆ",
       "errorBillingUnavailable": "ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಬಿಲ್ಲಿಂಗ್ ಅಥವಾ ಸಾಮರ್ಥ್ಯ ಪರಿಶೀಲನೆ ಲಭ್ಯವಿಲ್ಲ. ಕೆಲವೇ ಸಮಯದಲ್ಲಿ ಮರುಪ್ರಯತ್ನಿಸಿ.",

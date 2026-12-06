@@ -2159,6 +2159,7 @@
       "errorPreparationTimeout": "Persiapan lingkungan habis waktu",
       "errorWorkspaceSetupFailed": "Penyiapan workspace gagal",
       "errorCredentialUpgradeRequired": "Sesi ini memerlukan peningkatan kredensial. Mulai sesi baru untuk melanjutkan.",
+      "errorGithubInstallationTokenRejected": "GitHub tidak menerbitkan kredensial untuk repositori. Coba lagi sebentar lagi.",
       "errorAgentUnavailable": "Agen tidak lagi tersedia",
       "errorBillingBlocked": "Penagihan sandbox memerlukan kredit tambahan",
       "errorBillingUnavailable": "Verifikasi penagihan atau kapasitas sandbox tidak tersedia. Coba lagi sebentar lagi.",

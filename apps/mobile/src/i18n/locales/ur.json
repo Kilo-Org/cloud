@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "ماحول کی تیاری کا وقت ختم ہو گیا",
       "errorWorkspaceSetupFailed": "ورک اسپیس سیٹ اپ ناکام رہا",
       "errorCredentialUpgradeRequired": "اس سیشن میں ایک ضروری کریڈنشل اپ گریڈ موجود نہیں ہے۔ جاری رکھنے کے لیے نیا سیشن شروع کریں۔",
+      "errorGithubInstallationTokenRejected": "GitHub نے ریپوزٹری کے لیے کریڈنشل جاری نہیں کیا۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔",
       "errorAgentUnavailable": "ایجنٹ دستیاب نہیں رہی",
       "errorBillingBlocked": "سینڈ باکس بلنگ کے لیے اضافی کریڈٹس درکار ہیں",
       "errorBillingUnavailable": "سینڈ باکس بلنگ یا گنجائش کی تصدیق دستیاب نہیں ہے۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔",

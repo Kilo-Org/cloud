@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Preparasyon anviwònman an depase limit tan",
       "errorWorkspaceSetupFailed": "Konfigirasyon espas travay echwe",
       "errorCredentialUpgradeRequired": "Sesyon sa a manke yon ajou kredansyèl ki rekisi. Kòmanse yon nouvo sesyon pou w kontinye.",
+      "errorGithubInstallationTokenRejected": "GitHub pa t bay yon kredansyèl pou repozitwa a. Eseye ankò nan yon ti kras.",
       "errorAgentUnavailable": "Ajan an vin pa disponib",
       "errorBillingBlocked": "Faktirasyon sandbox bezwen plis kredi",
       "errorBillingUnavailable": "Verifikasyon faktirasyon oswa kapasite sandbox pa disponib. Eseye ankò nan yon ti kras.",

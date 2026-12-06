@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Ортаны дайындау уақыты бітті",
       "errorWorkspaceSetupFailed": "Жұмыс кеңістігін баптау сәтсіз аяқталды",
       "errorCredentialUpgradeRequired": "Бұл сессияда қажетті тіркелгі деректерін жаңарту жоқ. Жалғастыру үшін жаңа сессия бастаңыз.",
+      "errorGithubInstallationTokenRejected": "GitHub репозиторий үшін тіркелгі деректерін бермеді. Жақын арада қайта байқап көріңіз.",
       "errorAgentUnavailable": "Агент қолжетімсіз болып қалды",
       "errorBillingBlocked": "Құмсәттің төленуі қосымша кредиттерді қажет етеді",
       "errorBillingUnavailable": "Құмсәттің төленуін немесе сыйымдылығын тексеру қолжетімсіз. Жақын арада қайта байқап көріңіз.",

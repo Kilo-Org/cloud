@@ -16,6 +16,8 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE =
   'git-token-service:bitbucket-workspace-access-token';
 export const BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE =
   'git-token-service:bitbucket-code-review:pull-request';
+export const BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE =
+  'git-token-service:bitbucket-code-review:pull-request-summary';
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE =
   'git-token-service:bitbucket-code-review:webhook-ensure';
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE =

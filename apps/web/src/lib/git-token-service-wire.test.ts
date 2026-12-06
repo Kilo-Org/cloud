@@ -20,6 +20,7 @@ import {
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
+  fetchBitbucketCodeReviewSummaryFromTokenService,
   fetchBitbucketPullRequestFromTokenService,
   fetchBitbucketRepositoriesFromTokenService,
 } from './integrations/platforms/bitbucket/token-service-client';
@@ -40,6 +41,7 @@ const mockGitLab = jest.fn();
 const mockList = jest.fn();
 const mockWorkspace = jest.fn();
 const mockPullRequest = jest.fn();
+const mockSummary = jest.fn();
 const mockProviderFetch = jest.fn();
 let mockDestination = 'http://127.0.0.1:8802';
 const mockBrowserSetup = jest.fn();
@@ -121,7 +123,7 @@ jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-serv
         fetch: typeof fetch;
         authorizationService: { getAuthorization: jest.Mock; invalidateAuthorization: jest.Mock };
       }
-    ) => { getPullRequest: jest.Mock };
+    ) => { getPullRequest: jest.Mock; getCodeReviewSummary: jest.Mock };
   }>('../../../../services/git-token-service/src/bitbucket-code-review-service');
   return {
     ...actual,
@@ -136,6 +138,7 @@ jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-serv
         });
       }
       override getPullRequest = mockPullRequest;
+      override getCodeReviewSummary = mockSummary;
     },
   };
 });
@@ -186,6 +189,7 @@ const gitlab = '/internal/gitlab/credentials';
 const bbList = '/internal/bitbucket/repositories';
 const bbToken = '/internal/bitbucket/workspace-access-token';
 const bbPr = '/internal/bitbucket/code-review/pull-request';
+const bbSummary = '/internal/bitbucket/code-review/pull-request-summary';
 const bbEnsure = '/internal/bitbucket/code-review/webhooks/ensure';
 const bbDelete = '/internal/bitbucket/code-review/webhooks/delete';
 
@@ -317,6 +321,7 @@ it.each(['sts', 'legacy'] as const)(
       providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
     });
     mockPullRequest.mockResolvedValue({ success: false, reason: 'not_found' });
+    mockSummary.mockResolvedValue({ success: true, summary: null });
     const hookId = '66666666-6666-4666-8666-666666666666';
     const unrelatedId = '77777777-7777-4777-8777-777777777777';
     const events = [
@@ -413,6 +418,13 @@ it.each(['sts', 'legacy'] as const)(
       repository,
       pullRequestId: 17,
     });
+    await fetchBitbucketCodeReviewSummaryFromTokenService({
+      botUserId: bot,
+      organizationId,
+      workspace,
+      repository,
+      pullRequestId: 17,
+    });
     await expect(
       ensureBitbucketWorkspaceWebhookFromTokenService({
         managerUserId: bot,
@@ -466,6 +478,12 @@ it.each(['sts', 'legacy'] as const)(
       ...repository,
       pullRequestId: 17,
     });
+    expect(mockSummary).toHaveBeenCalledWith({
+      owner: botOwner,
+      ...workspace,
+      ...repository,
+      pullRequestId: 17,
+    });
     expect(mockWorkspace.mock.calls.map(([owner]) => owner)).toEqual([
       org,
       botOwner,
@@ -484,12 +502,13 @@ it.each(['sts', 'legacy'] as const)(
       bbList,
       bbToken,
       bbPr,
+      bbSummary,
       bbEnsure,
       bbDelete,
     ];
     expect(sent.map(call => call.path)).toEqual(expectedWire);
     expect(sent.map(call => call.status)).toEqual([
-      200, 409, 200, 200, 200, 200, 200, 200, 403, 200, 200, 200, 200,
+      200, 409, 200, 200, 200, 200, 200, 200, 403, 200, 200, 200, 200, 200,
     ]);
     const credentialRoutes = new Set<string>([ghToken, gitlab, bbToken]);
     expect(

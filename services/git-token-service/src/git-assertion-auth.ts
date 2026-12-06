@@ -177,6 +177,13 @@ const UTS_ASSERTION_ROUTES: Partial<
     gate: 'bitbucketCodeReviewPullRequest',
     workflow: true,
   },
+  '/internal/bitbucket/code-review/pull-request-summary': {
+    // The summary read is the same purpose-bound Code Reviewer pull-request
+    // read, so it shares the gate and the existing grant scopes.
+    gate: 'bitbucketCodeReviewPullRequest',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
   '/internal/bitbucket/code-review/webhooks/ensure': {
     gate: 'bitbucketCodeReviewWebhookEnsure',
     workflow: true,

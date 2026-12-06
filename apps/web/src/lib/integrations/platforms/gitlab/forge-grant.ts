@@ -41,6 +41,25 @@ type GitLabForgeGrantEnrollment =
   | 'unavailable'
   | 'connection_changed';
 
+/** The credential version the preparation just wrote for one project, or null when unreadable. */
+async function readPreparedCredentialVersion(
+  integrationId: string,
+  projectId: string
+): Promise<number | null> {
+  const [row] = await db
+    .select({ version: platform_access_token_credentials.credential_version })
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, integrationId),
+        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+        eq(platform_access_token_credentials.provider_resource_id, projectId)
+      )
+    )
+    .limit(1);
+  return row?.version ?? null;
+}
+
 export async function enrollGitLabForgeGrant(
   owner: AgentConfigOwner,
   userId: string,
@@ -96,12 +115,15 @@ export async function enrollGitLabForgeGrant(
 
   const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
-  const digests = new Map<string, string>();
+  const prepared = new Map<string, { digest: string; credentialVersion: number | null }>();
   // A grant that enrolment does not bind is left in place: a durable grant does not expire, and it
   // cannot release a credential because the release path requires the exact active binding.
   for (const projectId of projectIds) {
     const token = await prepareProject(snapshot.integration, projectId, actor);
-    digests.set(projectId, createHash('sha256').update(token).digest('hex'));
+    prepared.set(projectId, {
+      digest: createHash('sha256').update(token).digest('hex'),
+      credentialVersion: await readPreparedCredentialVersion(snapshot.integration.id, projectId),
+    });
   }
 
   // Enrolment rotates and binds project credentials, and the binding lives in the integration
@@ -155,12 +177,15 @@ export async function enrollGitLabForgeGrant(
     const projects: GitLabForgeGrantBinding['projects'] = {};
     for (const row of rows) {
       if (row.project === null) return false;
-      const tokenDigest = digests.get(row.project);
-      if (tokenDigest === undefined) return false;
+      const entry = prepared.get(row.project);
+      if (entry === undefined) return false;
+      // The digest and the version must be the pair the preparation produced: pairing an old
+      // digest with a newer stored version would bind a credential the caller never prepared.
+      if (entry.credentialVersion === null || entry.credentialVersion !== row.version) return false;
       projects[row.project] = {
         credential_id: row.id,
         credential_version: row.version,
-        token_digest: tokenDigest,
+        token_digest: entry.digest,
       };
     }
     if (rows.length !== projectIds.length) return false;

@@ -30,7 +30,7 @@ export async function setCodeReviewEnabled(params: {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
-    await setAgentEnabledForOwner(
+    const written = await setAgentEnabledForOwner(
       params.owner,
       'code_review',
       params.platform,
@@ -38,8 +38,6 @@ export async function setCodeReviewEnabled(params: {
       params.workGrantConsent
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
-      // The toggle's own write is the one settlement fenced by, captured before enrolment runs.
-      const written = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
       try {
         await enrollSelectedGitLabProjects(params.owner, params.createdBy);
       } catch (error) {
@@ -49,6 +47,7 @@ export async function setCodeReviewEnabled(params: {
           previousConfig: existingConfig,
           writtenConfigRevision: written?.config_revision,
           writtenUpdatedAt: written?.updated_at,
+          inserted: false,
         });
         throw error;
       }

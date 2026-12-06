@@ -21,6 +21,8 @@ export type SettleFailedCodeReviewWriteInput = {
   /** The revision and timestamp this request's own write produced. */
   writtenConfigRevision: number | undefined;
   writtenUpdatedAt: string | undefined;
+  /** True only when this request's own write created the row. */
+  inserted: boolean;
 };
 
 /**
@@ -45,7 +47,7 @@ export async function settleFailedCodeReviewWrite(
     eq(agent_configs.updated_at, input.writtenUpdatedAt)
   );
   if (input.previousConfig === null || input.previousConfig === undefined) {
-    await db.delete(agent_configs).where(fence);
+    if (input.inserted) await db.delete(agent_configs).where(fence);
     return;
   }
   await db

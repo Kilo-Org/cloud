@@ -789,7 +789,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        await upsertAgentConfig({
+        const previousConfigRow = await getAgentConfig(
+          input.organizationId,
+          'code_review',
+          platform
+        );
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
@@ -827,10 +832,22 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          await enrollSelectedGitLabProjects(
-            { type: 'org', id: input.organizationId },
-            ctx.user.id
-          );
+          try {
+            await enrollSelectedGitLabProjects(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id
+            );
+          } catch (error) {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: previousConfigRow,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error;
+          }
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -1220,6 +1237,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               previousConfig: previousConfigRow,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
             });
             throw error;
           }

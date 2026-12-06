@@ -331,6 +331,11 @@ export async function upsertAgentConfigForOwner(
   };
 
   const written = await db.transaction(async tx => {
+    const [existing] = await tx
+      .select({ id: agent_configs.id })
+      .from(agent_configs)
+      .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
+      .limit(1);
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
@@ -353,10 +358,14 @@ export async function upsertAgentConfigForOwner(
         set: updateSet,
       })
       .returning();
+    const inserted = existing === undefined;
     if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
-      return { retirements: [], row };
+      return { retirements: [], row: { ...row, inserted } };
     }
-    return { retirements: await completeReviewConfigWrite(tx, row, apply, previous), row };
+    return {
+      retirements: await completeReviewConfigWrite(tx, row, apply, previous),
+      row: { ...row, inserted },
+    };
   });
   await publishWorkGrantRetirements(written.retirements);
 
@@ -452,7 +461,7 @@ export async function setAgentEnabledForOwner(
   isEnabled: boolean,
   workGrantConsent?: ReviewWorkGrantConsent
 ) {
-  const retirements = await db.transaction(async tx => {
+  const written = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner,
       platform,
@@ -473,9 +482,10 @@ export async function setAgentEnabledForOwner(
       })
       .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
       .returning();
-    return completeReviewConfigWrite(tx, row, apply);
+    return { retirements: await completeReviewConfigWrite(tx, row, apply), row };
   });
-  await publishWorkGrantRetirements(retirements);
+  await publishWorkGrantRetirements(written.retirements);
+  return written.row;
 }
 
 /**

@@ -444,6 +444,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
               previousConfig,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
             });
             throw error;
           }
@@ -711,6 +712,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
               previousConfig,
               writtenConfigRevision: writtenConfigRow?.config_revision,
               writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
             });
             throw error;
           }

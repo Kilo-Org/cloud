@@ -114,12 +114,21 @@ async function verifyProjectWebhookCheckout(
 }
 
 export /**
- * A durable, cross-instance claim for one project's recovery: Redis `SET NX PX` holds the fence
- * for a bounded window, and nothing is held across the provider call but the key itself. A copy
- * that cannot claim waits out the window and then re-runs the recovery, which is idempotent; a
- * missing Redis fails open, as every other Redis guard in this app does.
+ * A durable, cross-instance claim for one project's recovery. The holder writes a unique owner
+ * token with `SET NX PX`, retries within a bounded budget, and releases with an atomic
+ * compare-and-delete so a stale holder can never delete a newer claim. A copy that cannot claim
+ * never runs recovery; it answers a retryable refusal instead.
  */
 const GITLAB_RECOVERY_CLAIM_MS = 60_000;
+const GITLAB_RECOVERY_ACQUIRE_ATTEMPTS = 20;
+const GITLAB_RECOVERY_ACQUIRE_DELAY_MS = 250;
+const RELEASE_CLAIM_SCRIPT =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** A duplicate delivery that could not claim the recovery; the provider is asked to retry. */
+class GitLabRecoveryBusyError extends Error {}
 
 async function withGitLabProjectRecoveryLock<T>(
   integrationId: string,
@@ -127,27 +136,32 @@ async function withGitLabProjectRecoveryLock<T>(
   recover: () => Promise<T>
 ): Promise<T> {
   const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
-  let claimed = false;
+  const owner = crypto.randomUUID();
+  let redis;
   try {
-    const redis = await getRedisClient();
-    claimed = (await redis.set(key, '1', { nx: true, px: GITLAB_RECOVERY_CLAIM_MS })) !== null;
+    redis = await getRedisClient();
   } catch {
-    claimed = true;
+    // No Redis configured (a single-instance local or test run): there is no other instance to
+    // fence against, so run the recovery directly.
+    return recover();
   }
-  if (!claimed) {
-    // Another copy owns the window: wait it out, then recover against the credential it left.
-    await new Promise(resolve => setTimeout(resolve, 1_500));
+  let acquired = false;
+  for (let attempt = 0; attempt < GITLAB_RECOVERY_ACQUIRE_ATTEMPTS && !acquired; attempt += 1) {
+    try {
+      acquired = (await redis.set(key, owner, { nx: true, px: GITLAB_RECOVERY_CLAIM_MS })) !== null;
+    } catch {
+      throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
+    }
+    if (!acquired) await delay(GITLAB_RECOVERY_ACQUIRE_DELAY_MS);
   }
+  if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
   try {
     return await recover();
   } finally {
-    if (claimed) {
-      try {
-        const redis = await getRedisClient();
-        await redis.del(key);
-      } catch {
-        // The claim expires on its own.
-      }
+    try {
+      await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
+    } catch {
+      // The claim expires on its own.
     }
   }
 }
@@ -257,11 +271,25 @@ export async function handleMergeRequestCodeReview(
     // the caller's live grant. Recovery is serialized per project, so two concurrent copies of one
     // webhook cannot each mint a provider token. The checkout check below still runs on the
     // credential this call resolved.
-    const boundAccessToken = binding
-      ? await withGitLabProjectRecoveryLock(binding.integration.id, String(binding.projectId), () =>
-          getOrCreateProjectAccessToken(binding.integration, binding.projectId, credentialActor)
-        )
-      : undefined;
+    let boundAccessToken: string | undefined;
+    if (binding) {
+      try {
+        boundAccessToken = await withGitLabProjectRecoveryLock(
+          binding.integration.id,
+          String(binding.projectId),
+          () =>
+            getOrCreateProjectAccessToken(binding.integration, binding.projectId, credentialActor)
+        );
+      } catch (error) {
+        if (error instanceof GitLabRecoveryBusyError) {
+          return NextResponse.json(
+            { error: 'recovery_in_progress', message: error.message },
+            { status: 503, headers: { 'Retry-After': '2' } }
+          );
+        }
+        throw error;
+      }
+    }
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {
         return NextResponse.json(

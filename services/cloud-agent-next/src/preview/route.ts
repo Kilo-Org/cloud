@@ -47,7 +47,6 @@ import { isPreviewReservedPath, previewReturnPath } from './return-path.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
-import { localCredentialIssuer } from '../uts-local-credentials.js';
 import {
   issueUtsPreviewSession,
   inspectUtsPreviewEntry,
@@ -285,11 +284,8 @@ export async function handlePreviewOpen(
   const url = new URL(request.url);
   const ticket = url.searchParams.get('ticket');
   const selected = url.searchParams.has('target') || url.searchParams.has('port');
-  const issuer = localCredentialIssuer(env.PREVIEW_SESSION_ISSUER);
   let label: string | null = null;
-  if (issuer === null) return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
   if (selected) {
-    if (issuer !== 'uts') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
       return entryResponse(401, 'Secure preview transport required');
     const target = PreviewTicketTargetSchema.safeParse({
@@ -341,11 +337,7 @@ async function handleEntry(
     return entryResponse(405, 'Method not allowed');
   }
   const url = new URL(request.url);
-  const issuer = localCredentialIssuer(env.PREVIEW_SESSION_ISSUER);
   const selected = url.searchParams.get('issuer');
-  if (issuer === null || (selected === UTS_ENTRY_MARKER && issuer !== 'uts')) {
-    return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
-  }
   const rawTicket = url.searchParams.get('ticket');
   let claims: PreviewEntryClaims;
   let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
@@ -563,11 +555,9 @@ async function handleProxy(
 
   const secure = url.protocol === 'https:';
   const credential = readPreviewCookie(request.headers.get('Cookie'), secure);
-  const issuer = localCredentialIssuer(env.PREVIEW_SESSION_ISSUER);
   let claims;
-  if (issuer === null) return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
   if (credential?.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
-    if (issuer !== 'uts' || !utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
+    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
     const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx);

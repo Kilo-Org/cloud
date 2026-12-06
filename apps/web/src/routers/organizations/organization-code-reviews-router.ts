@@ -4,8 +4,6 @@ import {
   createTRPCRouter,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
-import { agent_configs } from '@kilocode/db/schema';
 import * as z from 'zod';
 import {
   organizationMemberProcedure,
@@ -791,7 +789,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        const writtenConfigRow = await upsertAgentConfig({
+        await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
@@ -1167,7 +1165,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           'code_review',
           platform
         );
-        await upsertAgentConfig({
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,

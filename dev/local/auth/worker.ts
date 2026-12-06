@@ -64,17 +64,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
       CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      // Production sends an STS proof for the Web mint, and local does the same.
-      BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
       // Production sends the Gateway's paid case-inference credential from STS; the local
       // STS grant carries only the Web scopes, so the dropped switch keeps the shared
       // capability secret.
       BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-      // Production mints catalog bot tokens at UTS; the local STS grant carries
-      // `uts:bot-token.mint` (dev/local/auth/workloads.json), so local does the same.
-      BENCHMARK_BOT_TOKEN_SOURCE: 'uts',
-      // Production retires the single unsplit debug key in favour of the UTS bot token.
-      BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER: 'uts',
     },
   },
   'code-review-infra': {
@@ -98,7 +91,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'git-token-service-dev',
     profile: 'dev',
     // The broker's UTS receiver needs the issuer feed, and its Web receiver admits the STS
-    // service token and the legacy assertion the local Web signs with the shared JWKS below.
+    // service token beside the legacy assertion the local Web signs with the shared JWKS.
     feed: true,
     vars: {
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
@@ -138,9 +131,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
-      // Production accepts the Cloud Agent Next binding props; local has no Cloud Agent Next
-      // caller, so keep the pre-cutover shared-key arm.
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-only',
+      // The local Cloud Agent Next worker sends the same binding props as production; keep the
+      // shared-key arm for the remaining local Web callers.
+      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
       // The shared receiver reads its STS settings as staging here and is given no canonical
       // resource origin, so the strict production value would answer every web-route request
       // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
@@ -287,15 +280,15 @@ export function renderLocalWorker(
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
   }
-  // The local feed makes UTS available, but Session Ingest and the Git token service also serve
-  // installed clients and the Web app's own signed assertions, which are legacy credentials. Keep
-  // their dual acceptance instead of narrowing them to UTS-only.
+  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
+  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
+  // acceptance so local sessions can export and the Web relay can mint a ticket.
   if (local.feed && service !== 'session-ingest' && service !== 'git-token-service') {
     vars.USER_BEARER_ACCEPT = 'uts-only';
   }
   if (service === 'git-token-service') {
-    // Every Git broker route the local Web reaches keeps both arms: the STS service token plus
-    // the Web-signed legacy assertion, and the UTS workflow proof for grant-bound reads.
+    // Every Git broker route the local Web reaches keeps both arms: the STS service token and the
+    // Web-signed legacy assertion, and the UTS workflow proof for grant-bound reads.
     for (const acceptVar of [
       'USER_BEARER_ACCEPT',
       'GITHUB_USER_TOKEN_BEARER_ACCEPT',

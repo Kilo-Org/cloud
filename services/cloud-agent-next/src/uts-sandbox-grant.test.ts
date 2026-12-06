@@ -35,7 +35,11 @@ const NOW = Date.parse('2026-12-03T00:00:00Z');
 const EXPIRES = NOW / 1000 + 1800;
 const GRANT = '11111111-1111-4111-8111-111111111111';
 const NEXT = '22222222-2222-4222-8222-222222222222';
-const env = { SANDBOX_GRANT_ISSUER: 'uts' } as const;
+const env = {
+  ENVIRONMENT: 'development',
+  RUNTIME_HANDLE_ISSUER: 'uts',
+  SANDBOX_GRANT_ISSUER: 'uts',
+} as const;
 
 function authorization(patch: Partial<RuntimeAuthorization> = {}): RuntimeAuthorization {
   return RuntimeAuthorizationSchema.parse({
@@ -105,13 +109,15 @@ const token = {
 beforeEach(() => request.mockReset());
 
 describe('sandbox grant selection', () => {
-  it('serves only the gateway, and nothing while unselected', () => {
+  it('serves only the gateway', () => {
     expect(sandboxGrantScope(env, 'kilo-gateway')).toBe('kilo-gateway:inference');
     expect(sandboxGrantScope(env, 'kilo-api')).toBeNull();
     expect(sandboxGrantScope(env, 'session-ingest')).toBeNull();
     expect(sandboxGrantScope(env, undefined)).toBeNull();
-    expect(sandboxGrantScope({}, 'kilo-gateway')).toBeNull();
-    expect(sandboxGrantScope({ SANDBOX_GRANT_ISSUER: 'legacy' }, 'kilo-gateway')).toBeNull();
+  });
+
+  it('serves nothing while the grant gate is off', () => {
+    expect(sandboxGrantScope({ ENVIRONMENT: 'development' }, 'kilo-gateway')).toBeNull();
   });
 });
 

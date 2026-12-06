@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-import { renderLocalWorker } from './worker.js';
+import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -31,23 +31,68 @@ void test('local Benchmark keeps the shared Gateway case-inference credential', 
   );
 });
 
-void test('local Benchmark mints its bot token at UTS, matching its local grant', () => {
+void test('local Benchmark mints its bot tokens at UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
-  assert.equal(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH, 'sts');
   assert.equal(
     config.vars?.BENCHMARK_BOT_TOKEN_SOURCE,
-    'uts',
-    'the local grant advertises uts:bot-token.mint, so the mint runs at UTS'
+    undefined,
+    'there is no Web-mint selector left to pin'
+  );
+  assert.equal(config.vars?.KILO_CLI_API_URL, 'http://localhost:3000');
+  assert.equal(
+    config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER,
+    undefined,
+    'the unsplit debug key is retired'
+  );
+  const workloads = JSON.parse(
+    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  ) as Record<string, { scopes: string[] }>;
+  assert.ok(
+    workloads['auto-routing-benchmark']?.scopes.includes('uts:bot-token.mint'),
+    'the local grant must let every environment mint at UTS'
+  );
+  const offset = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 7);
+  assert.equal(offset.vars?.KILO_CLI_API_URL, 'http://localhost:3007');
+});
+
+void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
+  assert.equal(
+    config.vars?.USER_BEARER_ACCEPT,
+    'legacy-and-uts',
+    'the local feed must not narrow Session Ingest to UTS-only'
   );
 });
 
-void test('local Benchmark keeps the unsplit debug key on the UTS bot token', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
+void test('local Session Ingest accepts the Cloud Agent Next binding beside the legacy arm', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
+  assert.equal(config.vars?.SESSION_INGEST_CALLER_ACCEPT, 'legacy-and-binding');
+});
+
+void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {
   assert.equal(
-    config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER,
-    'uts',
-    'the debug CLI key follows the UTS bot token, not the retired Web credential'
+    localWorkers['cloud-agent-next'],
+    undefined,
+    'Cloud Agent Next must keep the env-sync path that writes its .dev.vars'
   );
+  const example = readFileSync(
+    path.join(repoRoot, 'services/cloud-agent-next/.dev.vars.example'),
+    'utf8'
+  );
+  assert.doesNotMatch(
+    example,
+    /^(?:RUNTIME_HANDLE_ISSUER|SANDBOX_GRANT_ISSUER)=/m,
+    'the UTS path stays opt-in until an STS binding and a C5 Gateway receiver exist'
+  );
+});
+
+void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
+  const workloads = JSON.parse(
+    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  ) as Record<string, { secrets: string[] }>;
+  const granted = workloads['session-ingest']?.secrets ?? [];
+  assert.ok(granted.includes('NEXTAUTH_SECRET'));
+  assert.ok(granted.includes('INTERNAL_API_SECRET'));
 });
 
 void test('local Git token service keeps both assertion arms on every broker route', () => {
@@ -67,27 +112,4 @@ void test('local Git token service keeps both assertion arms on every broker rou
     );
   }
   assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');
-});
-
-void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
-  assert.equal(
-    config.vars?.USER_BEARER_ACCEPT,
-    'legacy-and-uts',
-    'the local feed must not narrow Session Ingest to UTS-only'
-  );
-});
-
-void test('local Session Ingest keeps the legacy caller arm while production accepts the binding', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
-  assert.equal(config.vars?.SESSION_INGEST_CALLER_ACCEPT, 'legacy-only');
-});
-
-void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
-  const workloads = JSON.parse(
-    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
-  ) as Record<string, { secrets: string[] }>;
-  const granted = workloads['session-ingest']?.secrets ?? [];
-  assert.ok(granted.includes('NEXTAUTH_SECRET'));
-  assert.ok(granted.includes('INTERNAL_API_SECRET'));
 });

@@ -115,7 +115,6 @@ async function env(overrides: Partial<Env> = {}) {
     USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: feed,
-    UTS_SESSION_HISTORY_HYDRATE_ACCEPT: 'true',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => name),
@@ -207,18 +206,6 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
     expect(res.status).toBe(403);
     expect(pageStub).not.toHaveBeenCalled();
     expect(validateKiloTokenMock).not.toHaveBeenCalled();
-  });
-
-  it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
-    const res = await (
-      await app()
-    ).fetch(
-      request(await mintScoped(), { sessionId }),
-      await env({ UTS_SESSION_HISTORY_HYDRATE_ACCEPT: undefined })
-    );
-    expect(res.status).toBe(401);
-    expect(sessionAccess).not.toHaveBeenCalled();
-    expect(pageStub).not.toHaveBeenCalled();
   });
 
   it.each(['cloud-agent-next:sessions.read', 'cloud-agent-next:message-result.read'])(

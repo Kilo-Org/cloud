@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { selectAffected } from './affected-workspaces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 
@@ -272,52 +271,6 @@ test('a supplied selection for the same base decides the matrix without a second
     ),
     ['tool packages/tool']
   );
-});
-
-test('Web-only joined Benchmark proof inputs select the Benchmark matrix row', t => {
-  const fixture = createFixture();
-  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
-  const base = fixture.head();
-  const benchmark = 'services/auto-routing-benchmark';
-  const items = [
-    { name: 'web', dir: 'apps/web', manifest: { name: 'web', scripts: { test: 'jest' } } },
-    {
-      name: 'auto-routing-benchmark',
-      dir: benchmark,
-      manifest: { name: 'auto-routing-benchmark', scripts: { test: 'vitest' } },
-    },
-  ];
-  for (const { dir, manifest } of items) {
-    mkdirSync(join(fixture.dir, dir), { recursive: true });
-    edit(fixture.dir, `${dir}/package.json`, JSON.stringify(manifest));
-    edit(fixture.dir, `${dir}/suite.test.ts`, 'test("fixture", () => {});\n');
-  }
-  const matrix = file => {
-    const selection = selectAffected({
-      items,
-      changedFiles: [file],
-      dependencyDirs: [],
-      references: [],
-    });
-    assert.equal(selection.full, false, file);
-    const result = runMatrix(fixture, base, ['--exclude', 'apps/web'], {
-      AFFECTED: JSON.stringify({ base, ...selection }),
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return rows(JSON.parse(result.stdout));
-  };
-  for (const file of [
-    'apps/web/src/app/api/internal/bot-token/route.ts',
-    'apps/web/src/lib/internal-api-auth.ts',
-    'apps/web/proof/benchmark-web-mint.test.ts',
-    'apps/web/jest.benchmark-mint.config.ts',
-    'apps/web/tsconfig.benchmark-mint.json',
-    'apps/web/jest.config.ts',
-    'apps/web/tsconfig.json',
-  ]) {
-    assert.deepEqual(matrix(file), [`auto-routing-benchmark ${benchmark}`], file);
-  }
-  assert.deepEqual(matrix('apps/web/src/lib/unrelated.ts'), []);
 });
 
 test('a selection computed for another base is ignored', t => {

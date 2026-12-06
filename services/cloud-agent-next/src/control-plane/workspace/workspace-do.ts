@@ -152,7 +152,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     renewRuntimeToken({
       ...input,
       destination: 'kilo-api',
-      audienceMode: runtimeTokenAudienceMode(this.env),
+      audienceMode: runtimeTokenAudienceMode(),
     });
 
   /** Issues the workspace MCP credential, or nothing when the workspace cannot launch. */
@@ -201,7 +201,6 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     operation: unknown;
     proof?: string;
   }): Promise<{ proof: string } | { verified: true }> {
-    if (this.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true') throw denied();
     const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
     const parent = record.sidebarParent;
     if (parent === undefined) throw denied();
@@ -532,7 +531,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         authorization: delegated,
         secret,
         connectionString: this.env.HYPERDRIVE.connectionString,
-        audienceMode: runtimeTokenAudienceMode(this.env),
+        audienceMode: runtimeTokenAudienceMode(),
         onBindingRejected: reason => this.diagnostic('binding_check', reason),
       }));
     } catch (error) {

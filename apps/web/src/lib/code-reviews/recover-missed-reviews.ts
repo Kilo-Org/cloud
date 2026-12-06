@@ -698,6 +698,11 @@ async function recoverPullRequest(params: {
         summary.skippedExisting += 1;
         return;
       }
+      if (retry.outcome === 'active_review') {
+        // Another review already holds the pull request's active publisher slot.
+        summary.skippedActiveReview += 1;
+        return;
+      }
       if (retry.outcome === 'refused') {
         // The reviewer configuration cannot run this review, so no run was
         // spent and nothing is left to count as a provider failure.

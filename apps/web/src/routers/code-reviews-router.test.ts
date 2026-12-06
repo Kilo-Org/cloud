@@ -3156,6 +3156,56 @@ describe('codeReviewRouter attempts', () => {
     expect(retryAttempts).toHaveLength(1);
   });
 
+  it('answers a conflict instead of a duplicate key error while another review is active for the pull request', async () => {
+    await insertEnabledAgentConfig();
+    const integration = await insertGitHubIntegration(testUser.id, 'standard');
+    const prNumber = 987654;
+    const [active] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues(testUser.id, 'pending', {
+          platform_integration_id: integration.id,
+          pr_number: prNumber,
+          head_sha: 'sha-active-publisher',
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    const [failed] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues(testUser.id, 'failed', {
+          platform_integration_id: integration.id,
+          pr_number: prNumber,
+          head_sha: 'sha-failed-publisher',
+          terminal_reason: 'sandbox_error',
+          error_message: 'Container shutdown: SIGTERM',
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    expect(active.id).not.toBe(failed.id);
+
+    const caller = await createCallerForUser(testUser.id);
+    const retrigger = () => caller.codeReviews.retrigger({ reviewId: failed.id });
+
+    await expect(retrigger()).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A code review is already in progress for this pull request.',
+    });
+    // A second retrigger for the same key gives the same answer, never a duplicate key error.
+    await expect(retrigger()).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, failed.id),
+    });
+    expect(stored?.status).toBe('failed');
+    const attempts = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, failed.id));
+    expect(attempts.filter(attempt => attempt.retry_reason === 'manual_retrigger')).toHaveLength(0);
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
   it('retries Bitbucket with its platform preserved and a fresh session attempt', async () => {
     await insertEnabledBitbucketOrganizationConfig();
     const [review] = await db

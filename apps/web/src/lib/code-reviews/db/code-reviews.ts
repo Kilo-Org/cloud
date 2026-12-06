@@ -40,6 +40,7 @@ import { captureException } from '@sentry/nextjs';
 import type { ReviewGuidelineImport } from '@kilocode/db/schema-types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { sanitizePostgresString } from '@kilocode/web-shared/lib/sanitize-jsonb';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import {
   CreateReviewParamsSchema,
   CodeReviewStatusSchema,
@@ -2204,12 +2205,30 @@ export async function cancelCodeReview(reviewId: string): Promise<boolean> {
 }
 
 /**
+ * What a retry reset did: the compare-and-set row count, or a refusal because
+ * another provider-publishing review already holds the pull request's one
+ * active slot (`UQ_code_reviews_active_publisher_instance`).
+ */
+export type ResetCodeReviewForRetryResult =
+  | { outcome: 'reset'; count: number }
+  | { outcome: 'active_publisher_conflict' };
+
+const ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT = 'UQ_code_reviews_active_publisher_instance';
+
+/**
  * Resets a failed code review for retry
  * Clears status back to 'pending' and removes error/session data.
  * Refuses reviews whose terminal reason is 'superseded': a superseded review was
  * replaced by a newer push, so re-running it would resurrect stale work.
+ *
+ * A reset moves the row into the partial unique index that admits one active
+ * provider-publishing review per pull request. When another review already
+ * holds that slot, the write is refused instead of raising the database error:
+ * the caller reports the pull request as already in progress.
  */
-export async function resetCodeReviewForRetry(reviewId: string): Promise<number> {
+export async function resetCodeReviewForRetry(
+  reviewId: string
+): Promise<ResetCodeReviewForRetryResult> {
   try {
     // Status CAS: only reset reviews still in a retriggable terminal state. A concurrent
     // retrigger that already flipped the row to 'pending' (or any other state) matches zero
@@ -2247,8 +2266,11 @@ export async function resetCodeReviewForRetry(reviewId: string): Promise<number>
       )
       .returning({ id: cloud_agent_code_reviews.id });
 
-    return reset.length;
+    return { outcome: 'reset', count: reset.length };
   } catch (error) {
+    if (getUniqueViolationConstraint(error) === ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT) {
+      return { outcome: 'active_publisher_conflict' };
+    }
     captureException(error, {
       tags: { operation: 'resetCodeReviewForRetry' },
       extra: { reviewId },

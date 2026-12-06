@@ -652,7 +652,10 @@ describe('review identity', () => {
     const historicalId = await insert(undefined, null, 'historical-head');
     createdReviewIds.push(historicalId);
     await updateCodeReviewStatus(historicalId, 'failed');
-    await expect(resetCodeReviewForRetry(historicalId)).resolves.toBe(0);
+    await expect(resetCodeReviewForRetry(historicalId)).resolves.toEqual({
+      outcome: 'reset',
+      count: 0,
+    });
   });
 
   it('persists Bitbucket reviews with the immutable provider repository UUID', async () => {
@@ -2785,9 +2788,9 @@ describe('resetCodeReviewForRetry', () => {
       total_cost_musd: 56780,
     });
 
-    const count = await resetCodeReviewForRetry(reviewId);
+    const result = await resetCodeReviewForRetry(reviewId);
 
-    expect(count).toBe(1);
+    expect(result).toEqual({ outcome: 'reset', count: 1 });
 
     const stored = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, reviewId),
@@ -2809,7 +2812,10 @@ describe('resetCodeReviewForRetry', () => {
       completed_at: new Date('2026-02-01T02:00:00.000Z').toISOString(),
     });
 
-    await expect(resetCodeReviewForRetry(cancelledReviewId)).resolves.toBe(1);
+    await expect(resetCodeReviewForRetry(cancelledReviewId)).resolves.toEqual({
+      outcome: 'reset',
+      count: 1,
+    });
 
     const resetCancelled = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, cancelledReviewId),
@@ -2825,7 +2831,10 @@ describe('resetCodeReviewForRetry', () => {
       error_message: 'Container shutdown: SIGTERM',
     });
 
-    await expect(resetCodeReviewForRetry(failedReviewId)).resolves.toBe(1);
+    await expect(resetCodeReviewForRetry(failedReviewId)).resolves.toEqual({
+      outcome: 'reset',
+      count: 1,
+    });
 
     const resetFailed = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, failedReviewId),
@@ -2837,9 +2846,9 @@ describe('resetCodeReviewForRetry', () => {
   it('returns 0 for a review that is not in a retriggable terminal state', async () => {
     const reviewId = await insertReview('pending');
 
-    const count = await resetCodeReviewForRetry(reviewId);
+    const result = await resetCodeReviewForRetry(reviewId);
 
-    expect(count).toBe(0);
+    expect(result).toEqual({ outcome: 'reset', count: 0 });
 
     const stored = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, reviewId),
@@ -2858,14 +2867,60 @@ describe('resetCodeReviewForRetry', () => {
       where: eq(cloud_agent_code_reviews.id, reviewId),
     });
 
-    const count = await resetCodeReviewForRetry(reviewId);
+    const result = await resetCodeReviewForRetry(reviewId);
 
-    expect(count).toBe(0);
+    expect(result).toEqual({ outcome: 'reset', count: 0 });
 
     const stored = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, reviewId),
     });
     expect(stored).toStrictEqual(before);
+  });
+
+  it('reports an active-publisher conflict instead of raising the unique violation', async () => {
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: testUser.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `reset-conflict-${crypto.randomUUID()}`,
+        platform_account_id: 'reset-conflict',
+        platform_account_login: 'reset-conflict',
+        repository_access: 'all',
+        integration_status: 'active',
+      })
+      .returning({ id: platform_integrations.id });
+    if (!integration) throw new Error('Expected reset conflict integration');
+    const repo = `${REPO}-reset-conflict`;
+    try {
+      await insertReview('pending', {
+        platform_integration_id: integration.id,
+        repo_full_name: repo,
+        pr_number: 31,
+        head_sha: 'sha-active-publisher',
+      });
+      const failedId = await insertReview('failed', {
+        platform_integration_id: integration.id,
+        repo_full_name: repo,
+        pr_number: 31,
+        head_sha: 'sha-failed-publisher',
+        terminal_reason: 'sandbox_error',
+        error_message: 'Container shutdown: SIGTERM',
+      });
+
+      await expect(resetCodeReviewForRetry(failedId)).resolves.toEqual({
+        outcome: 'active_publisher_conflict',
+      });
+
+      const stored = await db.query.cloud_agent_code_reviews.findFirst({
+        where: eq(cloud_agent_code_reviews.id, failedId),
+      });
+      expect(stored?.status).toBe('failed');
+      expect(stored?.terminal_reason).toBe('sandbox_error');
+    } finally {
+      await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+    }
   });
 
   it('persists sanitized previous summaries while preserving null and valid markdown', async () => {

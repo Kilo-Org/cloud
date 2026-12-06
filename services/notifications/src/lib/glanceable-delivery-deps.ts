@@ -53,22 +53,16 @@ export function selectWidgetTargets<
   return [...newest.values()];
 }
 
-// The generated Env declares the SecretsBroker binding as a plain `Service` and does not know the
-// sender switch; declare both here, beside their only use, so the snapshot credential does not
-// depend on `bindings.d.ts` being part of the compilation.
-declare global {
-  interface Env {
-    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
-    STS?: Service & BundleBinding & MintBinding;
-  }
-}
 
 /**
  * Per-refresh I/O dependencies, shared by every entrypoint through the user DO. `ctx` is that
  * Durable Object's state: secret reads run under its lifetime.
  */
 export function glanceableDeliveryDeps(
-  env: Env,
+  env: Env & {
+    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
+    STS?: BundleBinding & MintBinding;
+  },
   ctx: SecretsExecutionContext
 ): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;

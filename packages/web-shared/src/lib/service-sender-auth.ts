@@ -1,5 +1,9 @@
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import {
+  SERVICE_SENDER_CREDENTIAL_ERROR_NAME,
+  type ServiceSenderCredentialFailure,
+} from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
 
 /**
@@ -65,22 +69,14 @@ export type ServiceSenderAuth =
   | { kind: 'sts'; environment: ServiceSenderStsEnvironment }
   | { kind: 'refused'; reason: ServiceSenderRefusal };
 
-/**
- * Why no credential headers were produced. `refused` is a configuration or policy decision that a
- * retry cannot change; `unavailable` is a mint that failed or was denied now, where a later attempt
- * may succeed. Either way the request was never sent.
- */
-export type ServiceSenderCredentialFailure = {
-  kind: 'refused' | 'unavailable';
-  /** A stable token for logs and the caller's retry decision; never a message or a token. */
-  reason: string;
-};
+/** The failure a sender reports; see `service-credential-failure.ts` for its meaning. */
+export type { ServiceSenderCredentialFailure };
 
 /** The typed error of a credential read, so a caller can tell a permanent refusal from a retry. */
 export class ServiceSenderCredentialError extends Error {
   constructor(readonly failure: ServiceSenderCredentialFailure) {
     super(`Service credential ${failure.kind}: ${failure.reason}`);
-    this.name = 'ServiceSenderCredentialError';
+    this.name = SERVICE_SENDER_CREDENTIAL_ERROR_NAME;
   }
 }
 

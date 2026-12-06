@@ -44,10 +44,13 @@ export async function setCodeReviewEnabled(params: {
         await settleFailedCodeReviewWrite({
           owner: params.owner,
           platform: params.platform,
-          previousConfig: existingConfig,
+          previousConfig: written?.predecessor ?? existingConfig,
           writtenConfigRevision: written?.config_revision,
           writtenUpdatedAt: written?.updated_at,
           inserted: false,
+          // A failed enable restores only the flag: the rest of the row is this toggle's own
+          // write and must not be rolled back with it.
+          restore: 'is_enabled',
         });
         throw error;
       }

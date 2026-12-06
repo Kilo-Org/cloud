@@ -1134,15 +1134,19 @@ async function provisionGitLabProjectAccessToken(
       }
 
       if (validation.status !== 'invalid') {
+        // A concurrent rotation may have replaced the row after this request's snapshot; the
+        // credential the broker just released is the one whose identity the caller binds.
+        const currentCredential =
+          (await getStoredProjectCredential(integration.id, projectIdStr)) ?? storedCredential;
         logExceptInTest('[getOrCreateProjectAccessToken] Using existing token', {
           projectId,
-          tokenId: storedCredential.tokenId,
-          expiresAt: storedCredential.expiresAt,
+          tokenId: currentCredential.tokenId,
+          expiresAt: currentCredential.expiresAt,
         });
         return {
           token: projectToken,
-          credentialId: storedCredential.credentialId,
-          credentialVersion: storedCredential.credentialVersion,
+          credentialId: currentCredential.credentialId,
+          credentialVersion: currentCredential.credentialVersion,
         };
       }
 

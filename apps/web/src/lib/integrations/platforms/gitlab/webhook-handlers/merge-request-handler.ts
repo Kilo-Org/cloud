@@ -121,8 +121,11 @@ export /**
  */
 const GITLAB_RECOVERY_CLAIM_MS = 60_000;
 const GITLAB_RECOVERY_BUDGET_MS = 45_000;
+const GITLAB_RECOVERY_RENEW_MS = 20_000;
 const GITLAB_RECOVERY_ACQUIRE_ATTEMPTS = 20;
 const GITLAB_RECOVERY_ACQUIRE_DELAY_MS = 250;
+const RENEW_CLAIM_SCRIPT =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end';
 const RELEASE_CLAIM_SCRIPT =
   'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
 
@@ -159,6 +162,12 @@ async function withGitLabProjectRecoveryLock<T>(
     if (!acquired) await delay(GITLAB_RECOVERY_ACQUIRE_DELAY_MS);
   }
   if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
+  // Renew the lease while the recovery is live, so provider work can never outlive its claim.
+  const heartbeat = setInterval(() => {
+    void redis
+      .eval(RENEW_CLAIM_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
+      .catch(() => undefined);
+  }, GITLAB_RECOVERY_RENEW_MS);
   const recovery = recover();
   let settled = false;
   void recovery.then(
@@ -178,6 +187,7 @@ async function withGitLabProjectRecoveryLock<T>(
       }),
     ]);
   } finally {
+    clearInterval(heartbeat);
     // A timed-out recovery may still be running provider work: leave the claim to its TTL
     // instead of releasing it under that work.
     if (settled) {

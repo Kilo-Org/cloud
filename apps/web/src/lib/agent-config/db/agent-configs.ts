@@ -331,6 +331,8 @@ export async function upsertAgentConfigForOwner(
   };
 
   const written = await db.transaction(async tx => {
+    const ownerKey = `agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerKey}, 0))`);
     const [predecessor] = await tx
       .select()
       .from(agent_configs)
@@ -471,6 +473,14 @@ export async function setAgentEnabledForOwner(
   workGrantConsent?: ReviewWorkGrantConsent
 ) {
   const written = await db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${platform}:${agentType}`}, 0))`
+    );
+    const [predecessor] = await tx
+      .select()
+      .from(agent_configs)
+      .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
+      .for('update');
     await assertAgentConfigCanBeEnabled({
       owner,
       platform,
@@ -491,10 +501,10 @@ export async function setAgentEnabledForOwner(
       })
       .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
       .returning();
-    return { retirements: await completeReviewConfigWrite(tx, row, apply), row };
+    return { retirements: await completeReviewConfigWrite(tx, row, apply), row, predecessor };
   });
   await publishWorkGrantRetirements(written.retirements);
-  return written.row;
+  return { ...written.row, predecessor: written.predecessor };
 }
 
 /**

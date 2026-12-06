@@ -23,6 +23,8 @@ export type SettleFailedCodeReviewWriteInput = {
   writtenUpdatedAt: string | undefined;
   /** True only when this request's own write created the row. */
   inserted: boolean;
+  /** Restore the whole row (a config save) or only the enable flag (an enable toggle). */
+  restore?: 'all' | 'is_enabled';
 };
 
 /**
@@ -53,9 +55,13 @@ export async function settleFailedCodeReviewWrite(
   await db
     .update(agent_configs)
     .set({
-      config: input.previousConfig.config as Record<string, unknown>,
-      config_revision: input.previousConfig.config_revision,
-      is_enabled: input.previousConfig.is_enabled,
+      ...(input.restore === 'is_enabled'
+        ? { is_enabled: input.previousConfig.is_enabled }
+        : {
+            config: input.previousConfig.config as Record<string, unknown>,
+            config_revision: input.previousConfig.config_revision,
+            is_enabled: input.previousConfig.is_enabled,
+          }),
     })
     .where(and(eq(agent_configs.id, input.previousConfig.id), fence));
 }

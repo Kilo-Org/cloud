@@ -482,9 +482,9 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
 
     const { workflow_ref: _workflowRef, ...withoutWorkflow } = withoutJobWorkflow;
     expect(await verify(withoutWorkflow)).toMatchObject({ status: 'denied' });
-    expect(
-      await verify({ ...withoutJobWorkflow, workflow_ref: pinned('ci.yml') })
-    ).toMatchObject({ status: 'denied' });
+    expect(await verify({ ...withoutJobWorkflow, workflow_ref: pinned('ci.yml') })).toMatchObject({
+      status: 'denied',
+    });
   });
 
   it.each(cases)('refuses %s for %s on another ref', async (workload, file, event, policy) => {

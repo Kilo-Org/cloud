@@ -14,12 +14,18 @@ const ACCEPTANCE: Readonly<Record<PagesAuthAcceptMode, Acceptance>> = {
 };
 
 /**
- * What `PAGES_AUTH_ACCEPT` admits. Unset is `legacy-and-sts`, so deploying the receiver never
- * changes what it answers. Any other value refuses every request (a configuration fault, never a
- * silent default), exactly as `INTERNAL_CREDENTIAL_ACCEPT` does.
+ * The configured mode, or null when `PAGES_AUTH_ACCEPT` holds a value this receiver does not know
+ * (a configuration fault, never a silent default), exactly as `INTERNAL_CREDENTIAL_ACCEPT` does.
+ * Unset is `legacy-and-sts`, so deploying the receiver never changes what it answers.
  */
-export function pagesAuthAcceptance(): Acceptance | null {
+export function pagesAuthAcceptMode(): PagesAuthAcceptMode | null {
   const raw = getEnvVariable('PAGES_AUTH_ACCEPT');
-  if (raw === '') return ACCEPTANCE['legacy-and-sts'];
-  return Object.hasOwn(ACCEPTANCE, raw) ? ACCEPTANCE[raw as PagesAuthAcceptMode] : null;
+  if (raw === '') return 'legacy-and-sts';
+  return Object.hasOwn(ACCEPTANCE, raw) ? (raw as PagesAuthAcceptMode) : null;
+}
+
+/** What the configured mode admits; null for an unknown mode. */
+export function pagesAuthAcceptance(): Acceptance | null {
+  const mode = pagesAuthAcceptMode();
+  return mode === null ? null : ACCEPTANCE[mode];
 }

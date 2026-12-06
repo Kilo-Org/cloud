@@ -11,9 +11,15 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import {
   PAGES_AUTH_EXCHANGE_GRANT,
   pagesAuthCaller,
 } from '@/lib/pages-auth/pages-auth-caller';
+import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
@@ -144,37 +150,39 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * `invalid_token`. A UTS check that can't run right now gets 503 `temporarily_unavailable` with
  * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`.
  *
+ * A scoped STS caller exchanges a code only with its fixed deployment `origin` and a `verifier`,
+ * and the code must carry the matching challenge; a missing one is 400 `invalid_request`, a
+ * mismatched one 400 `invalid_code`. Its `{ token, audience }` exchange is unchanged: the Pages
+ * token already names the deployment.
+ *
  * The account is read again, since the code was minted up to a minute ago and a
  * token up to five: one that no longer exists, is blocked, or is on a
  * blacklisted email domain gets 403. UTS tokens also require a live session as seen in the UTS
  * revocation feed. Sign-in codes and legacy tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
+  // An unknown acceptance mode is a configuration fault: refuse every request before reading a
+  // body, so it can never fold into a 400.
+  if (pagesAuthAcceptMode() === null) return refuse(503, 'temporarily_unavailable');
   const body: unknown = await request.json().catch(() => null);
   const exchange = parseExchange(body);
   if (!exchange) return refuse(400, 'invalid_request');
   const { audience } = exchange;
 
-  const caller = await pagesAuthCaller(
-    request,
-    audience,
-    PAGES_AUTH_EXCHANGE_GRANT,
-    'pages_auth_exchange'
-  );
+  const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_GRANT);
   if ('refusal' in caller) return caller.refusal;
 
-  if (caller.kind === 'sts') {
-    // A scoped exchange names its own origin and proves the browser binding Kilo recorded.
-    if (
-      exchange.kind !== 'code' ||
-      exchange.origin === undefined ||
-      exchange.verifier === undefined
-    ) {
-      return refuse(400, 'invalid_request');
-    }
-    const deployment = pagesAuthDeployment(audience);
-    if (!deployment || exchange.origin !== deployment.baseUrl) {
-      return refuse(400, 'invalid_request');
+  if (caller.auth === 'sts') {
+    // A scoped code exchange names its own origin and proves the browser binding Kilo recorded. A
+    // Pages agent token is already audience-bound and needs neither.
+    if (exchange.kind === 'code') {
+      if (exchange.origin === undefined || exchange.verifier === undefined) {
+        return refuse(400, 'invalid_request');
+      }
+      const deployment = pagesAuthDeployment(audience);
+      if (!deployment || exchange.origin !== deployment.baseUrl) {
+        return refuse(400, 'invalid_request');
+      }
     }
   } else if (
     exchange.kind === 'code' &&
@@ -188,6 +196,11 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   if (exchange.kind === 'code') {
     const grant = await verifyPagesAuthCode(exchange.code);
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
+      return refuse(400, 'invalid_code');
+    }
+    // An STS code exchange must present the browser binding Pages recorded: a challenge-less
+    // grant is only redeemable on the legacy path.
+    if (caller.auth === 'sts' && grant.challenge === undefined) {
       return refuse(400, 'invalid_code');
     }
     if (grant.challenge !== undefined) {
@@ -220,6 +233,9 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     if (!tokenUserId) return refuse(400, 'invalid_token');
     userId = tokenUserId;
   }
+
+  // The credential and the code/token both validated: this is an accepted caller.
+  observeInternalAuth('web', 'pages_auth_exchange', caller.auth, caller.caller);
 
   const user = await findUserById(userId);
   if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {

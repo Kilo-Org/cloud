@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { isPagesAuthAudience, pagesAuthCallbackUrl } from '@/lib/pages-auth/pages-auth-clients';
 import {
   createPagesAuthCode,
@@ -23,6 +24,16 @@ function invalidLink(): NextResponse {
   });
 }
 
+function unavailable(): NextResponse {
+  return new NextResponse('This sign-in is temporarily unavailable.', {
+    status: 503,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Content-Type': 'text/plain; charset=utf-8',
+    },
+  });
+}
+
 /**
  * Signs a person in to a Pages deployment with their Kilo session.
  *
@@ -38,6 +49,9 @@ function invalidLink(): NextResponse {
  * an unknown deployment never starts a sign-in.
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  // An unknown acceptance mode is a configuration fault: 503 before the link is judged, so it can
+  // never fold into a 400 invalid link.
+  if (pagesAuthAcceptMode() === null) return unavailable();
   const params = request.nextUrl.searchParams;
   const audience = single(params, 'audience');
   const state = single(params, 'state');

@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import {
   checkFirewallRateLimit,
   firewallRateLimitHeaders,
   firewallRateLimitRefusal,
@@ -10,6 +15,7 @@ import {
   findOrganizationMembers,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
+import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import {
   PAGES_AUTH_MEMBERS_GRANT,
   pagesAuthCaller,
@@ -88,6 +94,9 @@ function refuse(status: number, error: string) {
 export const POST = withRestTiming(
   '/api/pages-auth/organization-members',
   async (request: Request) => {
+    // An unknown acceptance mode is a configuration fault: 503 before the endpoint switch or a
+    // body read, so it can never fold into 404 or 400.
+    if (pagesAuthAcceptMode() === null) return refuse(503, 'temporarily_unavailable');
     if (!isPagesMemberSearchEnabled()) return refuse(404, 'not_found');
 
     const body: unknown = await request.json().catch(() => null);
@@ -96,17 +105,15 @@ export const POST = withRestTiming(
     const input = parsed.data;
     const { audience, searcher_id: searcherId } = input;
 
-    const caller = await pagesAuthCaller(
-      request,
-      audience,
-      PAGES_AUTH_MEMBERS_GRANT,
-      'pages_auth_organization_members'
-    );
+    const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_GRANT);
     if ('refusal' in caller) return caller.refusal;
 
     if (!(await isPagesMemberSearchProofFor(input.proof, { userId: searcherId, audience }))) {
       return refuse(401, 'invalid_proof');
     }
+
+    // The credential and the proof both validated: this is an accepted caller.
+    observeInternalAuth('web', 'pages_auth_organization_members', caller.auth, caller.caller);
 
     const rateLimitHeaders = firewallRateLimitHeaders(request);
 

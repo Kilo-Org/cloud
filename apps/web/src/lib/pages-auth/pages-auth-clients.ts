@@ -41,17 +41,37 @@ export function pagesAuthDeployment(audience: string): PagesAuthDeployment | nul
 
 /**
  * The configured shared secret, or '' when the acceptance mode has no legacy
- * arm. Never read in `sts-only`.
+ * arm or the reader cannot serve it. Never read in `sts-only`.
+ *
+ * An enrolled but missing secret (`SecretUnavailableError`, matched by name so
+ * the secrets client stays out of the environment-only import graph) is an
+ * unavailable legacy arm, not a request failure: the caller then falls through
+ * to STS, or refuses as it would for a wrong secret.
  */
 export async function pagesAuthLegacySecret(): Promise<string> {
   if (pagesAuthAcceptance()?.legacy !== true) return '';
-  const secret = await readServerSecret('PAGES_DEV_AUTH_SECRET');
-  return secret.length >= MIN_SECRET_LENGTH ? secret : '';
+  try {
+    const secret = await readServerSecret('PAGES_DEV_AUTH_SECRET');
+    return secret.length >= MIN_SECRET_LENGTH ? secret : '';
+  } catch (error) {
+    if (error instanceof Error && error.name === 'SecretUnavailableError') return '';
+    throw error;
+  }
+}
+
+/**
+ * Whether one credential family is usable: STS while the mode admits it, otherwise the configured
+ * shared secret.
+ */
+async function credentialsLive(): Promise<boolean> {
+  const acceptance = pagesAuthAcceptance();
+  if (acceptance === null) return false;
+  return acceptance.sts || (await pagesAuthLegacySecret()) !== '';
 }
 
 /** Whether `audience` names a Pages deployment people may sign in to. */
 export async function isPagesAuthAudience(audience: string): Promise<boolean> {
-  return pagesAuthDeployment(audience) !== null && pagesAuthAcceptance() !== null;
+  return pagesAuthDeployment(audience) !== null && (await credentialsLive());
 }
 
 /**
@@ -79,7 +99,7 @@ export async function pagesAuthCallbackUrl(
   params: { code: string; state: string }
 ): Promise<string | null> {
   const deployment = pagesAuthDeployment(audience);
-  if (!deployment || pagesAuthAcceptance() === null) return null;
+  if (!deployment || !(await credentialsLive())) return null;
   const url = new URL(PAGES_AUTH_CALLBACK_PATH, deployment.baseUrl);
   url.search = new URLSearchParams(params).toString();
   return url.toString();

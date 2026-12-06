@@ -250,8 +250,19 @@ describe('POST /api/pages-auth/organization-members', () => {
       expect(mockCheckRateLimit).not.toHaveBeenCalled();
     });
 
-    test('an unknown acceptance mode refuses every request with 503', async () => {
+    test('fails closed with 503 when the STS deployment is not configured', async () => {
+      jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
+
+      const response = await call(await searchBody(), 'sts-bearer');
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+
+    test('an unknown acceptance mode refuses every request with 503 before the endpoint switch', async () => {
       process.env.PAGES_AUTH_ACCEPT = 'dual';
+      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';
 
       const response = await call(await searchBody(), DEV_SECRET);
 

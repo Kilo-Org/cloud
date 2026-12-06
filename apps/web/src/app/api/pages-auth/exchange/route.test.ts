@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
@@ -52,6 +53,13 @@ jest.mock('@/lib/internal-api-auth', () => ({
   verifyServiceToken: jest.fn(),
   internalMetadataUrl: (origin: string) =>
     `${origin}/.well-known/oauth-protected-resource/api/internal`,
+}));
+
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
+  readServerSecret: jest.fn(
+    jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
+  ),
 }));
 
 const mockedFindUserById = jest.mocked(findUserById);
@@ -128,34 +136,37 @@ function tokenFor(
   });
 }
 
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
+    PAGES_DEV_AUTH_SECRET: DEV_SECRET,
+    PAGES_DEV_UTS_AUTH: '',
+    PAGES_AUTH_ACCEPT: 'legacy-only',
+  });
+  jest.clearAllMocks();
+  jest.mocked(readServerSecret).mockImplementation(
+    jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
+  );
+  jest.useFakeTimers();
+  jest.setSystemTime(NOW);
+  mockedFindUserById.mockResolvedValue({
+    id: 'user-1',
+    google_user_name: 'Ada Lovelace',
+    google_user_email: 'ada@kilo.test',
+    blocked_reason: null,
+  } as never);
+  mockedIsUserBlacklistedByDomain.mockResolvedValue(false);
+  mockedGetProfileOrganizations.mockResolvedValue(organizations as never);
+  mockedGetUserAuthProviders.mockResolvedValue(providerRows(['google', 'ada@kilo.test']));
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
 describe('POST /api/pages-auth/exchange', () => {
-  beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
-      PAGES_DEV_AUTH_SECRET: DEV_SECRET,
-      PAGES_DEV_UTS_AUTH: '',
-      PAGES_AUTH_ACCEPT: 'legacy-only',
-    });
-    jest.clearAllMocks();
-    jest.useFakeTimers();
-    jest.setSystemTime(NOW);
-    mockedFindUserById.mockResolvedValue({
-      id: 'user-1',
-      google_user_name: 'Ada Lovelace',
-      google_user_email: 'ada@kilo.test',
-      blocked_reason: null,
-    } as never);
-    mockedIsUserBlacklistedByDomain.mockResolvedValue(false);
-    mockedGetProfileOrganizations.mockResolvedValue(organizations as never);
-    mockedGetUserAuthProviders.mockResolvedValue(providerRows(['google', 'ada@kilo.test']));
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-    jest.useRealTimers();
-  });
-
   test('answers with who signed in and their verified address, and nothing else', async () => {
     const response = await exchange({
       code: await codeFor(),
@@ -942,6 +953,45 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
     expect(verifyServiceToken).not.toHaveBeenCalled();
   });
 
+  test('legacy-and-sts falls through to STS when the legacy secret cannot be served', async () => {
+    jest.mocked(readServerSecret).mockRejectedValueOnce(
+      Object.assign(new Error('missing'), { name: 'SecretUnavailableError' })
+    );
+    acceptSts();
+
+    const response = await exchange(
+      {
+        code: await scopedCode(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: VERIFIER,
+      },
+      DEV_SECRET
+    );
+
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).toHaveBeenCalled();
+  });
+
+  test('fails closed with 503 when the STS deployment is not configured', async () => {
+    jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
+
+    const response = await exchange(
+      {
+        code: await scopedCode(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: VERIFIER,
+      },
+      'sts-bearer'
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+  });
+
   test('sts-only refuses the shared secret and checks STS instead', async () => {
     process.env.PAGES_AUTH_ACCEPT = 'sts-only';
     refuseSts();
@@ -976,7 +1026,7 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
     );
   });
 
-  test('refuses a scoped exchange without its origin or verifier', async () => {
+  test('refuses a scoped code exchange without its origin or verifier', async () => {
     acceptSts();
 
     for (const body of [
@@ -987,12 +1037,51 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
         state: STATE,
         origin: 'https://pages-dev.kiloapps.io',
       },
-      { token: 'not-a-jwt', audience: PAGES_DEV },
     ]) {
       const response = await exchange(body, 'sts-bearer');
-      expect(response.status, JSON.stringify(body)).toBe(400);
+      expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
+    expect(mockedFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('refuses an STS code exchange whose grant carries no challenge', async () => {
+    acceptSts();
+
+    const response = await exchange(
+      {
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: 'x'.repeat(43),
+      },
+      'sts-bearer'
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_code' });
+    expect(mockedFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('accepts a Pages agent token over STS without an origin or verifier', async () => {
+    process.env.PAGES_AUTH_ACCEPT = 'sts-only';
+    acceptSts();
+
+    const response = await exchange({ token: tokenFor(), audience: PAGES_DEV }, 'sts-bearer');
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).user.id).toBe('user-1');
+    expect(verifyServiceToken).toHaveBeenCalled();
+  });
+
+  test('refuses an invalid Pages agent token over STS', async () => {
+    acceptSts();
+
+    const response = await exchange({ token: 'not-a-jwt', audience: PAGES_DEV }, 'sts-bearer');
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_token' });
     expect(mockedFindUserById).not.toHaveBeenCalled();
   });
 
@@ -1049,15 +1138,12 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
     expect(verifyServiceToken).not.toHaveBeenCalled();
   });
 
-  test('an unknown acceptance mode refuses every request with 503', async () => {
+  test('an unknown acceptance mode refuses every request with 503 before reading the body', async () => {
     process.env.PAGES_AUTH_ACCEPT = 'dual';
 
-    for (const secret of [DEV_SECRET, 'sts-bearer', null]) {
-      const response = await exchange(
-        { code: await codeFor(), audience: PAGES_DEV, state: STATE },
-        secret
-      );
-      expect(response.status, String(secret)).toBe(503);
+    for (const body of ['not json', { code: await codeFor(), audience: PAGES_DEV, state: STATE }]) {
+      const response = await exchange(body, DEV_SECRET);
+      expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
     }
     expect(webStsDeployment).not.toHaveBeenCalled();

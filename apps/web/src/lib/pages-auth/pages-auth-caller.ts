@@ -7,7 +7,6 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
-  observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   internalMetadataUrl,
@@ -30,11 +29,24 @@ export const PAGES_AUTH_MEMBERS_GRANT = {
   caller: 'pages',
 } as const satisfies ServiceGrant;
 
-/** One Pages route's credential check: the legacy shared secret, or an STS token. */
+/**
+ * One Pages route's admitted credential: the family that authenticated, and the fixed observation
+ * label it reports. The route emits the observation only after it validates the code, token or
+ * proof, so a refused request never counts as an accepted caller.
+ */
 export type PagesAuthCaller =
-  | { kind: 'legacy' }
-  | { kind: 'sts' }
+  | { auth: 'legacy_shared_secret'; caller: string }
+  | { auth: 'sts'; caller: string }
   | { refusal: Response };
+
+function unavailable(): PagesAuthCaller {
+  return {
+    refusal: Response.json(
+      { error: 'temporarily_unavailable' },
+      { status: 503, headers: { 'cache-control': 'no-store' } }
+    ),
+  };
+}
 
 /**
  * Admits `request` for `audience` by the mode's credentials. Under `legacy-and-sts` the exact
@@ -44,28 +56,28 @@ export type PagesAuthCaller =
 export async function pagesAuthCaller(
   request: Request,
   audience: string,
-  grant: ServiceGrant,
-  route: 'pages_auth_exchange' | 'pages_auth_organization_members'
+  grant: ServiceGrant
 ): Promise<PagesAuthCaller> {
   const acceptance = pagesAuthAcceptance();
-  if (acceptance === null) {
-    return {
-      refusal: Response.json(
-        { error: 'temporarily_unavailable' },
-        { status: 503, headers: { 'cache-control': 'no-store' } }
-      ),
-    };
-  }
+  if (acceptance === null) return unavailable();
   const bearer = extractBearerToken(request.headers.get('authorization'));
 
-  if (acceptance.legacy && (await isPagesAuthClient(audience, bearer))) {
-    observeInternalAuth(
-      'web',
-      route,
-      'legacy_shared_secret',
-      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-    );
-    return { kind: 'legacy' };
+  if (acceptance.legacy) {
+    let legacy = false;
+    try {
+      legacy = await isPagesAuthClient(audience, bearer);
+    } catch (error) {
+      // An enrolled but missing secret is an unavailable legacy arm, never a 500. Without STS the
+      // request has no other credential to try, so it fails closed.
+      if (!(error instanceof Error) || error.name !== 'SecretUnavailableError') throw error;
+      if (!acceptance.sts) return unavailable();
+    }
+    if (legacy) {
+      return {
+        auth: 'legacy_shared_secret',
+        caller: callerLabel(request.headers.get(INTERNAL_CALLER_HEADER)),
+      };
+    }
   }
   if (!acceptance.sts || !bearer) {
     return {
@@ -77,14 +89,7 @@ export async function pagesAuthCaller(
   }
 
   const deployment = await webStsDeployment();
-  if (deployment === null) {
-    return {
-      refusal: Response.json(
-        { error: 'temporarily_unavailable' },
-        { status: 503, headers: { 'cache-control': 'no-store' } }
-      ),
-    };
-  }
+  if (!deployment) return unavailable();
   const checked = await verifyServiceToken(
     request,
     deployment,
@@ -92,6 +97,5 @@ export async function pagesAuthCaller(
     internalMetadataUrl(deployment.origin)
   );
   if (!checked.ok) return { refusal: checked.response };
-  observeInternalAuth('web', route, 'sts', checked.grant.caller);
-  return { kind: 'sts' };
+  return { auth: 'sts', caller: checked.grant.caller };
 }

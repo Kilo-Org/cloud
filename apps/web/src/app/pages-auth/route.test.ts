@@ -100,6 +100,17 @@ describe('GET /pages-auth', () => {
     expect(response.status).toBe(303);
   });
 
+  test('an unknown acceptance mode answers 503 before judging the link', async () => {
+    process.env.PAGES_AUTH_ACCEPT = 'dual';
+
+    for (const query of ['', queryOf(PAGES_DEV, STATE)]) {
+      const response = await enter(query);
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain('temporarily unavailable');
+    }
+    expect(mockedGetUser).not.toHaveBeenCalled();
+  });
+
   test.each([
     ['a short challenge', 'C'.repeat(42)],
     ['a challenge with other characters', `${'C'.repeat(42)}/`],

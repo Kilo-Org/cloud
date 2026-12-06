@@ -1306,9 +1306,13 @@ async function updatePRGateCheck(
       }
     }
 
+    // The adapter already emitted the stable duplicate event. Do not report a
+    // status update that GitLab refused as a new one.
+    if (outcome === 'already-running') return;
+
     logExceptInTest(
       `[code-review-status] Updated commit status for GitLab MR ${review.repo_full_name}!${review.pr_number}`,
-      { state, outcome }
+      { state }
     );
   }
 }

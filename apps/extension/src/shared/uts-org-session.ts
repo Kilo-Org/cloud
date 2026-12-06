@@ -401,15 +401,15 @@ export async function clearUtsOrgSessions(
           organizationId: record.organizationId,
           refreshToken: record.refreshToken,
         };
-        if (record.kind === 'active') {
-          /* Move the primary slot before any remote call so no panel mints from it. */
-          await moveOrgSessionToRetiring(target.environment, identity, retiring);
-        }
         try {
+          if (record.kind === 'active') {
+            /* Move the primary slot before any remote call so no panel mints from it. */
+            await moveOrgSessionToRetiring(target.environment, identity, retiring);
+          }
           await revokeGrant(target, record.refreshToken);
           await deleteOrgRecord(target.environment, retiringRecordKey(identity, grantId));
         } catch {
-          /* The retry record already exists; the barrier resumes this sign-out. */
+          /* The barrier resumes this sign-out once every task has settled. */
           pending.push(record.organizationId);
         }
       })

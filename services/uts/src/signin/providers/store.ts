@@ -10,6 +10,7 @@ import {
   verifyEmailCode,
 } from '../email/store';
 import type { NetworkContext } from '../store';
+import { beginSignUp, completeSignUp, readSignUp } from '../signup/store';
 import {
   type SsoConnectionCard,
   completeFlow,
@@ -55,6 +56,20 @@ export type StartFlowResult =
   | { outcome: 'started'; workosConnectionId: string | null }
   | { outcome: 'no_session' | 'gate_required' | 'no_sso_connection' | 'sso_changed' };
 
+/**
+ * What the provider showed about the person beyond the identity: the OAuth client the provider
+ * authenticated this sign-in under, and the display facts a new Web account starts with. Only a
+ * provider answer fills it; no request value reaches it.
+ */
+export type ProviderProfile = {
+  /** The OAuth client the provider authenticated this sign-in under (`credentials.clientId`). */
+  clientId: string;
+  name?: string;
+  imageUrl?: string;
+  /** Google's verified `hd` claim only (never another provider's). */
+  hostedDomain?: string;
+};
+
 /** What the provider said about the user, after UTS checked it. */
 export type ProviderIdentity = {
   /** The provider's stable user id (`sub`, GitHub's or Discord's numeric id, WorkOS's profile id). */
@@ -72,6 +87,8 @@ export type ProviderIdentity = {
    * without one. The sign-in records it on the session for the web BFF (migration 0013).
    */
   workosOrganizationId: string | null;
+  /** The profile facts the provider gave; absent where the provider gave none (WorkOS). */
+  profile?: ProviderProfile;
 };
 
 export type CompleteFlowInput = {
@@ -195,6 +212,66 @@ export type EmailLinkResult =
  */
 export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: string } | null;
 
+/** The session method a new account's first sign-in records. */
+export type SignUpMethod = 'oauth' | 'email_code' | 'email_link';
+
+/** The provider a pending sign-up came from: a provider, WorkOS, or the proven mailbox. */
+export type SignUpProvider = FlowProvider | 'email';
+
+/** A proven identity waiting for one click on the create card (src/signin/signup/store.ts). */
+export type BeginSignUpInput = {
+  environment: UtsEnvironment;
+  provider: SignUpProvider;
+  subject: string;
+  email: string;
+  emailProven: boolean;
+  method: SignUpMethod;
+  /** Whether the start that proved this identity already passed Turnstile. */
+  turnstilePassed: boolean;
+  returnTo: string;
+  clientId: string | null;
+  hostedDomain: string | null;
+  name: string | null;
+  imageUrl: string | null;
+};
+
+/** The pending sign-up a card reads: the identity, the one admission id and the return path. */
+export type PendingSignUp = {
+  id: string;
+  admissionId: string;
+  provider: SignUpProvider;
+  subject: string;
+  email: string;
+  emailProven: boolean;
+  method: SignUpMethod;
+  turnstilePassed: boolean;
+  clientId: string | null;
+  hostedDomain: string | null;
+  name: string | null;
+  imageUrl: string | null;
+  returnTo: string;
+};
+
+export type CompleteSignUpInput = {
+  environment: UtsEnvironment;
+  id: string;
+  cookieHash: Uint8Array;
+  /** The Web account the create made; a different account is refused. */
+  expectedAccount: string;
+  sessionTokenHash: Uint8Array;
+  network: NetworkContext;
+};
+
+export type CompleteSignUpResult =
+  | {
+      outcome: 'signed_in';
+      signedIn: SignedIn;
+      returnTo: string;
+      provider: SignUpProvider;
+      method: SignUpMethod;
+    }
+  | { outcome: AccountRefusal | 'expired' };
+
 /**
  * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
  * single active connection or no policy that starts SSO (the email sign-in runs), `optional` has
@@ -229,6 +306,9 @@ export type ProviderSignInStore = {
     input: ResolvedEmailSignIn
   ): Promise<Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>>;
   readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
+  beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string }>;
+  readSignUp(id: string, cookieHash: Uint8Array): Promise<PendingSignUp | null>;
+  completeSignUp(input: CompleteSignUpInput): Promise<CompleteSignUpResult>;
 };
 
 /** Runs `work` with the statements of one request's identity-store connection. */
@@ -270,5 +350,8 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
         finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount)
       ),
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
+    beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
+    readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
+    completeSignUp: input => store.transaction(tx => completeSignUp(tx, input)),
   };
 }

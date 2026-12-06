@@ -393,10 +393,33 @@ describe('OpenID Connect identity', () => {
           emailProven: proven,
           workosConnectionId: null,
           workosOrganizationId: null,
+          profile: {
+            clientId: 'client-1',
+            ...(typeof claims.hd === 'string' ? { hostedDomain: claims.hd } : {}),
+          },
         },
       });
       vi.restoreAllMocks();
     }
+  });
+
+  it('keeps a valid name when the picture is unusable', async () => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@gmail.com',
+        email_verified: true,
+        name: 'New Person',
+        picture: `https://example.test/${'x'.repeat(2048)}`,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name: 'New Person' } },
+    });
   });
 
   it('sends the code with PKCE and the client secret in the body', async () => {
@@ -837,6 +860,7 @@ describe('GitHub and Discord identity', () => {
         emailProven: false,
         workosConnectionId: null,
         workosOrganizationId: null,
+        profile: { clientId: 'client-1' },
       },
     });
     const userCall = calls.find(call => call.url === 'https://api.gh.test/user');

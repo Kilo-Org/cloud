@@ -21,6 +21,8 @@ import type { TurnstileSettings } from '../providers/config';
 export const TURNSTILE_RESPONSE_FIELD = 'cf-turnstile-response';
 /** The widget's `data-action`; siteverify echoes it, so a token from another form is refused. */
 export const TURNSTILE_ACTION = 'email-sign-in';
+/** The create card's action, so its token cannot pass another form's check. */
+export const TURNSTILE_CREATE_ACTION = 'create-account';
 const MAX_TOKEN_LENGTH = 2048;
 /**
  * Siteverify answers in tens of milliseconds; the start waits for it and then for Mailgun (10 s,
@@ -31,7 +33,9 @@ const TURNSTILE_TIMEOUT_MS = 3_000;
 export type TurnstileOutcome = 'passed' | 'refused' | 'retryable' | 'misconfigured';
 export type TurnstileCheck = (
   token: string | null,
-  clientIp: string | null
+  clientIp: string | null,
+  /** The form's `data-action`; defaults to the email start's, so a token cannot cross forms. */
+  action?: string
 ) => Promise<TurnstileOutcome>;
 
 const SiteverifySchema = z.object({
@@ -62,7 +66,7 @@ export function turnstileCheck(
   expectedHostname: string,
   fetcher: typeof fetch
 ): TurnstileCheck {
-  return async (token, clientIp) => {
+  return async (token, clientIp, action = TURNSTILE_ACTION) => {
     if (token === null || token.length === 0 || token.length > MAX_TOKEN_LENGTH) {
       return settle('refused', 'no_token');
     }
@@ -94,7 +98,7 @@ export function turnstileCheck(
       }
       return settle('refused', 'not_passed', errorCodes);
     }
-    if (answer.data.action !== TURNSTILE_ACTION) return settle('refused', 'other_action');
+    if (answer.data.action !== action) return settle('refused', 'other_action');
     if (answer.data.hostname !== expectedHostname) return settle('refused', 'other_hostname');
     return settle('passed', 'passed');
   };

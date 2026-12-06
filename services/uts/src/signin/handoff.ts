@@ -5,6 +5,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -270,6 +272,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       explicitChoice ||
       namedPostRejected ||
       (pending.ssoConnectionId !== undefined && choice === null);
+    // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
+    // return path is built, so an invalid or repeated value never reaches it.
+    const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
+    const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
+    if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
     const reuse =
       ordinaryOnly || (cardPost && choice !== null)
         ? false
@@ -292,7 +299,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested) return tooLongSignInRequest();
-      const choices = signInChoices(deps.methods, request, returnTo, pending.signInHint);
+      const choices = signInChoices(
+        deps.methods,
+        request,
+        returnTo,
+        pending.signInHint,
+        signUpMode ? 'signup' : undefined
+      );
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {

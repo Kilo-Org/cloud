@@ -1,8 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  workerServiceTokensFor,
-  type ServiceTokenRequest,
-} from '@kilocode/service-token-client';
+import { workerServiceTokensFor, type ServiceTokenRequest } from '@kilocode/service-token-client';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,

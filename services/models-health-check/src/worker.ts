@@ -1,7 +1,4 @@
-import {
-  workerServiceTokensFor,
-  type MintBinding,
-} from '@kilocode/service-token-client';
+import { workerServiceTokensFor, type MintBinding } from '@kilocode/service-token-client';
 import { MODELS_HEALTH_OUTCOME_HEADER, STS_WEB_MODELS_HEALTH_READ } from '@kilocode/sts-contracts';
 
 type Env = {

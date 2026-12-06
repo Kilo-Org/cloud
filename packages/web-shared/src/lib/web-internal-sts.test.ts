@@ -32,11 +32,7 @@ import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { installServerSecretRead } from './server-secret';
-import {
-  StsTokenTimeoutError,
-  stsServiceToken,
-  stsServiceTokenWithin,
-} from './sts-service-tokens';
+import { StsTokenTimeoutError, stsServiceToken, stsServiceTokenWithin } from './sts-service-tokens';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
   webInternalSenderCredential,

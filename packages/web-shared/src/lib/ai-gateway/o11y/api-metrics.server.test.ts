@@ -6,11 +6,7 @@ import type {
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import {
-  emitApiMetricsForResponse,
-  getToolsAvailable,
-  getToolsUsed,
-} from './api-metrics.server';
+import { emitApiMetricsForResponse, getToolsAvailable, getToolsUsed } from './api-metrics.server';
 import { parseMessagesMicrodollarUsageFromStream } from '../processUsage.messages';
 import { parseResponsesMicrodollarUsageFromStream } from '../processUsage.responses';
 import type { ProviderType } from '../providers/types';

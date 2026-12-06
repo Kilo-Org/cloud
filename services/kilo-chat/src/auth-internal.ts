@@ -1,10 +1,7 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, MiddlewareHandler } from 'hono';
 import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
-  type StsEnvironment,
-} from '@kilocode/sts-contracts';
+import { STS_KILO_CHAT_MESSAGES_POST_AS_USER, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,

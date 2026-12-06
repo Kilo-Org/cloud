@@ -537,8 +537,8 @@ describe('protected-resource metadata', () => {
     // An explicit disable still refuses every request in production.
     const disabled = { ...env('disabled'), WORKER_ENV: 'production' };
     const refused = request({ [ROUTE.legacyHeader]: SECRET });
-    expect(
-      await r.admit(refused, disabled, ROUTE, legacyFor(refused), options)
-    ).toMatchObject({ status: 401 });
+    expect(await r.admit(refused, disabled, ROUTE, legacyFor(refused), options)).toMatchObject({
+      status: 401,
+    });
   });
 });

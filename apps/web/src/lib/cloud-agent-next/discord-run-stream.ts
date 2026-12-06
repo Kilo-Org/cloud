@@ -4,10 +4,7 @@ import {
   discordStreamTicket,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
-import {
-  StsCallerConfigError,
-  stsCallerToken,
-} from '@kilocode/web-shared/lib/sts-service-tokens';
+import { StsCallerConfigError, stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -34,10 +31,8 @@ export async function issueDiscordRunStreamTicket(reference: string): Promise<st
   const budget = CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const signal = AbortSignal.timeout(budget);
   try {
-    const caller = await untilAborted(
-      stsCallerToken(environment, request),
-      signal,
-      () => unavailable(true)
+    const caller = await untilAborted(stsCallerToken(environment, request), signal, () =>
+      unavailable(true)
     );
     const response = await fetch(new URL(path, UTS_ENDPOINTS[environment].issuer), {
       method: 'POST',

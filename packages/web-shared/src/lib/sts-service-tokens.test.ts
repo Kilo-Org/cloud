@@ -141,7 +141,10 @@ describe('stsServiceTokenIfHeldFrom over the real token client', () => {
 
 describe('stsCallerToken', () => {
   async function freshWithStsUrl(stsUrl: string): Promise<{
-    stsCallerToken: (environment: 'production' | 'development', request: ServiceTokenRequest) => Promise<string>;
+    stsCallerToken: (
+      environment: 'production' | 'development',
+      request: ServiceTokenRequest
+    ) => Promise<string>;
   }> {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({ STS_URL: stsUrl }));
@@ -150,16 +153,17 @@ describe('stsCallerToken', () => {
     return mod;
   }
 
-  test.each([['unset', ''], ['production STS', STS_ISSUERS.production], ['staging STS', STS_ISSUERS.staging]])(
-    'development refuses the %s STS_URL and never mints',
-    async (_name, stsUrl) => {
-      const { stsCallerToken } = await freshWithStsUrl(stsUrl);
-      await expect(stsCallerToken('development', STS_O11Y_API_METRICS_WRITE)).rejects.toMatchObject({
-        name: 'StsCallerConfigError',
-      });
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
+  test.each([
+    ['unset', ''],
+    ['production STS', STS_ISSUERS.production],
+    ['staging STS', STS_ISSUERS.staging],
+  ])('development refuses the %s STS_URL and never mints', async (_name, stsUrl) => {
+    const { stsCallerToken } = await freshWithStsUrl(stsUrl);
+    await expect(stsCallerToken('development', STS_O11Y_API_METRICS_WRITE)).rejects.toMatchObject({
+      name: 'StsCallerConfigError',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   test('development mints only from the loopback issuer STS_URL names', async () => {
     const loopback = 'http://localhost:8790';

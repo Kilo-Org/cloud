@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  EVENT_SERVICE_AUDIENCE,
-  signKiloToken,
-} from '@kilocode/worker-utils';
+import { EVENT_SERVICE_AUDIENCE, signKiloToken } from '@kilocode/worker-utils';
 import { type KiloUserPepperResult } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {

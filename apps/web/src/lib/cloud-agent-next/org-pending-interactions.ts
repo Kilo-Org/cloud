@@ -57,8 +57,7 @@ export async function queryOrgPendingInteractions(
       scope:
         | typeof STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT
         | typeof STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD
-    ) =>
-      local ? stsCallerToken('development', scope) : stsServiceToken('production', scope);
+    ) => (local ? stsCallerToken('development', scope) : stsServiceToken('production', scope));
     const issuer = UTS_ENDPOINTS[environment].issuer;
     const path =
       grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE

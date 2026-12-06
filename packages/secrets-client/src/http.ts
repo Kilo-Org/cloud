@@ -79,8 +79,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
 async function identityBefore(identity: IdentityTokenSource, deadline: number): Promise<string> {
   const late = Promise.withResolvers<never>();
   const handle = setTimeout(
-    () =>
-      late.reject(new Error('the STS identity token was not ready in time for a bundle read')),
+    () => late.reject(new Error('the STS identity token was not ready in time for a bundle read')),
     Math.max(0, deadline - Date.now())
   );
   try {

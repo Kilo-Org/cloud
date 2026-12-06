@@ -2398,17 +2398,21 @@ describe('idle workspace disk checkpoint', () => {
         state
       );
     });
-    await runInDurableObject(test.sandbox, async (instance, ctx) => {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        await instance['armAlarm'](await instance.getAllocationState());
-        // The idle-capture re-arm that follows every alarm handler.
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await test.alarm();
+      await runInDurableObject(test.sandbox, async (instance, ctx) => {
+        // The alarm's capture clears its pending flag before it enqueues the
+        // re-arm. Run that re-arm to completion, then read the stored alarm in
+        // the same turn so the check cannot race an immediate alarm.
         await instance['captureIdleWorkspaceSnapshot']();
-        expect(await ctx.storage.getAlarm()).toBeGreaterThanOrEqual(
+        const armed = await ctx.storage.getAlarm();
+        if (armed === null) throw new Error('the alarm was left unset');
+        expect(armed).toBeGreaterThanOrEqual(
           Date.now() + CONTROL_PLANE_TIMERS.sandbox.providerCreateMs - 1_000
         );
-      }
-      expect((await instance.getAllocationState()).kind).toBe('creating');
-    });
+      });
+      expect((await test.sandbox.getAllocationState()).kind).toBe('creating');
+    }
   });
 
   it.each([

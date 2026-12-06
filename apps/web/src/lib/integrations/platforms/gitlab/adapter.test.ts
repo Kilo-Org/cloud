@@ -2808,16 +2808,20 @@ describe('merge request note reads', () => {
 
 describe('setCommitStatus', () => {
   const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+  // A value that can only come from the mocked response body. No log line and
+  // no thrown error may carry provider response text.
+  const PRIVATE_MARKER = 'synthetic-private-marker-4f1c2a';
 
   beforeEach(() => {
     mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
   });
 
-  it('names the failed request and project when GitLab denies the status', async () => {
+  it('classifies a denied status without copying the provider response', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 403,
-      text: async () => '{"message":"403 Forbidden"}',
+      text: async () => `{"message":"${PRIVATE_MARKER}"}`,
       headers: { get: () => null },
     });
 
@@ -2829,18 +2833,25 @@ describe('setCommitStatus', () => {
     expect(error).toMatchObject({ projectId: 123, sha: SHA, state: 'success', statusCode: 403 });
     expect((error as Error).message).toContain(`POST /api/v4/projects/123/statuses/${SHA}`);
     expect((error as Error).message).toContain('403');
-    expect((error as Error).message).toContain('403 Forbidden');
+    expect((error as Error).message).not.toContain(PRIVATE_MARKER);
     expect(mockLogExceptInTest).toHaveBeenCalledWith(
       '[setCommitStatus] Failed to set commit status',
-      expect.objectContaining({ status: 403, projectId: 123, state: 'success' })
+      {
+        status: 403,
+        reason: 'permission_denied',
+        projectId: 123,
+        sha: SHA.substring(0, 8),
+        state: 'success',
+      }
     );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
   });
 
-  it('keeps other failures as plain errors that still name the request', async () => {
+  it('keeps other failures safe while still naming the request', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 500,
-      text: async () => '{"message":"500 Internal Server Error"}',
+      text: async () => `{"message":"${PRIVATE_MARKER}"}`,
       headers: { get: () => null },
     });
 
@@ -2851,7 +2862,19 @@ describe('setCommitStatus', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(GitLabCommitStatusPermissionError);
     expect((error as Error).message).toEqual(
-      `GitLab set commit status failed: POST /api/v4/projects/group%2Fproject/statuses/${SHA} returned 500: {"message":"500 Internal Server Error"}`
+      `GitLab set commit status failed: POST /api/v4/projects/group%2Fproject/statuses/${SHA} returned 500`
     );
+    expect((error as Error).message).not.toContain(PRIVATE_MARKER);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 500,
+        reason: 'request_failed',
+        projectId: 'group/project',
+        sha: SHA.substring(0, 8),
+        state: 'pending',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
   });
 });

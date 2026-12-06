@@ -48,6 +48,7 @@ import {
   type CodeReviewCouncilConfig,
 } from '@kilocode/db/schema-types';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import {
@@ -790,7 +791,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        await upsertAgentConfig({
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
@@ -1213,25 +1214,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             );
           } catch (error) {
             // Enrollment failed after the selection committed. Put the previous config and its
-            // revision back, but only while this save's revision is still the stored one: a
-            // concurrent save that already moved it must never be overwritten by this rollback.
-            if (previousConfigRow) {
-              const written = await getAgentConfig(input.organizationId, 'code_review', platform);
-              if (written && written.config_revision !== previousConfigRow.config_revision) {
-                await db
-                  .update(agent_configs)
-                  .set({
-                    config: previousConfigRow.config,
-                    config_revision: previousConfigRow.config_revision,
-                  })
-                  .where(
-                    and(
-                      eq(agent_configs.id, previousConfigRow.id),
-                      eq(agent_configs.config_revision, written.config_revision)
-                    )
-                  );
-              }
-            }
+            // revision back, fenced by the exact revision this request wrote: a concurrent save
+            // that already moved it must never be overwritten by this rollback.
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: previousConfigRow,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+            });
             throw error;
           }
         }

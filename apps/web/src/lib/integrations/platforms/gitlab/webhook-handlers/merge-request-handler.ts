@@ -1,5 +1,3 @@
-import { sql } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
@@ -115,19 +113,27 @@ async function verifyProjectWebhookCheckout(
 }
 
 export /**
- * Serializes recovery for one project: the advisory lock is held for the lifetime of the enclosing
- * transaction, which outlives the recovery's own transaction, so a duplicate delivery waits rather
- * than minting a second provider token.
+ * Serializes recovery for one project. The queue is in-process: it holds no database connection,
+ * so the recovery's own transaction and provider call cannot deadlock on the primary pool. Two
+ * copies of the same delivery on one instance wait for each other before any token mutation.
  */
+const gitlabRecoveryQueues = new Map<string, Promise<unknown>>();
+
 function withGitLabProjectRecoveryLock<T>(
   integrationId: string,
   projectId: string,
   recover: () => Promise<T>
 ): Promise<T> {
   const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
-  return db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  const previous = gitlabRecoveryQueues.get(key);
+  const next = (async () => {
+    if (previous) await previous.catch(() => undefined);
     return recover();
+  })();
+  const entry = next.catch(() => undefined);
+  gitlabRecoveryQueues.set(key, entry);
+  return next.finally(() => {
+    if (gitlabRecoveryQueues.get(key) === entry) gitlabRecoveryQueues.delete(key);
   });
 }
 

@@ -22,6 +22,7 @@ import {
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
@@ -404,7 +405,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
         // Save the agent config
-        await upsertAgentConfigForOwner({
+        const writtenConfigRow = await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
@@ -433,7 +434,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: true,
           createdBy: ctx.user.id,
         });
-        if (platform === PLATFORM.GITLAB) await enrollSelectedGitLabProjects(owner, ctx.user.id);
+        if (platform === PLATFORM.GITLAB) {
+          try {
+            await enrollSelectedGitLabProjects(owner, ctx.user.id);
+          } catch (error) {
+            await settleFailedCodeReviewWrite({
+              owner,
+              platform,
+              previousConfig,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+            });
+            throw error;
+          }
+        }
 
         // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
@@ -650,7 +663,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryDelta !== undefined ||
           input.manuallyAddedRepositories !== undefined;
 
-        await upsertAgentConfigForOwner({
+        const writtenConfigRow = await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
@@ -688,7 +701,17 @@ export const personalReviewAgentRouter = createTRPCRouter({
           isGitLab &&
           (input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined)
         ) {
-          await enrollSelectedGitLabProjects(owner, ctx.user.id);
+          try {
+            await enrollSelectedGitLabProjects(owner, ctx.user.id);
+          } catch (error) {
+            await settleFailedCodeReviewWrite({
+              owner,
+              platform,
+              previousConfig,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+            });
+            throw error;
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

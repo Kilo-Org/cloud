@@ -4,6 +4,7 @@ import {
   setAgentEnabledForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
@@ -37,7 +38,19 @@ export async function setCodeReviewEnabled(params: {
       params.workGrantConsent
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
-      await enrollSelectedGitLabProjects(params.owner, params.createdBy);
+      // The toggle's own write is the one settlement fenced by, captured before enrolment runs.
+      const written = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
+      try {
+        await enrollSelectedGitLabProjects(params.owner, params.createdBy);
+      } catch (error) {
+        await settleFailedCodeReviewWrite({
+          owner: params.owner,
+          platform: params.platform,
+          previousConfig: existingConfig,
+          writtenConfigRevision: written?.config_revision,
+        });
+        throw error;
+      }
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }

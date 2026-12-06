@@ -110,12 +110,7 @@ export async function enrollGitLabForgeGrant(
   const [ownWrite] = await db
     .select({ version: sql<string>`${platform_integrations}.xmin::text` })
     .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, snapshot.integration.id),
-        eq(platform_integrations.updated_at, snapshot.integration.updated_at)
-      )
-    )
+    .where(eq(platform_integrations.id, snapshot.integration.id))
     .limit(1);
   const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
 

@@ -330,7 +330,7 @@ export async function upsertAgentConfigForOwner(
     created_by: data.createdBy,
   };
 
-  const retirements = await db.transaction(async tx => {
+  const written = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
@@ -353,12 +353,15 @@ export async function upsertAgentConfigForOwner(
         set: updateSet,
       })
       .returning();
-    if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) return [];
-    return completeReviewConfigWrite(tx, row, apply, previous);
+    if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
+      return { retirements: [], row };
+    }
+    return { retirements: await completeReviewConfigWrite(tx, row, apply, previous), row };
   });
-  await publishWorkGrantRetirements(retirements);
+  await publishWorkGrantRetirements(written.retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
+  return written.row;
 }
 
 /**

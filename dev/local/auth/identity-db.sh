@@ -14,6 +14,10 @@ ALTER ROLE uts_reader_a PASSWORD 'uts-local-reader';
 INSERT INTO uts.accounts (id, primary_email)
 VALUES ('dev:uts-local', 'local-developer@example.test') ON CONFLICT (id) DO NOTHING;
 
+-- The local benchmark Worker mints its catalog tokens for this bot; the ensurer creates
+-- the account and its membership in the org named by UTS BOT_TOKEN_POLICIES.
+SELECT * FROM uts.ensure_internal_bot_account('development', 'benchmark');
+
 CREATE SCHEMA IF NOT EXISTS kilo_dev_fixture;
 REVOKE ALL ON SCHEMA kilo_dev_fixture FROM PUBLIC;
 GRANT USAGE ON SCHEMA kilo_dev_fixture TO uts_app_a;

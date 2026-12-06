@@ -733,8 +733,12 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       wrapper,
       origin,
     } = await prepareSharedProxy();
-    expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
-    expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
+    expect(
+      await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
+    expect(
+      await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
 
     // A revoked local grant: a caller without a destination is denied locally
     // without asking the scope members, while an explicit destination still
@@ -794,10 +798,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         await state.storage.put(RUNTIME_AUTHORIZATION_KEY, saved.authorization);
       });
     }
-    expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
+    expect(
+      await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
     await creator.deleteSession();
     // The adopted handle survives the creator's deletion: the survivor serves it.
-    const afterRelease = await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin);
+    const afterRelease = await creator.resolveRuntimeCredentialProxyGrant(
+      sharedHandle,
+      origin,
+      'kilo-api'
+    );
     expect(afterRelease).not.toBeNull();
     expect(afterRelease).toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
     const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
@@ -809,7 +819,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       organizationID: ORG_ID,
       instanceID: `hosted-${allocationId}`,
     });
-    expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
+    expect(
+      await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin, 'kilo-api')
+    ).not.toBeNull();
     expect((await sandbox.getAllocationState()).kind).toBe('connected');
     expect(provider.launchEnvs).toHaveLength(1);
     wrapper.send({ type: 'session.failed', sessionId: siblingId, reason: 'agent_unavailable' });
@@ -1287,7 +1299,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(frame.credentials?.proxy?.targets.backendBaseUrl).toBe(FACADE_BASE);
     const fence = vi.spyOn(SandboxControlV2.prototype, 'getRuntimeCredentialProxyFence');
     expect(
-      await sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin)
+      await sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin, 'kilo-api')
     ).not.toBeNull();
     expect(fence).toHaveBeenCalledOnce();
 

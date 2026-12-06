@@ -70,8 +70,17 @@ void test('local Session Ingest accepts the Cloud Agent Next binding beside the 
 });
 
 void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {
-  assert.equal(localWorkers['cloud-agent-next']?.vars?.RUNTIME_HANDLE_ISSUER, 'uts');
-  assert.equal(localWorkers['cloud-agent-next']?.vars?.SANDBOX_GRANT_ISSUER, 'uts');
+  assert.equal(
+    localWorkers['cloud-agent-next'],
+    undefined,
+    'Cloud Agent Next must keep the env-sync path that writes its .dev.vars'
+  );
+  const example = readFileSync(
+    path.join(repoRoot, 'services/cloud-agent-next/.dev.vars.example'),
+    'utf8'
+  );
+  assert.match(example, /^RUNTIME_HANDLE_ISSUER=uts$/m);
+  assert.match(example, /^SANDBOX_GRANT_ISSUER=uts$/m);
 });
 
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {

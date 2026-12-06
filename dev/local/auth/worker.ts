@@ -38,9 +38,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
   'uts-feed': { profile: 'local' },
-  'cloud-agent-next': {
-    vars: { RUNTIME_HANDLE_ISSUER: 'uts', SANDBOX_GRANT_ISSUER: 'uts' },
-  },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
   'auto-routing': {
     caller: 'auto-routing',

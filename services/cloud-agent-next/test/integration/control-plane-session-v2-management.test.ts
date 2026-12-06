@@ -391,8 +391,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       sandboxId: await generateSandboxId(sessionId),
       kiloSessionId: kiloSessionId(),
     });
-    const summary = stub.getSessionMetadataSummary();
-    const snapshot = stub.getSession();
+    const summary = await stub.getSessionMetadataSummary();
+    const snapshot = await stub.getSession();
     expect(summary.metadata).toEqual(await stub.getMetadata());
     expect(summary.snapshot.type).toBe('found');
     expect(snapshot.type).toBe('found');

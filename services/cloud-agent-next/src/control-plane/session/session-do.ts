@@ -2367,7 +2367,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           localScopeView = result?.scopeView;
           return result?.fence ?? null;
         },
-        token: (secret, beforeRenew) => this.getStoredRuntimeToken(secret, target, beforeRenew),
+        token: (secret, beforeRenew, issuer) =>
+          this.getStoredRuntimeToken(secret, target, beforeRenew, issuer),
         mintsPerRequest: (await this.sandboxGrantScope(target)) !== null,
         issuer: await this.runtimeHandleIssuer(),
       });
@@ -2546,9 +2547,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async getStoredRuntimeToken(
     secret: string,
     destination: RuntimeTokenDestination | undefined,
-    beforeRenew?: () => Promise<boolean>
+    beforeRenew?: () => Promise<boolean>,
+    admittedIssuer?: 'legacy' | 'uts'
   ) {
-    const grantScope = await this.sandboxGrantScope(destination);
+    // A draining Worker-signed handle has no UTS grant; serve its legacy backing token even
+    // while the session has selected UTS for new handles.
+    const grantScope = admittedIssuer === 'legacy' ? null : await this.sandboxGrantScope(destination);
     if (grantScope !== null) {
       // A selected destination is served only from the grant: no backing token, no fallback.
       const [authorization, proxyGrant] = await Promise.all([

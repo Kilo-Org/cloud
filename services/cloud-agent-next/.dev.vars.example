@@ -116,3 +116,8 @@ KILO_SESSION_INGEST_URL=http://host.docker.internal:8821
 # Local dev worker origins allowed to connect to /stream
 # @url nextjs,cloud-agent-next
 WS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8794
+
+# Local development runs the UTS runtime-handle and sandbox-grant path end to end.
+# Production pins both issuers to `legacy` in wrangler.jsonc.
+RUNTIME_HANDLE_ISSUER=uts
+SANDBOX_GRANT_ISSUER=uts

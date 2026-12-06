@@ -398,7 +398,11 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   inferenceToken?: (custody: RuntimeDelegationCustody) => Promise<string | null>;
   allowUtsInference?: boolean;
   fence: () => Promise<RuntimeProxyFence | null>;
-  token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
+  token: (
+    secret: string,
+    beforeRenew: () => Promise<boolean>,
+    issuer: 'legacy' | 'uts'
+  ) => Promise<string | null>;
   /**
    * The token is minted fresh for this request (a C5 sandbox grant destination): the fence is read
    * before it, and the request mints exactly once and reuses that token.
@@ -431,6 +435,10 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     logRuntimeProxyRequestFailed({ upstreamAttempted: false, rejectionStage: 'handle' });
     return null;
   }
+  // A draining Worker-signed handle carries no UTS grant, so its backing credential follows the
+  // admitted mode rather than the session's current issuer preference.
+  const admittedIssuer = isUtsRuntimeHandle(input.handle) ? 'uts' : 'legacy';
+  const mintsPerRequest = input.mintsPerRequest && admittedIssuer === 'uts';
   const [metadata, authorization, grant, custody] = await Promise.all([
     input.metadata(),
     input.authorization(),
@@ -543,8 +551,8 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     renewalStarted = current !== null;
     return renewalStarted;
   };
-  const readToken = () => input.token(secret, beforeRenew);
-  if (input.mintsPerRequest) {
+  const readToken = () => input.token(secret, beforeRenew, admittedIssuer);
+  if (mintsPerRequest) {
     grantFence = readGrantFence();
     if (!(await grantFence)) return null;
   }
@@ -565,14 +573,14 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     context: current,
     token: backingToken,
     now,
-    renew: input.mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
+    renew: mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
   });
   if (!resolved?.token) return reject('resolve', { metadata, fence });
 
   const latestFence =
-    renewalStarted || input.mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
+    renewalStarted || mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
   // A per-request mint is used only if the fence it was minted under still holds.
-  if (input.mintsPerRequest && JSON.stringify(latestFence) !== JSON.stringify(fence)) {
+  if (mintsPerRequest && JSON.stringify(latestFence) !== JSON.stringify(fence)) {
     return reject('fence', { metadata, fence: latestFence });
   }
   const [latestMetadata, latestAuthorization, latestGrant] = await Promise.all([

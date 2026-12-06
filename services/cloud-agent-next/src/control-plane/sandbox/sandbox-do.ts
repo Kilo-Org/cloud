@@ -228,12 +228,14 @@ import {
   type CredentialContainmentRequirements,
 } from '../../sandbox-control/credential-containment.js';
 import {
+  isUtsRuntimeHandle,
+  RuntimeHandleVerificationUnavailable,
   runtimeProxyHandleGrantId,
   sameRuntimeProxyControlBinding,
   runtimeProxyClaimsMatchFence,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleExpiresAt,
-  verifyRuntimeCredentialProxyHandleWithSecretReader,
+  verifyRuntimeCredentialProxyHandleWithSecret,
 } from '../../runtime-credential-proxy.js';
 import {
   ACCEPTED_HANDLES_MAX,
@@ -856,6 +858,8 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     directory: string;
     kiloSessionId: string;
     destination?: RuntimeTokenDestination;
+    /** How this Sandbox verified the presented handle; omitting it keeps the legacy path. */
+    issuer?: 'legacy' | 'uts';
   }): Promise<ScopeBackingAnswer>;
   /**
    * The member's live delegation expiry in milliseconds, or null when this
@@ -3107,15 +3111,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const claims =
-      this.env.RUNTIME_HANDLE_ISSUER && this.env.RUNTIME_HANDLE_ISSUER !== 'legacy'
-        ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
-        : await verifyRuntimeCredentialProxyHandleWithSecretReader(input.handle, async () => {
-            const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
-            if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
-            return secret;
-          });
+    const utsHandle = isUtsRuntimeHandle(input.handle);
+    // An absent or empty Worker key is a serving fault, not a client denial: the facade must
+    // answer a retryable 503 instead of 403 while another member may still serve the handle.
+    const workerSecret = utsHandle
+      ? null
+      : await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(() => null);
+    if (!utsHandle && !workerSecret) {
+      throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+    }
+    const claims = utsHandle
+      ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
+      : verifyRuntimeCredentialProxyHandleWithSecret(workerSecret, input.handle);
     if (!claims) return { type: 'denied' };
+    const admittedIssuer = utsHandle ? 'uts' : 'legacy';
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());
@@ -3152,6 +3161,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             sandboxId: this.sandboxId,
             ...expectedScopeForCandidate(candidate.member, grant),
             ...(input.destination === undefined ? {} : { destination: input.destination }),
+            issuer: admittedIssuer,
           }),
           this.scopeBackingTokenMs(),
           'Scope backing token timed out'
@@ -4720,7 +4730,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async maintainAdoptedScopeHandle(
     grant: SessionCredentialGrant,
-    state: AllocationState
+    state: AllocationState,
+    forceRotation = false
   ): Promise<{ grant: SessionCredentialGrant; adopted: boolean }> {
     const proxy = grant.kilo.runtimeProxy;
     if (proxy === undefined || proxy.members.length === 0) return { grant, adopted: false };
@@ -4749,7 +4760,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const nearExpiry =
       canonical !== null &&
       canonical.exp - now < this.sandboxTimers().credentialGrantReissueBelowMs;
-    if (canonical !== null && !nearExpiry) return { grant, adopted: true };
+    if (canonical !== null && !nearExpiry && !forceRotation) return { grant, adopted: true };
 
     const ownerId = await this.requireOwner();
     if (ownerId === null) return { grant, adopted: true };
@@ -4794,7 +4805,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     // A same-issuer mint returns the same handle/exp, so never claim an
     // extension that did not happen. Recovery has no issuer to compare against.
-    if (canonicalIssuerSessionId !== null && candidate.sessionId === canonicalIssuerSessionId) {
+    if (
+      !forceRotation &&
+      canonicalIssuerSessionId !== null &&
+      candidate.sessionId === canonicalIssuerSessionId
+    ) {
       this.logScopeHandleMaintenance(grant.scopeId, 'not_needed');
       return { grant, adopted: true };
     }
@@ -4819,7 +4834,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
-    if (canonical !== null && minted.exp <= canonical.exp) {
+    if (canonical !== null && minted.exp <= canonical.exp && !forceRotation) {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
@@ -4975,7 +4990,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         fence
       );
       if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
-        const maintained = await this.maintainAdoptedScopeHandle(grant, state);
+        const maintained = await this.maintainAdoptedScopeHandle(grant, state, true);
         if (maintained.grant === grant) return;
         grant = maintained.grant;
       }

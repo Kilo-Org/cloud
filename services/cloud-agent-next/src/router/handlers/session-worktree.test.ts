@@ -1323,7 +1323,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         token: controlToken,
         resourceKind: 'cloud-agent-next',
         resourceId: DESTINATION_WORKSPACE_ID,
-        audienceMode: 'combined',
+        audienceMode: 'per-destination',
       })
     );
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledWith(

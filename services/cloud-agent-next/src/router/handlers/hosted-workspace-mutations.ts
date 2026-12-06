@@ -640,10 +640,7 @@ async function finishHostedWorkspaceDeletion(
 }
 
 export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
-  // A deployment without a usable database client has no ledger to reconcile.
-  if (env.HYPERDRIVE === undefined) return;
   const db = getPgDb(env);
-  if (db === undefined) return;
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
   const due = db

@@ -15,6 +15,7 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
+  userBearerAcceptance,
   userBearerFamily,
   type UserBearerEnv,
   type UtsUserRoute,
@@ -114,20 +115,18 @@ const kiloApiOperationGate = createUtsUserGate({
   routes: kiloApiOperationRoutes,
 });
 
-const orgPendingInteractionsRoutes = {
-  mobile: {
-    ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
-    authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
-  },
-  mcp: {
-    ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
-    authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
-  },
-} as const satisfies Record<string, UtsUserRoute>;
-
 const orgPendingInteractionsGate = createUtsUserGate({
   audience: 'kilo-api',
-  routes: orgPendingInteractionsRoutes,
+  routes: {
+    mobile: {
+      ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+    mcp: {
+      ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+  },
 });
 
 const routingClaims = z.object({
@@ -208,6 +207,10 @@ const personalDeleteGate = createUtsUserGate({
   routes: personalDeleteRoutes,
 });
 
+function personalDeleteRouteEnabled(env: HonoContext['Bindings']) {
+  return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
+}
+
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   requiresSession: true,
@@ -229,7 +232,6 @@ const environmentBuildReaderGate = createUtsUserGate({
  */
 function readRouteOf(
   pathname: string,
-  env: HonoContext['Bindings'],
   requestOrg: string | undefined
 ): { route: 'sessions.read' | 'sessions.read.org'; requestOrg?: string } | null {
   const isRead = pathname === '/trpc/getSession' || pathname === '/trpc/getPreparationAttempts';
@@ -280,8 +282,8 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
 /**
  * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
  * current browser session, personal or bound to the source session's organization. The Worker
- * admits it and seals the destination runtime authority from
- * the verified caller, so the browser admission never becomes a Kilo credential.
+ * admits it and seals the destination runtime authority from the verified caller, so the browser
+ * admission never becomes a Kilo credential.
  */
 const worktreeChatCreateRoutes = {
   personal: {
@@ -300,32 +302,42 @@ const worktreeChatCreateGate = createUtsUserGate({
   routes: worktreeChatCreateRoutes,
 });
 
+function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
+  return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
+}
+
 /** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
-function readerMetadataGate() {
+function readerMetadataGate(env: HonoContext['Bindings']) {
   const routes: Record<string, UtsUserRoute> = {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
     'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
+    getPendingInteractions: pendingInteractionsRead,
+    getPreviewOptions: previewOptionsRead,
+    getMessageResult: orgMessageResultRead,
+    ...environmentBuildReaderRoutes,
+    getSandboxSelectionOptions: allocationOffersRead,
+    personalMessageResult: personalMessageResultRead,
+    getSessionMessagesPage: personalSessionHistoryHydrate,
+    worktreeChatCreatePersonal: worktreeChatCreateRoutes.personal,
+    worktreeChatCreateOrganization: worktreeChatCreateRoutes.organization,
+    ...personalRuntimeControlRoutes,
   };
-  routes.getPendingInteractions = pendingInteractionsRead;
-  routes.getPreviewOptions = previewOptionsRead;
-  routes.getMessageResult = orgMessageResultRead;
-  routes.personalMessageResult = personalMessageResultRead;
-  routes.getSessionMessagesPage = personalSessionHistoryHydrate;
-  Object.assign(routes, environmentBuildReaderRoutes);
-  routes.getSandboxSelectionOptions = allocationOffersRead;
-  routes.deleteWorktree = soleWorktreeDelete;
-  Object.assign(routes, worktreeChatCreateRoutes);
-  Object.assign(routes, personalRuntimeControlRoutes);
-  Object.assign(routes, personalDeleteRoutes);
+  if (acceptsSoleWorktreeDelete(env)) {
+    routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (personalDeleteRouteEnabled(env)) {
+    routes.deleteSession = personalDeleteRoutes.deleteSession;
+    routes.deleteHostedWorkspaceSession = personalDeleteRoutes.deleteHostedWorkspaceSession;
+  }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = readerMetadataGate().metadata(sessionReaderEnv(c.env));
+  const response = readerMetadataGate(c.env).metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -355,11 +367,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
     const bearer = extractBearerToken(authHeader ?? null);
-    if (
-      c.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
-      bearer &&
-      userBearerFamily(bearer) === 'uts'
-    ) {
+    if (bearer && userBearerFamily(bearer) === 'uts') {
       const phase =
         c.req.method === 'GET' &&
         !url.searchParams.has('batch') &&
@@ -407,10 +415,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? 'session.launch'
           : null;
     const botBearer =
-      botOperation &&
-      c.env.UTS_BOT_WORK_GRANT_ACCEPT === 'true' &&
-      c.req.method === 'POST' &&
-      url.search === ''
+      botOperation && c.req.method === 'POST' && url.search === ''
         ? extractBearerToken(authHeader ?? null)
         : null;
     const isBotRouteUtsBearer = botBearer !== null && userBearerFamily(botBearer) === 'uts';
@@ -440,8 +445,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       return next();
     }
     const cloudAgentAuthorityAllowed =
-      (c.env.UTS_WORKSPACE_SIDEBAR_ACCEPT === 'true' &&
-        c.req.method === 'POST' &&
+      (c.req.method === 'POST' &&
         pathname === '/trpc/authorizeWorkspaceSidebar' &&
         url.search === '') ||
       procedureName === 'prepareSession' ||
@@ -457,16 +461,21 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.set('hostedTenant', hosted.tenant);
         return next();
       }
-      if (authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
+      const mode = c.env.USER_BEARER_ACCEPT;
+      const acceptance = userBearerAcceptance(mode);
+      const utsEnabled = acceptance !== null && acceptance.uts;
+      if (utsEnabled && authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }
       const token = extractBearerToken(authHeader ?? null);
-      const family = token !== null ? userBearerFamily(token) : null;
+      // A deployment that does not accept UTS keeps the legacy path untouched: it never classifies
+      // the bearer family nor validates the organization header.
+      const family = utsEnabled && token !== null ? userBearerFamily(token) : null;
       // Only these exact, single GET paths may carry a scoped user identity into tRPC.
-      const rawRequestOrg = c.req.header(ORGANIZATION_ID_HEADER);
+      const rawRequestOrg = utsEnabled ? c.req.header(ORGANIZATION_ID_HEADER) : undefined;
       const requestOrg =
         rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
-      if (rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
+      if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
       if (
@@ -541,7 +550,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         );
         return next();
       }
-      const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
+      const readRoute = readRouteOf(pathname, requestOrg ?? undefined);
       const pendingInteractionsReadRoute = pathname === '/trpc/getPendingInteractions';
       if (pathname === '/trpc/getPendingInteractions' && family === 'uts' && token !== null) {
         const routing = readRoutingClaims(token);
@@ -604,15 +613,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
       }
       const previewOptionsReadRoute = pathname === '/trpc/getPreviewOptions';
       // An organization-bearing token takes the organization route and any other token the
-      // personal one; neither route falls back to the other's scope. The path is required, or
-      // every GET on the Worker would select a message-result route.
+      // personal one; neither route falls back to the other's scope.
       const messageResultPath = pathname === '/trpc/getMessageResult';
       const messageResultTokenOrg =
         family === 'uts' && token !== null && messageResultPath
           ? readRoutingClaims(token)?.claims?.org
           : undefined;
       const messageResultRead = messageResultPath && messageResultTokenOrg !== undefined;
-      const personalMessageResultRead = messageResultPath && !messageResultRead;
+      const personalMessageResultRead = messageResultPath && messageResultTokenOrg === undefined;
       const personalHistoryHydrate = pathname === '/trpc/getSessionMessagesPage';
       // Each personal route decides under its own scope only.
       const personalRoute = personalMessageResultRead
@@ -649,14 +657,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? 'sessions.prepare'
           : null;
       const unbatchedPost = c.req.method === 'POST' && url.search === '';
-      const personalDelete = !unbatchedPost
-        ? null
-        : pathname === '/trpc/deleteSession'
-          ? 'deleteSession'
-          : pathname === '/trpc/deleteHostedWorkspaceSession'
-            ? 'deleteHostedWorkspaceSession'
-            : null;
-      const scopedDelete = unbatchedPost && pathname === '/trpc/deleteWorktree';
+      const personalDelete =
+        !unbatchedPost || !personalDeleteRouteEnabled(c.env)
+          ? null
+          : pathname === '/trpc/deleteSession'
+            ? 'deleteSession'
+            : pathname === '/trpc/deleteHostedWorkspaceSession'
+              ? 'deleteHostedWorkspaceSession'
+              : null;
+      const scopedDelete =
+        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
       const routing =
         family === 'uts' &&
         token !== null &&
@@ -715,17 +725,18 @@ export const authMiddleware = createMiddleware<HonoContext>(
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
-        kiloApiRoute !== null ||
-        personalDelete !== null ||
-        scopedDelete ||
-        (c.req.method === 'GET' &&
-          (readRoute !== null ||
-            pendingInteractionsReadRoute ||
-            previewOptionsReadRoute ||
-            offersRead ||
-            messageResultRead ||
-            personalRoute !== null ||
-            environmentBuildRead !== undefined))
+        (acceptance === null || acceptance.uts) &&
+        (kiloApiRoute !== null ||
+          personalDelete !== null ||
+          scopedDelete ||
+          (c.req.method === 'GET' &&
+            (readRoute !== null ||
+              pendingInteractionsReadRoute ||
+              previewOptionsReadRoute ||
+              offersRead ||
+              messageResultRead ||
+              personalRoute !== null ||
+              environmentBuildRead !== undefined)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -860,9 +871,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
 
-      // A UTS credential is accepted only by a route in the gate above: never read the legacy
-      // secret or run the legacy verifier for one.
-      if (family === 'uts') {
+      // Once this deployment accepts UTS, a UTS credential is accepted only by a route in the gate:
+      // never read the legacy secret or run the legacy verifier for one. `uts-only` refuses every
+      // other bearer the same way. `legacy-only` keeps its byte-identical legacy path.
+      if (acceptance !== null && ((acceptance.uts && family === 'uts') || !acceptance.legacy)) {
         logger.withFields({ reason: 'not_admitted' }).warn('Scoped token refused');
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }

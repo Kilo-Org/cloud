@@ -4,25 +4,10 @@
 # @url nextjs
 KILO_WEB_API_BASE_URL=http://localhost:3000
 
-# Production sends an STS proof for the Web mint (`wrangler.jsonc`). That sender only mints for
-# https://app.kilo.ai, and the local base URL above is loopback, so local runs send the shared
-# secret instead. The strict local renderer drops the production switch for the same reason.
-BENCHMARK_BOT_MINT_SENDER_AUTH=legacy
-
 # Production forwards paid case inference to the Gateway with an STS token. The strict local
 # renderer drops the production switch for the same reason as above: the local STS grant has
 # no ai-gateway scope, so local runs use the shared capability secret.
 BENCHMARK_CASE_GATEWAY_AUTH=legacy
-
-# Production mints catalog bot tokens directly at UTS (`wrangler.jsonc`). The strict local
-# renderer pins the legacy Web mint because the local STS grant has no `uts:bot-token.mint`
-# scope; keep this override for a plain `wrangler dev` too.
-BENCHMARK_BOT_TOKEN_SOURCE=legacy
-
-# Production also retires the single unsplit `/admin/debug-cli` key (`wrangler.jsonc`). The
-# strict local renderer pins the legacy unsplit Web mint because the local STS grant has no
-# UTS mint scopes; keep this override for a plain `wrangler dev` too, beside the source above.
-BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=legacy
 
 # The case-inference capability's own signing secret has no entry here: under pnpm dev the
 # local STS serves it from dev/local/auth/workloads.json like every other runtime secret, and

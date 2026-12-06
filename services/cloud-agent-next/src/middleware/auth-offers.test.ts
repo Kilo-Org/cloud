@@ -97,6 +97,7 @@ describe('UTS allocation-offers admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -115,7 +116,7 @@ describe('UTS allocation-offers admission', () => {
     return { response, secret };
   }
 
-  it('admits only the exact opted-in GET with one tenant-scoped token', async () => {
+  it('admits only the exact GET with one tenant-scoped token', async () => {
     const token = await mint();
     const { response, secret } = await request(token);
     expect(response.status).toBe(200);
@@ -131,8 +132,7 @@ describe('UTS allocation-offers admission', () => {
   it('accepts an organization message-result grant only on its own exact GET', async () => {
     const path = '/trpc/getMessageResult';
     const token = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
-    const overrides = {};
-    const allowed = await request(token, { path, overrides });
+    const allowed = await request(token, { path });
     expect(allowed.response.status).toBe(200);
     expect(await allowed.response.json()).toEqual({
       scoped: claims.sub,
@@ -140,13 +140,13 @@ describe('UTS allocation-offers admission', () => {
       userId: claims.sub,
     });
     for (const [bearer, target, status] of [
-      [token, { path, method: 'POST', overrides }, 401],
-      [token, { path: `${path},getSession?batch=1`, overrides }, 401],
-      [token, { path: '/trpc/getSession', overrides }, 403],
-      [await mint(), { path, overrides }, 403],
+      [token, { path, method: 'POST' }, 401],
+      [token, { path: `${path},getSession?batch=1` }, 401],
+      [token, { path: '/trpc/getSession' }, 403],
+      [await mint(), { path }, 403],
       [
         await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }),
-        { path, overrides },
+        { path },
         403,
       ],
     ] as const) {
@@ -203,23 +203,12 @@ describe('UTS allocation-offers admission', () => {
       userId: 'legacy',
       token: 'legacy',
     });
-    const legacy = await request('legacy-fixture', {
-      overrides: {},
-    });
+    const legacy = await request('legacy-fixture');
     expect(legacy.response.status).toBe(200);
     expect(await legacy.response.json()).toEqual({ userId: 'legacy' });
 
-    const utsToken = await mint();
-    vi.mocked(validateKiloToken).mockResolvedValueOnce({
-      success: false,
-      error: 'Invalid or expired token',
-    });
-    const signed = await request(utsToken, {
-      overrides: {},
-    });
-    expect(signed.response.status).toBe(200);
-
     // The real legacy verifier refuses the signed UTS bearer on its own signature check.
+    const utsToken = await mint();
     const actual = await vi.importActual<typeof ValidateKiloTokenModule>(
       '../validate-kilo-token.js'
     );
@@ -247,13 +236,14 @@ describe('UTS allocation-offers admission', () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const base = {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
     } as Env;
     const advertised = await app.request(
       'https://worker.test/.well-known/oauth-protected-resource',
       {},
-      { ...base } as Env
+      base
     );
     expect(await advertised.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([claims.scope]),

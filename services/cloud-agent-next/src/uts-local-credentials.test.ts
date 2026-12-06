@@ -21,7 +21,7 @@ const sts = {
     };
   },
 };
-const env = { ENVIRONMENT: 'development', SANDBOX_GRANT_ISSUER: 'uts', STS: sts };
+const env = { ENVIRONMENT: 'development', STS: sts };
 const END = { session_id: 'session-1:0', authorization_id: 'a', allocation_id: 'b' };
 
 function answer(status: number, body: string | null = null) {

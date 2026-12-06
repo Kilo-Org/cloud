@@ -137,10 +137,10 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     ...context.env,
     ENVIRONMENT: 'development',
     NEXTAUTH_SECRET: { get: async () => 'fixture-legacy-signing' },
+    USER_BEARER_ACCEPT: 'legacy-and-uts',
     UTS_FEED: fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
   } as TRPCContext['env'];
-  const enabled = env;
   const bearer = await fixture.mint(claims);
   const request = async (
     bindings: TRPCContext['env'],
@@ -165,10 +165,10 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     return response;
   };
 
-  const own = await request(enabled, 'getEnvironmentBuildStatus', { environmentId });
+  const own = await request(env, 'getEnvironmentBuildStatus', { environmentId });
   expect(own.status).toBe(200);
   expect(await own.json()).toEqual({ result: { data: status } });
-  const ownLogs = await request(enabled, 'getEnvironmentBuildLogs', { environmentId, buildId });
+  const ownLogs = await request(env, 'getEnvironmentBuildLogs', { environmentId, buildId });
   expect(ownLogs.status).toBe(200);
   expect(await ownLogs.json()).toEqual({ result: { data: logs } });
   expect(coordinator.getByName.mock.calls).toEqual([[environmentId], [environmentId]]);
@@ -180,11 +180,11 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     [{ environmentId: orgEnvironmentId, buildId, kilocodeOrganizationId: organizationId }, 403],
     [{ environmentId: organizationId, buildId }, 404],
   ] as const) {
-    expect((await request(enabled, 'getEnvironmentBuildLogs', input)).status).toBe(code);
+    expect((await request(env, 'getEnvironmentBuildLogs', input)).status).toBe(code);
   }
   const otherActor = await fixture.mint({ ...claims, sub: 'other-user' });
   expect(
-    (await request(enabled, 'getEnvironmentBuildStatus', { environmentId }, otherActor)).status
+    (await request(env, 'getEnvironmentBuildStatus', { environmentId }, otherActor)).status
   ).toBe(404);
   expect(coordinator.getByName).not.toHaveBeenCalled();
   expect(balance).not.toHaveBeenCalled();

@@ -263,6 +263,7 @@ describe('UTS session-reader admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -286,6 +287,7 @@ describe('UTS session-reader admission', () => {
     const env = {
       NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       SESSION_INGEST: {
@@ -424,7 +426,7 @@ describe('UTS session-reader admission', () => {
     expect(personalClaims.claims).not.toHaveProperty('organizationId');
   });
 
-  it('sends a legacy bearer to the legacy verifier without touching the UTS feed', async () => {
+  it('uses only legacy admission for flag-off and for legacy-shaped bearers in dual', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -432,19 +434,30 @@ describe('UTS session-reader admission', () => {
     });
     const { calls } = await fixture;
     const before = { ...calls };
-    const { response } = await request('legacy');
-    expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
+      const { response } = await request('legacy', { overrides: { USER_BEARER_ACCEPT: mode } });
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('refuses a UTS-shaped bearer with a malformed org header', async () => {
-    const token = await mint();
-    const { response } = await request(token, {
-      headers: { 'x-kilocode-organizationid': 'not-an-organization' },
+  it('keeps the legacy status and body for a UTS-shaped bearer with a malformed org header when UTS is off', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
     });
-    expect(response.status).toBe(400);
-    expect(validateKiloToken).not.toHaveBeenCalled();
+    const token = await mint();
+    for (const mode of [undefined, 'legacy-only']) {
+      const { response } = await request(token, {
+        headers: { 'x-kilocode-organizationid': 'not-an-organization' },
+        overrides: { USER_BEARER_ACCEPT: mode },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
+    expect(validateKiloToken).toHaveBeenCalledTimes(2);
   });
 
   it('admits only a scoped identity without reading NEXTAUTH_SECRET or doing warm feed I/O', async () => {
@@ -493,33 +506,28 @@ describe('UTS session-reader admission', () => {
     expect(missingFeed.response.status).toBe(500);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
-    expect([401, 403]).toContain((await request(token)).response.status);
+    expect((await request(token)).response.status).toBe(401);
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
-    expect([401, 403]).toContain((await request(token)).response.status);
+    expect((await request(token)).response.status).toBe(401);
     vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
     expect((await request(token)).response.status).toBe(503);
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('opts in only an exact pending-interactions GET with its own personal scope', async () => {
+  it('admits only an exact pending-interactions GET with its own personal scope', async () => {
     const path = '/trpc/getPendingInteractions';
-    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:pending-interactions.read' });
-    expect([401, 403]).toContain(
-      (await request(token, { path, method: 'POST', overrides })).response.status
-    );
-    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
-      401
-    );
+    expect((await request(token, { path, method: 'POST' })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession` })).response.status).toBe(401);
     vi.mocked(validateKiloToken).mockClear();
-    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    expect((await request(await mint(), { path })).response.status).toBe(403);
     const orgToken = await mint({
       scope: 'cloud-agent-next:pending-interactions.read',
       org: '11111111-1111-4111-8111-111111111111',
     });
-    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(orgToken, { path })).response.status).toBe(403);
     expect((await request(token)).response.status).toBe(403);
-    const { response, secret } = await request(token, { path, overrides });
+    const { response, secret } = await request(token, { path });
     expect(await response.json()).toEqual({
       scoped: claims.sub,
       userId: claims.sub,
@@ -533,30 +541,24 @@ describe('UTS session-reader admission', () => {
       userId: 'legacy',
       token: 'legacy',
     });
-    const legacy = await request('legacy', { path, overrides });
+    const legacy = await request('legacy', { path });
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 
-  it('opts in only an exact message-result GET with its own personal scope', async () => {
+  it('admits only an exact message-result GET with its own personal scope', async () => {
     const path = '/trpc/getMessageResult';
-    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
-    expect((await request(token, { path })).response.status).toBe(200);
-    expect([401, 403]).toContain(
-      (await request(token, { path, method: 'POST', overrides })).response.status
-    );
-    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
-      401
-    );
+    expect((await request(token, { path, method: 'POST' })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession` })).response.status).toBe(401);
     vi.mocked(validateKiloToken).mockClear();
-    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    expect((await request(await mint(), { path })).response.status).toBe(403);
     const orgToken = await mint({
       scope: 'cloud-agent-next:message-result.read',
       org: '11111111-1111-4111-8111-111111111111',
     });
-    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(orgToken, { path })).response.status).toBe(403);
     expect((await request(token)).response.status).toBe(403);
-    const { response, secret } = await request(token, { path, overrides });
+    const { response, secret } = await request(token, { path });
     expect(await response.json()).toEqual({
       scoped: claims.sub,
       userId: claims.sub,
@@ -568,33 +570,28 @@ describe('UTS session-reader admission', () => {
 
   it('refuses a personal message-result read that names an organization', async () => {
     const path = '/trpc/getMessageResult';
-    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
     const headers = { 'x-kilocode-organizationid': '11111111-1111-4111-8111-111111111111' };
-    expect((await request(token, { path, overrides, headers })).response.status).toBe(403);
+    expect((await request(token, { path, headers })).response.status).toBe(403);
   });
 
   it('admits a personal history page only under its own hydration scope', async () => {
     const path = '/trpc/getSessionMessagesPage';
-    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:session-history.hydrate' });
-    expect((await request(token, { path })).response.status).toBe(200);
-    expect([401, 403]).toContain(
-      (await request(token, { path, method: 'POST', overrides })).response.status
-    );
+    expect((await request(token, { path, method: 'POST' })).response.status).toBe(401);
     vi.mocked(validateKiloToken).mockClear();
     // Neither a passive read grant nor the message-result scope reaches hydration.
-    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    expect((await request(await mint(), { path })).response.status).toBe(403);
     const resultToken = await mint({ scope: 'cloud-agent-next:message-result.read' });
-    expect((await request(resultToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(resultToken, { path })).response.status).toBe(403);
     const orgToken = await mint({
       scope: 'cloud-agent-next:session-history.hydrate',
       org: '11111111-1111-4111-8111-111111111111',
     });
-    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(orgToken, { path })).response.status).toBe(403);
     const headers = { 'x-kilocode-organizationid': '11111111-1111-4111-8111-111111111111' };
-    expect((await request(token, { path, overrides, headers })).response.status).toBe(403);
-    const { response, secret } = await request(token, { path, overrides });
+    expect((await request(token, { path, headers })).response.status).toBe(403);
+    const { response, secret } = await request(token, { path });
     expect(await response.json()).toEqual({
       scoped: claims.sub,
       userId: claims.sub,
@@ -604,12 +601,11 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('dispatches by the token tenant when both message-result switches are on', async () => {
+  it('dispatches by the token tenant on the message-result route', async () => {
     const path = '/trpc/getMessageResult';
-    const overrides = {};
     const organization = '11111111-1111-4111-8111-111111111111';
     const personal = await mint({ scope: 'cloud-agent-next:message-result.read' });
-    const personalAnswer = await request(personal, { path, overrides });
+    const personalAnswer = await request(personal, { path });
     expect(await personalAnswer.response.json()).toEqual({
       scoped: claims.sub,
       userId: claims.sub,
@@ -620,14 +616,14 @@ describe('UTS session-reader admission', () => {
       scope: 'cloud-agent-next:message-result.read',
       org: organization,
     });
-    expect((await request(wrongPersonal, { path, overrides })).response.status).toBe(403);
+    expect((await request(wrongPersonal, { path })).response.status).toBe(403);
     const wrongOrg = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
-    expect((await request(wrongOrg, { path, overrides })).response.status).toBe(403);
+    expect((await request(wrongOrg, { path })).response.status).toBe(403);
     const orgToken = await mint({
       scope: 'cloud-agent-next:org-message-result.read',
       org: organization,
     });
-    const orgAnswer = await request(orgToken, { path, overrides });
+    const orgAnswer = await request(orgToken, { path });
     expect(await orgAnswer.response.json()).toEqual({
       scoped: claims.sub,
       organization,
@@ -636,26 +632,20 @@ describe('UTS session-reader admission', () => {
     });
   });
 
-  it('opts in only an exact preview-options GET with its own personal scope', async () => {
+  it('admits only an exact preview-options GET with its own personal scope', async () => {
     const path = '/trpc/getPreviewOptions';
-    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
-    expect((await request(token, { path })).response.status).toBe(200);
-    expect([401, 403]).toContain(
-      (await request(token, { path, method: 'POST', overrides })).response.status
-    );
-    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
-      401
-    );
+    expect((await request(token, { path, method: 'POST' })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession` })).response.status).toBe(401);
     vi.mocked(validateKiloToken).mockClear();
-    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    expect((await request(await mint(), { path })).response.status).toBe(403);
     const orgToken = await mint({
       scope: 'cloud-agent-next:preview-options.read',
       org: '11111111-1111-4111-8111-111111111111',
     });
-    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(orgToken, { path })).response.status).toBe(403);
     expect((await request(token)).response.status).toBe(403);
-    const { response, secret } = await request(token, { path, overrides });
+    const { response, secret } = await request(token, { path });
     expect(await response.json()).toEqual({
       scoped: claims.sub,
       userId: claims.sub,
@@ -665,12 +655,10 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
+  it('admits the preparation GET using the same live personal reader policy', async () => {
     const path = '/trpc/getPreparationAttempts';
     const token = await mint();
-    const overrides = {};
-    expect((await request(token, { path })).response.status).toBe(200);
-    const { response, secret } = await request(token, { path, overrides });
+    const { response, secret } = await request(token, { path });
     expect(await response.json()).toEqual({
       scoped: claims.sub,
       userId: claims.sub,
@@ -685,7 +673,7 @@ describe('UTS session-reader admission', () => {
       { org: '11111111-1111-4111-8111-111111111111' },
       { client_id: 'kilo-cli' },
     ]) {
-      const { response } = await request(await mint(claims), { path, overrides });
+      const { response } = await request(await mint(claims), { path });
       expect([401, 403]).toContain(response.status);
       expect(await response.json()).toMatchObject({
         error: { data: { path: 'getPreparationAttempts' } },
@@ -698,9 +686,7 @@ describe('UTS session-reader admission', () => {
       { path: `${path}/` },
       { path: `${path},getSession?batch=1` },
     ]) {
-      expect([401, 403]).toContain(
-        (await request(token, { ...options, overrides })).response.status
-      );
+      expect((await request(token, options)).response.status).toBe(401);
     }
   });
 
@@ -708,6 +694,7 @@ describe('UTS session-reader admission', () => {
     const app = new Hono<HonoContext>();
     app.get('/metadata', sessionReaderResourceMetadata);
     const response = await app.request('/metadata', {}, {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -715,21 +702,30 @@ describe('UTS session-reader admission', () => {
     return { response, body: (await response.json()) as { scopes_supported: string[] } };
   }
 
-  const alwaysOnScopes = [
-    'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-    'cloud-agent-next:message-result.read',
-    'cloud-agent-next:org-message-result.read',
-    'cloud-agent-next:pending-interactions.read',
-    'cloud-agent-next:preview-options.read',
-    'cloud-agent-next:session-history.hydrate',
-    'cloud-agent-next:sessions.delete',
-    'cloud-agent-next:sessions.read',
-  ];
-
-  it('advertises every always-on operation scope and only the switched ones', async () => {
+  it('advertises every dispatched scope', async () => {
     const { response, body } = await metadata();
     expect(response.status).toBe(200);
-    expect(body.scopes_supported).toEqual(expect.arrayContaining(alwaysOnScopes));
+    expect(body.scopes_supported.sort()).toEqual(
+      [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:preview-options.read',
+        'cloud-agent-next:org-message-result.read',
+        'cloud-agent-next:environment-build.read',
+        'cloud-agent-next:allocation-offers.read',
+        'cloud-agent-next:message-result.read',
+        'cloud-agent-next:session-history.hydrate',
+        WORKTREE_CHAT_SCOPE,
+        'cloud-agent-next:sessions.interrupt',
+        'cloud-agent-next:queue.cancel',
+        'cloud-agent-next:questions.answer',
+        'cloud-agent-next:questions.reject',
+        'cloud-agent-next:permissions.answer',
+        'cloud-agent-next:worktrees.delete-sole-session',
+        'cloud-agent-next:sessions.delete',
+        'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+      ].sort()
+    );
   });
 
   it('takes the organization route for a named organization and carries it into the read', async () => {
@@ -777,48 +773,44 @@ describe('UTS session-reader admission', () => {
 
   it('refuses an ungated UTS credential before reading the legacy secret', async () => {
     const token = await mint();
-    const { response, secret } = await request(token, { path: '/trpc/getMessageResult' });
-    expect([401, 403]).toContain(response.status);
+    const { response, secret } = await request(token, { path: '/trpc/listWorkspaceArtifacts' });
+    expect(response.status).toBe(401);
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('admits a legacy bearer even while UTS is configured', async () => {
+  it('enforces uts-only before the legacy verifier', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
       token: 'legacy',
     });
-    const { response } = await request('legacy');
-    expect(response.status).toBe(200);
-    expect(validateKiloToken).toHaveBeenCalled();
+    const { response, secret } = await request('legacy', {
+      overrides: { USER_BEARER_ACCEPT: 'uts-only' },
+    });
+    expect(response.status).toBe(401);
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {
     const token = await mint();
-    const { calls } = await fixture;
-    const before = { ...calls };
-    for (const options of [
-      { path: '/trpc/getMessageResult' },
-      { path: '/trpc/getSession,start?batch=1' },
-      { method: 'POST' },
-      { path: '/trpc/prepareSession', method: 'POST' },
-      { path: '/trpc/initiateFromKilocodeSessionV2', method: 'POST' },
-    ]) {
-      expect([401, 403]).toContain((await request(token, options)).response.status);
+    // The message-result route is offered now, so a read token is refused for its scope.
+    expect((await request(token, { path: '/trpc/getMessageResult' })).response.status).toBe(403);
+    for (const options of [{ path: '/trpc/getSession,start?batch=1' }, { method: 'POST' }]) {
+      expect((await request(token, options)).response.status).toBe(401);
     }
-    expect(calls).toEqual(before);
+    // Bot procedures verify their own grant before any read path can admit the bearer.
+    for (const path of ['/trpc/prepareSession', '/trpc/initiateFromKilocodeSessionV2']) {
+      expect((await request(token, { path, method: 'POST' })).response.status).toBe(403);
+    }
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('accepts a live sole-worktree delete scope only on the enabled single POST', async () => {
+  it('accepts a live sole-worktree delete scope only on its exact single POST', async () => {
     const scope = 'cloud-agent-next:worktrees.delete-sole-session';
     const path = '/trpc/deleteWorktree';
-    const options = {
-      path,
-      method: 'POST',
-      overrides: {},
-    };
+    const options = { path, method: 'POST' };
     const token = await mint({ scope });
     const { response, secret } = await request(token, options);
     expect(response.status).toBe(200);
@@ -840,10 +832,12 @@ describe('UTS session-reader admission', () => {
       { ...options, method: 'GET' },
       { ...options, path: `${path}?batch=1` },
       { ...options, path: `${path},deleteSession?batch=1` },
-      { ...options, path: '/trpc/deleteHostedWorkspaceSession' },
-      { ...options, path: '/trpc/deleteSession' },
     ]) {
-      expect([401, 403]).toContain((await request(token, outside)).response.status);
+      expect((await request(token, outside)).response.status).toBe(401);
+    }
+    // Both personal delete routes are offered now, so the wrong scope is refused there.
+    for (const other of ['/trpc/deleteHostedWorkspaceSession', '/trpc/deleteSession']) {
+      expect((await request(token, { path: other, method: 'POST' })).response.status).toBe(403);
     }
 
     vi.mocked(validateKiloToken).mockResolvedValue({
@@ -869,10 +863,10 @@ describe('UTS session-reader admission', () => {
       'deleteSession',
     ],
   ] as const)(
-    'admits only the exact %s POST for the personal browser',
+    'admits only the personal %s POST for the personal browser',
     async (route, scope, identity, otherRoute) => {
       const path = `/trpc/${route}`;
-      const options = { path, method: 'POST', overrides: {} };
+      const options = { path, method: 'POST' };
       const token = await mint({ scope });
       const { response, secret } = await request(token, options);
       expect(response.status).toBe(200);
@@ -888,63 +882,28 @@ describe('UTS session-reader admission', () => {
       expect(validateKiloToken).not.toHaveBeenCalled();
 
       for (const refused of [
+        { ...options, overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
         { ...options, method: 'GET' },
         { ...options, path: `${path}/` },
         { ...options, path: `${path}?batch=1` },
         { ...options, path: `${path},${otherRoute}?batch=1` },
-        { ...options, path: `/trpc/${otherRoute}` },
       ]) {
-        expect([401, 403]).toContain((await request(token, refused)).response.status);
+        expect((await request(token, refused)).response.status).toBe(401);
       }
+      // The sibling personal delete is offered now; this credential has another scope.
+      expect(
+        (await request(token, { path: `/trpc/${otherRoute}`, method: 'POST' })).response.status
+      ).toBe(403);
 
       vi.mocked(validateKiloToken).mockResolvedValue({
         success: true,
         userId: 'legacy',
         token: 'legacy',
       });
-      for (const overrides of [{}, options.overrides]) {
-        const legacy = await request('legacy', { ...options, overrides });
-        expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
-      }
+      const legacy = await request('legacy', options);
+      expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
     }
   );
-});
-
-describe('UTS resource metadata', () => {
-  const fixture = createUtsFixture();
-  const metadataBody = z.object({ scopes_supported: z.array(z.string()) });
-
-  async function advertisedScopes(overrides: Partial<Env>): Promise<string[]> {
-    const app = new Hono<HonoContext>();
-    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
-    const response = await app.request('/.well-known/oauth-protected-resource', undefined, {
-      ENVIRONMENT: 'development',
-      UTS_FEED: (await fixture).feed,
-      ...overrides,
-    } as Env);
-    expect(response.status).toBe(200);
-    return metadataBody.parse(await response.json()).scopes_supported;
-  }
-
-  const alwaysOn = [
-    'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-    'cloud-agent-next:message-result.read',
-    'cloud-agent-next:org-message-result.read',
-    'cloud-agent-next:pending-interactions.read',
-    'cloud-agent-next:preview-options.read',
-    'cloud-agent-next:session-history.hydrate',
-    'cloud-agent-next:sessions.delete',
-    'cloud-agent-next:sessions.read',
-  ];
-  it('advertises every dispatched operation scope', async () => {
-    expect(await advertisedScopes({})).toEqual(
-      expect.arrayContaining([
-        ...alwaysOn,
-        'cloud-agent-next:worktrees.delete-sole-session',
-        'cloud-agent-next:worktrees.chat.create',
-      ])
-    );
-  });
 });
 
 describe('UTS environment build-read admission', () => {
@@ -991,6 +950,7 @@ describe('UTS environment build-read admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       ...overrides,
@@ -1009,7 +969,7 @@ describe('UTS environment build-read admission', () => {
     return { response, secret, read };
   }
 
-  it('keeps legacy admission while the switch is off', async () => {
+  it('keeps legacy admission for legacy-shaped bearers in every mode', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -1017,27 +977,14 @@ describe('UTS environment build-read admission', () => {
     });
     const { calls } = await fixture;
     const before = { ...calls };
-    const { response } = await request('legacy', {
-      overrides: {},
-    });
-    expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
+      const { response } = await request('legacy', {
+        overrides: { USER_BEARER_ACCEPT: mode },
+      });
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
-  });
-
-  it('advertises the build scope beside the always-on reads', async () => {
-    const app = new Hono<HonoContext>();
-    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
-    const env = {
-      ENVIRONMENT: 'development',
-      UTS_FEED: (await fixture).feed,
-    } as Env;
-    const body = (await (
-      await app.request('/.well-known/oauth-protected-resource', {}, env)
-    ).json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).toEqual(
-      expect.arrayContaining(['cloud-agent-next:environment-build.read'])
-    );
   });
 
   it('admits a scoped identity on each exact read path without reading NEXTAUTH_SECRET', async () => {
@@ -1085,15 +1032,15 @@ describe('UTS environment build-read admission', () => {
     expect(missingFeed.response.status).toBe(500);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
-    expect([401, 403]).toContain((await request(token)).response.status);
+    expect((await request(token)).response.status).toBe(401);
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
-    expect([401, 403]).toContain((await request(token)).response.status);
+    expect((await request(token)).response.status).toBe(401);
     vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
     expect((await request(token)).response.status).toBe(503);
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('offers the read to no other procedure or method', async () => {
+  it('offers the read to no other procedure, method or legacy-only deployment', async () => {
     const token = await mint();
     const { calls } = await fixture;
     const before = { ...calls };
@@ -1102,8 +1049,9 @@ describe('UTS environment build-read admission', () => {
       { path: '/trpc/cancelEnvironmentBuild' },
       { path: '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1' },
       { method: 'POST' },
+      { overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
     ]) {
-      expect([401, 403]).toContain((await request(token, options)).response.status);
+      expect((await request(token, options)).response.status).toBe(401);
     }
     expect((await request(token, { path: '/trpc/getSession' })).response.status).toBe(403);
     expect(calls).toEqual(before);
@@ -1129,26 +1077,16 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   });
 
-  it('admits the personal history hydrator only under its own signed scope and switch', async () => {
+  it('admits the personal history hydrator only under its own signed scope', async () => {
     const hydrate = await mint({
       scope: 'kilo-api:cloud-agent.session-history.hydrate',
       client_id: 'kilo-mobile',
     });
-    expect(
-      (
-        await request(hydrate, {
-          path: '/trpc/getSessionMessagesPage',
-        })
-      ).status
-    ).toBe(200);
+    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(200);
     // The passive read scope never selects the effectful hydrator.
-    expect(
-      (
-        await request(await mint(), {
-          path: '/trpc/getSessionMessagesPage',
-        })
-      ).status
-    ).toBe(403);
+    expect((await request(await mint(), { path: '/trpc/getSessionMessagesPage' })).status).toBe(
+      403
+    );
   });
 
   it('refuses an organization-bearing hydrate token', async () => {
@@ -1157,13 +1095,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       client_id: 'kilo-mobile',
       org: '22222222-2222-4222-8222-222222222222',
     });
-    expect(
-      (
-        await request(hydrate, {
-          path: '/trpc/getSessionMessagesPage',
-        })
-      ).status
-    ).toBe(403);
+    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(403);
   });
 
   async function request(
@@ -1172,12 +1104,10 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       path = '/trpc/getSession',
       method = 'GET',
       headers = {},
-      acceptBotGrants = false,
     }: {
       path?: string;
       method?: string;
       headers?: Record<string, string>;
-      acceptBotGrants?: boolean;
     } = {}
   ) {
     const app = new Hono<HonoContext>();
@@ -1197,7 +1127,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,
@@ -1222,27 +1152,24 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    'admits only a write grant on each write procedure (bot receiver active=%s)',
-    async acceptBotGrants => {
-      const write = await mint(writeClaims);
-      const read = await mint();
-      for (const path of [
-        'initiateFromKilocodeSessionV2',
-        'sendMessageV2',
-        'answerQuestion',
-        'answerPermission',
-        'interruptSession',
-        'rejectQuestion',
-      ]) {
-        const options = { path: `/trpc/${path}`, method: 'POST', acceptBotGrants };
-        const admitted = await request(write, options);
-        expect(admitted.status, path).toBe(200);
-        await expect(admitted.json()).resolves.toMatchObject({ scoped: readClaims.sub });
-        expect((await request(read, options)).status, path).toBe(403);
-      }
+  it('admits only a write grant on each write procedure', async () => {
+    const write = await mint(writeClaims);
+    const read = await mint();
+    for (const path of [
+      'initiateFromKilocodeSessionV2',
+      'sendMessageV2',
+      'answerQuestion',
+      'answerPermission',
+      'interruptSession',
+      'rejectQuestion',
+    ]) {
+      const options = { path: `/trpc/${path}`, method: 'POST' };
+      const admitted = await request(write, options);
+      expect(admitted.status, path).toBe(200);
+      await expect(admitted.json()).resolves.toMatchObject({ scoped: readClaims.sub });
+      expect((await request(read, options)).status, path).toBe(403);
     }
-  );
+  });
 
   it('lets a write grant prepare a session and no read grant, without the write bearer', async () => {
     const app = new Hono<HonoContext>();
@@ -1261,6 +1188,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         {
           NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
           HYPERDRIVE: { connectionString: 'postgres://fixture' },
+          USER_BEARER_ACCEPT: 'legacy-and-uts',
           ENVIRONMENT: 'development',
           UTS_FEED: (await fixture).feed,
         } as Env,
@@ -1367,6 +1295,7 @@ describe('hosted event stream', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'uts-only',
         ENVIRONMENT: 'development',
         UTS_FEED: fixture.feed,
       } as Env
@@ -1462,6 +1391,7 @@ describe('scoped preview options over the real Worker HTTP route', () => {
 
   async function env(overrides: Partial<Env> = {}) {
     return {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
       PREVIEW_HOST_SUFFIX: 'preview.test',
@@ -1570,12 +1500,10 @@ describe('UTS worktree-chat browser admission', () => {
       path = '/trpc/createWorktreeChat',
       method = 'POST',
       headers = {},
-      overrides = {},
     }: {
       path?: string;
       method?: string;
       headers?: Record<string, string>;
-      overrides?: Partial<Env>;
     } = {}
   ) {
     const app = new Hono<HonoContext>();
@@ -1595,9 +1523,9 @@ describe('UTS worktree-chat browser admission', () => {
     const env = {
       NEXTAUTH_SECRET: 'synthetic-legacy-secret',
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      ...overrides,
     } as Env;
     const response = await app.request(
       path,
@@ -1676,15 +1604,16 @@ describe('UTS worktree-chat browser admission', () => {
     expect(body.userId).toBeUndefined();
   });
 
-  it('admits only the exact unbatched POST procedure while the flag is on', async () => {
+  it('admits only the exact unbatched POST procedure', async () => {
     const token = await mint();
-    for (const [path, method] of [
-      ['/trpc/sendMessageV2', 'POST'],
-      ['/trpc/createWorktreeChat?batch=1', 'POST'],
-      ['/trpc/createWorktreeChat', 'GET'],
+    for (const [path, method, status] of [
+      // A bot procedure verifies the bearer as a work grant before any read route.
+      ['/trpc/sendMessageV2', 'POST', 403],
+      ['/trpc/createWorktreeChat?batch=1', 'POST', 401],
+      ['/trpc/createWorktreeChat', 'GET', 401],
     ] as const) {
       const { response, body } = await request(token, { path, method });
-      expect([401, 403]).toContain(response.status);
+      expect(response.status, `${method} ${path}`).toBe(status);
       expect(body.admission).toBeUndefined();
     }
     // A UTS credential is never retried through the legacy verifier once this deployment

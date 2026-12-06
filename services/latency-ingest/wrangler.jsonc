@@ -63,6 +63,7 @@
       "routes": [],
       "workers_dev": false,
       "preview_urls": false,
+      "logpush": true,
       "vars": {
         "MIN_APP_VERSION": "1.0.11",
         "WORKER_ENV": "development",

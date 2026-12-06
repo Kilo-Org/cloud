@@ -1911,30 +1911,22 @@ curl -fsS -X PUT 'http://localhost:8814/admin/config?router=efficient' \
 
 Decider runs use the worker's default benchmark user (`bot-internal-benchmark`)
 and org unless `benchmarkUserId` / `benchmarkOrgId` overrides are saved in
-config. Unless `BENCHMARK_BOT_TOKEN_SOURCE=uts` (production), each queue message
-mints one-hour tokens from
-`POST /api/internal/bot-token`, at most one per audience: `kilo-gateway` for the
-CLI container and `kilo-api` for a probe's organization catalog read. The
-endpoint only issues for internal bot users (`bot-internal-*`) that belong to
-the org, so a non-bot override fails the run start with a clear error. Create
-the user locally from the admin **Internal Bot Users** page; it also needs
-credits.
-
-Production sets `BENCHMARK_BOT_TOKEN_SOURCE=uts` in `wrangler.jsonc`, which
-switches the split catalog reads for the default benchmark bot and organization;
-the strict local renderer pins `legacy` because the local STS grant has no
-`uts:bot-token.mint` scope. The Worker mints directly at UTS with its
-`auto-routing-benchmark` STS identity (`uts:bot-token.mint`). Its UTS policy
-must name `bot-internal-benchmark`, the default benchmark organization, both
-`kilo-gateway:benchmark-catalog.read` (the CLI proxy's two model-list aliases)
-and `kilo-api:benchmark-catalog.read` (the executable organization model list),
-and a lifetime of 600 seconds. Each mint requests just one of these scopes and
-its audience, and a saved `benchmarkUserId` / `benchmarkOrgId` override is
-refused. The AI Gateway must serve that catalog with authenticated
-UTS feed access and a live bot membership: both bot catalog routes verify UTS
-in code, in every deployment, with no selector to configure. Confirm both
-catalog reads on a production run; a mint or admission failure does not retry
-through Web.
+config. Every environment, local included, mints at UTS: each queue message
+requests short-lived bot tokens directly over the Worker's `uts:bot-token.mint`
+STS token (`auto-routing-benchmark` identity), at most one per audience:
+`kilo-gateway:benchmark-catalog.read` for the CLI container and
+`kilo-api:benchmark-catalog.read` for a probe's organization catalog read. The
+UTS `BOT_TOKEN_POLICIES` entry must name `bot-internal-benchmark`, the default
+benchmark organization, both scopes, and a 600-second lifetime. Each mint names
+one account, audience and scope; a saved override naming another account or
+organization is refused before a credential or host is touched. The AI Gateway
+must serve that catalog with authenticated UTS feed access and a live bot
+membership: a Vercel production deployment pins both bot catalog routes to
+`legacy-and-uts` in code and ignores any configured
+`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
+non-production deployments still read those variables. Confirm both catalog
+reads on a production run; a mint or admission failure does not retry through
+Web.
 
 The paid case capability still authorizes inference. Production sets
 `BENCHMARK_CASE_GATEWAY_AUTH=sts`, so the forward to the Gateway's
@@ -1953,23 +1945,22 @@ Gateway receiver is `sts-only`, so unsetting
 the switch needs a Gateway deployment that admits the HMAC again first; off
 production that receiver returns `503 admission_unavailable` on the STS arm and
 accepts the HMAC only under `legacy-only` or `legacy-and-sts`. For `/admin/debug-cli`,
-production's `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` retires the single legacy
-key and mints separate credentials for chat (`kilo-gateway:inference`), model
-discovery (`kilo-api:benchmark-catalog.read` for the fixed benchmark
-organization and `kilo-gateway:benchmark-catalog.read` for the general
-catalog), and the organization-bound custom-router list
-(`kilo-api:auto-routing.read`).
+the Worker always mints separate credentials for chat
+(`kilo-gateway:inference`), model discovery
+(`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
+`kilo-gateway:benchmark-catalog.read` for the general catalog), and the
+organization-bound custom-router list (`kilo-api:auto-routing.read`); the single
+unsplit Web key is retired.
 The container keeps all credentials in its per-run loopback proxy. Custom
 routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
-Split debug additionally needs `BENCHMARK_BOT_TOKEN_SOURCE=uts` and
-`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` (production sets both in
-`wrangler.jsonc`; setting only the issuer answers `503 uts-source-required`)
-and the four scopes in the benchmark UTS policy. Local development pins
-`legacy` for both switches because the local STS grant has no UTS mint scopes.
-Every receiver accepts both bearer families in code, and both bot catalog routes
-verify UTS in every deployment. Keep the Web mint implemented until
+Split debug needs the four scopes above in the benchmark UTS policy; there are
+no switches to pin. Use `legacy-and-uts-additive` for `KILO_GATEWAY_BEARER_ACCEPT`
+and `KILO_API_BEARER_ACCEPT` so existing multi-audience tokens still work; a
+Vercel production deployment pins the separate `BENCHMARK_CATALOG_BEARER_ACCEPT`
+and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
+every other deployment sets them explicitly. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire the Web mint. To roll back to the shared-secret
@@ -1979,15 +1970,9 @@ in `services/sts/policy/web.yaml` and
 production reads every secret over STS and the retained Secrets Store bindings
 are no runtime fallback; (2) restore the Web `/api/internal/bot-token` endpoint
 in production and re-enroll `BOT_TOKEN_MINT_SECRET` in
-`apps/web/src/production-secret-names.ts` (otherwise `sts-secret-reader.ts`
-reads the environment value instead of the STS bundle); (3) switch the Worker's
-`BENCHMARK_BOT_MINT_SENDER_AUTH` to `legacy` (leaving it at `sts` sends a marked
-STS proof that bypasses the shared-secret check on Web) while unsetting
-`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER` before or together with unsetting
-`BENCHMARK_BOT_TOKEN_SOURCE` (unsetting the source alone after split debug was
-enabled makes `/admin/debug-cli` answer 503 `uts-source-required`, and it cannot
-restore a retired Web mint). Verify a legacy shared-secret mint and use before
-rolling any caller back.
+`apps/web/src/production-secret-names.ts`; (3) restore the Worker's Web-mint
+code path in a new release, then retire the UTS policy entry. Verify a legacy
+shared-secret mint and use before rolling any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

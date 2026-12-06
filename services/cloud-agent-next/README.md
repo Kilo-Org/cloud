@@ -67,23 +67,16 @@ the methods its policy allows: credential endpoints answer none, and
 configuration, membership and lifecycle endpoints answer reads only. The
 project root answers reads only.
 
-### Session Ingest caller credential (`SESSION_INGEST_CALLER_AUTH`)
+### Session Ingest caller credential
 
 The scoped session proxy and the child history export call Session Ingest over
-the `SESSION_INGEST` binding (`src/session-ingest-caller-auth.ts`). Unset, empty
-or `legacy` sends the internal API secret in `X-Internal-Secret`, as before.
-`binding` sends no credential header and never reads the secret. The binding declares the
-logical caller `cloud-agent-next` in both environments. Any other switch value fails closed.
-Production sets `binding`; `env.dev` leaves it unset, so local `pnpm dev` keeps sending the
-secret to the local receiver, whose caller acceptance stays `legacy-only`.
+the `SESSION_INGEST` binding only. A binding call sends no credential header and
+does not read the internal API secret. The binding declares the logical caller
+`cloud-agent-next` in every environment, and Session Ingest authorizes the call
+on that caller.
 
-Session Ingest's HTTP receiver must accept binding callers first; its separate RPC setting does
-not change how HTTP is authenticated. Rollback is `legacy`, while the receiver still accepts
-the internal secret (`legacy-and-binding`). In production that rollback also needs the
-`INTERNAL_API_SECRET` grant restored in `services/sts/policy/cloud-agent-next.yaml` and deployed
-first: production reads every secret over STS, so without the grant the secret read answers
-`not_granted` and the scoped proxy returns 502. The retained Secrets Store binding does not serve
-that read.
+Session Ingest's HTTP receiver must accept binding callers; its separate RPC
+setting does not change how HTTP is authenticated.
 
 ## API Documentation
 

@@ -164,7 +164,7 @@ it('preserves the one-use entry until the target is ready', async () => {
     },
   });
   try {
-    const selected = { ...env, PREVIEW_SESSION_ISSUER: 'uts', ENVIRONMENT: 'production' };
+    const selected = { ...env, ENVIRONMENT: 'production' };
     const url = `https://${HOST}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`;
     const unavailable = await handlePreviewRequest(new Request(url), selected, deps);
     expect(unavailable.status).toBe(503);
@@ -182,7 +182,7 @@ it('preserves the one-use entry until the target is ready', async () => {
 
 it('refuses selected preview entry and cookies over non-loopback HTTP', async () => {
   const { deps, resolvePreviewTarget } = fixture();
-  const selected = { ...env, PREVIEW_SESSION_ISSUER: 'uts', ENVIRONMENT: 'development' };
+  const selected = { ...env, ENVIRONMENT: 'development' };
   const entry = new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`);
   expect((await handlePreviewRequest(entry, selected, deps)).status).toBe(401);
   expect(

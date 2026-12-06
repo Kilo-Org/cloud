@@ -219,7 +219,7 @@ async function preflightChatRuntimeAuthorization(
     resourceId: metadata.identity.sessionId,
     environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
     ...runtimeAuthorizationLifetime(ctx.env),
-    audienceMode: runtimeTokenAudienceMode(ctx.env),
+    audienceMode: runtimeTokenAudienceMode(),
     onAdmissionRejected: reason =>
       logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
     ...(metadata.identity.orgId ? { organizationId: metadata.identity.orgId } : {}),

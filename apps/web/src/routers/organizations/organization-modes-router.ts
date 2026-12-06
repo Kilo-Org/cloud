@@ -314,7 +314,7 @@ function modeUpdateFields(
 
 export const organizationModesRouter = createTRPCRouter({
   create: organizationMemberMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(CreateModeInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, name, slug, config, route_model } = input;
@@ -452,7 +452,7 @@ export const organizationModesRouter = createTRPCRouter({
   }),
 
   update: organizationMemberMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateModeInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { modeId, organizationId, route_model, ...updates } = input;
@@ -639,7 +639,7 @@ export const organizationModesRouter = createTRPCRouter({
     }),
 
   delete: organizationMemberMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(DeleteModeInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { modeId, organizationId, preserve_route = false, route_model } = input;

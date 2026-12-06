@@ -222,7 +222,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
     }),
 
   update: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema.extend(OrganizationGuardrailsUpdateSchema.shape))
     .output(OrganizationGuardrailsResponseSchema)
     .mutation(async ({ input, ctx }) => {

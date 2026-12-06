@@ -1750,17 +1750,14 @@ missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_i
 
 **Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true
 because UTS always serves `kilo-web` (production, staging and local development). The on-demand sign-in copy
-(`POST /api/internal/uts/sign-in/resolve`), the scan (`account-import-scan.ts`) and the drain
-(`account-import-drain.ts`) all branch on it, so `mode: "web_mirror"` snapshots go out whether or
-not the legacy sender is on. The snapshot's `source_version` is
-`web_uts_authority.uts_web_authority_versions.source_version` when that row exists, a deletion
-snapshot included, and only falls back to the Web `updated_at` in epoch milliseconds when it does
-not. A live mirror scan submits every row of each page for queue admission without loading a
-snapshot: admission rechecks under a share lock and preserves deletion fences and completed mirror
-entries. Dry-run classifies with `loadWebAccountMirror`; the drain loads each claimed snapshot and,
-before sending, checks the work budget and that the snapshot is not older than the claim. After the
-response it compares a mirror success's `source_version` with the sent snapshot; a mismatch marks
-the claim pending with `unexpected_reply` and records an invariant failure, without preventing or
+(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
+it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on. The snapshot's
+`source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
+exists, a deletion snapshot included, and only falls back to the Web `updated_at` in epoch
+milliseconds when it does not. The drain loads each claimed snapshot and, before sending, checks
+the work budget and that the snapshot is not older than the claim. After the response it compares a
+mirror success's `source_version` with the sent snapshot; a mismatch marks the claim pending with
+`unexpected_reply` and records an invariant failure, without preventing or
 rolling back the UTS request. The legacy sender counts as on only with
 `UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
 imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
@@ -1773,9 +1770,9 @@ conflicts, the SSO authority match and deletion revocation. Turning
 included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
 before the statement, and after it only when the statement returned `imported` (an
 `already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
-pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops cron
-dispatch but not the on-demand sign-in route, then turn the receiver off. Stopping the receiver
-does not reverse already committed imports, and pausing the scan or drain does not fence an
+pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
+does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.
 
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
@@ -2421,7 +2418,7 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
 cross-table guard triggers and 250 uncalled functions. It applies only after the Drizzle writers
 hold full rollout, and it is one-way, because those routines were the old Worker's fallback.
 
-197 routines in the `uts` schema stay, behind 37 `EXECUTE` grants:
+146 routines in the `uts` schema stay, behind 23 `EXECUTE` grants:
 
 - the routines the TypeScript stores and the DDL still call, with their helpers;
 - the row-local single-invariant triggers, the row-local clauses of the mixed guards, and the
@@ -2430,9 +2427,11 @@ hold full rollout, and it is one-way, because those routines were the old Worker
   `browser_selected_sso_proof`, `preview_ticket_redemption` and
   `third_party_consent_withdrawal`; `guard_attestation_claim` and `guard_notice_transition` keep
   their row-local transition clauses without the cross-table lookups;
-- 23 authority-hold and subject-import/mirror routines held for slice 12B, until the bulk import
-  completes;
-- `uts.exchange_ci_token`, dropped with its grant by migration `0041_drop_exchange_ci_token.sql`.
+- `uts.exchange_ci_token`, dropped with its grant by migration `0041_drop_exchange_ci_token.sql`;
+- the remaining slice-12B authority-hold and subject-import routines, dropped by migration
+  `0043_drop_slice12_routines.sql` once the Web backfill drained to zero. Their Drizzle stores in
+  `src/subjects` are the only implementation; the migration gate fails on any dependency the drop
+  list misses.
 
 The cross-table guard triggers are removed by plan decision: a trigger that refuses one table's
 write because of another table's rows cannot be seen by the Drizzle store that writes them, so

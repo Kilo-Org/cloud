@@ -57,7 +57,8 @@ export async function POST(
   const organizationId = (await params).id;
   const { success, data, nextResponse } = await getAuthorizedOrgContext(organizationId, undefined, {
     requestMethod: request.method,
-    uts: KILO_API_UTS_SCOPES.organizationsWrite,
+    uts: KILO_API_UTS_SCOPES.organizationsMcpGuardrailsWrite,
+    utsAlternate: KILO_API_UTS_SCOPES.organizationsWrite,
   });
   if (!success) {
     return nextResponse;

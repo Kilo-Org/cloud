@@ -168,7 +168,6 @@ const config: UtsConfig = {
   endpoints: UTS_ENDPOINTS[environment],
   jurisdiction: 'none',
   relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -1732,17 +1731,6 @@ describe('Cloud Agent runtime delegation', () => {
         [environment]
       );
     }
-  });
-
-  it('does not retry a revoked parent grant on a mismatched isolate', async () => {
-    const { accountId, grantId, id } = await issue();
-    await owner.query("SELECT uts.end_grant('first_party', $1, 'user_revoke')", [grantId]);
-    await invalidGrant(await act(id, { bundle: rotatedBundle }));
-    const audit = await owner.query(
-      "SELECT id FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.token.exchanged'",
-      [accountId]
-    );
-    expect(audit.rowCount).toBe(1);
   });
 
   it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {

@@ -26,6 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
@@ -224,7 +225,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
     .input(StartBenchmarkInput)
     .output(PaidBenchmarkStartResultSchema)
     .mutation(async ({ ctx, input }) => {
-      if (ctx.authViaToken || ctx.credential !== 'session') {
+      if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Start a benchmark from the Kilo web app, not from an API token.',

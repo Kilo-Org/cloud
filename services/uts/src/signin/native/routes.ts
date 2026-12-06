@@ -18,7 +18,7 @@ import {
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { AttestationService } from '../../attest/gate';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
@@ -206,6 +206,9 @@ async function oidcIdentity(
   if (configured.spec.protocol !== 'oidc') {
     return refusal('method_unavailable', `${method} sign-in is not configured`);
   }
+  // An unread attestation policy still admits the client, but it cannot supply the app's bundle
+  // audiences: refuse retryably instead of verifying a native token against the web client id only.
+  if (method === 'apple' && attestation.kind === 'unavailable') return retryLater();
   const spec: OidcSpec = configured.spec;
   // Apple's native SDK issues the app's ID token for the app id's bundle id, not the web Services
   // ID. Google's SDK issues its token for the server (web) client id the deployment registers.
@@ -403,6 +406,9 @@ async function settledCode(
     if (outcome.outcome === 'invalid_scope') {
       return refusal('invalid_scope', 'a requested scope needs another role in the organization');
     }
+    if (outcome.outcome === 'access_denied') {
+      return refusal('invalid_grant', 'the account cannot authorize this organization');
+    }
     if (outcome.outcome !== 'issued') {
       return refusal(
         'link_required',
@@ -411,10 +417,12 @@ async function settledCode(
           : 'the account cannot authorize this sign-in'
       );
     }
-  } catch (error) {
-    return classifyFailure(error, 'native_sign_in') === 'retryable'
-      ? retryLater()
-      : refusal('temporarily_unavailable', 'the sign-in could not be completed');
+  } catch {
+    // The proof is already spent by the settlement above; a retried request cannot issue a code.
+    return refusal(
+      'invalid_grant',
+      'the sign-in was completed but its authorization code could not be issued; sign in again'
+    );
   }
   return jsonResponse(
     {
@@ -437,6 +445,13 @@ export async function handleNativeChallenge(
   if (read instanceof Response) return read;
   const clientFailed = clientRefusal(deps);
   if (clientFailed !== null) return clientFailed;
+  if (read.method !== 'passkey') {
+    const provider = deps.methods.settings.providers[read.method];
+    if (provider.status === 'unavailable') return retryLater();
+    if (provider.status !== 'on') {
+      return refusal('method_unavailable', `${read.method} sign-in is not configured`);
+    }
+  }
   const network = requestNetwork(request);
   const limited = anonymousWriteRefusal(
     network.clientIp,
@@ -521,6 +536,9 @@ export async function handleNativeEmailStart(
   if (clientFailed !== null) return clientFailed;
   const email = mailAddress(read.email);
   if (email === null) return refusal('invalid_request', 'enter a valid email address');
+  if (deps.config.nativeEmailSignin !== true) {
+    return refusal('method_unavailable', 'native email sign-in is not enabled');
+  }
   const setting = deps.methods.email;
   if (setting.status === 'unavailable') return retryLater();
   if (setting.status !== 'on') {
@@ -655,6 +673,10 @@ async function settleIdentity(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const result = await deps.methods.store(async store => {
+      const live = await store.readFlow(await sha256(challengeId), await sha256(challenge), method);
+      if (live === null) {
+        return refusal('invalid_grant', 'the challenge is unknown, used or expired');
+      }
       const expectedAccount = await resolvedAccount(
         deps,
         store,
@@ -681,6 +703,9 @@ async function settleIdentity(
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
     if (email === null) return refusal('invalid_request', 'enter a valid email address');
+    if (deps.config.nativeEmailSignin !== true) {
+      return refusal('method_unavailable', 'native email sign-in is not enabled');
+    }
     const setting = deps.methods.email;
     if (setting.status !== 'on') {
       return refusal('method_unavailable', 'email sign-in is not available');
@@ -690,6 +715,9 @@ async function settleIdentity(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const settled = await deps.methods.store(async store => {
+      // Proof of mailbox possession comes first: no account state is read or enrolled for an
+      // unproved address. A retryable resolution failure after a valid code returns 503 and the
+      // app asks for a new code; the proof is never checked before this statement consumes it.
       const verified = await store.verifyEmailCode({
         environment: deps.config.environment,
         emailHash,
@@ -716,7 +744,16 @@ async function settleIdentity(
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
       const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
-      if (expectedAccount instanceof Response) return expectedAccount;
+      if (expectedAccount instanceof Response) {
+        // The code is already consumed: a retryable account-read failure cannot be retried with
+        // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.
+        return expectedAccount.status === 503
+          ? refusal(
+              'invalid_code',
+              'that code was accepted but the account could not be loaded; request a new email'
+            )
+          : expectedAccount;
+      }
       if (expectedAccount === undefined) {
         return refusal('link_required', 'no account holds this address');
       }
@@ -744,9 +781,7 @@ async function settleIdentity(
       store,
       network,
       await sha256(sessionToken),
-      /* Native Android asserts from the app's registered apk key hash, which no Web ceremony may
-         claim: the extra origins are admitted on this native route only. */
-      [...deps.config.relyingParty.origins, ...(deps.config.relyingParty.nativeOrigins ?? [])]
+      { native: true }
     );
     if (result.outcome === 'temporarily_unavailable') return retryLater();
     if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);

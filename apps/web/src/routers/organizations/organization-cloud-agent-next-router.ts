@@ -1575,7 +1575,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * Returns sanitized session info (no secrets).
    */
   getSessionMessagesPage: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(GetSessionMessagesPageInput)
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1744,7 +1744,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getSandboxStatus: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+    })
     .input(GetSandboxStatusInput)
     .output(baseGetSandboxStatusNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1791,8 +1794,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .meta({
       uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
       utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      // The mobile app reads this picker with the account-only primary scope; an organization
-      // grant reaches it through the session-read alternate above.
       utsOrganizationBound: true,
     })
     .input(ListGitHubRepositoriesInput)

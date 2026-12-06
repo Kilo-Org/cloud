@@ -21,6 +21,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { isClaudeBillingLinkingConfigured } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -155,7 +156,7 @@ async function executeShare(
   targetInput: z.infer<typeof ClaudeBillingOwnerInputSchema>
 ): Promise<ClaudeBillingStatus> {
   const targetResolved = await resolveOwner(ctx, targetInput.organizationId);
-  if (ctx.authViaToken || ctx.credential !== 'session') {
+  if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Share a Claude link from the Kilo web app.',

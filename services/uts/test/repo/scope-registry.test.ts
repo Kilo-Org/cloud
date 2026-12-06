@@ -146,6 +146,32 @@ describe('the UTS scope registry', () => {
     });
   });
 
+  it('admits the browser extension to the profile, organization, gateway, preference, search, Cloud Agent and latency scopes', () => {
+    expect(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
+        .map(([scope]) => scope)
+    ).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:models.read',
+      'kilo-api:model-preferences.read',
+      'kilo-api:organizations.read',
+      'kilo-api:model-preferences.write',
+      'kilo-api:exa.search',
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
+      'kilo-api:cloud-agent.sessions.write',
+      'kilo-api:cloud-agent.repositories.read',
+      'latency-ingest:telemetry.write',
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]);
+    const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;
+    expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], extension, utsScopeEntry)).toBeNull();
+    expect(clientScopeRefusal(['kilo-api:sessions.write'], extension, utsScopeEntry)).toBe(
+      'kilo-api:sessions.write'
+    );
+  });
+
   it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
     'keeps direct inference grant issuance for %s',
     clientId => {
@@ -413,7 +439,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:notifications.read', false, false],
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
-    ['kilo-api:organizations.write', true, false],
+    ['kilo-api:organizations.write', true, true],
     ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],
@@ -430,7 +456,7 @@ describe('the UTS scope registry', () => {
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
             : scope === 'kilo-api:organizations.write'
-              ? ['kilo-mobile', 'kilo-web']
+              ? ['kilo-cli', 'kilo-web', 'kilo-mobile']
               : scope === 'kilo-api:permission-policy.read'
                 ? ['kilo-cli']
                 : ['kilo-cli', 'kilo-web'],
@@ -461,6 +487,21 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
     expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
+  });
+
+  it('issues organization creation only to a live account-level mobile grant', () => {
+    const scope = 'kilo-api:organizations.create';
+    expect(utsScopeEntry(scope)).toMatchObject({
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      delegable: false,
+    });
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
+    expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
+    expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBeNull();
   });
 
   it('lists the Kilo MCP catalog scope for third-party clients and the CLI, delegating only the Kilo API MCP read', () => {
@@ -509,7 +550,7 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it('reserves the call token to third-party consent and the mobile app', () => {
+  it('requires third-party consent for the only grant that can obtain a call token', () => {
     const app = {
       kind: 'third_party',
       clientId: 'https://client.example.com/oauth/client.json',
@@ -518,17 +559,7 @@ describe('the UTS scope registry', () => {
     expect(clientScopeRefusal([KILO_API_MCP_CALL_SCOPE], app, utsScopeEntry)).toBe(
       KILO_API_MCP_CALL_SCOPE
     );
-    // The mobile app's own Kilo tools server holds the invoke scope; no other first-party client
-    // can obtain a call token through its grant.
-    expect(
-      clientScopeRefusal(
-        [KILO_MCP_CATALOG_INVOKE_SCOPE],
-        { kind: 'first_party', clientId: 'kilo-mobile' },
-        utsScopeEntry
-      )
-    ).toBeNull();
     for (const { clientId } of UTS_FIRST_PARTY_CLIENTS) {
-      if (clientId === 'kilo-mobile') continue;
       expect(
         clientScopeRefusal(
           [KILO_MCP_CATALOG_INVOKE_SCOPE],

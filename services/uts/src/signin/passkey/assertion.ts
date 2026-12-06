@@ -70,8 +70,6 @@ export async function verifyAssertion(
   passkey: Pick<StoredPasskey, 'publicKey' | 'signCount' | 'userHandle' | 'transports'>,
   deps: SignInDeps,
   ceremony: 'sign_in' | 'step_up',
-  /* The origins this ceremony admits. A native Android assertion names the app's
-     `android:apk-key-hash:` identity; a browser ceremony must keep the Web origins only. */
   expectedOrigins: readonly string[] = deps.config.relyingParty.origins
 ): Promise<{ newCount: bigint; backedUp: boolean } | null> {
   if (ceremony === 'sign_in') {
@@ -132,8 +130,12 @@ export async function signInWithPasskeyAssertion(
   store: SignInStore,
   network: Parameters<SignInStore['completeSignIn']>[0]['network'],
   sessionTokenHash: Uint8Array,
-  expectedOrigins: readonly string[] = deps.config.relyingParty.origins
+  options: { native?: boolean } = {}
 ): Promise<PasskeySignInResult> {
+  const expectedOrigins =
+    options.native === true
+      ? [...deps.config.relyingParty.origins, ...(deps.config.relyingParty.androidOrigins ?? [])]
+      : deps.config.relyingParty.origins;
   const challenge = await challengeHashOf(response.response.clientDataJSON);
   if (challenge === null) return { outcome: 'unknown_challenge' };
   const assertion = {

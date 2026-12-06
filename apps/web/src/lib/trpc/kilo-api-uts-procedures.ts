@@ -3,6 +3,8 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_CLI_CLIENT_ID,
   mcpInvokeProcedureV1,
   mcpInvokeTenantMatches,
   utsScopeEntry,
@@ -91,7 +93,7 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
   };
 }
 
-/** Whether every call of this request is a target-bound Cloud Agent organization procedure. */
+/** Whether every call of this request is a target-bound organization procedure. */
 function kiloApiUtsProcedureIsTargetBound(info: ControlPlaneRequestInfo | undefined): boolean {
   const calls = info?.calls ?? [];
   return (
@@ -146,15 +148,22 @@ export function kiloApiUtsProcedurePolicy(
       : undefined;
   }
   if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };
-  // A signed organization selects only a target-bound Cloud Agent procedure, whose own middleware
-  // compares the input target with it before any membership check. Every other procedure is
-  // personal: a signed-organization token is refused there, and a personal grant reaches an
-  // organization procedure without the claim, where the membership check applies.
+  // A signed organization selects only a target-bound organization procedure, whose own
+  // middleware compares the input target with it before any membership check. Every other
+  // procedure is personal: a signed-organization token is refused there, and a personal grant
+  // reaches an organization procedure without the claim, where the membership check applies.
   const entry = utsScopeEntry(scope);
   if (entry === null) return undefined;
+  // The CLI keeps organizations.write only so its stored grants refresh: the Web procedures that
+  // declare it are mobile and web organization management, which the CLI never calls through a
+  // Web tRPC route. Its guardrail report is the REST route's own scope.
+  const allowedClients =
+    scope === KILO_API_UTS_SCOPES.organizationsWrite
+      ? entry.allowedClients.filter(client => client !== KILO_CLI_CLIENT_ID)
+      : entry.allowedClients;
   return {
     scope,
-    allowedClients: entry.allowedClients,
+    allowedClients,
     ...(entry.requiresSession && { requiresSession: true }),
     ...(signedOrganizationId !== undefined &&
       !entry.accountOnly &&

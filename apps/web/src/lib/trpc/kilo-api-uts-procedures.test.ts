@@ -297,18 +297,24 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
-    '%s requires separate permission for history hydration',
-    prefix => {
-      expect(kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))).toEqual(
-        {
-          scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-          allowedClients: ['kilo-mobile', 'kilo-extension'],
-          requiresSession: true,
-        }
-      );
-    }
-  );
+  test('the personal history page hydrates under its own scope and the organization page reads passively', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
+      requiresSession: true,
+    });
+  });
 
   test('two Cloud Agent reads share the read scope', () => {
     expect(
@@ -360,15 +366,49 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
   });
 
-  test('a declaration does not by itself admit an organization-bound credential', () => {
+  test('organization creation takes the account-only scope and never an organization', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.create'),
+        null,
+        crypto.randomUUID()
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsCreate,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+  });
+
+  test('an organization settings write binds the signed organization and keeps the CLI out', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'organizations.update'), null, organizationId)
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsWrite,
+      allowedClients: ['kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+      organizationId,
+    });
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'organizations.update'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.organizationsWrite,
+      allowedClients: ['kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+    });
+  });
+
+  test('an organization-bound declaration binds the verified tenant', () => {
     const path = 'organizations.cloudAgentNext.getSandboxStatus';
+    const organizationId = crypto.randomUUID();
     const policy = kiloApiUtsProcedurePolicy(
       calls('query', path),
       KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      crypto.randomUUID()
+      organizationId
     );
-    expect(policy).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
-    expect(policy).not.toHaveProperty('organizationId');
+    expect(policy).toMatchObject({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      organizationId,
+    });
   });
 
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
@@ -515,14 +555,32 @@ describe('policy table against the router', () => {
     );
     // The ratchet stores one namespace alias (`organizations.securityAgent`) beside its leaves;
     // a path with no declaration of its own is a namespace exactly when a call extends it.
+    // Legacy-only paths have no UTS declaration on purpose:
+    // * `activeSessions.widgetCredential` is replaced by the UTS widget grant exchange, and
+    // * `kiloChat.getToken` is replaced by the Chat-audience grant-bound mint.
+    // The rest are still served to the legacy bearer only: the Web receiver cannot route them for
+    // a UTS grant yet (hosted deletion needs its dedicated grant; passkey management and current
+    // session retirement need the issuer's device inventory; the personal pending read needs its
+    // own worker-forwarded scope).
+    const LEGACY_ONLY: Readonly<Record<string, true>> = Object.fromEntries(
+      [
+        'activeSessions.widgetCredential',
+        'cliSessionsV2.delete',
+        'cloudAgentNext.getPendingInteractions',
+        'kiloChat.getToken',
+        'user.deletePasskey',
+        'user.renamePasskey',
+        'user.revokeCurrentDeviceSession',
+      ].map(path => [path, true] as const)
+    );
     const missing = ratchet.filter(
       path =>
+        LEGACY_ONLY[path] !== true &&
         !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path) &&
         !ratchet.some(other => other.startsWith(`${path}.`))
     );
     expect(missing).toEqual([]);
-    // The UTS migration routed every path the app calls, so the gap list is retired (empty) and
-    // the ratchet no longer carries a completeness floor.
+    expect(ratchet.length).toBeGreaterThanOrEqual(394);
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

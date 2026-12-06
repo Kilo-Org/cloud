@@ -495,7 +495,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateGatewaySettings: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateGatewaySettingsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -603,7 +603,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateAllowLists: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateAllowListsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1133,7 +1133,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     }),
 
   updateMinimumBalanceAlert: organizationBillingMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateMinimumBalanceAlertInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {

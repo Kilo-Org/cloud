@@ -26,6 +26,7 @@ import {
   setNamedOrganizationPolicyLink,
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -161,7 +162,7 @@ function modelOnlyGroup<Group extends { policies: OrganizationGroupPolicies }>({
 // MCP can forward a personal bearer, so human_bearer is not a browser session.
 function isPermissionPolicyAdminSession(ctx: TRPCContext) {
   return (
-    ctx.credential === 'session' &&
+    isBrowserSessionCredential(ctx.credential) &&
     !ctx.authViaToken &&
     !ctx.headersList?.has('authorization') &&
     !ctx.cloudAgentAuthority &&
@@ -303,7 +304,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   create: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(CreateGroupInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await createOrganizationGroup({
@@ -334,7 +335,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   updateDetails: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(UpdateGroupDetailsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await updateOrganizationGroupDetails({
@@ -401,7 +402,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   delete: organizationAdminMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(GroupIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       return await deleteOrganizationGroup({

@@ -42,12 +42,9 @@
     // WebAuthn related origin that the app host lists (design 5.14).
     "WEBAUTHN_RP_ID": "app.kilo.ai",
     "WEBAUTHN_ORIGINS": "https://uts.kiloapps.io",
-    // The Android release certificates the Kilo app is signed with, as the
-    // `android:apk-key-hash:` origins its Credential Manager ceremony asserts. They are the
-    // release fingerprints `apps/web/public/.well-known/assetlinks.json` publishes (upload key
-    // then release key); the native passkey sign-in accepts them only on its own route. Staging
-    // keeps its own issuer-host passkeys and registers none.
-    "WEBAUTHN_NATIVE_ORIGINS": "android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs",
+    // The released Android app's signing certificates, as `android:apk-key-hash:` origins derived
+    // from public/.well-known/assetlinks.json. Only the native passkey sign-in accepts them.
+    "WEBAUTHN_ANDROID_ORIGINS": "android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs",
     // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
     "LOGIN_ROTATION": "off",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot

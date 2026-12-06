@@ -228,7 +228,7 @@ export const organizationsRouter = createTRPCRouter({
   }),
 
   create: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsCreate })
     .input(OrganizationCreateRequestSchema)
     .mutation(async opts => {
       const { user } = opts.ctx;
@@ -496,7 +496,7 @@ export const organizationsRouter = createTRPCRouter({
   }),
 
   update: organizationBillingMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationUpdateSchema)
     .mutation(async opts => {
       const anthropicUserProfileId = await db.transaction(async tx => {

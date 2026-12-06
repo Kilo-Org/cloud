@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { identityStoreAttestations, type AttestationStore } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
 import type {
   DeviceContext,
@@ -33,12 +34,14 @@ let db: TestDatabase;
 let owner: pg.Client;
 let app: pg.Client;
 let grants: GrantStore;
+let attestations: AttestationStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   grants = identityStoreGrants(new IdentityStore(app));
+  attestations = identityStoreAttestations(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -78,6 +81,8 @@ async function issueCode(
     amr: ['oauth'],
   });
   expect(result).toMatchObject({ outcome: 'issued' });
+  // Development without attestation config marks the code exempt, as the Worker does (Q67).
+  await attestations.exempt({ environment, codeHash: sha256(code) });
   return { code, challenge, jkt, scopes };
 }
 

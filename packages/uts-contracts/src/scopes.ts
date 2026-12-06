@@ -195,7 +195,7 @@ export const KILO_API_UTS_SCOPES = {
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /**
-   * Organization creation and the settings, modes, groups and guardrails writes, and
+   * The organization settings, modes, groups and guardrails writes, and
    * `POST /api/organizations/[id]/guardrails/mcp-connections`.
    */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
@@ -219,11 +219,6 @@ export const KILO_API_UTS_SCOPES = {
   cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
   /** Cloud Agent session, worktree, preview and environment actions. */
   cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
-  /**
-   * The retired name of `modelsRead`. An extension grant minted before the rename still holds it,
-   * so the router admits it as an alternate; new grants ask for `modelsRead`.
-   */
-  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
   /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
@@ -249,11 +244,21 @@ export const KILO_API_UTS_SCOPES = {
   kiloChatUse: `${KILO_API_AUDIENCE}:kilo-chat.use`,
   /** The model catalog and the caller's preferences: `modelPreferences.get`, `models.*`. */
   modelsRead: `${KILO_API_AUDIENCE}:models.read`,
+  /**
+   * The model-preference read an existing `kilo-extension` grant still holds. Kept registered so a
+   * stored grant's scope stays valid, and accepted as the alternate policy of
+   * `modelPreferences.get` until those grants rotate.
+   */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
   organizationsAuditRead: `${KILO_API_AUDIENCE}:organizations.audit.read`,
   organizationsBillingRead: `${KILO_API_AUDIENCE}:organizations.billing.read`,
   organizationsBillingWrite: `${KILO_API_AUDIENCE}:organizations.billing.write`,
+  /** Organization creation: an account-level write with no target organization yet. */
+  organizationsCreate: `${KILO_API_AUDIENCE}:organizations.create`,
   organizationsIntegrationsWrite: `${KILO_API_AUDIENCE}:organizations.integrations.write`,
   organizationsMembersWrite: `${KILO_API_AUDIENCE}:organizations.members.write`,
+  /** The CLI's MCP connection guardrail report for one organization. */
+  organizationsMcpGuardrailsWrite: `${KILO_API_AUDIENCE}:organizations.mcp-guardrails.write`,
   profileWrite: `${KILO_API_AUDIENCE}:profile.write`,
   pullRequestsMerge: `${KILO_API_AUDIENCE}:pull-requests.merge`,
   pullRequestsRead: `${KILO_API_AUDIENCE}:pull-requests.read`,
@@ -528,12 +533,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
-  [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION, MOBILE),
+  [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION),
   [KILO_API_UTS_SCOPES.organizationsAuditRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsIntegrationsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsMembersWrite]: kiloApiSessionScope(MOBILE),
+  [KILO_API_UTS_SCOPES.organizationsMcpGuardrailsWrite]: kiloApiSessionScope(CLI, BFF),
   [KILO_API_UTS_SCOPES.profileWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.pullRequestsMerge]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.pullRequestsRead]: kiloApiSessionScope(MOBILE),
@@ -622,9 +628,19 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
-  // The mobile app's organization writes and the web BFF's organization resource-token mint.
-  // Account grants can create an organization; every organization write still checks its target.
-  'kilo-api:organizations.write': kiloApiSessionScope(MOBILE, BFF),
+  // Organization creation acts on the caller's account before any organization exists, so the
+  // mobile grant carries it without an organization claim.
+  'kilo-api:organizations.create': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
+  // Mutual organization writes: the mobile app and the BFF, plus the CLI's stored grants. The
+  // CLI is kept out of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP
+  // guardrails through its dedicated REST scope.
+  'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
@@ -904,8 +920,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_MCP_CATALOG_READ_SCOPE]: {
     audience: KILO_MCP_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    // The model reads the third-party consent covers, and the CLI's own catalogue discovery. The
-    // mobile app's Kilo tools server holds the invoke scope below instead.
     allowedClients: [THIRD_PARTY_CLIENTS, CLI],
     subjects: { kind: 'any_user' },
     thirdPartySafe: true,
@@ -937,12 +951,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     consentText: null,
   },
   // The ordinary catalog calls. A separate consent from the two model reads above, so its
-  // already-issued consent is never read as covering changes. The mobile app's own Kilo tools
-  // server reads and calls the same catalog under its first-party grant.
+  // already-issued consent is never read as covering changes.
   [KILO_MCP_CATALOG_INVOKE_SCOPE]: {
     audience: KILO_MCP_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [THIRD_PARTY_CLIENTS, MOBILE],
+    allowedClients: [THIRD_PARTY_CLIENTS],
     subjects: { kind: 'any_user' },
     thirdPartySafe: true,
     stepUp: false,
@@ -1217,6 +1230,7 @@ export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
+  'kilo-api:organizations.mcp-guardrails.write',
   // Managed code indexing: the receiver verifies each exact operation scope and binds the
   // signed org before any index read or write.
   'kilo-api:indexing.enabled',

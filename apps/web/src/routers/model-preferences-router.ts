@@ -57,7 +57,6 @@ export const modelPreferencesRouter = createTRPCRouter({
   get: baseProcedure
     .meta({
       uts: KILO_API_UTS_SCOPES.modelsRead,
-      // A grant minted before the scope was renamed still reads with its old scope.
       utsAlternate: KILO_API_UTS_SCOPES.modelPreferencesRead,
     })
     .input(getInput)

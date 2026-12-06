@@ -202,7 +202,7 @@ export const agentBriefingRouter = createTRPCRouter({
     .output(briefingReportSchema)
     .query(({ ctx, input }) => getBriefingReport(ctx.user.id, input.reportId)),
   read: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)
     .mutation(async ({ ctx, input }) => {
       await getBriefingReport(ctx.user.id, input.reportId);

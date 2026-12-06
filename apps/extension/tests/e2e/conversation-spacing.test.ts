@@ -129,16 +129,20 @@ test('short messages stay compactly spaced while appended', async () => {
     await startConversationGapSampler(sidePanel);
 
     const messageInput = sidePanel.getByLabel('Message agent');
+    const sendButton = sidePanel.getByRole('button', { name: 'Send message' });
 
     await messageInput.fill('Short prompt 0');
+    await expect(sendButton).toBeEnabled();
     await messageInput.press('Enter');
     await expect(sidePanel.getByText('Short reply 0.')).toBeVisible();
 
     await messageInput.fill('Short prompt 1');
+    await expect(sendButton).toBeEnabled();
     await messageInput.press('Enter');
     await expect(sidePanel.getByText('Short reply 1.')).toBeVisible();
 
     await messageInput.fill('Short prompt 2');
+    await expect(sendButton).toBeEnabled();
     await messageInput.press('Enter');
     await expect(sidePanel.getByText('Short reply 2.')).toBeVisible();
 

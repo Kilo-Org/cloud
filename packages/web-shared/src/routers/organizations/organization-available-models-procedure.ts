@@ -72,7 +72,10 @@ export async function loadAvailableModelsForOrganization(params: {
 // procedure without the rest of the settings router, and so `models.selectorList`
 // can answer the same list over the shell's tRPC entry point.
 export const listAvailableModelsProcedure = organizationMemberProcedure
-  .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+  .meta({
+    uts: KILO_API_UTS_SCOPES.organizationsRead,
+    utsOrganizationBound: true,
+  })
   .input(
     OrganizationIdInputSchema.extend({
       audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),

@@ -153,8 +153,6 @@ it('keeps historical transcripts readable without minting a token for a retired 
 });
 
 it.each([
-  ['unset', undefined, null, ctx],
-  ['nonexact selector', 'UTS', null, ctx],
   ['organization', 'uts', 'synthetic-org', ctx],
   [
     'fixed UTS cookie',

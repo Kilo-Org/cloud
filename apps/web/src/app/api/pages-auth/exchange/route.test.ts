@@ -145,9 +145,11 @@ beforeEach(() => {
     PAGES_AUTH_ACCEPT: 'legacy-only',
   });
   jest.clearAllMocks();
-  jest.mocked(readServerSecret).mockImplementation(
-    jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
-  );
+  jest
+    .mocked(readServerSecret)
+    .mockImplementation(
+      jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
+    );
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
   mockedFindUserById.mockResolvedValue({
@@ -956,9 +958,11 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
   test('legacy-and-sts falls through to STS when the legacy secret cannot be served', async () => {
     // Mint the code first: its signing key is read through the same reader.
     const code = await scopedCode();
-    jest.mocked(readServerSecret).mockRejectedValueOnce(
-      Object.assign(new Error('missing'), { name: 'SecretUnavailableError' })
-    );
+    jest
+      .mocked(readServerSecret)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('missing'), { name: 'SecretUnavailableError' })
+      );
     acceptSts();
 
     const response = await exchange(

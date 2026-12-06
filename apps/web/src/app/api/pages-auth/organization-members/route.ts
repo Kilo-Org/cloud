@@ -12,10 +12,7 @@ import {
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
-import {
-  PAGES_AUTH_MEMBERS_GRANT,
-  pagesAuthCaller,
-} from '@/lib/pages-auth/pages-auth-caller';
+import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
 import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
 

@@ -17,9 +17,11 @@ const PAGES_DEV = 'pages-dev';
 const SECRET = 'p'.repeat(40);
 
 beforeEach(() => {
-  jest.mocked(readServerSecret).mockImplementation(
-    jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
-  );
+  jest
+    .mocked(readServerSecret)
+    .mockImplementation(
+      jest.requireActual('@kilocode/web-shared/lib/server-secret').readServerSecret
+    );
 });
 
 function setEnv(vars: {

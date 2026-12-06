@@ -11,10 +11,7 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import {
-  PAGES_AUTH_EXCHANGE_GRANT,
-  pagesAuthCaller,
-} from '@/lib/pages-auth/pages-auth-caller';
+import { PAGES_AUTH_EXCHANGE_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';

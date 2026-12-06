@@ -7,15 +7,9 @@ import { checkUtsOrgSession, signInUtsOrg } from '@/src/shared/uts-org-session';
 import type { UtsOrgSessionStatus } from '@/src/shared/uts-org-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
 
-const orgChangeSchema = z.object({ organizationId: z.string() });
+const orgChangeSchema = z.object({ accountId: z.string(), organizationId: z.string() });
 
-export type OrgGrantState =
-  | 'authorizing'
-  | 'checking'
-  | 'failed'
-  | 'missing'
-  | 'ready'
-  | 'unsupported';
+export type OrgGrantState = 'authorizing' | 'checking' | 'failed' | 'missing' | 'ready';
 
 interface OrgGrantHandle {
   readonly grant: AccountGrant | null;
@@ -30,11 +24,8 @@ const stateAfterSignIn = (status: UtsOrgSessionStatus): OrgGrantState => {
   if (status.kind === 'unavailable') {
     return 'failed';
   }
-  /* The issuer refuses an organization without an SSO-backed browser session. */
-  if (status.reason === 'denied') {
-    return 'unsupported';
-  }
-  return 'missing';
+  /* A generic access_denied (for example a cancelled window) stays retryable. */
+  return 'failed';
 };
 
 /**
@@ -88,8 +79,8 @@ export const useOrgGrant = (
       return;
     }
     const changes = orgSessionChanges(target.environment);
-    const onChange = (change: { organizationId: string }): void => {
-      if (change.organizationId !== organizationId) {
+    const onChange = (change: { accountId: string; organizationId: string }): void => {
+      if (change.accountId !== accountId || change.organizationId !== organizationId) {
         return;
       }
       setGrant(null);
@@ -107,7 +98,7 @@ export const useOrgGrant = (
       local();
       changes.removeEventListener('message', relay);
     };
-  }, [organizationId, target.environment]);
+  }, [accountId, organizationId, target.environment]);
 
   useEffect(
     () => () => {

@@ -21,6 +21,9 @@ import { PendingWorkflowSaveCard } from './pending-workflow-save-card';
 import { useOrgGrant } from './use-org-grant';
 import type { OrgGrantState } from './use-org-grant';
 
+const canAuthorize = (state: OrgGrantState): boolean =>
+  state === 'authorizing' || state === 'failed' || state === 'missing';
+
 const orgGrantButtonLabel = (state: OrgGrantState): string => {
   if (state === 'authorizing') {
     return 'Authorizing...';
@@ -114,24 +117,14 @@ export const SignedInView = ({
         >
           {agentsOrgId !== null && orgGrant.state !== 'ready' ? (
             <div className="mx-4 mt-3 flex flex-col gap-2 rounded-xl border border-border bg-surface-raised p-3">
-              <p className="type-label text-foreground">
-                {orgGrant.state === 'unsupported'
-                  ? 'Organization requires SSO'
-                  : 'Organization repositories need access'}
-              </p>
+              <p className="type-label text-foreground">Organization repositories need access</p>
               <p className="type-body text-foreground-muted">
                 Authorize this organization to use its Cloud Agents, sessions and repositories.
               </p>
               {orgGrant.state === 'checking' ? (
                 <p className="type-body text-foreground-muted">Checking organization access...</p>
               ) : null}
-              {orgGrant.state === 'unsupported' ? (
-                <p className="type-body text-foreground-muted">
-                  Sign in to Kilo with this organization&apos;s SSO in the web app, then select the
-                  organization here again.
-                </p>
-              ) : null}
-              {orgGrant.state !== 'checking' && orgGrant.state !== 'unsupported' ? (
+              {canAuthorize(orgGrant.state) ? (
                 <button
                   className="type-label h-9 self-start rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover disabled:opacity-60"
                   disabled={orgGrant.state === 'authorizing'}

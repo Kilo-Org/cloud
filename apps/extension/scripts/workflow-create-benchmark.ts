@@ -585,8 +585,16 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
-const readConversationStore = (sidePanel: Page): Promise<unknown> =>
-  readExtensionLocalStorage(sidePanel, 'kiloAgentConversations');
+const readConversationStore = async (sidePanel: Page): Promise<unknown> => {
+  const owner = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  const subject =
+    isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  const scoped =
+    subject === undefined
+      ? undefined
+      : await readExtensionLocalStorage(sidePanel, `kiloAgentConversations:${subject}`);
+  return scoped ?? readExtensionLocalStorage(sidePanel, 'kiloAgentConversations');
+};
 
 // ── Conversation event contract (zod-loose; unknown keys dropped) ───────────
 

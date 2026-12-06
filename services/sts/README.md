@@ -735,7 +735,7 @@ Workloads with a policy, all over `worker-binding`:
 | `user-data-export` | production | `services/user-data-export/wrangler.jsonc`; production reads the STS bundle only |
 | `kilo-ops` | production | `services/kilo-ops/wrangler.jsonc`; production reads the STS bundle only; the `dev` block keeps the `SECRETS_SOURCE` selector |
 | `cloud-agent-next` | production | `services/cloud-agent-next/wrangler.jsonc`; production reads the STS bundle only; the Worker's plain secret and `_PROD` Secrets Store binding stay retained for the non-production arms. A `SESSION_INGEST_CALLER_AUTH=legacy` rollback must restore and deploy the `INTERNAL_API_SECRET` grant first, because the scoped proxy reads it over STS |
-| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its two secrets from the bundle only, over the `STS` binding |
+| `pages-dev` | production | `services/pages/wrangler.jsonc`; reads its four secrets from the bundle only, over the `STS` binding |
 
 A Worker's workload is its top-level config `name`, because STS authorizes on `props.caller` and the
 config check requires that to be the top-level name; its own secrets live in `/workloads/<name>`.
@@ -801,6 +801,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-cloud-agent-e2e` | production | `cloud-agent-e2e` | `cloud-agent-e2e.yml` | `workflow_dispatch` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | none (`github-app-token` grant only) |
@@ -848,6 +849,14 @@ Out-of-band alerting stays outside STS, like its bootstrap credentials:
 | `sts-deployment-watch.yml` | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring. |
 | `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
 | `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
+
+The Cloud Agent e2e policy (`ci-cloud-agent-e2e`, GitHub environment `cloud-agent-e2e`,
+`workflow_dispatch`) delivers the Cloudflare Access service token of the e2e Worker's ingress
+(D35/D39); only the tests job reads the bundle. `cloud-agent-e2e.yml` may not gain an
+`on: workflow_call` trigger, and the environment admits deployments from `main` only. It holds no
+`cloudflare-deploy` grant: the deploy job may be dispatched from another branch (its own guard
+keeps it to `main`), and a deploy grant is `main`-only while production and staging share one
+Cloudflare account. Restoring the nightly schedule adds `schedule` to the policy's events.
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in

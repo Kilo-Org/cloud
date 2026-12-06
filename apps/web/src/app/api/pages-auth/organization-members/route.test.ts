@@ -10,10 +10,21 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  verifyServiceToken,
+  webStsDeployment,
+  type WebStsDeployment,
+} from '@/lib/internal-api-auth';
 import { POST } from './route';
 
 jest.mock('@vercel/firewall');
 jest.mock('@sentry/nextjs');
+jest.mock('@/lib/internal-api-auth', () => ({
+  webStsDeployment: jest.fn(),
+  verifyServiceToken: jest.fn(),
+  internalMetadataUrl: (origin: string) =>
+    `${origin}/.well-known/oauth-protected-resource/api/internal`,
+}));
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -64,6 +75,7 @@ function setMemberSearch(value: string | undefined) {
     ...process.env,
     PAGES_DEV_AUTH_SECRET: DEV_SECRET,
     PAGES_MEMBER_SEARCH_ENABLED: value,
+    PAGES_AUTH_ACCEPT: 'legacy-only',
   });
 }
 
@@ -182,6 +194,84 @@ describe('POST /api/pages-auth/organization-members', () => {
       expect(mockCheckRateLimit).not.toHaveBeenCalled();
     }
   );
+
+  describe('pages-auth acceptance', () => {
+    const STS_DEPLOYMENT: WebStsDeployment = {
+      environment: 'production',
+      issuer: 'https://sts.test',
+      origin: 'http://localhost:3000',
+    };
+    const STS_GRANT = {
+      scope: 'web:pages-auth.organization-members.read',
+      workload: 'pages-dev',
+      caller: 'pages',
+    } as const;
+
+    beforeEach(() => {
+      jest.mocked(webStsDeployment).mockReset();
+      jest.mocked(verifyServiceToken).mockReset();
+      process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
+    });
+
+    test('accepts an STS token for the members scope beside the legacy secret', async () => {
+      jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+      jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant: STS_GRANT });
+
+      const response = await call(await searchBody(), 'sts-bearer');
+
+      expect(response.status).toBe(200);
+      expect(verifyServiceToken).toHaveBeenCalledWith(
+        expect.anything(),
+        STS_DEPLOYMENT,
+        [
+          expect.objectContaining({
+            scope: 'web:pages-auth.organization-members.read',
+            workload: 'pages-dev',
+          }),
+        ],
+        expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+      );
+    });
+
+    test('sts-only refuses the shared secret and checks STS instead', async () => {
+      process.env.PAGES_AUTH_ACCEPT = 'sts-only';
+      jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+      jest.mocked(verifyServiceToken).mockResolvedValue({
+        ok: false,
+        response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
+        status: 401,
+        error: 'invalid_credential',
+        reason: 'invalid',
+      });
+
+      const response = await call(await searchBody(), DEV_SECRET);
+
+      expect(response.status).toBe(401);
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+
+    test('fails closed with 503 when the STS deployment is not configured', async () => {
+      jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
+
+      const response = await call(await searchBody(), 'sts-bearer');
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+
+    test('an unknown acceptance mode refuses every request with 503 before the endpoint switch', async () => {
+      process.env.PAGES_AUTH_ACCEPT = 'dual';
+      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';
+
+      const response = await call(await searchBody(), DEV_SECRET);
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(webStsDeployment).not.toHaveBeenCalled();
+      expect(mockCheckRateLimit).not.toHaveBeenCalled();
+    });
+  });
 
   test('refuses a proof for another person, another deployment, or another purpose', async () => {
     const proofs = [

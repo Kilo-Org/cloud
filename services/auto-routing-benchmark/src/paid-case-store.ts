@@ -37,9 +37,17 @@ import type {
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import {
+  SCHEDULER_SETTLED_RUN_PREDICATE,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
   SCHEDULER_UNSETTLED_CHUNK_PREDICATE,
 } from './scheduler';
+
+/**
+ * How long a settled run's durable pending output may take to grade before its generation is
+ * treated as orphaned (matches the stale-run window). Recovery never waits on an output that
+ * has been unchallenged for longer than this.
+ */
+export const SETTLED_PENDING_RECOVERY_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 export type PaidCreditOwner = {
   ownerType: 'user' | 'organization';
@@ -2281,10 +2289,26 @@ export function settledMissingSettlementId(runId: string): string {
 }
 
 /**
+ * The one "live recoverable pending output keeps a generation open" condition: the current
+ * engine, inside the recovery window, and a gradeable payload. Callers nest it inside an
+ * EXISTS / NOT EXISTS on `pending_decider_outputs AS pending`.
+ */
+function livePendingRecoveryPredicate(
+  caseRunAlias: string,
+  engineParam: string,
+  cutoffParam: string
+): string {
+  return `AND ${caseRunAlias}.engine_identity = ${engineParam}
+        AND COALESCE(${caseRunAlias}.started_at, ${caseRunAlias}.updated_at) > ${cutoffParam}
+        AND ${recoverablePendingOutputPayloadSql('pending')}`;
+}
+
+/**
  * A case generation this run still owns as `running` without a result for the slot: a
  * settled run leaves these behind when a chunk completed after a billed provider stop.
  * Read from the executor index, so only this run's claims are visited. A generation whose
- * durable output can still be graded is not orphaned: recovery owns it.
+ * durable output is still gradeable (current engine, inside the recovery window) is not
+ * orphaned: recovery owns it.
  */
 export type OrphanedRunningCaseGenerationRow = {
   engine_identity: string;
@@ -2318,18 +2342,22 @@ export const LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL = `
         AND pending.variant = case_run.variant
         AND pending.rep = case_run.rep
         AND pending.case_id = case_run.case_id
-        AND case_run.engine_identity = ?2
-        AND ${recoverablePendingOutputPayloadSql('pending')})
+        ${livePendingRecoveryPredicate('case_run', '?2', '?3')})
 `;
 
 export async function readOrphanedRunningCaseGenerations(
   db: D1Database,
   runId: string,
-  currentEngineIdentity: string
+  currentEngineIdentity: string,
+  now: number = Date.now()
 ): Promise<OrphanedRunningCaseGenerationRow[]> {
   const rows = await db
     .prepare(LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL)
-    .bind(runId, currentEngineIdentity)
+    .bind(
+      runId,
+      currentEngineIdentity,
+      new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString()
+    )
     .all<OrphanedRunningCaseGenerationRow>();
   return rows.results;
 }
@@ -2389,8 +2417,7 @@ export const CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL = `
           AND pending.variant = case_run.variant
           AND pending.rep = case_run.rep
           AND pending.case_id = case_run.case_id
-          AND case_run.engine_identity = ?6
-          AND ${recoverablePendingOutputPayloadSql('pending')})
+          ${livePendingRecoveryPredicate('case_run', '?6', '?7')})
   )
     AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
     AND NOT EXISTS (
@@ -2475,7 +2502,9 @@ export function closeOrphanedSettledCaseRunStatements(
     now?: number;
   }
 ): D1PreparedStatement[] {
-  const at = iso(input.now ?? Date.now());
+  const now = input.now ?? Date.now();
+  const at = iso(now);
+  const cutoffIso = new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString();
   const targets = JSON.stringify(
     input.targets.map(target => ({
       engineIdentity: target.engineIdentity,
@@ -2496,7 +2525,8 @@ export function closeOrphanedSettledCaseRunStatements(
         input.settlementId,
         targets,
         input.reason,
-        input.currentEngineIdentity
+        input.currentEngineIdentity,
+        cutoffIso
       ),
     db
       .prepare(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)
@@ -2505,6 +2535,61 @@ export function closeOrphanedSettledCaseRunStatements(
       .prepare(CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL)
       .bind(input.runId, at, input.settlementId, targets, input.reason),
   ];
+}
+
+/**
+ * The exact open generations of one settled run whose durable output recovery can still
+ * grade: current engine, inside the recovery window, no result yet, and a gradeable
+ * pending payload. An empty answer means recovery has nothing left to wait for.
+ */
+export const LIST_LIVE_PENDING_RECOVERY_FOR_RUN_SQL = `
+  SELECT case_run.model, case_run.variant, case_run.rep, case_run.case_id
+  FROM benchmark_case_runs AS case_run
+  WHERE case_run.executor_run_id = ?1
+    AND case_run.status = 'running'
+    AND case_run.result_usable = 0
+    AND case_run.executor_token IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS result
+      WHERE result.run_id = ?1
+        AND result.model = case_run.model
+        AND result.variant = case_run.variant
+        AND result.rep = case_run.rep
+        AND result.case_id = case_run.case_id
+    )
+    AND EXISTS (
+      SELECT 1 FROM pending_decider_outputs AS pending
+      WHERE pending.run_id = ?1
+        AND pending.model = case_run.model
+        AND pending.variant = case_run.variant
+        AND pending.rep = case_run.rep
+        AND pending.case_id = case_run.case_id
+        ${livePendingRecoveryPredicate('case_run', '?2', '?3')}
+    )
+`;
+
+export type LivePendingRecoveryRow = {
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+};
+
+export async function listLivePendingRecoveryForRun(
+  db: D1Database,
+  runId: string,
+  currentEngineIdentity: string,
+  now: number = Date.now()
+): Promise<LivePendingRecoveryRow[]> {
+  const rows = await db
+    .prepare(LIST_LIVE_PENDING_RECOVERY_FOR_RUN_SQL)
+    .bind(
+      runId,
+      currentEngineIdentity,
+      new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString()
+    )
+    .all<LivePendingRecoveryRow>();
+  return rows.results;
 }
 
 /**
@@ -2579,7 +2664,8 @@ export const CLOSE_DISCARDED_CASE_RUN_SQL = `
         AND (run.status != 'running' OR EXISTS (
           SELECT 1 FROM run_lane_failures AS failure
           WHERE failure.run_id = run.id AND failure.model = ?5
-            AND failure.variant = ?6 AND failure.rep = ?7))
+            AND failure.variant = ?6 AND failure.rep = ?7)
+          OR ${SCHEDULER_SETTLED_RUN_PREDICATE})
     )
     AND NOT EXISTS (
       SELECT 1 FROM scheduler_chunks AS chunk

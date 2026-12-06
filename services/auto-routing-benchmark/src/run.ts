@@ -128,6 +128,7 @@ import {
   readLiveRequestPairStatement,
   readOrphanedRunningCaseGenerations,
   readReusedRequestPairStatement,
+  listLivePendingRecoveryForRun,
   settledMissingSettlementId,
   failUnreconciledServingPairStatements,
   readPaidBenchmarkRequest,
@@ -4906,6 +4907,43 @@ export async function finalizeRunIfComplete(
     // a scheduler-initialized run whose work has fully settled may settle such a lane as
     // incomplete; a legacy run keeps waiting exactly as before.
     if (!accounting.initialized) return;
+    // A lane that is only short because its durable output is still gradeable must defer to
+    // recovery: synthesizing a lane death here would fail a profile that is about to get a
+    // valid result. Queue recovery and write nothing.
+    const pendingRecovery = (
+      await listLivePendingRecoveryForRun(env.BENCH_DB, runId, currentEngineIdentity)
+    ).filter(row =>
+      accounting.unfinished.some(
+        lane =>
+          laneKey(lane.model, lane.variant, lane.rep) === laneKey(row.model, row.variant, row.rep)
+      )
+    );
+    if (pendingRecovery.length > 0) {
+      // Never queue recovery over live work: a chunk that is still active or whose death
+      // recovery has not recorded yet must settle first.
+      const failedChunk = await env.BENCH_DB.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL)
+        .bind(runId)
+        .first();
+      if ((await hasUnsettledChunks(env.BENCH_DB, runId)) || failedChunk !== null) return;
+      for (const row of pendingRecovery) {
+        await queueOutputRecovery(env, {
+          runId,
+          model: row.model,
+          variant: row.variant,
+          rep: row.rep,
+          caseId: row.case_id,
+        });
+      }
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_settled_run_awaiting_pending_recovery',
+          runId,
+          purpose: state.purpose,
+          slots: pendingRecovery.length,
+        })
+      );
+      return;
+    }
     const snapshot = await readSettledLaneAccountingSnapshot(env.BENCH_DB, runId, state, caseCount);
     if (snapshot.kind !== 'settled') return;
     accounting = { ...snapshot.accounting, initialized: true };

@@ -65,6 +65,7 @@ import {
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
 } from './paid-case-store';
+import { SCHEDULER_SETTLED_RUN_PREDICATE } from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -2266,30 +2267,53 @@ export async function deletePendingDeciderOutput(
   await drizzle(db).delete(pendingDeciderOutputs).where(pendingDeciderOutputPredicate(key));
 }
 
+/** SQL for {@link needsPendingOutputRecovery}; exported for the query-plan test. */
+export const NEEDS_PENDING_OUTPUT_RECOVERY_SQL = `
+  SELECT 1 AS needed FROM benchmark_runs AS run
+  WHERE run.id = ?1 AND (
+    run.status != 'running' OR EXISTS (
+      SELECT 1 FROM run_lane_failures
+      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND rep = ?5
+    ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE}
+  ) AND EXISTS (
+    SELECT 1 FROM pending_decider_outputs
+    WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+  ) AND NOT EXISTS (
+    SELECT 1 FROM case_results
+    WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+  )
+`;
+
 export async function needsPendingOutputRecovery(
   db: D1Database,
   key: PendingDeciderOutputKey
 ): Promise<boolean> {
   const row = await db
-    .prepare(`
-      SELECT 1 AS needed FROM benchmark_runs AS run
-      WHERE run.id = ?1 AND (
-        run.status != 'running' OR EXISTS (
-          SELECT 1 FROM run_lane_failures
-          WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND rep = ?5
-        )
-      ) AND EXISTS (
-        SELECT 1 FROM pending_decider_outputs
-        WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-      ) AND NOT EXISTS (
-        SELECT 1 FROM case_results
-        WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-      )
-    `)
+    .prepare(NEEDS_PENDING_OUTPUT_RECOVERY_SQL)
     .bind(key.run_id, key.model, key.variant, key.case_id, key.rep)
     .first<{ needed: number }>();
   return row !== null;
 }
+
+/** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
+export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
+  SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
+  FROM pending_decider_outputs AS p
+  JOIN benchmark_runs AS run ON run.id = p.run_id
+  WHERE run.router = ?1 AND run.engine_identity = ?2
+    AND p.grading_lease_until <= ?3
+    AND (run.status != 'running' OR EXISTS (
+      SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id
+        AND f.model = p.model AND f.variant = p.variant AND f.rep = p.rep
+    ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE})
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
+        AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
+    )
+    AND ${recoverablePendingOutputPayloadSql('p')}
+  ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
+  LIMIT ?4
+`;
 
 export async function listPendingOutputRecoveries(
   db: D1Database,
@@ -2298,24 +2322,7 @@ export async function listPendingOutputRecoveries(
   limit: number
 ): Promise<PendingDeciderOutputKey[]> {
   const rows = await db
-    .prepare(`
-    SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
-    FROM pending_decider_outputs AS p
-    JOIN benchmark_runs AS run ON run.id = p.run_id
-    WHERE run.router = ?1 AND run.engine_identity = ?2
-      AND p.grading_lease_until <= ?3
-      AND (run.status != 'running' OR EXISTS (
-        SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id
-          AND f.model = p.model AND f.variant = p.variant AND f.rep = p.rep
-      ))
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
-          AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
-      )
-      AND ${recoverablePendingOutputPayloadSql('p')}
-    ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
-    LIMIT ?4
-  `)
+    .prepare(LIST_PENDING_OUTPUT_RECOVERIES_SQL)
     .bind(router, engineIdentity, Date.now(), limit)
     .all<PendingDeciderOutputKey>();
   return rows.results;

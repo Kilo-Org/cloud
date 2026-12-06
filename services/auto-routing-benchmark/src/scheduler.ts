@@ -942,6 +942,23 @@ export const SCHEDULER_UNSETTLED_SQL = `
   LIMIT 1
 `;
 
+/**
+ * The settled-scheduler-run condition on `benchmark_runs AS run`: the run is
+ * scheduler-initialized and none of its scheduled work is outstanding. Recovery uses this
+ * to grade a settled run's durable output before any lane is declared dead.
+ */
+export const SCHEDULER_SETTLED_RUN_PREDICATE = `(
+    EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = run.id)
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = run.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = run.id AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+  )`;
+
 /** SQL for {@link listSettledSchedulerRuns}; exported for the query-plan regression test. */
 export const SCHEDULER_SETTLED_RUNS_SQL = `
   SELECT id FROM benchmark_runs WHERE kind = 'decider' AND status = 'running'

@@ -122,12 +122,12 @@ describe('the UTS scope registry', () => {
     }
   });
 
-  it('lists the Kilo API profile scope for CLI, mobile and browser extension access tokens only', () => {
+  it('lists the Kilo API profile scope for CLI, mobile, browser extension and Pi access tokens only', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -255,7 +255,7 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
-    for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']) {
+    for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi', 'kilo-web']) {
       expect(
         clientScopeRefusal(
           [KILO_GATEWAY_INFERENCE_SCOPE],

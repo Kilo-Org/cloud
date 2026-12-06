@@ -178,15 +178,20 @@ export async function resolveWebInternalCredential(
   if (mode === 'legacy') {
     const signal = options?.signal;
     if (signal?.aborted) return unavailable(target, 'secret_missing');
-    const read = secret();
     let value: string | null | undefined;
     if (signal === undefined) {
-      value = await read;
+      value = await secret();
     } else {
       const aborted = Promise.withResolvers<null>();
       const onAbort = () => aborted.resolve(null);
       signal.addEventListener('abort', onAbort, { once: true });
+      let read: Promise<string | null | undefined> | undefined;
       try {
+        read = secret();
+        if (signal.aborted) {
+          void read.catch(() => undefined);
+          return unavailable(target, 'secret_missing');
+        }
         value = await Promise.race([read, aborted.promise]);
       } finally {
         signal.removeEventListener('abort', onAbort);

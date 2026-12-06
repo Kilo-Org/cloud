@@ -303,7 +303,11 @@ export class SharedExchangedToken {
     this.clock = options.clock ?? SYSTEM_CLOCK;
   }
 
+  /** Shared tokens dropped on this instance; stops a delayed cache read from restoring one. */
+  private readonly refusedTokens = new Set<string>();
+
   private remember(key: string, entry: Entry, ttlSeconds: number, shared: boolean): void {
+    if (this.refusedTokens.has(entry.token)) return;
     const now = this.clock.now();
     for (const [stored, value] of this.memory) {
       if (value.untilMs <= now) this.memory.delete(stored);
@@ -364,16 +368,28 @@ export class SharedExchangedToken {
       if (dropped?.token === token) await dropped.done;
       return !isRefused(await this.cache.get(`${key}:refused`).catch(() => null));
     }
+    if (this.refusedTokens.size >= 64) {
+      const oldest = this.refusedTokens.values().next().value;
+      if (oldest !== undefined) this.refusedTokens.delete(oldest);
+    }
+    this.refusedTokens.add(token);
     const deleted = Promise.withResolvers<void>();
     this.dropped.set(key, { token, done: deleted.promise });
     this.memory.delete(key);
-    try {
+    const bound = Promise.withResolvers<void>();
+    const timer = setTimeout(bound.resolve, this.settings.deadlineMs);
+    const deleteWork = (async () => {
       if (asEntry(await this.cache.get(key), deployment, audience)?.token === token) {
         await this.cache.delete(key);
       }
+    })();
+    void deleteWork.catch(() => undefined);
+    try {
+      await Promise.race([deleteWork, bound.promise]);
     } catch {
       // A cache that fails keeps the entry until its TTL; this instance no longer serves it.
     } finally {
+      clearTimeout(timer);
       deleted.resolve();
     }
     return true;
@@ -469,7 +485,10 @@ export class SharedExchangedToken {
     const readShared = async (): Promise<Entry | null> => {
       const entry = asEntry(await read(key), deployment, audience);
       if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
-      return entry.token === this.dropped.get(key)?.token ? null : entry;
+      if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(key)?.token) {
+        return null;
+      }
+      return entry;
     };
 
     const remembered = this.memory.get(key);

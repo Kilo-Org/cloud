@@ -698,8 +698,9 @@ export async function upsertDirectoryUser(
     undefined,
     undefined,
     // No end user and no client IP: Bouncer admission cannot run here and does
-    // not apply. The caller is authenticated with `INTERNAL_API_SECRET` and the
-    // directory was connected by an administrator.
+    // not apply. The caller authenticates with an STS `web:scim.sync` token
+    // (`apps/web/src/lib/internal-api-auth.ts`) and the directory was connected
+    // by an administrator.
     { skipSignupAdmission: true }
   );
 

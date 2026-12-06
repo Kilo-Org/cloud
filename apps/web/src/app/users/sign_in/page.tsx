@@ -8,6 +8,7 @@ import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
+import SignUpPage from '@/app/users/sign_up/page';
 import { Button } from '@/components/ui/button';
 import React from 'react';
 
@@ -18,7 +19,8 @@ import React from 'react';
  * cookie is changed by this GET; the next sign-in rotates the dead handle and retires it on
  * publication). An arrival from another site gets an app-origin Continue action. A UTS error is
  * shown with a retry.
- * Explicit signup uses the Web account creation form, not a fallback for signing in.
+ * `?signup=true` hands the request to the account-creation entry, so an explicit sign-up reaches
+ * the same UTS create flow as `/users/sign_up` and keeps the NextAuth create form as the fallback.
  */
 export default async function SignInPage({
   searchParams,
@@ -26,9 +28,7 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
-  if (params.signup === 'true') {
-    return NextAuthSignInPage({ searchParams });
-  }
+  if (params.signup === 'true') return SignUpPage({ searchParams });
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
   const entry = await utsSignInEntry(cookieHeader, params.uts === '1');

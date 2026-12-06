@@ -492,7 +492,7 @@ describe('offering the card from a finished sign-in', () => {
     });
   });
 
-  it('keeps the old fallback when no Turnstile check is configured', async () => {
+  it('answers a terminal page when no Turnstile check is configured', async () => {
     const state = 'S'.repeat(43);
     const cookie = `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}`;
     const { methods, calls } = methodsWith(
@@ -509,9 +509,53 @@ describe('offering the card from a finished sign-in', () => {
       state,
       identity('person@example.test')
     );
-    expect(response.status).toBe(303);
-    expect(response.headers.get('Location')).toBe(
-      'http://localhost:3000/users/sign_in?signup=true'
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(response.headers.get('Content-Type')).toContain('text/html');
+    expect(await response.text()).toContain(
+      'We could not create a Kilo account from this sign-in.'
+    );
+    expect(calls.some(call => call.method === 'beginSignUp')).toBe(false);
+  });
+
+  it('answers an unverified provider email by the terminal page, not a create card', async () => {
+    const state = 'S'.repeat(43);
+    const cookie = `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}`;
+    const { methods, calls } = methodsWith(
+      {
+        readFlow: readFlowFor(webReturnTo()),
+        localSignInOwner: async () => undefined,
+      },
+      {
+        resolve: async () => ({ outcome: 'missing' }),
+        create: async () => ({ outcome: 'retry' }),
+        turnstile: async () => 'passed',
+      }
+    );
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, { headers: { Cookie: cookie } }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'google-subject',
+          email: 'person@example.test',
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+          profile: {
+            clientId: 'google-client',
+            name: 'New Person',
+            hostedDomain: 'example.test',
+          },
+        },
+      })
+    );
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain(
+      'We could not create a Kilo account from this sign-in.'
     );
     expect(calls.some(call => call.method === 'beginSignUp')).toBe(false);
   });

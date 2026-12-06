@@ -7,7 +7,6 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
-import { isBrowserSignupReturn, legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionResponse,
@@ -263,25 +262,10 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       }`,
     });
   }
-  let signup = false;
-  if (
-    request.method === 'POST' &&
-    (action === 'signin' || (action === 'callback' && provider === 'email'))
-  ) {
-    const form = await request
-      .clone()
-      .formData()
-      .catch(() => null);
-    const [callbackUrl, duplicate] = form?.getAll('callbackUrl') ?? [];
-    if (typeof callbackUrl === 'string' && duplicate === undefined) {
-      const location = legacyBrowserReturnPath(callbackUrl, new URL(NEXTAUTH_URL).origin);
-      signup = isBrowserSignupReturn(location);
-    }
-  }
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && !signup && action === 'callback') {
+  if (!scoped && !link && action === 'callback') {
     return browserSessionResponse({
       status: 400,
       text: 'The sign-in moved. Start the sign-in again.',
@@ -299,7 +283,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link && !signup) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -313,7 +297,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        signup ? 'signup' : link ? 'link' : 'reauth'
+        link ? 'link' : 'reauth'
       );
       const environment = utsBrowserSessionEnvironment();
       return environment === null ||

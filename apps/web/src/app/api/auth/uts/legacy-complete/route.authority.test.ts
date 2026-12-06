@@ -397,7 +397,7 @@ test('a parked guided proof is refused, not settled as a sign-in, once the move 
   }
 });
 
-test('create-only signup returns to UTS sign-in without publishing a legacy session', async () => {
+test('a parked signup proof is refused, not settled, after the flow is gone', async () => {
   const signupProof = {
     ...proof,
     user_id: null,
@@ -410,16 +410,12 @@ test('create-only signup returns to UTS sign-in without publishing a legacy sess
   jest.mocked(readBrowserContinuation).mockResolvedValue(signupProof);
   jest.mocked(consumeBrowserContinuation).mockResolvedValue(signupProof);
   jest.mocked(findUserIdByAuthProvider).mockResolvedValue(null);
-  jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: true });
 
   const response = await complete();
-  expect(response.status).toBe(201);
-  expect(await response.json()).toEqual({
-    outcome: 'account_created',
-    location: '/users/sign_in?callbackPath=%2Fprofile',
-  });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: 'fresh_sign_in_required' });
   expect(response.headers.getSetCookie()).toEqual([]);
-  expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, receipt);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 

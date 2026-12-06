@@ -148,7 +148,7 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' | 'signup' = 'issue',
+  mode: 'issue' | 'reauth' = 'issue',
   cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
@@ -247,26 +247,6 @@ function finish(
     mode
   );
 }
-
-test('a signup callback retains create-only intent without issuing a session', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
-  const state = 'signed-out-signup-state';
-  const path = '/users/after-sign-in?signup=true';
-  const started = await start('github', state, path, 'signup');
-  const callback = await finish(
-    'github',
-    state,
-    started.headers.getSetCookie().map(pair).join('; '),
-    true,
-    'link'
-  );
-  expect(callback.status).toBe(302);
-  expect(callback.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
-  expect(callback.headers.getSetCookie()).toEqual([
-    expect.stringContaining('kilo-web-sign-in-proof-'),
-  ]);
-  expect([...stored.values()][0]?.facts).toMatchObject({ signup: true, returnPath: path });
-});
 
 test.each(['old first', 'old last'])(
   'Apple signed state/PKCE and completion proofs survive both starts: %s',

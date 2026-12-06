@@ -127,17 +127,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     const provider = account.provider;
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
-    const signup = facts.data.signup === true;
-    if (
-      signup &&
-      (reauth ||
-        (selected.kind !== 'initial' && selected.kind !== 'ended') ||
-        provider === 'fake-login' ||
-        provider === 'workos' ||
-        !verifiedEmail)
-    ) {
-      return refused(409, 'fresh_sign_in_required');
-    }
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
@@ -148,8 +137,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       : await getBrowserSessionState();
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
-    if (signup && browserState.status === 'signed_in')
-      return refused(409, 'fresh_sign_in_required');
     if (browserState.status === 'signed_in' && browserState.family === 'uts') {
       const current = await getUserFromAuth({ adminOnly: false });
       if (current.sessionCheckUnavailable)
@@ -316,11 +303,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       trackingContext,
       true,
       undefined,
-      signup
-        ? { newAccountOnly: true }
-        : githubMailboxProof === null
-          ? {}
-          : { resolveEmailProof: async () => githubMailboxProof }
+      githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
     );
     if (!result.success) {
       const pending =
@@ -345,17 +328,6 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(403, result.error, legacyBrowserReturnPath(failure, setup.appOrigin));
     }
     if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
-    if (signup) {
-      await releaseBrowserAuthority(authority, receipt);
-      claim = undefined;
-      await recordAcceptedUtsAccountImport(result.user.id, account, handoffId);
-      const returnUrl = new URL(location, setup.appOrigin);
-      returnUrl.searchParams.delete('signup');
-      return browserSessionResponse({
-        status: 201,
-        json: { outcome: 'account_created', location: `/users/sign_in${returnUrl.search}` },
-      });
-    }
     const response = await publishLegacyBrowserSignIn(
       request,
       authority,

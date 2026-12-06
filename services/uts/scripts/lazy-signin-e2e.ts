@@ -507,18 +507,15 @@ try {
         assert.equal(await open(page, google), 303);
       });
     });
-    await scenario('unknown Google identity reaches normal signup', async (page, context) => {
-      const identity = { ...google, subject: randomUUID(), email: email('new') };
-      assert.equal(await open(page, identity), 303);
-      await page.waitForURL(
-        url =>
-          url.origin === web &&
-          url.pathname === '/users/sign_in' &&
-          url.searchParams.get('signup') === 'true'
-      );
-      await page.getByRole('heading', { name: 'Create your account' }).waitFor();
-      await noLink(context, identity, 0);
-    });
+    await scenario(
+      'unknown Google identity reaches a terminal signup page',
+      async (page, context) => {
+        const identity = { ...google, subject: randomUUID(), email: email('new') };
+        assert.equal(await open(page, identity), 409);
+        await page.getByRole('heading', { name: 'Create your Kilo account' }).waitFor();
+        await noLink(context, identity, 0);
+      }
+    );
     await scenario('same email and different Google subject cannot link', async (page, context) => {
       const identity = { ...google, subject: randomUUID() };
       assert.equal(await open(page, identity), 409);

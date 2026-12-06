@@ -42,23 +42,29 @@ import { config, env } from './test-env';
 const ISSUER = config.endpoints.issuer;
 const HASH_KEY = 'A'.repeat(43);
 
-it('opens Web signup only after a known-new mailbox and masks a collision', async () => {
+it('answers an unknown mailbox with a terminal create-account page and masks a collision', async () => {
   const destination = `/authorize?${new URLSearchParams({
     client_id: 'kilo-web',
     redirect_uri: 'http://localhost:3201/api/auth/uts/callback',
   }).toString()}`;
   const email = 'matched-user@example.test';
-  const signup = lazyImportRefusal(config, 'missing', destination, email);
-  expect(signup.status).toBe(303);
-  expect(signup.headers.get('Location')).toBe('http://localhost:3201/users/sign_in?signup=true');
-  const collision = lazyImportRefusal(config, 'email_in_use', destination, email);
+  const missing = lazyImportRefusal('missing', destination, email);
+  expect(missing.status).toBe(409);
+  expect(missing.headers.get('Location')).toBeNull();
+  expect(missing.headers.get('Content-Type')).toContain('text/html');
+  const page = await missing.text();
+  expect(page).toContain(
+    'We could not create a Kilo account from this sign-in. Creating an account needs an email address the provider confirms and the sign-up check.'
+  );
+  expect(page).toContain(
+    'href="/authorize?client_id=kilo-web&amp;redirect_uri=http%3A%2F%2Flocalhost%3A3201%2Fapi%2Fauth%2Futs%2Fcallback"'
+  );
+  const collision = lazyImportRefusal('email_in_use', destination, email);
   expect(collision.status).toBe(409);
   const html = await collision.text();
   expect(html).toContain('an email link to m…@example.test');
   expect(html).not.toContain(email);
-  expect(lazyImportRefusal(config, 'missing', destination).headers.get('Location')).toBe(
-    signup.headers.get('Location')
-  );
+  expect(lazyImportRefusal('missing', destination).status).toBe(409);
 });
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
@@ -2290,13 +2296,7 @@ describe('email routes', () => {
   it('keeps the tab device code through the error page’s email recovery form, into another browser', async () => {
     // A provider callback refused with `email_in_use` shows the recovery form; on a device-page
     // sign-in its page script fills the tab's code into the form, so the emailed link carries it.
-    const recovery = lazyImportRefusal(
-      config,
-      'email_in_use',
-      '/device',
-      'person@example.com',
-      true
-    );
+    const recovery = lazyImportRefusal('email_in_use', '/device', 'person@example.com', true);
     const html = await recovery.text();
     const form =
       /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(

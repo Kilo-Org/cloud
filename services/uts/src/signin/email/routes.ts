@@ -545,7 +545,7 @@ async function completeRedeemedEmail(
           );
           return signUpRedirect(pending);
         }
-        return lazyImportRefusal(methods.config, resolved.outcome, proof.returnTo, proof.email);
+        return lazyImportRefusal(resolved.outcome, proof.returnTo, proof.email);
       }
       expectedAccount = resolved.accountId;
     }

@@ -1,8 +1,6 @@
 import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
-  KILO_API_AUDIENCE,
-  resourceOriginOf,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
@@ -336,7 +334,6 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
  * this was not an email sign-in) puts an email form on the `email_in_use` page.
  */
 export function lazyImportRefusal(
-  config: UtsConfig,
   outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
   returnTo: string,
   email?: string | null,
@@ -355,12 +352,12 @@ export function lazyImportRefusal(
       : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);
-  const origin =
-    clientReturnOrigin(back, config.environment) ??
-    resourceOriginOf(config.environment, KILO_API_AUDIENCE);
-  return origin === null
-    ? refusalPage('link_required', back)
-    : redirectWithCookies(new URL('/users/sign_in?signup=true', origin).href, []);
+  return messagePage(
+    'Create your Kilo account',
+    'We could not create a Kilo account from this sign-in. Creating an account needs an email address the provider confirms and the sign-up check. Sign in to an existing account, or start the sign-up again from the app.',
+    409,
+    back
+  );
 }
 
 /** The page of a refused sign-in, with a way back to where the sign-in started. */
@@ -794,13 +791,7 @@ export async function finishFlow(
             return withCleared(signUpRedirect(pending));
           }
           return withCleared(
-            lazyImportRefusal(
-              methods.config,
-              result.outcome,
-              flow.returnTo,
-              email,
-              methods.email.status === 'on'
-            )
+            lazyImportRefusal(result.outcome, flow.returnTo, email, methods.email.status === 'on')
           );
         }
         expectedAccount = result.accountId;

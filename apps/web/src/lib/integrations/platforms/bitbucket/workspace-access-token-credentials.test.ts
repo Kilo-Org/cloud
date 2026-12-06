@@ -569,7 +569,11 @@ describe('Bitbucket Workspace Access Token credentials', () => {
       .where(eq(platform_integrations.id, connected.integrationId));
     expect(bound).toEqual({
       connector: actor.id,
-      metadata: { displayName: 'Acme Workspace', workflowGrantId: grantId },
+      metadata: {
+        displayName: 'Acme Workspace',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: expect.any(String),
+      },
     });
     const [oldCredential] = await db
       .select()
@@ -814,6 +818,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
           metadata: {
             displayName: 'Acme Workspace',
             workflowGrantId: 'e5e1599e-4917-4290-8545-53eb8599f17f',
+            workflowGrantSubjectId: connector.id,
           },
         },
       ],
@@ -859,7 +864,15 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         .select({ metadata: platform_integrations.metadata })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, connected.integrationId))
-    ).resolves.toEqual([{ metadata: { displayName: 'Acme Workspace', workflowGrantId: grantId } }]);
+    ).resolves.toEqual([
+      {
+        metadata: {
+          displayName: 'Acme Workspace',
+          workflowGrantId: grantId,
+          workflowGrantSubjectId: expect.any(String),
+        },
+      },
+    ]);
 
     const retired = jest.fn(async () => {});
     await expect(

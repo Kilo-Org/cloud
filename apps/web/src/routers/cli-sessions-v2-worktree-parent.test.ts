@@ -605,6 +605,8 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     ]);
     expect(mockLegacyMint).not.toHaveBeenCalled();
 
+    // The selector no longer exists: a scoped browser session takes the UTS arm regardless,
+    // so the second round mints and fetches exactly like the first.
     delete process.env[flag];
     await expect(
       caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
@@ -615,12 +617,16 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     await expect(caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })).resolves.toEqual(
       session
     );
-    expect(fetch).toHaveBeenCalledTimes(3);
-    expect(mockGetSession.mock.calls).toEqual([
-      [ANCHOR_SESSION_ID],
-      [ANCHOR_SESSION_ID],
-      [ANCHOR_SESSION_ID],
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(mockMint.mock.calls).toEqual([
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
+      [handle, { scope }],
     ]);
+    expect(mockGetSession).not.toHaveBeenCalled();
   });
 
   it.each(['legacy browser', 'unscoped UTS cookie', 'bearer', 'organization'] as const)(
@@ -724,7 +730,6 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
   it('propagates a legacy mint denial instead of treating it as a missing parent', async () => {
     await insertAnchor();
-    delete process.env[flag];
     const { TypedResourceDelegationError } = jest.requireActual<typeof resourceDelegation>(
       '@/lib/auth/resource-delegation'
     );
@@ -732,7 +737,10 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     mockLegacyMint.mockRejectedValueOnce(denied);
 
     await expect(
-      createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+      createCaller({ user, headersList: new Headers({ cookie: 'legacy' }) }).worktreeParent({
+        worktreeId: WORKTREE_ID,
+        organizationId: null,
+      })
     ).rejects.toBe(denied);
     expect(mockGetSession).not.toHaveBeenCalled();
     expect(mockBrowserSetup).not.toHaveBeenCalled();
@@ -804,12 +812,11 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     expect(mockLegacyMint).not.toHaveBeenCalled();
   });
 
-  it.each(['unset', 'nonexact selector', 'legacy browser', 'fixed UTS cookie', 'bearer'] as const)(
+  it.each(['legacy browser', 'fixed UTS cookie', 'bearer'] as const)(
     'keeps pending interactions on legacy issuance for %s',
     async cohort => {
       await insertAnchor();
-      if (cohort !== 'unset')
-        process.env[pendingFlag] = cohort === 'nonexact selector' ? 'UTS' : 'uts';
+      process.env[pendingFlag] = 'uts';
       const ctx =
         cohort === 'legacy browser'
           ? { user, headersList: new Headers({ cookie: 'legacy' }) }

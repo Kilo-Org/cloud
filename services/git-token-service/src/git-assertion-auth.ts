@@ -242,25 +242,37 @@ export async function admitGitAssertion(
   const route = routes.get(path);
   if (!route) return refused(500, 'server_misconfigured');
   let workload: string | undefined;
-  const refusal = await gitServiceReceiver.admit(
-    request,
-    env,
-    route,
-    async () =>
-      assertion === null
-        ? null
-        : Response.json({ error: 'unauthorized' }, { status: 401, headers: noStore }),
-    {
-      waitUntil: promise => ctx?.waitUntil(promise),
-      onStsVerified: caller => {
-        workload = caller;
-      },
-    }
-  );
+  let refusal: Response | null;
+  try {
+    refusal = await gitServiceReceiver.admit(
+      request,
+      env,
+      route,
+      async () =>
+        assertion === null
+          ? null
+          : Response.json({ error: 'unauthorized' }, { status: 401, headers: noStore }),
+      {
+        waitUntil: promise => ctx?.waitUntil(promise),
+        onStsVerified: caller => {
+          workload = caller;
+        },
+      }
+    );
+  } catch {
+    // A malformed credential header rejects inside the receiver; it is a refusal, not a fault.
+    return refused(401, 'unauthorized');
+  }
   if (refusal !== null) return { kind: 'refused', response: refusal };
   if (workload === undefined) return legacy;
   if (!assertion) return refused(401, 'unauthorized');
-  if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
+  let family: ReturnType<typeof userBearerFamily> | undefined;
+  try {
+    family = userBearerFamily(assertion);
+  } catch {
+    family = undefined;
+  }
+  if (assertion.length <= 2048 && family === 'uts') {
     if (utsRoute === undefined) return refused(401, 'unauthorized');
     const decision = await utsGate.decide(assertion, utsGateEnv(env), utsRoute.gate, promise =>
       ctx?.waitUntil(promise)
@@ -313,10 +325,16 @@ export async function admitGitAssertion(
   if (!source || !environment.success) return refused(503, 'authentication_unavailable');
   const keys = await keysFrom(source).catch(() => null);
   if (!keys) return refused(503, 'authentication_unavailable');
-  const proof = await verifyGitUserAssertion(assertion, keys, {
-    route: path,
-    environment: environment.data,
-  }).catch(() => null);
+  let proof: Awaited<ReturnType<typeof verifyGitUserAssertion>> | null = null;
+  try {
+    proof = await verifyGitUserAssertion(assertion, keys, {
+      route: path,
+      environment: environment.data,
+    });
+  } catch {
+    // A malformed assertion (wrong typ, bad header) rejects or throws; either way it is refused.
+    proof = null;
+  }
   if (!proof) return refused(401, 'unauthorized');
   if (
     proof.actor.organizationId !== undefined &&

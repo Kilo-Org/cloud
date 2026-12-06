@@ -400,31 +400,25 @@ describe('personal export download from a UTS browser session', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
-    it.each(['off', 'fixed cookie', 'no session'] as const)(
-      'keeps the legacy bearer: %s',
-      async arm => {
-        if (arm === 'off') delete process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER;
-        else process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
-        const browserSession =
-          arm === 'off'
-            ? dispatchInput.browserSession
-            : arm === 'fixed cookie'
-              ? { ...dispatchInput.browserSession, scopedUtsBrowserSession: undefined }
-              : undefined;
-        const fetchImpl = jest
-          .spyOn(globalThis, 'fetch')
-          .mockResolvedValue(new Response(null, { status: 202 }));
-        await expect(dispatchUserDataExport({ ...dispatchInput, browserSession })).resolves.toEqual(
-          { kind: 'accepted' }
-        );
-        expect(mockBrowserSetup).not.toHaveBeenCalled();
-        const bearer = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization');
-        expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({
-          kiloUserId: userId,
-          aud: 'user-data-export',
-        });
-      }
-    );
+    it.each(['fixed cookie', 'no session'] as const)('keeps the legacy bearer: %s', async arm => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      const browserSession =
+        arm === 'fixed cookie'
+          ? { ...dispatchInput.browserSession, scopedUtsBrowserSession: undefined }
+          : undefined;
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+      await expect(dispatchUserDataExport({ ...dispatchInput, browserSession })).resolves.toEqual({
+        kind: 'accepted',
+      });
+      expect(mockBrowserSetup).not.toHaveBeenCalled();
+      const bearer = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization');
+      expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({
+        kiloUserId: userId,
+        aud: 'user-data-export',
+      });
+    });
 
     it.each([
       ['origin', 0],
@@ -504,12 +498,12 @@ describe('personal export download from a UTS browser session', () => {
     );
   });
 
-  it.each(['off', 'no browser grant'])('keeps the legacy user assertion: %s', async arm => {
-    if (arm === 'off') delete process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER;
+  it('keeps the legacy user assertion: no browser grant', async () => {
     const fetchImpl = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(artifact));
-    await expect(
-      requestUserDataExportDownload(arm === 'off' ? input : { exportId, kiloUserId: userId })
-    ).resolves.toEqual({ kind: 'available', ...artifact });
+    await expect(requestUserDataExportDownload({ exportId, kiloUserId: userId })).resolves.toEqual({
+      kind: 'available',
+      ...artifact,
+    });
     expect(mockBrowserSetup).not.toHaveBeenCalled();
     const bearer = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization');
     expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({

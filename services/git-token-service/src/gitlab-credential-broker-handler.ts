@@ -54,8 +54,10 @@ export async function handleGitLabCredentialBrokerRequest(
   actor: GitLabCredentialActor,
   selector: GitLabCredentialBrokerRequest,
   ctx?: SecretsExecutionContext,
-  workflowGrantId?: string
+  workflowGrantId?: string,
+  options: { includeIdentity?: boolean } = {}
 ) {
+  const { includeIdentity = false } = options;
   const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
     actor,
     selector,
@@ -67,5 +69,10 @@ export async function handleGitLabCredentialBrokerRequest(
     token: result.token,
     instanceUrl: result.instanceUrl,
     glabIsOAuth2: result.glabIsOAuth2,
+    // A rolling deploy: an older Web validates this body with a strict schema that has no
+    // identity fields, so they are only sent when the caller negotiates them.
+    ...(result.source.type === 'project' && includeIdentity
+      ? { credentialId: result.credentialId, credentialVersion: result.credentialVersion }
+      : {}),
   } as const;
 }

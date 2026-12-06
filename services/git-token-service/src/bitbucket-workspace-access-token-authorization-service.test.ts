@@ -74,6 +74,7 @@ function candidate(
     authInvalidAt: null,
     createdByUserId: 'member-1',
     workflowGrantId: null,
+    workflowGrantSubjectId: null,
     tokenEncrypted,
     providerCredentialType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
     providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
@@ -334,6 +335,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       [bound, 'member-1', '0b9e6c1a-8f2d-4e7b-a3c5-d1f0e9b8a7c6'],
       [bound, 'member-2', grantId],
       [candidate({ createdByUserId: 'member-1', workflowGrantId: null }), 'member-1', grantId],
+      [candidate({ createdByUserId: 'member-1', workflowGrantId: grantId }), 'member-2', grantId],
     ] as const) {
       const store = new StatefulAuthorizationStore(stored);
       await expect(release(store, userId, presented)).resolves.toEqual({
@@ -480,6 +482,31 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
       workspace: { uuid: workspaceUuid, slug: 'acme' },
     });
+  });
+
+  it('releases a replaced connection only for the manager whose consent the row records', async () => {
+    const grantId = '8b2d4c6e-1f3a-4b5c-9d7e-2a4c6b8d0f13';
+    const replaced = candidate({
+      createdByUserId: 'member-1',
+      workflowGrantId: grantId,
+      workflowGrantSubjectId: 'member-2',
+    });
+
+    await expect(
+      service(new StatefulAuthorizationStore(replaced)).getAuthorization({
+        userId: 'member-2',
+        orgId: organizationId,
+        workflow: { grantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      })
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+
+    await expect(
+      service(new StatefulAuthorizationStore(replaced)).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        workflow: { grantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
   it('refuses a workflow release when the credential is replaced before its last-use fence', async () => {

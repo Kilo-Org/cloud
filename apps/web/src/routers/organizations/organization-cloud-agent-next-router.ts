@@ -428,7 +428,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         organizationId: input.organizationId,
       });
       const sidebarParentAdmission =
-        process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
         !ctx.cloudAgentAuthority &&
         !ctx.headersList?.has('authorization')
           ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE, input.organizationId)
@@ -836,7 +836,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         expectedWorktreeId: input.expectedWorktreeId,
       });
       if (
-        process.env.CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
         ctx.authViaToken !== true &&
         ctx.cloudAgentAuthority === undefined
       ) {

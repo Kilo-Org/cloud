@@ -217,7 +217,7 @@ export async function listBitbucketRepositories({
   // provider again would spend a second refresh. In the UTS arm the re-read never reaches the
   // legacy signer: without a winner it answers the conflict. The legacy arm keeps its re-read.
   if (!updated) {
-    const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
+    const utsArm = mint !== undefined;
     return listBitbucketRepositories(
       utsArm ? { owner, kiloUserId, cacheOnly: true } : { owner, kiloUserId }
     );

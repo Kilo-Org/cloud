@@ -22,6 +22,9 @@ import {
   type DiscordSessionDenialReason,
 } from './discord-bot/discord-session-authorization';
 import { and, eq } from 'drizzle-orm';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 
 const mockRunBot = jest.fn<(input: BotRunInput) => Promise<BotRunResult>>();
 const mockRunSessionToCompletion = jest.fn<(input: RunSessionInput) => Promise<RunSessionResult>>();
@@ -402,7 +405,7 @@ describe('processDiscordBotMessage session start authorization', () => {
     return organization;
   }
 
-  it('signs the stream ticket for the linked human on a UTS organization launch', async () => {
+  it('starts an organization launch with the UTS bot token', async () => {
     const organization = await makeOrganizationOwned();
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);
@@ -415,30 +418,15 @@ describe('processDiscordBotMessage session start authorization', () => {
     );
 
     expect(result.response).toBe('The session finished.');
-    const [sessionInput] = mockRunSessionToCompletion.mock.calls[0];
-    expect(sessionInput.ticketPayload).toEqual({
-      userId: installationOwner.id,
-      organizationId: organization.id,
-    });
-  });
-
-  it('keeps the bot account as the stream ticket subject on a legacy organization launch', async () => {
-    const organization = await makeOrganizationOwned();
-    const discordUserId = nextSnowflake();
-    await linkDiscordAccount(installationOwner.id, discordUserId);
-
-    const result = await processDiscordBotMessage(
-      `Change something in ${CONNECTED_REPOSITORY}`,
-      guildId,
-      eventContext(discordUserId)
+    expect(mockBotCloudAgentToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'discord',
+        organizationId: organization.id,
+        operation: 'launch',
+      })
     );
-
-    expect(result.response).toBe('The session finished.');
     const [sessionInput] = mockRunSessionToCompletion.mock.calls[0];
-    expect(sessionInput.ticketPayload).toEqual({
-      userId: generateBotUserId(organization.id, 'discord-bot'),
-      organizationId: organization.id,
-    });
+    expect(sessionInput.prepareInput).toMatchObject({ createdOnPlatform: 'discord' });
   });
 
   it('returns the installation-bound consent link directly, outside model context, when no installation grant exists', async () => {
@@ -505,9 +493,28 @@ describe('processDiscordBotMessage session start authorization', () => {
         : installationOwner.id;
       const discordUserId = nextSnowflake();
       await linkDiscordAccount(installationOwner.id, discordUserId);
+      // The bot mint's presented credential is the bounded workflow token the upstream
+      // verifies below; mint the fixture through the same helper the legacy sender used.
+      let mintedToken: string | undefined;
+      mockBotCloudAgentToken.mockImplementation(async () => {
+        const actingUser = await findUserById(actingUserId);
+        if (!actingUser) throw new Error('acting user missing');
+        mintedToken = await generateCloudAgentWorkflowToken(
+          await prepareCloudAgentWorkflowUser(actingUser),
+          {
+            organizationId: organization?.id,
+            tokenSource: 'discord-bot',
+            botId: organization ? 'discord-bot' : undefined,
+            createdOnPlatform: 'discord',
+            expiresIn: TOKEN_EXPIRY.oneHour,
+          }
+        );
+        return mintedToken;
+      });
       jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
         const bearer = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '');
         if (!bearer) throw new Error('Session credential required');
+        expect(bearer).toBe(mintedToken);
         const verified = await verifyKiloTokenForPolicy(bearer, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: 'cloud-agent-next',
           mode: 'required',
@@ -550,6 +557,14 @@ describe('processDiscordBotMessage session start authorization', () => {
 
       expect(result.response).toBe('The session finished.');
       expect(result.cloudAgentSessionId).toBe('cloud-session-1');
+      expect(mockBotCloudAgentToken).toHaveBeenCalledWith({
+        platform: 'discord',
+        integrationId: expect.any(String),
+        providerAccountId: discordUserId,
+        subject: installationOwner.id,
+        organizationId: organization?.id ?? null,
+        operation: 'launch',
+      });
     }
   );
 

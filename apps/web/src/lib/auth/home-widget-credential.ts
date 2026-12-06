@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
+
 import {
   device_refresh_tokens,
   device_sessions,
@@ -94,7 +95,6 @@ async function assertCurrentPrincipal(
   }
 }
 
-/** Only native device sessions receive this long-lived read credential; each read rechecks that session. */
 export async function issueHomeWidgetCredential(
   user: User,
   organizationId: string | null,

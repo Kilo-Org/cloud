@@ -49,11 +49,8 @@ function personalReadContext(
   read: EnvironmentBuildReadContext | undefined,
   organizationId: string | undefined
 ): EnvironmentBuildReadContext | undefined {
-  return process.env.CLOUD_AGENT_ENVIRONMENT_BUILD_READ_TOKEN_ISSUER === 'uts' &&
-    organizationId === undefined &&
-    read?.scopedUtsBrowserSession === true
-    ? read
-    : undefined;
+  if (organizationId === undefined && read?.scopedUtsBrowserSession === true) return read;
+  return undefined;
 }
 
 function unavailable(): TRPCError {

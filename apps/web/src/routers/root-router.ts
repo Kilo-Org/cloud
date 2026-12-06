@@ -14,7 +14,6 @@ import { workspaceFoldersRouter } from '@/routers/workspace-folders-router';
 import { todosRouter } from '@/routers/todos-router';
 import { cloudAgentNextRouter } from '@/routers/cloud-agent-next-router';
 import { cloudAgentNextFailuresRouter } from '@/routers/cloud-agent-next-failures-router';
-import { appShellRouter } from '@/routers/app-shell-router';
 import { githubAppsRouter } from '@/routers/github-apps-router';
 import { gitlabRouter } from '@/routers/gitlab-router';
 import { platformIntegrationsRouter } from '@/routers/platform-integrations-router';
@@ -41,6 +40,7 @@ import { userFeedbackRouter } from '@/routers/user-feedback-router';
 import { feedbackRouter } from '@/routers/feedback-router';
 import { cloudAgentNextFeedbackRouter } from '@/routers/cloud-agent-next-feedback-router';
 import { kiloChatRouter } from '@/routers/kilo-chat-router';
+import { appShellRouter } from '@/routers/app-shell-router';
 import { kiloclawRouter } from '@/routers/kiloclaw-router';
 import { modelsRouter } from '@/routers/models-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
@@ -72,7 +72,6 @@ export const rootRouter = createTRPCRouter({
   cliSessionsV2: cliSessionsV2Router,
   workspaceFolders: workspaceFoldersRouter,
   todos: todosRouter,
-  appShell: appShellRouter,
   githubApps: githubAppsRouter,
   gitlab: gitlabRouter,
   platformIntegrations: platformIntegrationsRouter,
@@ -101,6 +100,9 @@ export const rootRouter = createTRPCRouter({
   feedback: feedbackRouter,
   cloudAgentNextFeedback: cloudAgentNextFeedbackRouter,
   kiloChat: kiloChatRouter,
+  // Installed native builds reach the hand-off bridge through /api/trpc; the shell tRPC entry
+  // exposes the same procedure to its own bundled pages.
+  appShell: appShellRouter,
   kiloclaw: kiloclawRouter,
   models: modelsRouter,
   codingPlans: codingPlansRouter,

@@ -1,5 +1,4 @@
 import 'server-only';
-import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
@@ -21,12 +20,9 @@ import {
  */
 export const appShellRouter = createTRPCRouter({
   mintHandoff: baseProcedure.input(appShellTargetSchema).mutation(async ({ ctx, input }) => {
-    if (process.env.APP_SHELL_HANDOFF_ISSUER === 'uts') {
-      throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: 'An app-shell hand-off requires a UTS browser session',
-      });
-    }
+    // Installed app builds still call this mint. The browser start route
+    // (`/app-shell/handoff/start`) is the UTS-session path; this procedure keeps the legacy
+    // pepper-bound hand-off until those builds drain.
     const organizationId = organizationIdOfTarget(input);
     if (organizationId) {
       await ensureMemberOrganizationAccess(ctx.user, organizationId);

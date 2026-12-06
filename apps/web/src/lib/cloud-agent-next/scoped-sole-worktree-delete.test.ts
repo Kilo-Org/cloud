@@ -142,17 +142,6 @@ describe('personal runtime control transport', () => {
     else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = original;
   });
 
-  it('keeps the previous issuer while disabled, without reading browser authority', async () => {
-    delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    await expect(
-      controlPersonalRuntime(browser, operation, target, output, legacy)
-    ).resolves.toEqual({
-      dropped: false,
-    });
-    expect(legacy).toHaveBeenCalledTimes(1);
-    expect(mockReadAuthority).not.toHaveBeenCalled();
-  });
-
   it.each([
     ['a legacy browser session', ctx],
     ['a device bearer', { ...ctx, credential: 'human_bearer' as const, deviceSessionId: 'device' }],

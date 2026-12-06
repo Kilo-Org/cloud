@@ -26,7 +26,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-transport', () => ({
 
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
-import { createKiloChatTokenResponse, issueKiloChatEventServiceToken } from '@/lib/kilo-chat/token';
 import { GET as getProfile } from '@/app/api/profile/route';
 import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import {
@@ -952,23 +951,6 @@ test('keeps a direct membership lock when the organization is omitted from the p
       lockedOrganization: { name: 'Permission policy route', status: 'access_blocked' },
     },
   });
-});
-
-test('delegated Chat and Event credentials can still load plain profile but not the account-policy context', async () => {
-  const legacyEventToken = async (user: User) => {
-    const issuance = await issueKiloChatEventServiceToken({ user, cookieHeader: null });
-    if (issuance.kind !== 'issued') throw new Error('Expected the legacy Event mint');
-    return issuance.response;
-  };
-  for (const mint of [createKiloChatTokenResponse, legacyEventToken]) {
-    const { token } = await mint(member);
-    const plain = await requestProfile({ token, includeContext: false });
-    expect(plain.status).toBe(200);
-    expect(await plain.json()).not.toHaveProperty('clientContext');
-    const optedIn = await requestProfile({ token });
-    expect(optedIn.status).toBe(401);
-    expect(await optedIn.json()).not.toHaveProperty('clientContext');
-  }
 });
 
 test('lock rollout is default off and legacy policy edits cannot erase a stored lock', async () => {

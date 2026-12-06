@@ -3,7 +3,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { NextRequest, NextResponse } from 'next/server';
 import { getUserFromAuth, readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
-import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
+import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
 import { linkKiloUser } from '@/lib/bot-identity';
 import type { PlatformBot } from '@/lib/bot';
@@ -56,6 +56,9 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(async () => false),
 }));
 jest.mock('@/lib/bot/github-link-state');
+jest.mock('@/lib/bot-grants', () => ({
+  enrollBotGrant: jest.fn(async () => 'linked'),
+}));
 jest.mock('@/lib/bot-identity');
 jest.mock('@/lib/integrations/platforms/github/adapter');
 jest.mock('@/lib/bot', () => {
@@ -132,6 +135,7 @@ jest.mock('@/lib/integrations/github/install-state', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyGitHubBotLinkState = jest.mocked(verifyGitHubBotLinkState);
+const mockedConsumeGitHubBotConsent = jest.mocked(consumeGitHubBotConsent);
 const mockedExchangeGitHubOAuthCode = jest.mocked(exchangeGitHubOAuthCode);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
 const bot = jest.requireMock<{ bot: PlatformBot<'github'> }>('@/lib/bot').bot;
@@ -269,6 +273,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
       } as never,
     ]);
     mockedIsOrganizationMember.mockResolvedValue(true);
+    mockedConsumeGitHubBotConsent.mockResolvedValue(true);
   });
 
   test('redirects unauthenticated bot-link callbacks to existing callback auth fallback', async () => {
@@ -368,7 +373,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
     );
   });
 
-  test('allows one healthy legacy no-ID state while management and sharing are disabled', async () => {
+  test('rejects a legacy no-ID state now that enrollment is unconditional', async () => {
     mockedVerifyGitHubBotLinkState.mockResolvedValue({
       userId: USER_ID,
       installationId: INSTALLATION_ID,
@@ -378,12 +383,8 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
     const response = await GET(
       makeRequest('/api/integrations/github/callback?code=abc&state=signed') as never
     );
-    expect(response.status).toBe(200);
-    expect(mockedFindGitHubBotLinkIntegrations).toHaveBeenCalledWith({
-      installationId: INSTALLATION_ID,
-      appType: 'standard',
-      platformIntegrationId: undefined,
-    });
+    expect(response.status).toBe(400);
+    expect(mockedExchangeGitHubOAuthCode).not.toHaveBeenCalled();
   });
 
   test('rejects a no-ID state after connection management is enabled', async () => {

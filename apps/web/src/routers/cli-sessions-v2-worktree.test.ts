@@ -2170,8 +2170,6 @@ describe('cliSessionsV2 worktree API validation', () => {
 
 describe('cliSessionsV2 deleteWorktree adapter', () => {
   it('selects only guarded personal scoped-cookie deletes and never retries with legacy', async () => {
-    const flag = 'CLOUD_AGENT_SOLE_WORKTREE_DELETE_TOKEN_ISSUER';
-    const previous = process.env[flag];
     const guarded = {
       worktreeId: WORKTREE_ID,
       organizationId: null,
@@ -2181,10 +2179,19 @@ describe('cliSessionsV2 deleteWorktree adapter', () => {
     const conflict = TRPCClientError.from({
       error: { code: -32009, message: 'worktree_membership_changed', data: { code: 'CONFLICT' } },
     });
+    const result: DeleteWorktreeOutput = {
+      success: true,
+      deletedSessionIds: [SESSION_ID],
+      cleanup: 'pending',
+    };
     try {
-      delete process.env[flag];
-      await createCaller(scopedContext).deleteWorktree(guarded);
-      process.env[flag] = 'uts';
+      mockDeleteScopedSoleWorktree.mockResolvedValue(result);
+      await expect(createCaller(scopedContext).deleteWorktree(guarded)).resolves.toEqual(result);
+      expect(mockDeleteScopedSoleWorktree).toHaveBeenLastCalledWith(scopedContext, {
+        worktreeId: WORKTREE_ID,
+        onlyIfSoleSessionId: SESSION_ID,
+      });
+
       await createCaller({ user, browserSessionFamily: 'uts' }).deleteWorktree(guarded);
       await createCaller({
         user,
@@ -2198,30 +2205,17 @@ describe('cliSessionsV2 deleteWorktree adapter', () => {
         worktreeId: WORKTREE_ID,
         organizationId: null,
       });
-      expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(5);
-      expect(mockDeleteScopedSoleWorktree).not.toHaveBeenCalled();
+      expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(4);
+      expect(mockDeleteScopedSoleWorktree).toHaveBeenCalledTimes(1);
 
-      const result: DeleteWorktreeOutput = {
-        success: true,
-        deletedSessionIds: [SESSION_ID],
-        cleanup: 'pending',
-      };
-      mockDeleteScopedSoleWorktree.mockResolvedValueOnce(result);
-      await expect(createCaller(scopedContext).deleteWorktree(guarded)).resolves.toEqual(result);
-      expect(mockDeleteScopedSoleWorktree).toHaveBeenLastCalledWith(scopedContext, {
-        worktreeId: WORKTREE_ID,
-        onlyIfSoleSessionId: SESSION_ID,
-      });
       mockDeleteScopedSoleWorktree.mockRejectedValueOnce(conflict);
       await expect(createCaller(scopedContext).deleteWorktree(guarded)).rejects.toMatchObject({
         code: 'CONFLICT',
         message: 'worktree_membership_changed',
       });
-      expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(5);
+      expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(4);
       expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
     } finally {
-      if (previous === undefined) delete process.env[flag];
-      else process.env[flag] = previous;
       mockDeleteScopedSoleWorktree.mockReset();
     }
   });

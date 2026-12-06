@@ -69,6 +69,34 @@ export function localWebJwk() {
   };
 }
 
+const gitAssertionJwkSchema = z.strictObject({
+  kty: z.literal('OKP'),
+  crv: z.literal('Ed25519'),
+  x: z.string(),
+  d: z.string(),
+  kid: z.string(),
+});
+
+/** The private JWK Web signs its legacy git user assertion with; the worker verifies it. */
+export function localGitAssertionKey(): string {
+  return privateFile('web.GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY', () =>
+    JSON.stringify(
+      gitAssertionJwkSchema.parse({
+        ...generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
+        kid: 'kilo-web-local',
+      })
+    )
+  );
+}
+
+/** The public JWKS the local git-token-service verifies Web's legacy assertion against. */
+export function localGitAssertionJwks(): string {
+  const { d: _private, ...publicJwk } = gitAssertionJwkSchema.parse(
+    JSON.parse(readFileSync(localGitAssertionKey(), 'utf8'))
+  );
+  return JSON.stringify({ keys: [publicJwk] });
+}
+
 export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, string> {
   const vars: Record<string, string> = {};
   for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
@@ -176,11 +204,13 @@ export function localFixtureValues(
             name,
             name === 'UTS_KILO_WEB_CLIENT_KEY'
               ? JSON.stringify(localWebJwk())
-              : (shared[name] ??
-                readFileSync(
-                  privateFile(`${workload}.${name}`, () => syntheticValue(name)),
-                  'utf8'
-                )),
+              : name === 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY'
+                ? readFileSync(localGitAssertionKey(), 'utf8')
+                : (shared[name] ??
+                  readFileSync(
+                    privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                    'utf8'
+                  )),
           ])
       ),
     ])

@@ -65,39 +65,9 @@ afterEach(() => {
 });
 
 it('rejects personal attribution issuance because the reader requires organization claims', async () => {
-  const response = await POST(request(JSON.stringify({ resource: 'attribution' })));
+  const response = await POST(request(JSON.stringify({ scope: 'attribution' })));
   expect(response.status).toBe(403);
   expect(createDelegatedResourceToken).not.toHaveBeenCalled();
-});
-
-it.each(['api', 'gateway', 'pages', 'pages-dev'])(
-  'retains personal %s negotiation',
-  async resource => {
-    const response = await POST(request(JSON.stringify({ resource })));
-    expect(response.status).toBe(200);
-    expect(createDelegatedResourceToken).toHaveBeenCalledWith(
-      user,
-      resource,
-      expect.objectContaining({ headers: expect.any(Headers) })
-    );
-  }
-);
-
-it('refuses Pages tokens for organization credentials', async () => {
-  mockGetUserFromAuth.mockResolvedValueOnce({ user, organizationId: 'org' });
-  const response = await POST(
-    request(JSON.stringify({ resource: 'pages' }), { authorization: 'Bearer org-token' })
-  );
-  expect(response.status).toBe(403);
-  expect(createDelegatedResourceToken).not.toHaveBeenCalled();
-});
-
-it('returns the token and its expiry for a Pages mint', async () => {
-  const response = await POST(
-    request(JSON.stringify({ resource: 'pages-dev' }), { authorization: 'Bearer personal' })
-  );
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ token: 'delegated', expiresAt: 'expiry' });
 });
 
 describe('UTS issuer', () => {

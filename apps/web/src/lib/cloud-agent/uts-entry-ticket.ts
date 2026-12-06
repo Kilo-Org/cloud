@@ -4,18 +4,11 @@ import { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { TRPCError } from '@trpc/server';
-import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 
 /**
- * `uts`: a browser request gets its stream and terminal tickets as UTS one-use tickets minted from
- * its live `kilo-web` browser session; a bearer caller is refused and mints at UTS itself. Unset or
- * any other value keeps the legacy signed ticket for every caller.
+ * A browser request gets its stream and terminal tickets as UTS one-use tickets minted from its
+ * live `kilo-web` browser session; a bearer caller is refused and mints at UTS itself.
  */
-export function cloudAgentEntryTicketIssuer(
-  runtime: Readonly<Record<string, string | undefined>> = process.env
-): 'legacy' | 'uts' {
-  return runtime.CLOUD_AGENT_ENTRY_TICKET_ISSUER === 'uts' ? 'uts' : 'legacy';
-}
 
 export type EntryTicketTarget =
   | { purpose: 'stream'; cloudAgentSessionId: string }
@@ -106,9 +99,9 @@ const TRPC_CODE = {
 } as const;
 
 /**
- * The ticket for one server-issued PTY of a session the caller already authorized, from the
- * selected issuer. Every create and refresh mints a fresh ticket for the same PTY; a UTS ticket
- * never outlives the browser session it was minted from.
+ * The ticket for one server-issued PTY of a session the caller already authorized. Every create
+ * and refresh mints a fresh ticket for the same PTY; a UTS ticket never outlives the browser
+ * session it was minted from.
  */
 export async function mintTerminalTicket(params: {
   /** The request's headers; the current request's when the caller has none. */
@@ -118,15 +111,6 @@ export async function mintTerminalTicket(params: {
   cloudAgentSessionId: string;
   ptyId: string;
 }): Promise<{ ticket: string; expiresAt: number }> {
-  if (cloudAgentEntryTicketIssuer() === 'legacy') {
-    return await signStreamTicket({
-      purpose: 'terminal',
-      userId: params.userId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
-      ptyId: params.ptyId,
-    });
-  }
   try {
     return await mintUtsEntryTicket({
       headers: params.headers ?? new Headers(await headers()),

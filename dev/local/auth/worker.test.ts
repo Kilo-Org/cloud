@@ -103,3 +103,17 @@ void test('local Session Ingest receives the shared NextAuth secret its verifier
   assert.ok(granted.includes('NEXTAUTH_SECRET'));
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
 });
+
+void test('local Git token service keeps both assertion arms on every broker route', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
+  // The unified internal-credential acceptance governs every broker route: locally the
+  // Web-signed legacy assertion and the STS proof are both admitted.
+  assert.equal(config.vars?.INTERNAL_CREDENTIAL_ACCEPT, 'legacy-and-sts');
+  assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');
+  // Without the feed binding the renderer strips `UTS_FEED` and local UTS credential reads
+  // fail with `server_misconfigured`.
+  assert.ok(
+    config.services?.some(binding => binding.binding === 'UTS_FEED'),
+    'local Git token service must keep its UTS_FEED binding'
+  );
+});

@@ -24,6 +24,12 @@ export const BitbucketWorkspaceAccessTokenMetadataSchema = z
      * deletes the row and with it the grant's eligibility.
      */
     workflowGrantId: z.uuid().optional(),
+    /**
+     * The member whose consent the bound grant records. A replacement token is a new consent given
+     * by the member replacing it, while `created_by_user_id` keeps the first connector's audit
+     * identity; the broker admits the recorded consent subject.
+     */
+    workflowGrantSubjectId: NonEmptyMetadataStringSchema.optional(),
   })
   .strict();
 

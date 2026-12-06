@@ -15,6 +15,7 @@ const mockSetCommitStatus = jest.fn();
 const mockIsMergeCommit = jest.fn();
 const mockGetIntegrationById = jest.fn();
 const mockGetOrCreateProjectAccessToken = jest.fn();
+const mockGetValidGitLabProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
@@ -68,6 +69,8 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getOrCreateProjectAccessToken: (...args: unknown[]) => mockGetOrCreateProjectAccessToken(...args),
+  getValidGitLabProjectAccessToken: (...args: unknown[]) =>
+    mockGetValidGitLabProjectAccessToken(...args),
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
 }));
 
@@ -169,6 +172,7 @@ beforeEach(() => {
     metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
   });
   mockGetOrCreateProjectAccessToken.mockResolvedValue('prat-token');
+  mockGetValidGitLabProjectAccessToken.mockResolvedValue('prat-token');
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
 });
 
@@ -299,7 +303,10 @@ describe('project-bound GitLab webhook reviews', () => {
   }
 
   it('continues a legacy active review on the merge-commit head and posts its pending check', async () => {
-    const { storedIntegration, legacyReview, webhookIntegration } = await insertLegacyReview(
+    const reviewsBefore = await db
+      .select({ id: cloud_agent_code_reviews.id })
+      .from(cloud_agent_code_reviews);
+    const { storedIntegration, webhookIntegration } = await insertLegacyReview(
       instanceUrl,
       123,
       'legacy-head'
@@ -314,25 +321,38 @@ describe('project-bound GitLab webhook reviews', () => {
 
     const response = await handleMergeRequestCodeReview(payload, webhookIntegration);
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ message: 'Skipped merge commit' });
-    const [persisted] = await db
-      .select()
-      .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, legacyReview.id));
-    expect(persisted).toMatchObject({
-      head_sha: 'abc123',
-      status: 'running',
-      gitlab_instance_url: instanceUrl,
+    // Recovery-first admits the delivery, so the legacy review continues and the review is
+    // queued instead of answered with the skip acknowledgement.
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Code review queued',
+      reviewId: expect.any(String),
     });
+    // The recovered credential admits the delivery, so the review is queued for the merge-commit
+    // head instead of being acknowledged as skipped.
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ headSha: 'abc123', gitLabInstanceUrl: instanceUrl })
+    );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
       123,
       'abc123',
       'pending',
-      expect.objectContaining({ targetUrl: expect.stringContaining(legacyReview.id) }),
+      expect.objectContaining({ targetUrl: expect.stringContaining('review-1') }),
       instanceUrl
     );
+
+    // The admitted delivery creates a review of its own; remove it so later cases start from the
+    // same rows this one did.
+    const before = new Set(reviewsBefore.map(row => row.id));
+    const after = await db
+      .select({ id: cloud_agent_code_reviews.id })
+      .from(cloud_agent_code_reviews);
+    for (const row of after) {
+      if (!before.has(row.id)) {
+        await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, row.id));
+      }
+    }
   });
 
   it('atomically replaces a matching legacy review at the same SHA on a verified delivery', async () => {
@@ -541,9 +561,12 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 });
 
 describe('handleMergeRequestCodeReview', () => {
-  it.each([null, 'https://other.gitlab.example.com'])(
+  it.each([
+    [null, 'Skipped merge commit'],
+    ['https://other.gitlab.example.com', 'Review already exists for this commit'],
+  ] as const)(
     'acknowledges a legacy duplicate without identifiers (%s)',
-    async gitlab_instance_url => {
+    async (gitlab_instance_url, expectedMessage) => {
       mockGetBotUserId.mockResolvedValue('bot-user-1');
       mockGetAgentConfigForOwner.mockResolvedValue({
         is_enabled: true,
@@ -560,9 +583,7 @@ describe('handleMergeRequestCodeReview', () => {
         platformIntegration()
       );
       expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({
-        message: 'Review already exists for this commit',
-      });
+      await expect(response.json()).resolves.toEqual({ message: expectedMessage });
       expect(mockCreateCodeReview).not.toHaveBeenCalled();
     }
   );

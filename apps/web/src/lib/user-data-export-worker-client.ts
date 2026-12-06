@@ -210,16 +210,9 @@ async function postExportWorker(
 
   const url = new URL(path, baseUrl);
   const dispatch = path === '/internal/exports/dispatch';
-  // Each route has its own issuer switch. The browser session alone selects nothing: with the
-  // switch off the request keeps the legacy service assertion, as it did before the issuer
-  // existed. Once the UTS arm is selected, a refusal never falls back to that assertion.
-  const utsIssuer = dispatch
-    ? process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER
-    : process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER;
-  const useUts =
-    browserSession !== undefined &&
-    browserSession.scopedUtsBrowserSession === true &&
-    utsIssuer === 'uts';
+  // A scoped UTS browser session takes the UTS arm. The browser session alone selects it; once
+  // selected, a refusal never falls back to the legacy service assertion.
+  const useUts = browserSession !== undefined && browserSession.scopedUtsBrowserSession === true;
   const utsAssertion = useUts
     ? await mintBrowserExportAssertion(
         url,

@@ -28,16 +28,6 @@ const utsRequestSchema = z
   .strict();
 const responseHeaders = { 'Cache-Control': 'no-store' };
 
-/**
- * `uts`: a browser request mints one operation-scoped UTS token from its live `kilo-web` browser
- * session, and a bearer caller is retired. Unset or any other value keeps the generic token.
- */
-export function cloudAgentControlTokenIssuer(
-  runtime: Readonly<Record<string, string | undefined>> = process.env
-): 'legacy' | 'uts' {
-  return runtime.CLOUD_AGENT_CONTROL_TOKEN_ISSUER === 'uts' ? 'uts' : 'legacy';
-}
-
 function errorResponse(status: number, error: string, headers: Record<string, string> = {}) {
   return NextResponse.json(failureResult(error), {
     status,
@@ -71,33 +61,19 @@ function mintedClaims(token: string) {
  *
  * The browser must carry the account's live `kilo-web` browser session; the token is minted from
  * that session alone and has exactly the operation's scope. A request that carries an
- * `Authorization` bearer is refused with 410: the client obtains the UTS scope itself (CLI device
- * flow) or mints it from a durable workflow grant.
+ * `Authorization` bearer keeps the exchange below, which the installed CLI and the modern device
+ * and API credentials still use.
  *
  * 200 { token, expiresAt, scope }; errors are { success: false, error }:
  * - 400 invalid JSON, unknown fields, a missing or unknown operation, or a body/header
  *   organization mismatch
  * - 401 no live browser session, a stale or foreign one, or an ended UTS session
  * - 403 the account cannot act in the requested organization
- * - 410 the request carries a bearer; this route serves browser sessions only
  * - 503 UTS is unavailable or this deployment has no browser-session setup
  */
 async function postUtsTokenHandler(request: Request) {
-  if (extractBearerToken(request.headers.get('authorization'))) {
-    return errorResponse(410, 'use_uts_direct');
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return errorResponse(400, 'Invalid JSON body');
-  }
-  const input = utsRequestSchema.safeParse(body);
-  if (!input.success) {
-    return errorResponse(400, 'Expected an operation and an optional organizationId');
-  }
-
+  // Authentication comes first: an unauthenticated caller learns nothing about the body contract,
+  // and the installed clients' 401 expectation survives the browser arm.
   const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, utsBrowserSession } =
     await getUserFromAuth({ adminOnly: false });
   if (authFailedResponse) {
@@ -110,6 +86,17 @@ async function postUtsTokenHandler(request: Request) {
     utsBrowserSession === undefined
   ) {
     return errorResponse(401, 'A live browser session is required');
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, 'Invalid JSON body');
+  }
+  const input = utsRequestSchema.safeParse(body);
+  if (!input.success) {
+    return errorResponse(400, 'Expected an operation and an optional organizationId');
   }
 
   const rawHeaderOrg = request.headers.get(ORGANIZATION_ID_HEADER);
@@ -191,24 +178,6 @@ async function postUtsTokenHandler(request: Request) {
   );
 }
 
-/**
- * Exchange a personal CLI/API bearer for a Cloud Agent control token.
- * POST JSON: {} for personal scope, or { organizationId } for organization scope.
- * Without a body organizationId, the x-kilocode-organizationid header selects the scope.
- *
- * The token has the cloud-agent-next audience and lasts at most 15 minutes, capped by the
- * source credential's expiry. The Cloud Agent Worker and /api/cloud-agent-next/balance accept
- * it; /api/trpc/* and /api/cloud-agent-next/sessions/stream-ticket do not, so the client keeps
- * the source credential for those. Organization-bound source credentials are rejected.
- *
- * 200 { token, expiresAt }; errors are { success: false, error }:
- * - 400 invalid JSON, unknown fields, or body/header organization mismatch
- * - 401 missing, invalid, expired, revoked, exchanged, or modern org-bound bearer; body
- *   organization non-member
- * - 403 delegated or restricted legacy (including org-bound) credential; header organization
- *   non-member
- * - 503 issuance disabled for this credential (rollout gate off)
- */
 async function postLegacyTokenHandler(request: Request) {
   if (!extractBearerToken(request.headers.get('authorization'))) {
     return errorResponse(401, 'Bearer authentication is required');
@@ -258,11 +227,15 @@ async function postLegacyTokenHandler(request: Request) {
   }
 }
 
+/**
+ * A bearer caller — an installed CLI, a modern device credential or a personal API token — keeps
+ * the exchange it has always used. A browser request mints its operation-scoped token from the
+ * live UTS session instead.
+ */
 async function postTokenHandler(request: Request) {
-  if (cloudAgentControlTokenIssuer() === 'uts') {
-    return postUtsTokenHandler(request);
-  }
-  return postLegacyTokenHandler(request);
+  if (extractBearerToken(request.headers.get('authorization')))
+    return postLegacyTokenHandler(request);
+  return postUtsTokenHandler(request);
 }
 
 export const POST = withRestTiming('/api/cloud-agent-next/token', postTokenHandler);

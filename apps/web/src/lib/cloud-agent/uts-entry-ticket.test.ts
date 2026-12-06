@@ -101,11 +101,6 @@ describe('mintTerminalTicket', () => {
     ptyId: 'pty_1',
   };
 
-  it('keeps the legacy signed ticket while the selector is off', async () => {
-    await expect(mintTerminalTicket(params)).resolves.toEqual({ ticket: 'legacy', expiresAt: 1 });
-    expect(mintAccountTicket).not.toHaveBeenCalled();
-  });
-
   it('turns a UTS refusal into a tRPC error when selected', async () => {
     process.env.CLOUD_AGENT_ENTRY_TICKET_ISSUER = 'uts';
     mintAccountTicket.mockResolvedValue({ kind: 'invalid_session' });

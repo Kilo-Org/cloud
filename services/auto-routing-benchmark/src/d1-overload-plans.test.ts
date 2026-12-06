@@ -869,6 +869,51 @@ describe('paid settlement races', () => {
     } as unknown as Env;
   }
 
+  /**
+   * A binding whose only failing batch is the copied-slot statement, so the plain case
+   * results read still succeeds and the finalization must fall back to it.
+   */
+  function copyHistoryFailingD1(): { db: D1Database; failures: () => number } {
+    const base = sqliteD1(sqlite);
+    // Only this statement's bound form is refused, so every other batch keeps working.
+    const slotStatements = new WeakSet<D1PreparedStatement>();
+    let failures = 0;
+    const proxy = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (!sql.includes('benchmark_runs AS prev_run')) return statement;
+            return new Proxy(statement, {
+              get(inner, innerProperty) {
+                if (innerProperty === 'bind')
+                  return (...values: unknown[]) => {
+                    const bound = (inner.bind as (...args: unknown[]) => D1PreparedStatement)(
+                      ...values
+                    );
+                    slotStatements.add(bound);
+                    return bound;
+                  };
+                const value = Reflect.get(inner, innerProperty);
+                return typeof value === 'function' ? value.bind(inner) : value;
+              },
+            });
+          };
+        if (property === 'batch')
+          return async (batch: D1PreparedStatement[]) => {
+            if (batch.some(statement => slotStatements.has(statement))) {
+              failures += 1;
+              throw new Error('D1_ERROR: copy history unavailable');
+            }
+            return target.batch(batch);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    return { db: proxy, failures: () => failures };
+  }
+
   it('publishes a pair a late grader completed after the accounting read', async () => {
     sqlite
       .prepare(
@@ -942,6 +987,50 @@ describe('paid settlement races', () => {
     // result read: the fresh cancellation set must release it instead of publishing a gap.
     expect(profileRow('vendor/d')).toEqual({ status: 'pending', run_id: null });
     expect(cancelledReads).toHaveLength(2);
+  });
+
+  it('publishes, releases and completes when the copy-history read fails', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    seedPaidRun(['vendor/complete', 'vendor/partial']);
+    // One fully measured pair and one that lost a canonical slot.
+    insertResults('vendor/complete', CASES);
+    insertResults('vendor/partial', CASES.slice(0, -1));
+    insertCaseRun({
+      model: 'vendor/partial',
+      caseId: CASES[CASES.length - 1] as string,
+      status: 'cancelled',
+    });
+
+    const probe = copyHistoryFailingD1();
+    const logs: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      logs.push(String(args[0]));
+    });
+    try {
+      await expect(dispatchScheduler(dispatchEnv(probe.db))).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    // Only the copy-history batch failed, it failed exactly once, and the finalization
+    // recorded the fallback instead of aborting.
+    expect(probe.failures()).toBe(1);
+    expect(logs.join('\n')).toContain('"event":"benchmark_paid_profile_attempt_error"');
+    // The complete pair still publishes and the incomplete pair still returns to the queue.
+    expect(profileRow('vendor/complete')).toEqual({ status: 'ready', run_id: 'run-paid' });
+    expect(profileRow('vendor/partial')).toEqual({ status: 'pending', run_id: null });
+    // Attempt recording is skipped, not fed an empty copy history: a copy must never be
+    // recorded as fresh progress, and settling would have written one row here.
+    expect(
+      Number(sqlite.prepare('SELECT COUNT(*) AS n FROM profile_attempt_history').get()?.n)
+    ).toBe(0);
+    expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-paid'").get()).toEqual(
+      { status: 'completed' }
+    );
   });
 
   it('keeps one cancelled-slot read when no pair can be made complete by results', async () => {

@@ -4670,17 +4670,36 @@ async function finalizeRunIfComplete(
   //
   // Only a decider run settles attempts, and its copy detection must read the same
   // SQLite snapshot as `rows`: a recovery grader can overwrite a slot between two D1
-  // calls, and the slots query would then see a row this finalization never read.
-  const deciderResults =
-    kind === 'decider'
-      ? await getCaseResultsWithCopiedSlots(env.BENCH_DB, {
+  // calls, and the slots query would then see a row this finalization never read. If that
+  // read fails, fall back to the plain results with no copy history: an absent history must
+  // never be read as fresh progress, and the run must still publish, release and complete.
+  let rows: CaseResultRow[];
+  let copiedSlots: ReadonlySet<string> | null = null;
+  if (kind === 'decider') {
+    try {
+      const snapshot = await getCaseResultsWithCopiedSlots(env.BENCH_DB, {
+        runId,
+        router: state.router,
+        engineIdentity: state.engineIdentity,
+      });
+      rows = snapshot.rows;
+      copiedSlots = snapshot.copiedSlots;
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event:
+            state.purpose === 'user'
+              ? 'benchmark_paid_profile_attempt_error'
+              : 'benchmark_profile_transition_error',
           runId,
-          router: state.router,
-          engineIdentity: state.engineIdentity,
+          ...formatError(error),
         })
-      : null;
-  const rows = deciderResults ? deciderResults.rows : await getCaseResults(env.BENCH_DB, runId);
-  const copiedSlots = deciderResults?.copiedSlots;
+      );
+      rows = await getCaseResults(env.BENCH_DB, runId);
+    }
+  } else {
+    rows = await getCaseResults(env.BENCH_DB, runId);
+  }
   // Fresh results (enqueued models). Carried summaries (skipped models) stay in
   // model_summaries with carried=true and are included via getSummaries below.
   const freshSummaries = summarize(rows, kind);
@@ -4748,47 +4767,53 @@ async function finalizeRunIfComplete(
         if (done) completePairs.push(entry);
         else releasedPairs.push(entry);
       }
-      // Record the attempt so a fresh valid measurement (a zero score included) counts as
-      // progress. A pair whose lane actually died behind six proven zero-progress runs is a
-      // model failure on a user-paid run too; a run stopped by a pause, a no-funds hold or
-      // an operator fence is `cancelled`, so it neither extends nor breaks the streak, and
-      // a partial run that never attempted its expected cases stays out of the history.
-      await settleProfileRunAttempts(env.BENCH_DB, {
-        runId,
-        router: state.router,
-        engineIdentity: state.engineIdentity,
-        repetitions: state.repetitions,
-        rows,
-        copiedSlots,
-        attempts: enqueuedModels.map(m => {
-          const entry = { model: m.model, variant: variantFromStorage(m.variant) };
-          const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
-          const failure = stopped?.failure ?? null;
-          const pairComplete = completePairs.some(
-            done => done.model === entry.model && done.variant === entry.variant
+      // A missing copy history skips attempt recording entirely: an empty slot set
+      // would count every copy as fresh progress. Publication, release and completion
+      // below still run, so an unrecorded attempt leaves the streak untouched rather
+      // than advancing it from an unknown snapshot.
+      if (copiedSlots !== null) {
+        // Record the attempt so a fresh valid measurement (a zero score included) counts as
+        // progress. A pair whose lane actually died behind six proven zero-progress runs is a
+        // model failure on a user-paid run too; a run stopped by a pause, a no-funds hold or
+        // an operator fence is `cancelled`, so it neither extends nor breaks the streak, and
+        // a partial run that never attempted its expected cases stays out of the history.
+        await settleProfileRunAttempts(env.BENCH_DB, {
+          runId,
+          router: state.router,
+          engineIdentity: state.engineIdentity,
+          repetitions: state.repetitions,
+          rows,
+          copiedSlots,
+          attempts: enqueuedModels.map(m => {
+            const entry = { model: m.model, variant: variantFromStorage(m.variant) };
+            const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+            const failure = stopped?.failure ?? null;
+            const pairComplete = completePairs.some(
+              done => done.model === entry.model && done.variant === entry.variant
+            );
+            return {
+              entry,
+              enqueued: m.enqueued,
+              failure,
+              gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+              // Per pair, never per run: a pair whose every materialized slot produced a
+              // result is a real attempt and resets its own streak, even when a sibling pair
+              // in the same request was paused or died. Only an incomplete pair is
+              // `cancelled`, which neither extends nor breaks the streak.
+              cancelled: !pairComplete && failure === null,
+              fenced: false,
+            };
+          }),
+        }).catch(error => {
+          console.warn(
+            JSON.stringify({
+              event: 'benchmark_paid_profile_attempt_error',
+              runId,
+              ...formatError(error),
+            })
           );
-          return {
-            entry,
-            enqueued: m.enqueued,
-            failure,
-            gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
-            // Per pair, never per run: a pair whose every materialized slot produced a
-            // result is a real attempt and resets its own streak, even when a sibling pair
-            // in the same request was paused or died. Only an incomplete pair is
-            // `cancelled`, which neither extends nor breaks the streak.
-            cancelled: !pairComplete && failure === null,
-            fenced: false,
-          };
-        }),
-      }).catch(error => {
-        console.warn(
-          JSON.stringify({
-            event: 'benchmark_paid_profile_attempt_error',
-            runId,
-            ...formatError(error),
-          })
-        );
-      });
+        });
+      }
       // The readiness fence: while an alias promotion holds the readiness lease, a ready
       // publication must not land. `markProfilesReadyForEntries` writes nothing then, so the
       // run stays open (claimed) for the settled-run sweep to retry the whole finalization.
@@ -4844,35 +4869,40 @@ async function finalizeRunIfComplete(
     // never became ready, and the settled-run sweep only looks at running runs.
     let publicationDeferred = false;
     try {
-      await settleProfileRunAttempts(env.BENCH_DB, {
-        runId,
-        router: state.router,
-        engineIdentity: state.engineIdentity,
-        repetitions: state.repetitions,
-        rows,
-        copiedSlots,
-        attempts: enqueuedModels.map(m => {
-          const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
-          return {
-            entry: { model: m.model, variant: variantFromStorage(m.variant) },
-            enqueued: m.enqueued,
-            failure: stopped?.failure ?? null,
-            gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
-            cancelled: false,
-            fenced: false,
-          };
-        }),
-      });
-      const remeasured = await settleRemeasuresForRun(
-        env.BENCH_DB,
-        runId,
-        entryFailures.map(({ entry }) => entry)
-      );
-      // Recorded before the next transition: if the ready publication then throws, the run must
-      // still stay open for this deferral rather than complete over it in the catch below.
-      publicationDeferred = remeasured === 'deferred';
-      const published = await markProfilesReadyForRun(env.BENCH_DB, runId);
-      publicationDeferred = publicationDeferred || published === 'deferred';
+      // Without the snapshot's slots, recording attempts would classify every copy as
+      // fresh progress. Skip the whole transition (as if settling threw): the run still
+      // completes and the settled-run sweep settles the rows it left `running`.
+      if (copiedSlots !== null) {
+        await settleProfileRunAttempts(env.BENCH_DB, {
+          runId,
+          router: state.router,
+          engineIdentity: state.engineIdentity,
+          repetitions: state.repetitions,
+          rows,
+          copiedSlots,
+          attempts: enqueuedModels.map(m => {
+            const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+            return {
+              entry: { model: m.model, variant: variantFromStorage(m.variant) },
+              enqueued: m.enqueued,
+              failure: stopped?.failure ?? null,
+              gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+              cancelled: false,
+              fenced: false,
+            };
+          }),
+        });
+        const remeasured = await settleRemeasuresForRun(
+          env.BENCH_DB,
+          runId,
+          entryFailures.map(({ entry }) => entry)
+        );
+        // Recorded before the next transition: if the ready publication then throws, the run must
+        // still stay open for this deferral rather than complete over it in the catch below.
+        publicationDeferred = remeasured === 'deferred';
+        const published = await markProfilesReadyForRun(env.BENCH_DB, runId);
+        publicationDeferred = publicationDeferred || published === 'deferred';
+      }
     } catch (error) {
       console.warn(
         JSON.stringify({

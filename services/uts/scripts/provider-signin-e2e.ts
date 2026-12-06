@@ -378,6 +378,10 @@ async function main() {
 
   const vars = {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
+    // The selected-organization scenarios need the issuer gates on; the base run leaves both
+    // unset, which is the explicit mobile-off scenario.
+    ...(MOBILE_SELECTED ? { UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: 'on' } : {}),
+    ...(MCP_SELECTED ? { UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on' } : {}),
     ...(MCP_SELECTED ? { DEV_STS_JWKS_URL: `${WORKOS}/sts-jwks` } : {}),
     SIGNIN_APPLE_ENABLED: 'true',
     SIGNIN_APPLE_CLIENT_ID: 'e2e-apple',

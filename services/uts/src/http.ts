@@ -564,11 +564,11 @@ export async function handleRequest(
         ? organizationAuthorityHold(env, ctx, config)
         : undefined,
     selectedOrganizationMcpCurrent:
-      pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+      mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
         ? selectedOrganizationMcpCurrent(env, ctx)
         : undefined,
     selectedOrganizationMobileCurrent:
-      pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+      mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
         ? selectedOrganizationMobileCurrent(env, ctx)
         : undefined,
     bulk:

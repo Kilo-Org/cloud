@@ -374,6 +374,9 @@ async function stopFeeds(seconds: number) {
 async function run(admin: pg.Client) {
   // 1. An email sign-in, and a CLI and a mobile grant of the account on that session.
   const email = keep(`bff-${randomBytes(3).toString('hex')}@example.com`);
+  // The email-code quota is five an hour per address; the timing scenario runs on its own account
+  // so six sign-ins in one run never hit it.
+  const timingEmail = keep(`bff-timing-${randomBytes(3).toString('hex')}@example.com`);
   await emailSignIn(email);
   const cliKept = await deviceGrant('kilo-cli');
   const cliRevoked = await deviceGrant('kilo-cli');
@@ -704,7 +707,7 @@ async function run(admin: pg.Client) {
   log('9 audit rows (type outcome: count)', counts);
   log('9 values checked against audit rows', { values: secrets.length, found: leaked.length });
 
-  await emailSignIn(email);
+  await emailSignIn(timingEmail);
   const timed = await webSessionOf(webAuthorization());
   const time = async (work: () => Promise<{ status: number }>) => {
     const durations: number[] = [];

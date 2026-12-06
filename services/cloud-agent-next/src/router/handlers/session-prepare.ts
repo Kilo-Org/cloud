@@ -344,8 +344,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
       const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
       if (
         sidebarAdmission !== null &&
-        (ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
-          ctx.cloudAgentAuthority !== undefined ||
+        (ctx.cloudAgentAuthority !== undefined ||
           ctx.botId !== undefined ||
           ctx.botWorkGrant !== undefined ||
           sidebarAdmission.length === 0 ||

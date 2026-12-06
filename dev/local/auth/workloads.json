@@ -19,7 +19,8 @@
       "web:auto-routing.pool-pins.write",
       "web:usage.receipts.read",
       "web:auto-routing.production-profile.read",
-      "web:usage.benchmark-grader.record"
+      "web:usage.benchmark-grader.record",
+      "uts:bot-token.mint"
     ]
   },
   "kilo-code-review-worker": {

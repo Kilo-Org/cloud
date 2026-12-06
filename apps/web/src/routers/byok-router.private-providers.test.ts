@@ -485,40 +485,48 @@ describe('BYOK private providers', () => {
       expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
     });
 
-    test('lets only owners and admins set or change a model catalog mode', async () => {
+    test('refuses a billing manager and lets owners and admins write a private provider', async () => {
       const billingManager = await insertTestUser({
         google_user_email: `byok-private-provider-billing-${crypto.randomUUID()}@example.com`,
       });
       await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
       const caller = await createCallerForUser(billingManager.id);
+      const admin = await insertTestUser({
+        google_user_email: `byok-private-provider-admin-${crypto.randomUUID()}@example.com`,
+      });
+      await addUserToOrganization(organization.id, admin.id, 'admin');
+      const adminCaller = await createCallerForUser(admin.id);
       const withCatalogMode = (serve_catalog_models: boolean) => ({
         ...DEFINITION,
         models: [{ ...DEFINITION.models[0], serve_catalog_models }],
       });
+      const roleRefusal = {
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      };
 
       await expect(
         caller.byok.createPrivateProvider({
           organizationId: organization.id,
-          definition: withCatalogMode(true),
+          definition: withCatalogMode(false),
           credentials: API_KEY_CREDENTIALS,
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject(roleRefusal);
 
       const created = await createPrivateProvider(withCatalogMode(true));
+      const renamed = { ...withCatalogMode(true), name: 'Renamed' };
       await expect(
         caller.byok.updatePrivateProvider({
           organizationId: organization.id,
           id: created.id,
-          definition: withCatalogMode(false),
+          definition: renamed,
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject(roleRefusal);
       expect((await storedRow(created.id)).settings.private_provider).toEqual(
         withCatalogMode(true)
       );
 
-      // Edits that keep every model's catalog mode stay open to billing managers.
-      const renamed = { ...withCatalogMode(true), name: 'Renamed' };
-      await caller.byok.updatePrivateProvider({
+      await adminCaller.byok.updatePrivateProvider({
         organizationId: organization.id,
         id: created.id,
         definition: renamed,

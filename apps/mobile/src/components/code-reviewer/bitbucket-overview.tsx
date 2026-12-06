@@ -44,7 +44,7 @@ export function BitbucketOverview({
   scope,
   config,
   toggle,
-  canEdit,
+  canEdit: reviewerCanEdit,
   permissionLoading,
 }: Readonly<{
   scope: string;
@@ -56,6 +56,9 @@ export function BitbucketOverview({
   const pushOnce = useSinglePushRoute();
   const { t } = useTranslation();
   const readiness = useBitbucketReadiness(scope);
+  // The Bitbucket reviewer takes a narrower role set than the other platforms
+  // (an admin is refused), and the readiness read reports it as `canManage`.
+  const canEdit = reviewerCanEdit && readiness.data?.canManage !== false;
   // The readiness read describes workspace access tokens only, so the
   // integration status beside it is what tells a Bitbucket OAuth connection
   // apart from a workspace with none.

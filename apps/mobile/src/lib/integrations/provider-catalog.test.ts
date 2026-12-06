@@ -85,8 +85,8 @@ describe('canManageProvider', () => {
     // Bitbucket is connected in the app: the row runs the organization
     // procedures its sheet calls, and each is an `organizationBillingProcedure`
     // (owner, admin, billing manager).
-    { provider: 'bitbucket', action: 'connect', allowed: ['owner', 'admin', 'billing_manager'] },
-    { provider: 'bitbucket', action: 'disconnect', allowed: ['owner', 'admin', 'billing_manager'] },
+    { provider: 'bitbucket', action: 'connect', allowed: ['owner', 'billing_manager'] },
+    { provider: 'bitbucket', action: 'disconnect', allowed: ['owner', 'billing_manager'] },
   ];
 
   const ROLES = ['owner', 'admin', 'billing_manager', 'member'] as const;
@@ -153,12 +153,12 @@ describe('providerRowBlocked', () => {
     }
   });
 
-  it('offers every organization row to an admin, who holds every gated role', () => {
+  it('offers an admin every organization row except Bitbucket, whose roles leave one out', () => {
     for (const provider of INTEGRATION_PROVIDERS) {
       for (const installed of [false, true]) {
         expect(
           providerRowBlocked({ provider, scope: 'organization', role: 'admin', installed })
-        ).toBe(false);
+        ).toBe(provider === 'bitbucket');
       }
     }
   });
@@ -215,16 +215,13 @@ describe('blockedConnectionRoles', () => {
     expect(result).toEqual(['owner', 'admin']);
   });
 
-  it('names nothing for an admin, whom every row rule admits', () => {
-    // Every provider rule here — the manage set, the billing set, and
-    // Bitbucket's own procedure set — includes the admin, so no blocked row
-    // remains and no role is named.
+  it('names the Bitbucket roles for an admin, whom its procedures refuse', () => {
     const result = blockedConnectionRoles({
       rows: rows(['github', 'slack', 'bitbucket']),
       scope: 'organization',
       role: 'admin',
     });
-    expect(result).toEqual([]);
+    expect(result).toEqual(['owner', 'billing_manager']);
   });
 
   it('names nothing for an owner, who is offered every row', () => {

@@ -22,7 +22,7 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/credentials';
 import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { BITBUCKET_MANAGE_ROLES } from '@/lib/integrations/platforms/bitbucket/manage-roles';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { User } from '@kilocode/db/schema';
 
@@ -57,7 +57,7 @@ async function authorizeOwner(owner: Owner, user: User): Promise<void> {
     if (owner.id !== user.id) throw new Error('OAuth owner mismatch');
     return;
   }
-  await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+  await ensureMemberOrganizationAccess(user, owner.id, BITBUCKET_MANAGE_ROLES);
 }
 
 export async function handleBitbucketOAuthCallback(request: NextRequest): Promise<Response> {

@@ -1289,7 +1289,108 @@ describe('organizations trpc router', () => {
   });
 
   describe('creditTransactions procedure', () => {
-    it('does not expose internal creator attribution to organization members', async () => {
+    it('refuses credit history to a member and answers a billing manager', async () => {
+      const billingManager = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, billingManager.id, 'billing_manager');
+      const memberCaller = await createCallerForUser(memberUser.id);
+      const billingCaller = await createCallerForUser(billingManager.id);
+      const input = { organizationId: testOrganization.id };
+      const refusal = {
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      };
+
+      await expect(memberCaller.organizations.creditTransactions(input)).rejects.toMatchObject(
+        refusal
+      );
+      await expect(memberCaller.organizations.creditTransactionsPage(input)).rejects.toMatchObject(
+        refusal
+      );
+      await expect(billingCaller.organizations.creditTransactions(input)).resolves.toEqual(
+        expect.any(Array)
+      );
+      await expect(
+        billingCaller.organizations.creditTransactionsPage(input)
+      ).resolves.toMatchObject({ entries: expect.any(Array) });
+    });
+
+    it.each([
+      ['owner', true],
+      ['admin', true],
+      ['billing_manager', true],
+      ['member', false],
+    ] as const)('gives a %s credit history: %s', async (role, allowed) => {
+      const user = await insertTestUser();
+      await addUserToOrganization(testOrganization.id, user.id, role);
+      const caller = await createCallerForUser(user.id);
+      const input = { organizationId: testOrganization.id };
+
+      if (allowed) {
+        await expect(caller.organizations.creditTransactions(input)).resolves.toEqual(
+          expect.any(Array)
+        );
+        await expect(caller.organizations.creditTransactionsPage(input)).resolves.toMatchObject({
+          entries: expect.any(Array),
+        });
+      } else {
+        await expect(caller.organizations.creditTransactions(input)).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+        await expect(caller.organizations.creditTransactionsPage(input)).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+      }
+      // The balance tiles and expiring-credit notice stay open to every member.
+      await expect(caller.organizations.usageStats(input)).resolves.toBeDefined();
+      await expect(caller.organizations.getCreditBlocks(input)).resolves.toBeDefined();
+    });
+
+    it.each([
+      ['admin', true],
+      ['billing_manager', true],
+      ['member', false],
+    ] as const)(
+      'applies a parent organization %s role to credit history on a child organization',
+      async (role, allowed) => {
+        const parentOwner = await insertTestUser();
+        const childOwner = await insertTestUser();
+        const parent = await createOrganization('Credit History Parent', parentOwner.id);
+        const child = await createOrganization('Credit History Child', childOwner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        const user = await insertTestUser();
+        await addUserToOrganization(parent.id, user.id, role);
+        const caller = await createCallerForUser(user.id);
+        const input = { organizationId: child.id };
+
+        try {
+          if (allowed) {
+            await expect(caller.organizations.creditTransactions(input)).resolves.toEqual(
+              expect.any(Array)
+            );
+            await expect(caller.organizations.creditTransactionsPage(input)).resolves.toMatchObject(
+              { entries: expect.any(Array) }
+            );
+          } else {
+            await expect(caller.organizations.creditTransactions(input)).rejects.toMatchObject({
+              code: 'UNAUTHORIZED',
+            });
+            await expect(caller.organizations.creditTransactionsPage(input)).rejects.toMatchObject({
+              code: 'UNAUTHORIZED',
+            });
+          }
+        } finally {
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: null })
+            .where(eq(organizations.id, child.id));
+        }
+      }
+    );
+
+    it('does not expose internal creator attribution to the organization', async () => {
       const [transaction] = await db
         .insert(credit_transactions)
         .values({
@@ -1302,7 +1403,7 @@ describe('organizations trpc router', () => {
         .returning({ id: credit_transactions.id });
       if (!transaction) throw new Error('Failed to create organization credit transaction');
 
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForUser(regularUser.id);
       const result = await caller.organizations.creditTransactions({
         organizationId: testOrganization.id,
       });

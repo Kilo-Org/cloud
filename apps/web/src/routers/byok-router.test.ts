@@ -70,6 +70,7 @@ import {
   coding_plan_subscriptions,
   direct_byok_model_lists,
   organization_audit_logs,
+  organizations,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
@@ -1723,25 +1724,68 @@ describe('BYOK Router', () => {
       expect(disabled.serve_catalog_models).toBe(false);
     });
 
-    test('lets organization billing managers create keys but not change catalog mode', async () => {
+    test('refuses organization billing managers every key write and lets owners and admins through', async () => {
+      const roleError = 'You do not have the required organizational role to access this feature';
+      const adminUser = await insertTestUser({
+        google_user_email: 'byok-catalog-admin@example.com',
+      });
+      await addUserToOrganization(organizationA.id, adminUser.id, 'admin');
+      const adminCaller = await createCallerForUser(adminUser.id);
       const billingCaller = await createCallerForUser(billingManagerUser.id);
-      const created = await billingCaller.byok.create({
+
+      await expect(
+        billingCaller.byok.create({
+          organizationId: organizationA.id,
+          provider_id: 'zai-coding',
+          api_key: 'zai-key',
+        })
+      ).rejects.toThrow(roleError);
+
+      const created = await adminCaller.byok.create({
         organizationId: organizationA.id,
         provider_id: 'zai-coding',
         api_key: 'zai-key',
       });
-
       expect(created).toMatchObject({
         serve_catalog_models: false,
-        can_change_catalog_mode: false,
+        can_change_catalog_mode: true,
       });
+
+      await expect(
+        billingCaller.byok.update({
+          organizationId: organizationA.id,
+          id: created.id,
+          api_key: 'replacement-key',
+        })
+      ).rejects.toThrow(roleError);
+      await expect(
+        billingCaller.byok.setEnabled({
+          organizationId: organizationA.id,
+          id: created.id,
+          is_enabled: false,
+        })
+      ).rejects.toThrow(roleError);
+      await expect(
+        billingCaller.byok.testApiKey({ organizationId: organizationA.id, id: created.id })
+      ).rejects.toThrow(roleError);
+      await expect(
+        billingCaller.byok.delete({ organizationId: organizationA.id, id: created.id })
+      ).rejects.toThrow(roleError);
       await expect(
         billingCaller.byok.setCatalogMode({
           organizationId: organizationA.id,
           id: created.id,
           serve_catalog_models: true,
         })
-      ).rejects.toThrow('You do not have the required organizational role to access this feature');
+      ).rejects.toThrow(roleError);
+
+      await expect(
+        adminCaller.byok.setEnabled({
+          organizationId: organizationA.id,
+          id: created.id,
+          is_enabled: true,
+        })
+      ).resolves.toMatchObject({ id: created.id });
 
       const ownerCaller = await createCallerForUser(ownerUser.id);
       await expect(ownerCaller.byok.list({ organizationId: organizationA.id })).resolves.toEqual([
@@ -2536,6 +2580,82 @@ describe('BYOK Router', () => {
         .where(eq(byok_api_keys.id, created.id));
       expect(remainingKeys).toHaveLength(0);
     });
+  });
+
+  describe('organization key write roles', () => {
+    const roleError = 'You do not have the required organizational role to access this feature';
+
+    test.each([
+      ['owner', true],
+      ['admin', true],
+      ['billing_manager', false],
+      ['member', false],
+    ] as const)('lets a %s list keys and write them: %s', async (role, allowed) => {
+      const user = await insertTestUser();
+      await addUserToOrganization(organizationA.id, user.id, role);
+      const caller = await createCallerForUser(user.id);
+      const createInput = {
+        organizationId: organizationA.id,
+        provider_id: 'anthropic' as const,
+        api_key: 'sk-ant-role-matrix',
+      };
+
+      await expect(caller.byok.list({ organizationId: organizationA.id })).resolves.toEqual([]);
+      if (!allowed) {
+        await expect(caller.byok.create(createInput)).rejects.toThrow(roleError);
+        return;
+      }
+      const created = await caller.byok.create(createInput);
+      await expect(
+        caller.byok.setEnabled({
+          organizationId: organizationA.id,
+          id: created.id,
+          is_enabled: false,
+        })
+      ).resolves.toMatchObject({ id: created.id });
+      await expect(
+        caller.byok.delete({ organizationId: organizationA.id, id: created.id })
+      ).resolves.toBeDefined();
+    });
+
+    test.each([
+      ['owner', true],
+      ['admin', true],
+      ['billing_manager', false],
+    ] as const)(
+      'applies a parent organization %s role to key writes on a child organization',
+      async (role, allowed) => {
+        const childOwner = await insertTestUser();
+        const child = await createTestOrganization('BYOK Child Org', childOwner.id, 0);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: organizationA.id })
+          .where(eq(organizations.id, child.id));
+        const user = await insertTestUser();
+        await addUserToOrganization(organizationA.id, user.id, role);
+        const caller = await createCallerForUser(user.id);
+        const createInput = {
+          organizationId: child.id,
+          provider_id: 'anthropic' as const,
+          api_key: 'sk-ant-inherited-role',
+        };
+
+        try {
+          if (allowed) {
+            const created = await caller.byok.create(createInput);
+            expect(created.provider_id).toBe('anthropic');
+          } else {
+            await expect(caller.byok.create(createInput)).rejects.toThrow(roleError);
+          }
+        } finally {
+          await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, child.id));
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: null })
+            .where(eq(organizations.id, child.id));
+        }
+      }
+    );
   });
 
   describe('cross-organization security', () => {

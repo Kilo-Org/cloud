@@ -1172,6 +1172,164 @@ describe('organization review agent router: patchReviewConfig Bitbucket validati
     }
   });
 
+  it('refuses Bitbucket reviewer writes to an admin and keeps GitHub open to one', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgBitbucketConfig(organization, owner, [REPO_A]);
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const admin = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'admin',
+    });
+    const caller = await createCallerForUser(admin.id);
+    const refusal = {
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    };
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        selectedRepositoryDelta: { add: [], remove: [] },
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.reviewAgent.toggleReviewAgent({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        isEnabled: false,
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.reviewAgent.getBitbucketReadiness({ organizationId: organization.id })
+    ).resolves.toMatchObject({ canManage: false });
+
+    await expect(
+      caller.organizations.reviewAgent.toggleReviewAgent({
+        organizationId: organization.id,
+        platform: 'github',
+        isEnabled: false,
+      })
+    ).resolves.toEqual({ success: true, isEnabled: false });
+  });
+
+  it.each([
+    ['owner', true, true],
+    ['admin', false, true],
+    ['billing_manager', true, true],
+    ['member', false, false],
+  ] as const)(
+    'lets a %s write the Bitbucket reviewer: %s, and the GitHub reviewer: %s',
+    async (role, bitbucketAllowed, githubAllowed) => {
+      const { owner, organization } = await createFixtureOrganization();
+      await seedOrgBitbucketConfig(organization, owner, [REPO_A]);
+      // Disabling cancels the integration's running reviews, which needs a real UUID.
+      mockGetBitbucketCodeReviewerReadiness.mockResolvedValue({
+        ...bitbucketReadiness(),
+        integrationId: crypto.randomUUID(),
+      });
+      const user = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        role,
+      });
+      const caller = await createCallerForUser(user.id);
+      const toggle = (platform: 'bitbucket' | 'github') =>
+        caller.organizations.reviewAgent.toggleReviewAgent({
+          organizationId: organization.id,
+          platform,
+          isEnabled: false,
+        });
+
+      if (bitbucketAllowed) {
+        await expect(toggle('bitbucket')).resolves.toEqual({ success: true, isEnabled: false });
+        await expect(
+          caller.organizations.reviewAgent.patchReviewConfig({
+            organizationId: organization.id,
+            platform: 'bitbucket',
+            selectedRepositoryDelta: { add: [], remove: [] },
+          })
+        ).resolves.toBeDefined();
+      } else {
+        await expect(toggle('bitbucket')).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+        await expect(
+          caller.organizations.reviewAgent.patchReviewConfig({
+            organizationId: organization.id,
+            platform: 'bitbucket',
+            selectedRepositoryDelta: { add: [], remove: [] },
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+      if (githubAllowed) {
+        await expect(toggle('github')).resolves.toEqual({ success: true, isEnabled: false });
+      } else {
+        await expect(toggle('github')).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+      if (role !== 'member') {
+        await expect(
+          caller.organizations.reviewAgent.getBitbucketReadiness({
+            organizationId: organization.id,
+          })
+        ).resolves.toMatchObject({ canManage: bitbucketAllowed });
+      }
+    }
+  );
+
+  it.each([
+    ['owner', true],
+    ['admin', false],
+    ['billing_manager', true],
+  ] as const)(
+    'applies a parent organization %s role to Bitbucket reviewer writes on a child organization',
+    async (role, bitbucketAllowed) => {
+      const { owner, organization: child } = await createFixtureOrganization();
+      const { organization: parent } = await createFixtureOrganization();
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      await seedOrgBitbucketConfig(child, owner, [REPO_A]);
+      // Disabling cancels the integration's running reviews, which needs a real UUID.
+      mockGetBitbucketCodeReviewerReadiness.mockResolvedValue({
+        ...bitbucketReadiness(),
+        integrationId: crypto.randomUUID(),
+      });
+      const user = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: parent.id,
+        kilo_user_id: user.id,
+        role,
+      });
+      const caller = await createCallerForUser(user.id);
+      const toggle = (platform: 'bitbucket' | 'github') =>
+        caller.organizations.reviewAgent.toggleReviewAgent({
+          organizationId: child.id,
+          platform,
+          isEnabled: false,
+        });
+
+      try {
+        if (bitbucketAllowed) {
+          await expect(toggle('bitbucket')).resolves.toEqual({ success: true, isEnabled: false });
+        } else {
+          await expect(toggle('bitbucket')).rejects.toMatchObject({
+            code: 'UNAUTHORIZED',
+            message: 'You do not have the required organizational role to access this feature',
+          });
+        }
+        await expect(toggle('github')).resolves.toEqual({ success: true, isEnabled: false });
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+      }
+    }
+  );
+
   it('rejects a Bitbucket delta add with a repository UUID missing from the cache', async () => {
     const { owner, organization } = await createFixtureOrganization();
     await seedOrgBitbucketConfig(organization, owner, [REPO_A]);

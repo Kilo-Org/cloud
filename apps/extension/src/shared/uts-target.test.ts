@@ -59,4 +59,31 @@ describe('build target', () => {
     expect(acceptsCallback(UTS_TARGETS.dev, devCallback)).toBe(true);
     expect(acceptsCallback(UTS_TARGETS.production, devCallback)).toBe(false);
   });
+
+  it('uses a loopback API transport override only in the local E2E build', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'e2e');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    vi.stubEnv('VITE_UTS_ISSUER', 'http://localhost:8800');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'http://localhost:3100');
+    const fresh = await import('./uts-target');
+    expect(fresh.UTS_TARGETS.dev.apiBaseUrl).toBe('http://localhost:3100');
+  });
+
+  it('refuses a non-loopback API transport override', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'e2e');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    vi.stubEnv('VITE_UTS_ISSUER', 'http://localhost:8800');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'https://gateway.example.test');
+    await expect(import('./uts-target')).rejects.toThrow(/loopback/);
+  });
+
+  it('ignores a configured API URL in a release build', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'http://localhost:3100');
+    const fresh = await import('./uts-target');
+    expect(fresh.UTS_TARGETS.production.apiBaseUrl).toBe('https://app.kilo.ai');
+  });
 });

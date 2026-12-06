@@ -20,9 +20,19 @@ export interface UtsTarget {
   readonly resource: string;
 }
 
-function transportBase(resource: string): string {
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** A local stack may offset its API port; a release build never reads this override. */
+function localTransportBase(resource: string): string {
   const configured = import.meta.env.VITE_KILO_API_BASE_URL;
-  return configured !== undefined && configured.length > 0 ? configured : resource;
+  if (configured === undefined || configured.length === 0) {
+    return resource;
+  }
+  const url = new URL(configured);
+  if (!/^https?:$/.test(url.protocol) || !LOOPBACK_HOSTS.has(url.hostname)) {
+    throw new Error(`The local API transport must be loopback, not ${url.origin}`);
+  }
+  return url.origin;
 }
 
 function pinnedTarget(environment: UtsEnvironment): UtsTarget {
@@ -49,7 +59,7 @@ function pinnedTarget(environment: UtsEnvironment): UtsTarget {
       throw new Error(`No Kilo API or gateway resource origin is registered in ${environment}.`);
     }
     return {
-      apiBaseUrl: transportBase(resource),
+      apiBaseUrl: localTransportBase(resource),
       environment,
       gatewayResource,
       issuer: localIssuer,
@@ -62,7 +72,8 @@ function pinnedTarget(environment: UtsEnvironment): UtsTarget {
     throw new Error(`No Kilo API or gateway resource origin is registered in ${environment}.`);
   }
   return {
-    apiBaseUrl: transportBase(resource),
+    /* A release build pins its own API origin: the local override never applies here. */
+    apiBaseUrl: resource,
     environment,
     gatewayResource,
     issuer: UTS_ENDPOINTS[environment].issuer,

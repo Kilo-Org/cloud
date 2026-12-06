@@ -235,8 +235,6 @@ async function postLegacyTokenHandler(request: Request) {
 async function postTokenHandler(request: Request) {
   if (extractBearerToken(request.headers.get('authorization')))
     return postLegacyTokenHandler(request);
-  if (!request.headers.get('cookie'))
-    return errorResponse(401, 'Bearer authentication is required');
   return postUtsTokenHandler(request);
 }
 

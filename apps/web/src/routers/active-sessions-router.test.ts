@@ -1043,22 +1043,25 @@ describe('active-sessions-router', () => {
       ]);
     });
 
-    it('keeps the HS256 token for a UTS browser session while the switch is off', async () => {
-      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
-        new Response(JSON.stringify({ instances: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+    it('mints the instance roster from the UTS browser session', async () => {
+      const minted = await instancesToken({ scope: 'session-ingest:instances.read' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ instances: [] }));
 
       const caller = await utsCaller();
       await caller.activeSessions.listInstances();
 
-      expect(mockMintAccountToken).not.toHaveBeenCalled();
-      const token = authorizationToken(fetchSpy);
-      expect(
-        jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] })
-      ).toBeTruthy();
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:instances.read' },
+        expect.any(AbortSignal)
+      );
+      expect(authorizationToken(fetchSpy)).toBe(minted);
     });
 
     it('binds createWebTicket to the current browser grant', async () => {

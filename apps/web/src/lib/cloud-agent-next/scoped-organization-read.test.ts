@@ -109,8 +109,9 @@ it('sends the repository preference and exact signed tenant on one non-redirecti
 });
 
 it('rejects a different live provider organization or a removed connection before any mint', async () => {
+  // `null` is the canonical "not required" answer and proceeds; a required policy that names
+  // another organization or no live connection refuses before any mint.
   for (const sso of [
-    null,
     { id: 'other_org', connectionIds: ['conn_live'] },
     { id: 'org_live', connectionIds: [] },
   ]) {

@@ -83,7 +83,7 @@ it('pins production to STS even when the raw switch says legacy', async () => {
   }));
   const selected = {
     ...env,
-    KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai',
+    KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
     STS_ENVIRONMENT: 'production',
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
     INTERNAL_API_SECRET_PROD: { get: legacy },

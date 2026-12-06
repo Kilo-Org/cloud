@@ -75,8 +75,13 @@ describe('forwardClientEval', () => {
     await forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
 
     expect(readSecret).not.toHaveBeenCalled();
-    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
-      'Bearer minted-token-1'
+    expect(fetch).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          authorization: 'Bearer minted-token-1',
+        }),
+      })
     );
   });
 });

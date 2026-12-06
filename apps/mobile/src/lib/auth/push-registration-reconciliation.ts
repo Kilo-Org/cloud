@@ -6,8 +6,8 @@ import * as Notifications from 'expo-notifications';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   attemptLogoutReconciliation,
-  hasPendingPushUnregister,
   awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
 } from '@/lib/auth/logout-reconciliation';
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import {

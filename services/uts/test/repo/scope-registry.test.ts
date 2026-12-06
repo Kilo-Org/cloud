@@ -559,6 +559,9 @@ describe('the UTS scope registry', () => {
     expect(clientScopeRefusal([KILO_API_MCP_CALL_SCOPE], app, utsScopeEntry)).toBe(
       KILO_API_MCP_CALL_SCOPE
     );
+    // The mobile app's own Kilo tools server is the one first-party client
+    // that holds the invoke scope under its first-party grant; every other
+    // first-party client is refused it.
     for (const { clientId } of UTS_FIRST_PARTY_CLIENTS) {
       expect(
         clientScopeRefusal(
@@ -566,7 +569,7 @@ describe('the UTS scope registry', () => {
           { kind: 'first_party', clientId },
           utsScopeEntry
         )
-      ).toBe(KILO_MCP_CATALOG_INVOKE_SCOPE);
+      ).toBe(clientId === 'kilo-mobile' ? null : KILO_MCP_CATALOG_INVOKE_SCOPE);
     }
     expect(credentialScopeCheck(KILO_MCP_CATALOG_INVOKE_SCOPE, null)).toEqual({
       status: 'not_pat_eligible',

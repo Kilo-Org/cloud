@@ -5,6 +5,7 @@ import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.se
 import {
   isWebStsWorkload,
   type ServiceSenderAuth,
+  serviceSenderCredentialError,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
@@ -82,10 +83,11 @@ async function mint(
   if (resolved === 'local-sts') {
     // Dynamic on purpose: a legacy deployment never loads the token client. A development read
     // mints only from the loopback issuer `STS_URL` names, never from production.
-    const { stsCallerToken } = await import('@kilocode/web-shared/lib/sts-service-tokens');
+    const { stsCallerToken, stsTokenFailure } =
+      await import('@kilocode/web-shared/lib/sts-service-tokens');
     const token = await withinBudget(
-      stsCallerToken('development', request).catch(() => {
-        throw new Error(`No STS service token for ${request.scope}; try again`);
+      stsCallerToken('development', request).catch((error: unknown) => {
+        throw serviceSenderCredentialError(stsTokenFailure(error));
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );

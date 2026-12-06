@@ -80,6 +80,19 @@ export class ServiceSenderCredentialError extends Error {
   }
 }
 
+/**
+ * The typed error a failed token read raises. A denial is STS policy and cannot be retried; every
+ * other failure is a mint that may succeed on a later attempt.
+ */
+export function serviceSenderCredentialError(
+  failure: StsTokenFailure
+): ServiceSenderCredentialError {
+  return new ServiceSenderCredentialError({
+    kind: failure.deniedReason === undefined ? 'unavailable' : 'refused',
+    reason: failure.deniedReason ?? failure.reason ?? 'mint_failed',
+  });
+}
+
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
 /**
@@ -203,12 +216,7 @@ export async function serviceSenderHeaders(config: {
           variable: config.variable,
           ...read.failure,
         });
-        throw new ServiceSenderCredentialError({
-          // A denial is STS policy and cannot be retried; every other failure is a mint that may
-          // succeed on a later attempt.
-          kind: read.failure.deniedReason === undefined ? 'unavailable' : 'refused',
-          reason: read.failure.deniedReason ?? read.failure.reason ?? 'mint_failed',
-        });
+        throw serviceSenderCredentialError(read.failure);
       }
       return { [config.authorizationHeader ?? 'Authorization']: `Bearer ${read.token}` };
     }

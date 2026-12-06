@@ -190,7 +190,6 @@ it('stops forwarding transcript events to an existing subscription while physica
       expect(frames).toEqual(['before', 'after']);
     } finally {
       await closeRelaySockets(relay, cli, viewer);
-      Object.assign(relay['env'], previous);
     }
   });
   // Neither the committed ledger nor the event notice performed the physical erase.
@@ -312,7 +311,6 @@ async function withRelayFixture(
       });
     } finally {
       await closeRelaySockets(relay, cli, web);
-      Object.assign(relay['env'], previous);
     }
   });
 }

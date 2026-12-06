@@ -1,7 +1,7 @@
 /**
  * The C5 sandbox grant through the real Session DO in workerd against the development UTS mint
- * Worker on http://localhost:8800 (`services/uts`: `wrangler dev -c wrangler.dev.jsonc
- * --var UTS_SANDBOX_GRANT_ROUTES:on`) and its local identity store. The store must hold the
+ * Worker on http://localhost:8800 (`services/uts`: `wrangler dev -c wrangler.dev.jsonc`) and its
+ * local identity store. The store must hold the
  * synthetic accounts below: `GRANT_OWNER` active and a member of `GRANT_ORG`, and `BLOCKED_OWNER`
  * blocked. STS is a stand-in binding for the development stand-in tokens that Worker accepts.
  * Run with `pnpm exec vitest run --config vitest.uts-sandbox-grant.config.ts`.

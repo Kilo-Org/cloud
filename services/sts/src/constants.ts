@@ -1,4 +1,4 @@
-import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import { STS_GITHUB_APP_RELAY, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
@@ -141,6 +141,12 @@ export const TOKEN_KEY_RETIRED_GRACE_MS = TOKEN_CLOCK_SKEW_SECONDS * 1000;
  */
 export const TOKEN_JWKS_CACHE_MS = 5 * 60 * 1000;
 
+/**
+ * An isolate serves its last signed JWKS snapshot this long while the key-set object keeps its
+ * own copy: short enough that an emergency kid removal reaches verifiers quickly.
+ */
+export const JWKS_SNAPSHOT_CACHE_MS = 5_000;
+
 /** While reads arrive, the key-set object rebuilds its document this long before it expires. */
 export const TOKEN_KEY_SET_REFRESH_AHEAD_MS = 60 * 1000;
 
@@ -223,9 +229,9 @@ export const MINTING_SECRET_NAMES: readonly string[] = [
  */
 export const GITHUB_APP_INSTALLATIONS = {
   'kilo-maintainer': {
-    clientId: 'Iv23liaoCOSZgYYc58tR',
-    owner: 'Kilo-Org',
-    slug: 'kilo-maintainer',
+    clientId: STS_GITHUB_APP_RELAY.clientId,
+    owner: STS_GITHUB_APP_RELAY.owner,
+    slug: STS_GITHUB_APP_RELAY.appSlug,
   },
 } as const;
 

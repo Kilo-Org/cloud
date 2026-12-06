@@ -9,7 +9,7 @@ import { sha256Base64Url } from '../../src/crypto/hash';
 import { BundleDO } from '../../src/dos/BundleDO';
 import type { RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
-import { workloadPolicyHash } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
   type BuildBundleRequest,
@@ -75,7 +75,7 @@ async function workloadBundle(
     secrets: sealed,
     missing: options?.missing ?? [],
     fetchedAt: new Date().toISOString(),
-    policyHash: options?.policyHash ?? (await workloadPolicyHash('staging', 'o11y')),
+    policyHash: options?.policyHash ?? (await policyIndex.workloadHash('staging', 'o11y')),
     stale: options?.stale ?? false,
   };
 }

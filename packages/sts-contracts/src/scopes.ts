@@ -843,6 +843,11 @@ export const STS_UTS_GRANTS_LIVE_READ = {
 
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+/** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_BOT_KEY_LOOKUP = {
+  audience: 'uts',
+  scope: 'uts:bot-keys.lookup',
+} as const;
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
   scope: 'uts:selected-organization-grants.current',
@@ -1006,6 +1011,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_PREVIEW_SESSION_ISSUE.scope,
       STS_UTS_PREVIEW_SESSION_VERIFY.scope,
       STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_BOT_KEY_LOOKUP.scope,
       STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },

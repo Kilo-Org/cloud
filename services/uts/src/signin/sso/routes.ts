@@ -91,6 +91,9 @@ export async function handleSsoRequest(
   }
   const params = new URL(request.url).searchParams;
   const code = params.get('code');
+  if (params.get('error') === 'access_denied') {
+    return finishFlow(request, methods, 'workos', params.get('state'), null);
+  }
   if (params.get('error') !== null || code === null) {
     return await cancelledFlowPage(params.get('state'), 'The single sign-on was not completed.');
   }

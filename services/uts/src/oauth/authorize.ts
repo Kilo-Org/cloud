@@ -33,6 +33,7 @@ import {
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
 import { isMailDomain } from '../signin/email/address';
+import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import type { ThirdPartyClients } from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
@@ -143,6 +144,7 @@ export type AuthorizationApproval = ApprovalSubject &
 export type HandoffResult =
   | { status: 'approved'; approval: AuthorizationApproval }
   | { status: 'denied' }
+  | { status: 'refused'; error: 'access_denied' | 'temporarily_unavailable' | 'server_error' }
   /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
   | { status: 'interaction'; response: Response };
 
@@ -248,8 +250,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
-    // The Web sign-in is served only with its cutover (`UTS_BROWSER_SESSIONS=on`): otherwise an
-    // unknown identity could create a UTS-only account Web cannot admit.
+    // The Web sign-in must be served: otherwise an unknown identity could create a UTS-only
+    // account Web cannot admit.
     if (!deps.config.webBrowserSignIn) return webClientUnavailable();
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready') return webClientUnavailable();
@@ -354,6 +356,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'org must be one organization id');
   }
   const isExtension = client.clientId === KILO_EXTENSION_CLIENT_ID;
+  const cliOrgPermissionPolicy = isCliOrgPermissionPolicy(client.clientId, orgHint, scopes);
+  const cannotAuthorize = () =>
+    back({
+      error: 'access_denied',
+      error_description: 'the account cannot authorize',
+      ...(cliOrgPermissionPolicy ? { error_reason: 'account_cannot_authorize' } : {}),
+    });
   if (isExtension && orgHint !== null && deps.config.extensionSelectedOrg !== true) {
     return refuse('invalid_request', 'extension authorization is personal only');
   }
@@ -463,6 +472,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
+  if (decision.status === 'refused') {
+    return cliOrgPermissionPolicy && decision.error === 'access_denied'
+      ? cannotAuthorize()
+      : refuse(decision.error, 'the authorization could not be completed');
+  }
   const { approval } = decision;
   if (
     freshAfterMs !== undefined &&
@@ -472,6 +486,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
   if (isExtension && approval.orgId !== orgHint) {
     return fail('access_denied', 'the approved organization must match the request');
+  }
+  if (
+    cliOrgPermissionPolicy &&
+    (approval.orgId !== orgHint || approval.browserSessionId === null)
+  ) {
+    return cannotAuthorize();
   }
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
@@ -533,12 +553,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome !== 'issued') {
-    return fail(
-      'access_denied',
-      outcome.outcome === 'consent_required'
-        ? 'consent is required'
-        : 'the account cannot authorize'
-    );
+    return outcome.outcome === 'consent_required'
+      ? fail('access_denied', 'consent is required')
+      : cannotAuthorize();
   }
   return back({ code });
 }

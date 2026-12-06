@@ -1,14 +1,21 @@
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { touchPatLastUsed } from '../../src/pat/last-used';
+import { touchBotKeyLastUsed, touchPatLastUsed } from '../../src/pat/last-used';
 import { TestDatabase, insertAccount, insertGatePass, randomHash, sqlStateOf } from './harness';
 
 /**
- * The PAT lookup's background `last_used_at` touch, run as the app login. The deferred lifecycle
- * trigger accepts only credential transitions, so migration 0037 exempts a display-only update of
- * this one column; every other column still needs its grant and the trigger's evidence.
+ * The lookup's background `last_used_at` touch, run as the app login. The deferred lifecycle
+ * trigger accepts only credential transitions, so migration 0038 exempts a display-only update of
+ * this one column on both tables, and 0039 grants the column on the org bot keys; every other
+ * column still needs its grant and the trigger's evidence.
  */
 const TOUCH = `UPDATE uts.personal_access_tokens
+  SET last_used_at = now()
+  WHERE id = $1
+    AND status = 'active'
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '1 hour')`;
+
+const TOUCH_BOT_KEY = `UPDATE uts.org_bot_keys
   SET last_used_at = now()
   WHERE id = $1
     AND status = 'active'
@@ -42,6 +49,32 @@ async function lastUsedAt(patId: string): Promise<Date | null> {
   const { rows } = await owner.query<{ last_used_at: Date | null }>(
     'SELECT last_used_at FROM uts.personal_access_tokens WHERE id = $1',
     [patId]
+  );
+  return rows[0].last_used_at;
+}
+
+/** An org bot key in `status`; the owner bypasses the lifecycle trigger on insert. */
+async function insertBotKey(status = 'active'): Promise<string> {
+  const accountId = await insertAccount(owner);
+  const gatePassId = await insertGatePass(owner, accountId, 'bot_key_create');
+  const result = await owner.query<{ id: string }>(
+    `INSERT INTO uts.org_bot_keys
+       (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id,
+        expires_at, status, flagged_at, revoked_at)
+     VALUES (gen_random_uuid(), $1, 'bot', $2, 'wxyz', 'gateway', 'gateway:models.read', $3,
+             now() + interval '90 days', $4::uts.bot_key_status,
+             CASE WHEN $4 = 'flagged' THEN now() END,
+             CASE WHEN $4 = 'revoked' THEN now() END)
+     RETURNING id`,
+    [accountId, randomHash(), gatePassId, status]
+  );
+  return result.rows[0].id;
+}
+
+async function botKeyLastUsedAt(botKeyId: string): Promise<Date | null> {
+  const { rows } = await owner.query<{ last_used_at: Date | null }>(
+    'SELECT last_used_at FROM uts.org_bot_keys WHERE id = $1',
+    [botKeyId]
   );
   return rows[0].last_used_at;
 }
@@ -188,6 +221,68 @@ describe('the PAT last-used touch', () => {
     expect(
       await sqlStateOf(() =>
         app.query('UPDATE uts.personal_access_tokens SET status = status WHERE id = $1', [patId])
+      )
+    ).toBe('23514');
+  });
+});
+
+describe('the org bot key last-used touch', () => {
+  it('records a first use and then leaves the value alone for an hour', async () => {
+    const botKeyId = await insertBotKey();
+    expect(await botKeyLastUsedAt(botKeyId)).toBeNull();
+
+    expect(await app.query(TOUCH_BOT_KEY, [botKeyId])).toMatchObject({ rowCount: 1 });
+    const first = await botKeyLastUsedAt(botKeyId);
+    expect(first).not.toBeNull();
+
+    expect(await app.query(TOUCH_BOT_KEY, [botKeyId])).toMatchObject({ rowCount: 0 });
+    expect((await botKeyLastUsedAt(botKeyId))?.getTime()).toBe(first?.getTime());
+  });
+
+  it('does not touch a flagged or revoked key', async () => {
+    for (const status of ['flagged', 'revoked']) {
+      const botKeyId = await insertBotKey(status);
+      expect(await app.query(TOUCH_BOT_KEY, [botKeyId])).toMatchObject({ rowCount: 0 });
+      expect(await botKeyLastUsedAt(botKeyId)).toBeNull();
+    }
+  });
+
+  it('writes through the drizzle statement the scheduler runs', async () => {
+    const botKeyId = await insertBotKey();
+    const waits: Promise<unknown>[] = [];
+    await touchBotKeyLastUsed(
+      db.url('uts_app_a'),
+      { waitUntil: p => void waits.push(p) },
+      botKeyId
+    );
+
+    expect(await botKeyLastUsedAt(botKeyId)).not.toBeNull();
+    await Promise.all(waits);
+  });
+
+  it('relies on the last_used_at column grant and still refuses every other write', async () => {
+    const { rows } = await owner.query<{ column_grant: boolean; table_grant: boolean }>(
+      `SELECT has_column_privilege('uts_app', 'uts.org_bot_keys', 'last_used_at', 'UPDATE')
+                AS column_grant,
+              has_table_privilege('uts_app', 'uts.org_bot_keys', 'UPDATE') AS table_grant`
+    );
+    expect(rows[0]).toEqual({ column_grant: true, table_grant: false });
+
+    const botKeyId = await insertBotKey();
+    for (const column of ['name', 'token_hash', 'expires_at', 'created_by', 'org_id']) {
+      expect(
+        await sqlStateOf(() =>
+          app.query(`UPDATE uts.org_bot_keys SET ${column} = ${column} WHERE id = $1`, [botKeyId])
+        )
+      ).toBe('42501');
+    }
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.org_bot_keys
+           SET last_used_at = now(), status = 'revoked', revoked_at = now() WHERE id = $1`,
+          [botKeyId]
+        )
       )
     ).toBe('23514');
   });

@@ -162,3 +162,43 @@ export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
  * over its hash-only RPC.
  */
 export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
+
+/**
+ * The org bot key lookup (design 5.3, 7): the same hash-only shape as the PAT lookup, for a
+ * credential that belongs to an organization instead of a person. A Worker verifier calls the mint
+ * Worker's named entrypoint `UTS_BOT_KEY_LOOKUP_ENTRYPOINT`; the Gateway uses the HTTPS route.
+ * `not_found` covers unknown, revoked, expired and flagged keys past their seven-day cutoff.
+ */
+export const UTS_BOT_KEY_LOOKUP_ENTRYPOINT = 'BotKeyLookup';
+
+/** HTTPS lookup for verifiers that cannot use the Worker binding. */
+export const UTS_BOT_KEY_LOOKUP_PATH = '/internal/bot-keys/lookup';
+
+export const BotKeyLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
+
+/** What UTS holds for a live org bot key: one audience and one scope; `validUntil` in seconds. */
+export const UtsBotKeyRecordSchema = z.strictObject({
+  botKeyId: z.string().min(1),
+  org: z.string().min(1),
+  audience: UtsAudienceSchema,
+  scope: UtsScopeSchema,
+  validUntil: z.number().int().nonnegative(),
+});
+export type UtsBotKeyRecord = z.infer<typeof UtsBotKeyRecordSchema>;
+
+export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('found'), record: UtsBotKeyRecordSchema }),
+  z.strictObject({ status: z.literal('not_found') }),
+  z.strictObject({
+    status: z.literal('rate_limited'),
+    retryAfterSeconds: z.number().int().positive(),
+  }),
+  z.strictObject({
+    status: z.literal('unavailable'),
+    retryAfterSeconds: z.number().int().positive(),
+  }),
+]);
+export type UtsBotKeyLookupResult = z.infer<typeof UtsBotKeyLookupResultSchema>;
+
+/** The `BotKeyLookup` entrypoint as a verifier's binding exposes it. */
+export type BotKeyLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };

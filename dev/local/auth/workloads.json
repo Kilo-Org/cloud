@@ -46,14 +46,26 @@
     ],
     "scopes": []
   },
-  "kilo-chat-local": { "secrets": [], "scopes": [] },
-  "kilo-mcp": { "secrets": [], "scopes": ["uts:token-exchange"] },
-  "kiloclaw-billing": { "secrets": [], "scopes": [] },
+  "kilo-chat-local": {
+    "secrets": [],
+    "scopes": []
+  },
+  "kilo-mcp": {
+    "secrets": [],
+    "scopes": ["uts:token-exchange"]
+  },
+  "kiloclaw-billing": {
+    "secrets": [],
+    "scopes": []
+  },
   "security-auto-analysis": {
     "secrets": [],
     "scopes": ["web:security-notifications.lifecycle", "cloud-agent-next:session.prepare"]
   },
-  "cloudflare-security-sync": { "secrets": [], "scopes": ["web:security-notifications.dispatch"] },
+  "cloudflare-security-sync": {
+    "secrets": [],
+    "scopes": ["web:security-notifications.dispatch"]
+  },
   "cloudflare-webhook-agent-ingest": {
     "secrets": [],
     "scopes": ["cloud-agent-next:session.prepare", "cloud-agent-next:balance.bypass"]
@@ -62,8 +74,14 @@
     "secrets": ["NEXTAUTH_SECRET", "INTERNAL_API_SECRET", "SESSION_SHARE_JWT_SECRET"],
     "scopes": []
   },
-  "session-sync": { "secrets": ["SESSION_SYNC_SECRET"], "scopes": [] },
-  "user-data-export": { "secrets": [], "scopes": ["web:user-data-exports.ready"] },
+  "session-sync": {
+    "secrets": ["SESSION_SYNC_SECRET"],
+    "scopes": []
+  },
+  "user-data-export": {
+    "secrets": [],
+    "scopes": ["web:user-data-exports.ready"]
+  },
   "cloud-agent-next": {
     "secrets": ["AGENT_ENV_VARS_PRIVATE_KEY"],
     "scopes": [
@@ -134,7 +152,8 @@
       "uts-feed:revocation.read",
       "o11y:api-metrics.write",
       "auto-routing:decide",
-      "auto-routing-benchmark:routing-tables.read"
+      "auto-routing-benchmark:routing-tables.read",
+      "uts:bot-keys.lookup"
     ]
   },
   "dev-stack": {

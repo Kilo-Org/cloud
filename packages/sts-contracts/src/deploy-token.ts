@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  CI_CALLER_DENIED_REASONS,
+  InvalidRequestSchema,
+  RetryAfterSchema,
+  UnavailableSchema,
+  ciIssueResultHttpStatus,
+  ciRevokeResultHttpStatus,
+} from './ci-route';
 
 /**
  * CI deploy-token contracts (design 4.4, 4.5, 6.1 job 3): a GitHub Actions job posts to
@@ -30,21 +38,13 @@ export type CloudflareDeployTokenRevokeRequest = z.infer<
   typeof CloudflareDeployTokenRevokeRequestSchema
 >;
 
-/** Non-retryable refusals of the caller itself, on both routes. */
-export const DEPLOY_TOKEN_CALLER_DENIED_REASONS = [
-  'identity_rejected',
-  'unknown_workload',
-  'environment_mismatch',
-] as const;
-export type DeployTokenCallerDeniedReason = (typeof DEPLOY_TOKEN_CALLER_DENIED_REASONS)[number];
-
 /**
  * Non-retryable: the caller gets no deploy token until its identity or policy changes, or, for
  * `not_configured`, until STS's own deploy-token setup is complete (the forbidden and allowed
  * permission groups are pinned).
  */
 export const DEPLOY_TOKEN_DENIED_REASONS = [
-  ...DEPLOY_TOKEN_CALLER_DENIED_REASONS,
+  ...CI_CALLER_DENIED_REASONS,
   'grant_not_allowed',
   'not_configured',
 ] as const;
@@ -65,15 +65,6 @@ export const DEPLOY_TOKEN_LIMITED_REASONS = [
   'run_limit',
 ] as const;
 export type DeployTokenLimitedReason = (typeof DEPLOY_TOKEN_LIMITED_REASONS)[number];
-
-const RetryAfterSchema = z.number().int().positive().max(3600);
-
-const InvalidRequestSchema = z.strictObject({ status: z.literal('invalid_request') });
-
-const UnavailableSchema = z.strictObject({
-  status: z.literal('unavailable'),
-  retryAfterSeconds: RetryAfterSchema,
-});
 
 const IssuedDeployTokenSchema = z.strictObject({
   status: z.literal('ok'),
@@ -110,7 +101,7 @@ export const CloudflareDeployTokenRevokeResultSchema = z.discriminatedUnion('sta
   z.strictObject({ status: z.literal('not_found') }),
   z.strictObject({
     status: z.literal('denied'),
-    reason: z.enum(DEPLOY_TOKEN_CALLER_DENIED_REASONS),
+    reason: z.enum(CI_CALLER_DENIED_REASONS),
   }),
   InvalidRequestSchema,
   UnavailableSchema,
@@ -126,34 +117,12 @@ export type CloudflareDeployTokenRevokeResult = z.infer<
 export function cloudflareDeployTokenResultHttpStatus(
   result: CloudflareDeployTokenResult
 ): 200 | 400 | 401 | 403 | 429 | 503 {
-  switch (result.status) {
-    case 'ok':
-      return 200;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'limited':
-      return 429;
-    case 'unavailable':
-      return 503;
-  }
+  return ciIssueResultHttpStatus(result);
 }
 
 /** HTTP status of a revoke answer: revoked 200, not_found 404, the rest as for a mint. */
 export function cloudflareDeployTokenRevokeResultHttpStatus(
   result: CloudflareDeployTokenRevokeResult
 ): 200 | 400 | 401 | 403 | 404 | 503 {
-  switch (result.status) {
-    case 'revoked':
-      return 200;
-    case 'not_found':
-      return 404;
-    case 'invalid_request':
-      return 400;
-    case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
-    case 'unavailable':
-      return 503;
-  }
+  return ciRevokeResultHttpStatus(result);
 }

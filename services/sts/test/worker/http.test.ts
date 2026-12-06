@@ -5,7 +5,7 @@ import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import { getBundleStub, getDenialStub, getRefresherStub } from '../../src/dos/stubs';
 import { bundleResponse, readCappedText } from '../../src/http';
-import { workloadPolicyHash } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import { installManager, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
@@ -193,7 +193,7 @@ describe('worker-binding entry', () => {
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await workloadPolicyHash('staging', 'o11y'),
+      policyHash: await policyIndex.workloadHash('staging', 'o11y'),
       stale: false,
       generation: 1,
     });

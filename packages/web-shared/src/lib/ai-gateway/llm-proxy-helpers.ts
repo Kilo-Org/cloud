@@ -160,13 +160,24 @@ export function temporarilyUnavailableResponse() {
   );
 }
 
-export async function usageLimitExceededResponse(user: User, balance?: number) {
-  const payments = await summarizeUserPayments(user.id);
+export async function usageLimitExceededResponse(
+  user: User,
+  balance?: number,
+  organizationBot = false
+) {
+  // An organization bot key has no payment history of its own, and a member's history is personal:
+  // the organization's balance alone decides, so the answer names the organization.
+  const payments = organizationBot ? null : await summarizeUserPayments(user.id);
 
-  const title = !payments.payments_count ? 'Paid Model - Credits Required' : 'Low Credit Warning!';
+  const title = organizationBot
+    ? 'Insufficient Organization Credits'
+    : !payments?.payments_count
+      ? 'Paid Model - Credits Required'
+      : 'Low Credit Warning!';
 
-  const message =
-    !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
+  const message = organizationBot
+    ? 'Add credits to the organization to continue, or switch to a free model'
+    : !payments?.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
       ? `This is a paid model. To use paid models, you need to add credits. Get $${FIRST_TOPUP_BONUS_AMOUNT} free on your first topup!`
       : 'Add credits to continue, or switch to a free model';
 
@@ -221,14 +232,27 @@ export async function creditsBlockedResponse(params: {
   balance?: number;
   organizationId?: string;
   balanceLimitedByUserAllowance?: boolean;
+  /** An organization bot key never reads or resumes a member's own payments or top-up. */
+  organizationBot?: boolean;
 }) {
-  if (
-    !params.balanceLimitedByUserAllowance &&
-    (await isAutoTopUpInFlight({ userId: params.user.id, organizationId: params.organizationId }))
-  ) {
+  // An organization bot key still reports the organization's own in-flight top-up as retryable;
+  // only the member's personal lock is irrelevant to it.
+  const inFlight = params.organizationBot
+    ? params.organizationId !== undefined &&
+      (await isAutoTopUpInFlight({ organizationId: params.organizationId }))
+    : !params.balanceLimitedByUserAllowance &&
+      (await isAutoTopUpInFlight({
+        userId: params.user.id,
+        organizationId: params.organizationId,
+      }));
+  if (inFlight) {
     return topUpInProgressResponse();
   }
-  return await usageLimitExceededResponse(params.user, params.balance);
+  return await usageLimitExceededResponse(
+    params.user,
+    params.balance,
+    params.organizationBot === true
+  );
 }
 
 export function dataCollectionRequiredResponse() {

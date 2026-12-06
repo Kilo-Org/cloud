@@ -42,6 +42,15 @@ export type FailureReason =
   | 'pat_expired'
   | 'pat_rate_limited'
   | 'pat_client_address_missing'
+  | 'bot_key_not_accepted'
+  | 'bot_key_malformed'
+  | 'bot_key_not_found'
+  | 'bot_key_revoked'
+  | 'bot_key_expired'
+  | 'bot_key_not_eligible'
+  | 'bot_key_lookup_unavailable'
+  | 'bot_key_client_address_missing'
+  | 'bot_key_rate_limited'
   | 'jwks_unavailable'
   | 'bootstrap_unavailable'
   | 'feed_unavailable'
@@ -74,7 +83,7 @@ export type Failures = {
   insufficientScope(reason: FailureReason, requiredScope: string): VerifyFailure;
   orgMismatch(): VerifyFailure;
   unavailable(reason: FailureReason, retryAfterSeconds: number): VerifyFailure;
-  rateLimited(retryAfterSeconds: number): VerifyFailure;
+  rateLimited(retryAfterSeconds: number, reason?: FailureReason): VerifyFailure;
   /** The request lacks what the check needs from the caller, such as a client address for a PAT. */
   invalidRequest(reason: FailureReason): VerifyFailure;
 };
@@ -127,11 +136,11 @@ export function createFailures(resourceMetadataUrl: string): Failures {
       headers: { ...NO_STORE, 'retry-after': String(retryAfterSeconds) },
       body: { error: 'temporarily_unavailable' },
     }),
-    rateLimited: retryAfterSeconds => ({
+    rateLimited: (retryAfterSeconds, reason = 'pat_rate_limited') => ({
       ok: false,
       status: 429,
       error: 'too_many_requests',
-      reason: 'pat_rate_limited',
+      reason,
       headers: { ...NO_STORE, 'retry-after': String(retryAfterSeconds) },
       body: { error: 'too_many_requests' },
     }),

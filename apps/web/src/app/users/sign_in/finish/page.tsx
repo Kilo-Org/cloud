@@ -56,10 +56,9 @@ export default function FinishLegacySignInPage() {
           : null;
       const signedIn =
         result?.outcome === 'browser_session_signed_in' || result?.status === 'current';
-      const accountCreated = response.status === 201 && result?.outcome === 'account_created';
       if (
         destination?.origin === window.location.origin &&
-        (signedIn || accountCreated || result?.status === 'refused')
+        (signedIn || result?.status === 'refused')
       ) {
         if (response.ok && signedIn && result?.offerChatGptConnection === true) {
           setState({ phase: 'chatgpt_signed_in', returnUrl: destination.href });

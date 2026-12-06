@@ -1,6 +1,16 @@
 import 'server-only';
-import { UtsPatLookupResultSchema, type PatLookupBinding } from '@kilocode/uts-contracts';
-import type { PatConfig, PatLookupResult } from '@kilocode/verify';
+import {
+  UtsBotKeyLookupResultSchema,
+  UtsPatLookupResultSchema,
+  type BotKeyLookupBinding,
+  type PatLookupBinding,
+} from '@kilocode/uts-contracts';
+import type {
+  BotKeyConfig,
+  BotKeyLookupResult,
+  PatConfig,
+  PatLookupResult,
+} from '@kilocode/verify';
 
 /**
  * The lookup port of `@kilocode/verify` over a binding. The verifier's own deadline reaches the
@@ -14,5 +24,14 @@ export function utsPatLookupPort(lookup: PatLookupBinding): PatConfig['lookup'] 
     signal.throwIfAborted();
     const answer = await lookup.lookup(hash, signal);
     return UtsPatLookupResultSchema.parse(answer);
+  };
+}
+
+/** The org bot key lookup port, over the same binding shape and deadline. */
+export function utsBotKeyLookupPort(lookup: BotKeyLookupBinding): BotKeyConfig['lookup'] {
+  return async (hash, signal): Promise<BotKeyLookupResult> => {
+    signal.throwIfAborted();
+    const answer = await lookup.lookup(hash, signal);
+    return UtsBotKeyLookupResultSchema.parse(answer);
   };
 }

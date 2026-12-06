@@ -3,6 +3,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { cli_session_retirements, cli_sessions_v2 } from '@kilocode/db/schema';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
   STS_SESSION_SYNC_INTERNAL_CALL,
 } from '@kilocode/sts-contracts';
@@ -207,6 +208,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   // needs attention rather than retries.
   if (sessionSyncSender.kind === 'refused') {
     console.error('session sync user erase: invalid sender configuration; request refused', {
+      variable: 'SESSION_SYNC_SENDER_AUTH',
       reason: sessionSyncSender.reason,
     });
     return configurationMissing();
@@ -218,6 +220,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
         ? 'sts'
         : process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
     url: SESSION_INGEST_WORKER_URL,
+    productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (leafErasureSender.kind === 'refused') return configurationMissing();

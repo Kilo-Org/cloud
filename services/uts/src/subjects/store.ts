@@ -7,13 +7,16 @@ import {
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
   type ImportReplayMode,
+  type MembershipProjectionAnswer,
+  type MembershipProjectionRequest,
+  type MembershipRepair,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
-import { appAccountEvents } from '../db/schema';
+import { accounts, appAccountEvents, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { abortedImport, importAccountRows } from './account-import';
@@ -83,6 +86,7 @@ export type MembershipSyncInput = SyncCommon & {
   subject: string;
   orgId: string;
   role: 'owner' | 'admin' | 'member' | 'billing_manager' | null;
+  repair?: MembershipRepair;
 };
 export type SsoOrganizationSyncInput = SyncCommon & {
   orgId: string;
@@ -130,6 +134,9 @@ export type SubjectStore = {
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
+  readMembershipProjection(
+    request: MembershipProjectionRequest
+  ): Promise<MembershipProjectionAnswer>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
   readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
@@ -279,6 +286,38 @@ export function identityStoreSubjects(
           );
         return result;
       }),
+
+    async readMembershipProjection({ subject, organization_ids }) {
+      const rows = await store.drizzle(db =>
+        db
+          .select({
+            accountStatus: accounts.status,
+            membership: {
+              organization_id: orgMemberships.orgId,
+              role: orgMemberships.role,
+              status: orgMemberships.status,
+              source_version: orgMemberships.eventVersion,
+            },
+          })
+          .from(accounts)
+          .leftJoin(
+            orgMemberships,
+            and(
+              eq(orgMemberships.accountId, accounts.id),
+              inArray(orgMemberships.orgId, organization_ids)
+            )
+          )
+          .where(eq(accounts.id, subject))
+      );
+      if (!rows[0]) return { outcome: 'absent' };
+      if (rows[0].accountStatus !== 'active') return { outcome: 'inactive' };
+      return {
+        outcome: 'active',
+        memberships: rows.flatMap(({ membership }) =>
+          membership ? [{ ...membership, source_version: Number(membership.source_version) }] : []
+        ),
+      };
+    },
 
     syncSsoOrganization: input => syncSsoOrganization(store, input),
 

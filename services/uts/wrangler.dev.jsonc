@@ -32,13 +32,6 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
-    // The Web sign-in cutover, as the local Web app runs it (`UTS_BROWSER_SESSIONS=on` there too).
-    "UTS_BROWSER_SESSIONS": "on",
-    // Local migrations always include the runtime delegation tables.
-    "UTS_RUNTIME_DELEGATION_MODE": "on",
-    // The local Cloud Agent Next runs the UTS handle and sandbox-grant path end to end; the
-    // grants the local STS profile issues for it cover both routes.
-    "UTS_SANDBOX_GRANT_ROUTES": "on",
     // The local benchmark Worker mints its catalog and debug-CLI tokens here. The policy must
     // name the same bot account, organization and scopes as production's benchmark entry.
     "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600}]",

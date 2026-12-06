@@ -37,6 +37,18 @@ beforeEach(() => {
   captureMock.mockClear();
 });
 
+function expectErrorRecord(error: Error): void {
+  reportTrpcFailure(error, 'send', { userId: 'user-1' });
+
+  expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+    error: error.message,
+    stack: expect.stringContaining(error.message),
+  });
+  expect(loggerErrorMock).toHaveBeenCalledWith('tRPC error');
+  expect(loggerWarnMock).not.toHaveBeenCalled();
+  expect(captureMock).toHaveBeenCalledWith(error, expect.objectContaining({ operation: 'send' }));
+}
+
 describe('reportTrpcFailure', () => {
   it('logs a PRECONDITION_FAILED refusal at warn with its code and no stack', () => {
     const error = new TRPCError({
@@ -56,23 +68,25 @@ describe('reportTrpcFailure', () => {
     expect(captureMock).not.toHaveBeenCalled();
   });
 
-  it('logs and captures an INTERNAL_SERVER_ERROR at error with its stack', () => {
-    const error = new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Session state could not be read',
-    });
+  it('keeps SERVICE_UNAVAILABLE at error with its stack', () => {
+    expectErrorRecord(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Database is unavailable' })
+    );
+  });
 
-    reportTrpcFailure(error, 'send', { userId: 'user-1' });
+  it('keeps an INTERNAL_SERVER_ERROR with a lost-connection cause at error with its stack', () => {
+    expectErrorRecord(
+      new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session state could not be read',
+        cause: new Error('Network connection lost.'),
+      })
+    );
+  });
 
-    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
-      error: error.message,
-      stack: expect.stringContaining(error.message),
-    });
-    expect(loggerErrorMock).toHaveBeenCalledWith('tRPC error');
-    expect(loggerWarnMock).not.toHaveBeenCalled();
-    expect(captureMock).toHaveBeenCalledWith(
-      error,
-      expect.objectContaining({ operation: 'send', userId: 'user-1' })
+  it('keeps a plain INTERNAL_SERVER_ERROR at error with its stack', () => {
+    expectErrorRecord(
+      new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Unexpected failure' })
     );
   });
 
@@ -81,6 +95,10 @@ describe('reportTrpcFailure', () => {
 
     reportTrpcFailure(error, undefined);
 
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      error: error.message,
+      stack: error.stack,
+    });
     expect(loggerErrorMock).toHaveBeenCalledWith('tRPC error');
     expect(loggerWarnMock).not.toHaveBeenCalled();
     expect(captureMock).toHaveBeenCalledWith(error, expect.objectContaining({ operation: 'trpc' }));

@@ -14,7 +14,10 @@ import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
-import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -653,6 +656,10 @@ export async function handleLlmProxyRequest(
     benchmark.state.admitted = true;
   }
 
+  const principalKiloUserId =
+    caller.kind === 'signed-in' && isOrganizationBot(caller.botId) && organizationId
+      ? organizationBotUsageUserId(organizationId)
+      : user.id;
   const {
     attempt,
     providerContext,
@@ -664,7 +671,8 @@ export async function handleLlmProxyRequest(
       request: requestBodyParsed,
       requestedModel: effectiveModelIdLowerCased,
       fraudHeaders,
-      userId: user.id,
+      // Upstream safety attribution names the request's principal, never the funding member.
+      userId: principalKiloUserId,
       organizationId: organizationId ?? null,
       sessionId: headers.sessionId,
       taskId: headers.taskId,
@@ -723,7 +731,7 @@ export async function handleLlmProxyRequest(
               microdollarUsageId: usageId,
               benchmarkCase: Boolean(benchmark),
               organizationId,
-              kiloUserId: user.id,
+              kiloUserId: principalKiloUserId,
               apiKind: requestBodyParsed.kind,
               clientRequestId: headers.clientRequestId,
             },

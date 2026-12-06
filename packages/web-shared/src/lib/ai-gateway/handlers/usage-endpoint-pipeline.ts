@@ -1,4 +1,7 @@
-import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
@@ -24,6 +27,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { BalancePayer } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
+  resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
   type EffectiveModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -233,15 +237,23 @@ export async function handleUsageEndpointRequest<Body>(
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
   let organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined;
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const principalKiloUserId =
+    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
   const organizationDecision = () =>
     (organizationDecisionPromise ??=
       caller.kind === 'signed-in' && organizationId
-        ? resolveOrganizationMemberModelDecision({
-            organizationId,
-            kiloUserId: user.id,
-            modelId: requestedModelLowerCased,
-            fromDb: readDb,
-          }).then(({ decision }) => decision)
+        ? organizationBot
+          ? resolveOrganizationDefaultModelDecision({
+              organizationId,
+              modelId: requestedModelLowerCased,
+            })
+          : resolveOrganizationMemberModelDecision({
+              organizationId,
+              kiloUserId: user.id,
+              modelId: requestedModelLowerCased,
+              fromDb: readDb,
+            }).then(({ decision }) => decision)
         : Promise.resolve(undefined));
 
   // Anonymous callers can only use free models, so they have no balance or organization to check.
@@ -363,7 +375,7 @@ export async function handleUsageEndpointRequest<Body>(
     provider,
     userByok,
     // Always set the hashed identifier for upstream abuse attribution / safety scoping.
-    safetyIdentifier: generateProviderSpecificHash(user.id, provider),
+    safetyIdentifier: generateProviderSpecificHash(principalKiloUserId, provider),
     requestProvider: parsed.requestProvider,
     organizationProvider,
     organizationSettings,

@@ -1,4 +1,8 @@
-import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import type { SignedInGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
@@ -157,6 +161,13 @@ function rejected(
   classifierCostUsd = 0
 ): ModelResolution {
   return { kind: 'rejected', failure, autoModel, classifierCostUsd };
+}
+
+/** The principal every personal accounting field of this request names. */
+function routingPrincipalKiloUserId(caller: SignedInGatewayCaller): string {
+  return isOrganizationBot(caller.botId) && caller.organizationId
+    ? organizationBotUsageUserId(caller.organizationId)
+    : caller.user.id;
 }
 
 // Custom routers and signed CLI decisions bill an account, so they never fall through to
@@ -321,7 +332,10 @@ async function resolveAutoModelId(
     // The classifier uses Kilo's paid credential. Unauthenticated callers
     // must never spend classification without a user to attribute it to.
     if (caller.kind !== 'signed-in') return null;
-    const owner = { userId: caller.user.id, organizationId: caller.organizationId ?? null };
+    const owner = {
+      userId: routingPrincipalKiloUserId(caller),
+      organizationId: caller.organizationId ?? null,
+    };
     const deniedModelIds = await autoRoutingDenials(
       ctx,
       policy => collectDeniedAutoRoutingModelIds(policy, router),

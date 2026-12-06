@@ -68,6 +68,8 @@ type Decision = {
   pauseMs?: number;
   /** The tick's budget cancelled this row; no further wave may start. */
   budgetExhausted?: true;
+  /** The request was already sent; keep the claim fenced instead of replaying it at once. */
+  leaveClaim?: true;
 };
 
 /** A claim with its snapshot decision, or the snapshot that still needs a delivery. */
@@ -98,6 +100,16 @@ const WORK_BUDGET: Decision = {
 const BUDGET_EXHAUSTED: Decision = {
   settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
   budgetExhausted: true,
+};
+
+/**
+ * The wave ended while this row's request was already sent. Its outcome is unknown, so the claim
+ * stays fenced until the claim window expires instead of being replayed at once.
+ */
+const HELD_IN_FLIGHT: Decision = {
+  settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 },
+  budgetExhausted: true,
+  leaveClaim: true,
 };
 
 function decideDelivery(
@@ -219,25 +231,30 @@ function decideDeliveredSnapshot(
 }
 
 /**
- * Deliver inside the tick's deadline. A sender that ignores its signal, such as a stalled token
- * mint, must not hold the wave; its later outcome is discarded and the row releases as work budget.
+ * What a wave's delivery attempt left behind: an answer, or how the wave ended the attempt.
+ * `never_started` rows never reached the sender; `in_flight` rows had their request sent, so their
+ * outcome is unknown and their claim must stay fenced.
  */
-const CANCELLED_DELIVERY: AccountImportDelivery = {
-  result: { outcome: 'budget_exhausted' },
-  status: null,
-  retryAfterMs: 0,
-};
+type DeliveryAttempt =
+  | { kind: 'answered'; delivery: AccountImportDelivery }
+  | { kind: 'never_started' }
+  | { kind: 'in_flight' };
 
+/**
+ * Deliver inside the wave deadline. A sender that ignores its signal, such as a stalled token mint,
+ * must not hold the wave; the attempt reports whether its request had already started so the caller
+ * can fence that claim instead of replaying it beside a still-running import.
+ */
 function deliverWithinDeadline(
   send: SendUtsImport,
   snapshot: AccountImportRequest | WebMirrorImportRequest,
   deadline: AbortSignal
-): Promise<AccountImportDelivery> {
-  if (deadline.aborted) return Promise.resolve(CANCELLED_DELIVERY);
-  const { promise: cancelled, resolve } = Promise.withResolvers<AccountImportDelivery>();
+): Promise<DeliveryAttempt> {
+  if (deadline.aborted) return Promise.resolve({ kind: 'never_started' });
+  const { promise: cancelled, resolve } = Promise.withResolvers<void>();
   // One macrotask of grace lets a delivery that is already settling win; a stalled sender then
-  // releases on the next tick instead of holding the wave.
-  const cancel = () => void setTimeout(() => resolve(CANCELLED_DELIVERY), 0);
+  // ends the wave instead of holding it.
+  const cancel = () => void setTimeout(resolve, 0);
   // The listener is installed before the call, so a sender that aborts the controller while
   // starting (or synchronously) still settles this row at once instead of stalling the wave.
   deadline.addEventListener('abort', cancel, { once: true });
@@ -250,9 +267,10 @@ function deliverWithinDeadline(
   }
   delivery.catch(() => {});
   if (deadline.aborted) cancel();
-  return Promise.race([delivery, cancelled]).finally(() =>
-    deadline.removeEventListener('abort', cancel)
-  );
+  return Promise.race([
+    delivery.then(delivery => ({ kind: 'answered' as const, delivery })),
+    cancelled.then(() => ({ kind: 'in_flight' as const })),
+  ]).finally(() => deadline.removeEventListener('abort', cancel));
 }
 
 /**
@@ -266,7 +284,7 @@ async function deliverWaveInsideLease(
   sending: Extract<PlannedImport, { decision: null }>[],
   deadline: AbortSignal,
   budgetMs: number
-): Promise<PromiseSettledResult<AccountImportDelivery>[]> {
+): Promise<PromiseSettledResult<DeliveryAttempt>[]> {
   const wave = new AbortController();
   const forward = () => wave.abort();
   deadline.addEventListener('abort', forward, { once: true });
@@ -400,17 +418,20 @@ export async function drainUtsAccounts(
         const sending = planned.filter(
           (row): row is Extract<PlannedImport, { decision: null }> => row.decision === null
         );
-        // Measure the dispatch window before renewing: the renewal itself consumes lease time, so a
-        // renewal that returns late must not extend this wave past the lease it opened.
-        const dispatchCutoff = Date.now() + DISPATCH_LEASE_BUDGET_MS;
-        const leaseHeld = sending.length === 0 || (await renewUtsImportDrain(leaseId));
-        const dispatchMs = dispatchCutoff - Date.now();
+        // Measure the dispatch window with the monotonic clock before renewing: the renewal itself
+        // consumes lease time, so a late renewal must not extend this wave past the lease, and a
+        // wall-clock jump must not widen it. The renewal also honors a receiver cooldown another
+        // tick recorded while this wave was loading snapshots.
+        const dispatchStart = performance.now();
+        const leaseHeld =
+          sending.length === 0 || (await renewUtsImportDrain(leaseId, { honorCooldown: true }));
+        const dispatchMs = DISPATCH_LEASE_BUDGET_MS - (performance.now() - dispatchStart);
         const mayDispatch = sending.length === 0 || (leaseHeld && dispatchMs > 0);
-        const deliveries: PromiseSettledResult<AccountImportDelivery>[] =
+        const deliveries: PromiseSettledResult<DeliveryAttempt>[] =
           sending.length > 0 && mayDispatch
             ? await deliverWaveInsideLease(send, sending, deadline, dispatchMs)
             : [];
-        const delivered = new Map<string, AccountImportDelivery>();
+        const delivered = new Map<string, DeliveryAttempt>();
         for (const [index, result] of deliveries.entries()) {
           if (result.status === 'fulfilled')
             delivered.set(sending[index].claim.subjectKey, result.value);
@@ -423,10 +444,13 @@ export async function drainUtsAccounts(
           if (row.decision !== null) return row.decision;
           // A delivery that never started inside this lease and window releases as work budget.
           if (!mayDispatch) return WORK_BUDGET;
-          const delivery = delivered.get(row.claim.subjectKey);
+          const attempt = delivered.get(row.claim.subjectKey);
           // A thrown delivery has an unknown outcome: leave its claim to expire and replay.
-          if (delivery === undefined) return null;
-          return decideDeliveredSnapshot(row.snapshot, delivery, row.backoff, mirror);
+          if (attempt === undefined) return null;
+          // A delivery that never started releases at once; one already sent stays fenced.
+          if (attempt.kind === 'never_started') return BUDGET_EXHAUSTED;
+          if (attempt.kind === 'in_flight') return HELD_IN_FLIGHT;
+          return decideDeliveredSnapshot(row.snapshot, attempt.delivery, row.backoff, mirror);
         });
         let pauseMs: number | undefined;
         for (const decision of decisions) {
@@ -452,7 +476,7 @@ export async function drainUtsAccounts(
         for (let start = 0; start < decisions.length; start += SETTLE_CONCURRENCY) {
           await Promise.allSettled(
             decisions.slice(start, start + SETTLE_CONCURRENCY).map(async (decision, offset) => {
-              if (decision === null) return;
+              if (decision === null || decision.leaveClaim) return;
               const row = planned[start + offset];
               let status: UtsImportStatus | null;
               try {

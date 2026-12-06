@@ -157,13 +157,22 @@ export async function acquireUtsImportDrain(): Promise<string | null> {
 
 /**
  * Extend this tick's lease by one window, fenced on the lease ID. A tick that a newer one replaced
- * stops instead of running beside it; a dead tick still frees the lease within one window.
+ * stops instead of running beside it; a dead tick still frees the lease within one window. A
+ * dispatch renewal also requires the shared receiver cooldown to be over, so a pause another tick
+ * recorded after this wave claimed its rows stops the dispatch.
  */
-export async function renewUtsImportDrain(leaseId: string): Promise<boolean> {
+export async function renewUtsImportDrain(
+  leaseId: string,
+  options: { honorCooldown?: boolean } = {}
+): Promise<boolean> {
   const { rowCount } = await db
     .update(drainState)
     .set({ lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
-    .where(eq(drainState.lease_id, leaseId));
+    .where(
+      options.honorCooldown
+        ? and(eq(drainState.lease_id, leaseId), sql`${drainState.next_dispatch_at} <= ${clock}`)
+        : eq(drainState.lease_id, leaseId)
+    );
   return rowCount === 1;
 }
 

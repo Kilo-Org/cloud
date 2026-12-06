@@ -73,7 +73,6 @@ const cleanups: string[] = [];
 test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
   'organization UTS attribution issuance for role %s',
   async role => {
-    process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
     process.env.VERCEL_ENV = 'development';
     delete process.env.VERCEL;
     delete process.env.VERCEL_TARGET_ENV;

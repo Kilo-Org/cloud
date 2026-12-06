@@ -1242,9 +1242,8 @@ export const BFF_ORG_RESOURCE_SCOPES = [
 ] as const;
 
 /**
- * The attribution scopes the organization route offers only once the attribution receiver accepts
- * UTS tokens for them (`AI_ATTRIBUTION_UTS_RECEIVER_READY=on`) and the environment registers its
- * origin.
+ * The attribution scopes the organization route offers only when the environment registers the
+ * receiving Attribution Worker's origin.
  */
 export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
   'ai-attribution:identity.read',
@@ -1281,17 +1280,13 @@ export const BFF_RESOURCE_SCOPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The attribution scopes the organization route offers: only once the receiving Attribution Worker
- * accepts UTS tokens for them (`AI_ATTRIBUTION_UTS_RECEIVER_READY=on`) and the environment
- * registers the attribution origin. Staging registers none, so it never offers them.
+ * The attribution scopes the organization route offers: only when the environment registers the
+ * receiving Attribution Worker's origin. Staging registers none, so it never offers them.
  */
 export function bffAttributionResourceScopes(
-  runtime: Readonly<Record<string, string | undefined>>,
   environmentHasOrigin: boolean
 ): readonly (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number][] {
-  return environmentHasOrigin && runtime['AI_ATTRIBUTION_UTS_RECEIVER_READY'] === 'on'
-    ? BFF_ATTRIBUTION_RESOURCE_SCOPES
-    : [];
+  return environmentHasOrigin ? BFF_ATTRIBUTION_RESOURCE_SCOPES : [];
 }
 
 /** The registry entry of `scope`, or null when the registry does not list it. */

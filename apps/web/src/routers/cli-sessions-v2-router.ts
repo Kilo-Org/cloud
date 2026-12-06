@@ -3136,6 +3136,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           const result = await client.deleteHostedWorkspaceSession({
             workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
             sessionId: hostedCloudSessionId,
+            kiloSessionId: session_id,
             operationKey: input.operationKey ?? randomUUID(),
           });
           return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
@@ -3202,7 +3203,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         ).token;
         const client = createCloudAgentNextClient(authToken);
         try {
-          const result = await client.deleteSession(session.cloud_agent_session_id);
+          const result = await client.deleteSession(session.cloud_agent_session_id, session_id);
           if (!result.success) {
             throw new Error('Cloud-agent session deletion was not confirmed');
           }

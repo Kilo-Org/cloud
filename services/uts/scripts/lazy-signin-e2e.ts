@@ -327,7 +327,6 @@ try {
       ...config,
       vars: {
         ...config.vars,
-        UTS_WEB_ACCOUNT_COPY: 'on',
         SIGNIN_GOOGLE_CLIENT_ID: clients.google,
         SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
         SIGNIN_DEV_ENDPOINTS: JSON.stringify({ oidc: { google: endpoints, linkedin: endpoints } }),

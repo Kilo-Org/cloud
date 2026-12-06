@@ -142,8 +142,9 @@ public.
   - head: `no-cache`, a weak `ETag` `W/"<iat>-<list hash>"` and `Kilo-Feed-Head-Age` (seconds
     since the head's `iat`); an `If-None-Match` that matches answers 304 with no body.
     `httpsFeedSources` sends the last `ETag` it read and answers a 304 with the held head.
-  - list: `max-age=600, immutable` and the hash as a strong `ETag`; a matching `If-None-Match`
-    answers 304 without reading a feed object.
+  - list: `max-age=600, immutable` and the hash as a strong `ETag`; the route reads the named
+    list first, so an `If-None-Match` that matches answers 304 only when that list exists, and a
+    well-formed hash with no stored list answers 404.
   - bootstrap: `no-store`, with `Age`, `Kilo-Key-Set-Oldest-Age` and `Kilo-Feed-Head-Age`.
 - **Cost.** Every request, a 304 included, is one billed Worker invocation: the request carries
   `Authorization` and the answer is `private`, so no Cloudflare cache answers it in front of the

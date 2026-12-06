@@ -271,10 +271,6 @@ describe('mobile UTS procedure coverage', () => {
     expect(unresolvedAssignments()).toEqual([]);
   });
 
-  it('resolves a namespace alias to its procedure path', () => {
-    expect(calledProcedurePaths().has('user.revokeCurrentDeviceSession')).toBe(true);
-  });
-
   it('keeps the ratchet to paths the mobile link does not route', () => {
     expect(RATCHET.filter(path => ROUTED.has(path))).toEqual([]);
   });
@@ -285,6 +281,14 @@ describe('mobile UTS procedure coverage', () => {
 
   it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {
     expect([...RATCHET].sort()).toEqual([...RATCHET]);
+  });
+
+  it('routes each procedure to the scope its receiver declares', () => {
+    // The receiver metadata is authoritative; both of these drifted from it before.
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['agentBriefing.read']).toBe('kilo-api:agent-briefing.write');
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']).toBe(
+      'kilo-api:cloud-agent.sessions.read'
+    );
   });
 
   it('uses only scopes mobile can mint to route its procedures', () => {

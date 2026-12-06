@@ -146,14 +146,8 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
-  extensionReleaseClient?: boolean;
-  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
-  extensionSelectedOrg?: true;
   /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
   nativeEmailSignin?: true;
-  /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
-  webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -194,8 +188,6 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
-  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -203,7 +195,6 @@ export type Env = {
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
-  UTS_WEB_ACCOUNT_COPY?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
@@ -279,7 +270,6 @@ export function readConfig(env: Env): UtsConfig {
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    webBrowserSignIn: true,
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: {
       rpId: vars.WEBAUTHN_RP_ID,
@@ -289,8 +279,6 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
-    extensionReleaseClient: true,
-    extensionSelectedOrg: true,
     ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

@@ -23,10 +23,7 @@ import {
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
-import {
-  isUtsAccountImportScrubEnabled,
-  webAccountCopyEnabled,
-} from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -1597,7 +1594,7 @@ export async function anonymizeCloudUserData(
   // Bouncer usage-event payloads carry the account id, client ip, and JA4
   // digest. The usage-event drainer also rechecks the owner before sending.
   await tx.delete(bouncer_usage_event_outbox).where(eq(bouncer_usage_event_outbox.user_id, userId));
-  if (isUtsAccountImportScrubEnabled()) await scrubUtsAccountImport(tx, userId);
+  await scrubUtsAccountImport(tx, userId);
 
   // ── 1. Anonymize the user row ────────────────────────────────────────
   await tx

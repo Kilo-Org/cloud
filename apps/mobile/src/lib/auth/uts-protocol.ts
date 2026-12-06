@@ -216,11 +216,7 @@ function accessTokenClaims(token: string) {
   return UtsAccessTokenClaimsSchema.parse(body);
 }
 
-export function readScopedTokens(
-  response: TokenResponse,
-  expectedScopes: readonly string[],
-  organizationId: string | null = null
-) {
+export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {
   const { issuer, environment } = mobileUtsConfig();
   const received = new Map<string, Token>();
   const now = Date.now();
@@ -235,9 +231,8 @@ export function readScopedTokens(
       claims.aud !== token.audience ||
       claims.scope !== token.scope ||
       !claims.sid ||
-      // The mint answered the binding the request named: a personal token carries no
-      // organization and an organization-bound token carries exactly that one.
-      (claims.org ?? null) !== organizationId ||
+      // The mobile grant is personal, so a minted token carries no organization.
+      (claims.org ?? null) !== null ||
       claims.act !== undefined ||
       claims.bot_user ||
       claims.req !== undefined ||

@@ -716,7 +716,10 @@ type CloudAgentNextTRPCClient = {
     query: () => Promise<HealthOutput>;
   };
   deleteSession: {
-    mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
+    mutate: (input: { sessionId: string; kiloSessionId?: string }) => Promise<{
+      success: boolean;
+      message?: string;
+    }>;
   };
   removeWorkspaceSnapshot: {
     mutate: (input: { sessionId: string }) => Promise<{ success: true }>;
@@ -725,7 +728,12 @@ type CloudAgentNextTRPCClient = {
     query: (input: { sessionId: string }) => Promise<{ capturedAt: number | null } | null>;
   };
   deleteHostedWorkspaceSession: {
-    mutate: (input: { workspaceId: string; sessionId: string; operationKey: string }) => Promise<{
+    mutate: (input: {
+      workspaceId: string;
+      sessionId: string;
+      kiloSessionId?: string;
+      operationKey: string;
+    }) => Promise<{
       success: true;
       workspaceId: string;
       sessionId: string;
@@ -1006,9 +1014,9 @@ export class CloudAgentNextClient {
   /**
    * Delete a session from the cloud agent.
    */
-  async deleteSession(sessionId: string): Promise<{ success: boolean }> {
+  async deleteSession(sessionId: string, kiloSessionId?: string): Promise<{ success: boolean }> {
     try {
-      const result = await this.client.deleteSession.mutate({ sessionId });
+      const result = await this.client.deleteSession.mutate({ sessionId, kiloSessionId });
       return { success: result.success };
     } catch (error) {
       // The calling surfaces show these failures to the user; anything else is
@@ -1068,6 +1076,7 @@ export class CloudAgentNextClient {
   async deleteHostedWorkspaceSession(input: {
     workspaceId: string;
     sessionId: string;
+    kiloSessionId?: string;
     operationKey: string;
   }): Promise<{
     success: true;

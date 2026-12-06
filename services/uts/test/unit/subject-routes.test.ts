@@ -129,8 +129,6 @@ function deps(stub: Stub = {}): InternalDeps & {
     publish,
   };
   return {
-    authoritySyncEnabled: true,
-    credentialRemovalEnabled: true,
     bulkRequested: false,
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
@@ -226,17 +224,15 @@ describe('Web authority holds', () => {
       mutation_digest: 'b'.repeat(64),
       effects: [{ kind: 'revoke', body: operationBody() }],
     };
-    expect((await call(post(path, body, bearer), deps())).status).toBe(503);
-    const enabled = { ...deps(), authorityHoldEnabled: true };
-    expect((await call(post(path, body, REVOKE), enabled)).status).toBe(403);
-    expect((await call(post(path, body, 'o11y uts:authority.sync'), enabled)).status).toBe(403);
+    expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), deps())).status).toBe(403);
+    expect((await call(post(path, { ...body, subject: 'unrelated' }, bearer), deps())).status).toBe(
+      400
+    );
     expect(
-      (await call(post(path, { ...body, subject: 'unrelated' }, bearer), enabled)).status
+      (await call(post(path, { ...body, predecessor_version: 1 }, bearer), deps())).status
     ).toBe(400);
-    expect(
-      (await call(post(path, { ...body, predecessor_version: 1 }, bearer), enabled)).status
-    ).toBe(400);
-    expect((await call(post(path, body, bearer), enabled)).body).toMatchObject({
+    expect((await call(post(path, body, bearer), deps())).body).toMatchObject({
       outcome: 'prepared',
       intent_id: body.intent_id,
     });
@@ -248,44 +244,6 @@ describe('admission', () => {
     expect(await handleInternalRequest(request, '/internal/subjects/unknown', deps())).toBeNull();
     const get = new Request(`${ISSUER}/internal/subjects/revoke`);
     expect((await call(get, deps())).status).toBe(405);
-  });
-
-  it('pauses only import and authority sync without verifying credentials or reading the body', async () => {
-    const routeDeps = { ...deps(), authoritySyncEnabled: false, serviceTokens: vi.fn(tokens) };
-    for (const path of [
-      '/internal/accounts/import',
-      '/internal/authority/email',
-      '/internal/authority/membership',
-      '/internal/authority/sso-organization',
-      '/internal/authority/credential-removal',
-    ]) {
-      const request = post(path, {}, 'web uts:accounts.import');
-      expect(await call(request, routeDeps)).toEqual({
-        status: 503,
-        retryAfter: '60',
-        body: { error: 'temporarily_unavailable' },
-      });
-      expect(request.bodyUsed).toBe(false);
-    }
-    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
-    expect(routeDeps.published).toEqual([]);
-    expect(routeDeps.ssoSyncs).toEqual([]);
-
-    expect(
-      (await call(post('/internal/subjects/revoke', operationBody(), REVOKE), routeDeps)).status
-    ).toBe(200);
-    const events = 'web uts:app-events.read';
-    expect(
-      (await call(post('/internal/app-events/read', { limit: 1 }, events), routeDeps)).status
-    ).toBe(200);
-    expect(
-      (
-        await call(
-          post('/internal/app-events/ack', { event_ids: [randomUUID()] }, events),
-          routeDeps
-        )
-      ).status
-    ).toBe(200);
   });
 
   it('answers 503 with Retry-After on every route while the STS check cannot run, and writes nothing', async () => {
@@ -385,7 +343,6 @@ describe('admission', () => {
   it('answers 503 while the identity store is not bound', async () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
-      authoritySyncEnabled: false,
       bulkRequested: false,
       canary: { environment: 'development', appUserId: null },
       subjects: null,
@@ -495,16 +452,6 @@ describe('credential removal authority', () => {
     credential: { kind: 'identity', provider: 'linkedin', provider_subject: 'legacy-subject' },
     assurance: { kind: 'not_attested' },
   };
-
-  it('does not open the authority route unless its own receiver is on', async () => {
-    const routeDeps = { ...deps(), credentialRemovalEnabled: false, serviceTokens: vi.fn(tokens) };
-    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
-      status: 503,
-      retryAfter: '60',
-    });
-    expect(routeDeps.serviceTokens).not.toHaveBeenCalled();
-    expect(routeDeps.removals).toEqual([]);
-  });
 
   it('requires Web authority and a strict exact-target payload before writing', async () => {
     const routeDeps = deps();
@@ -686,12 +633,6 @@ describe('import, authority sync and app events', () => {
         )
       ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
       expect(
-        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
-          ...bulkDeps,
-          authoritySyncEnabled: false,
-        })
-      ).toMatchObject({ status: 503 });
-      expect(
         await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
       ).toMatchObject({ status: 403 });
 
@@ -844,20 +785,17 @@ it('only enables mirror writes for a scoped Web caller and acknowledges the exac
       path,
       deps
     );
-  expect((await post('web', deps()))?.status).toBe(503);
-  expect(
-    (await post('web', { ...deps(), importSubjects: null, webAccountCopyEnabled: true }))?.status
-  ).toBe(503);
-  expect((await post('staff', { ...deps(), webAccountCopyEnabled: true }))?.status).toBe(403);
+  expect((await post('web', { ...deps(), importSubjects: null }))?.status).toBe(503);
+  expect((await post('staff', deps()))?.status).toBe(403);
   const publishing = deps({
     publish: 'unpublished',
     mirror: { outcome: 'imported', feedEntries: [entry] },
   });
-  expect((await post('web', { ...publishing, webAccountCopyEnabled: true }))?.status).toBe(503);
-  const response = await post('web', {
-    ...deps({ mirror: { outcome: 'imported', feedEntries: [entry] } }),
-    webAccountCopyEnabled: true,
-  });
+  expect((await post('web', publishing))?.status).toBe(503);
+  const response = await post(
+    'web',
+    deps({ mirror: { outcome: 'imported', feedEntries: [entry] } })
+  );
   expect(response?.status).toBe(200);
   expect(await response?.json()).toEqual({
     outcome: 'imported',

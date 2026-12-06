@@ -82,12 +82,7 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
  * `503 temporarily_unavailable` with `Retry-After`, never 500 and never a write.
  */
 export type InternalDeps = {
-  authoritySyncEnabled: boolean;
-  webAccountCopyEnabled?: boolean;
-  credentialRemovalEnabled?: boolean;
-  authorityHoldEnabled?: boolean;
   bulkRequested: boolean;
-  readinessRequested?: boolean;
   selectedOrganizationMcpCurrent?: (
     request: SelectedOrganizationMcpCurrentRequest
   ) => Promise<{ current: boolean }>;
@@ -100,7 +95,6 @@ export type InternalDeps = {
   ) => Promise<OrganizationAuthorityHoldAnswer>;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
-  exactReplayEnabled?: boolean;
   serviceTokens: ServiceTokenVerifier;
   /** The production import pin when bulk imports are disabled. */
   canary: AccountCanary;
@@ -297,16 +291,13 @@ async function routeResponse(
   route: RoutedRoute,
   body: unknown,
   deps: SubjectDeps,
-  workload: string,
-  revokeEmailAccess: boolean
+  workload: string
 ): Promise<Response> {
   switch (route.kind) {
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
     case 'authority':
-      return authorityResponse(
-        await runAuthoritySync(deps, route.authority, body, workload, revokeEmailAccess)
-      );
+      return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload, true));
     case 'hold': {
       const result = await runAuthorityHold(deps, route.action, body, workload);
       if (result.outcome === 'invalid_request') return invalidRequest();
@@ -356,33 +347,10 @@ export async function handleInternalRequest(
   deps: InternalDeps
 ): Promise<Response | null> {
   const route = routeOf(pathname);
-  if (
-    route === null ||
-    (route.kind === 'readiness' && !(deps.readinessRequested ?? deps.bulkRequested))
-  )
-    return null;
+  if (route === null) return null;
   if (route.kind === 'organization_hold' && !deps.organizationHold) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  }
-  if (
-    (route.kind === 'import' ||
-      route.kind === 'authority' ||
-      route.kind === 'membership_projection') &&
-    !deps.authoritySyncEnabled &&
-    !deps.webAccountCopyEnabled
-  ) {
-    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-  }
-  if (route.kind === 'hold' && (!deps.authoritySyncEnabled || !deps.authorityHoldEnabled)) {
-    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-  }
-  if (
-    route.kind === 'authority' &&
-    route.authority === 'credential-removal' &&
-    !deps.credentialRemovalEnabled
-  ) {
-    return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   const scope = scopeOf(route);
   const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
@@ -503,7 +471,6 @@ export async function handleInternalRequest(
     const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-      if (!deps.webAccountCopyEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       if (requestedMode !== null) return invalidRequest();
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
@@ -511,7 +478,6 @@ export async function handleInternalRequest(
       if (!mirror.success) return invalidRequest();
       return importResponse(await runWebMirrorImport(writer, mirror.data));
     }
-    if (!deps.authoritySyncEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     const snapshot = AccountImportRequestSchema.safeParse(body).data;
     if (snapshot === undefined) return invalidRequest();
     let replayMode: ImportReplayMode | undefined;
@@ -519,7 +485,6 @@ export async function handleInternalRequest(
       if (requestedMode !== UTS_EXACT_PORTABLE_REPLAY || !canAttestPortableImport(snapshot))
         return invalidRequest();
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
-      if (!deps.exactReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       replayMode = requestedMode;
     }
     const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
@@ -532,11 +497,5 @@ export async function handleInternalRequest(
     );
   }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  return await routeResponse(
-    route,
-    body,
-    deps.subjects,
-    check.workload,
-    deps.credentialRemovalEnabled === true
-  );
+  return await routeResponse(route, body, deps.subjects, check.workload);
 }

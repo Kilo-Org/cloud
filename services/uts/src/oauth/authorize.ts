@@ -245,9 +245,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
     }
-    // The Web sign-in must be served: otherwise an unknown identity could create a UTS-only
-    // account Web cannot admit.
-    if (!deps.config.webBrowserSignIn) return webClientUnavailable();
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready') return webClientUnavailable();
     webKeys = keySet.keys;
@@ -358,9 +355,6 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       error_description: 'the account cannot authorize',
       ...(cliOrgPermissionPolicy ? { error_reason: 'account_cannot_authorize' } : {}),
     });
-  if (isExtension && orgHint !== null && deps.config.extensionSelectedOrg !== true) {
-    return refuse('invalid_request', 'extension authorization is personal only');
-  }
   if (isExtension && orgHint !== null && (state === null || state.length === 0)) {
     return refuse('invalid_request', 'organization authorization requires state');
   }

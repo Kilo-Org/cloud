@@ -111,12 +111,26 @@ async function readRecord() {
 
 async function clearRevokedRecord(refreshToken: string, key?: string): Promise<void> {
   const nativeKey = nativeWidgetKeySchema.safeParse(key);
-  if (nativeKey.success) {
+  const retireWidgetKey = async (): Promise<void> => {
+    if (!nativeKey.success) {
+      return;
+    }
     // A software key must not load the native widget bindings at boot or teardown.
     const { deleteUtsWidgetKey } = await import('./uts-widget-key');
     await deleteUtsWidgetKey(nativeKey.data);
+  };
+  // Both parts settle before either is reported: a widget key that cannot be deleted
+  // must never leave the parent grant live at the issuer.
+  const [keyResult, revokeResult] = await Promise.allSettled([
+    retireWidgetKey(),
+    revokeMobileGrant(refreshToken),
+  ]);
+  // The durable `revoking` record stays until the next attempt settles both parts.
+  for (const result of [keyResult, revokeResult]) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
   }
-  await revokeMobileGrant(refreshToken);
   await deleteStoredValue(storeKey(), storageOptions());
 }
 

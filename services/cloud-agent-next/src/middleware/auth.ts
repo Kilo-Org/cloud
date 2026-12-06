@@ -206,6 +206,21 @@ const personalDeleteGate = createUtsUserGate({
   routes: personalDeleteRoutes,
 });
 
+/**
+ * Mobile holds a `kilo-api` Cloud Agent write grant, so the two personal delete procedures accept
+ * it beside the browser grant. Each handler still requires the caller to own the target, and the
+ * `org: 'forbidden'` routes keep organization-bound deletes on the `cloud-agent-next` gate.
+ */
+const kiloApiPersonalDeleteRoutes = {
+  deleteSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+} as const satisfies Record<string, UtsUserRoute>;
+
+const kiloApiPersonalDeleteGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: kiloApiPersonalDeleteRoutes,
+});
+
 function personalDeleteRouteEnabled(env: HonoContext['Bindings']) {
   return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
 }
@@ -746,9 +761,18 @@ export const authMiddleware = createMiddleware<HonoContext>(
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
+        // A forwarded mobile grant and a browser grant are separate audiences, so the token's
+        // audience picks its gate; neither gate widens to the other's scope. Only a delete
+        // request reads the claim.
+        const personalDeleteAdmissionGate =
+          personalDelete === null || token === null
+            ? personalDeleteGate
+            : readRoutingClaims(token)?.audienceHint === 'kilo-api'
+              ? kiloApiPersonalDeleteGate
+              : personalDeleteGate;
         const decision =
           personalDelete !== null
-            ? await personalDeleteGate.decide(token, env, personalDelete, waitUntil)
+            ? await personalDeleteAdmissionGate.decide(token, env, personalDelete, waitUntil)
             : kiloApiRoute !== null
               ? await kiloApiOperationGate.decide(
                   token,

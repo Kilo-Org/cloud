@@ -20,7 +20,9 @@ const deps = vi.hoisted(() => ({
   requestUtsTokens: vi.fn(),
   revokeMobileGrant: vi.fn(),
 }));
+const widgetKeyMock = vi.hoisted(() => ({ deleteUtsWidgetKey: vi.fn() }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
+vi.mock('./uts-widget-key', () => widgetKeyMock);
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
 vi.mock('expo-crypto', () => ({}));
@@ -96,6 +98,7 @@ beforeEach(() => {
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
+  widgetKeyMock.deleteUtsWidgetKey.mockReset().mockResolvedValue(undefined);
 });
 
 describe('mobile UTS grant ownership', () => {
@@ -217,6 +220,20 @@ describe('mobile UTS grant ownership', () => {
     );
     expect(deps.revokeMobileGrant.mock.calls).toEqual([[refreshToken], [refreshToken]]);
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
+  });
+
+  it('revokes the parent grant even when native widget key retirement fails', async () => {
+    const nativeKey = 'native:development:00000000-0000-4000-8000-000000000002';
+    deps.store.set(grantKey, JSON.stringify({ kind: 'grant', key: nativeKey, refreshToken }));
+    widgetKeyMock.deleteUtsWidgetKey.mockRejectedValueOnce(new Error('keychain locked'));
+
+    await retireMobileGrant();
+
+    expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalledWith(nativeKey);
+    // The key failure must not skip the revoke: both parts settle before the record clears.
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    // The key is still there, so the durable `revoking` record waits for the next attempt.
+    expect(deps.store.get(grantKey)).toContain('"kind":"revoking"');
   });
 
   it('leaves the session in place when the grant cannot mint one scope', async () => {

@@ -7,7 +7,6 @@ import {
 import * as Sentry from '@sentry/react-native';
 import * as z from 'zod';
 
-import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
 import { type ActivityTokenLifetime, getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import {
@@ -18,7 +17,6 @@ import { readCachedUserId } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
-import { retireDeviceRemoteState } from '@/lib/auth/device-retire';
 
 /**
  * Safe-retry records for remote cleanup that failed at logout (DEC-01).
@@ -243,14 +241,6 @@ export function hasLogoutCleanupObligation(record: LogoutCleanupRecord): boolean
   return record.pushLookupPending || record.pushTokens.length > 0 || record.needsActivityUnregister;
 }
 
-/** Removes only the record of `owner`; every other record is kept. */
-function removeLogoutCleanupRecord(
-  records: readonly LogoutCleanupRecord[],
-  owner: LogoutCleanupOwner
-): LogoutCleanupRecord[] {
-  return records.filter(record => record.userId !== owner);
-}
-
 /**
  * Persists the record list, dropping records with nothing left to retry.
  *
@@ -290,121 +280,6 @@ export async function chainLogoutCleanupRecords(
     // A corrupt payload has nothing recoverable, so this write repairs it.
     await writeLogoutCleanupRecords(mutate(read.status === 'records' ? read.records : []));
   });
-}
-
-/**
- * Runs remote logout cleanup while the token owner still serves auth headers
- * (called by sign-out BEFORE the epoch bump and BEFORE any credential
- * deletion). It NEVER throws: every step is internally caught, so a remote
- * or storage failure can never block local sign-out.
- *
- * - The device push token is unregistered FIRST, then the current device
- *   session is revoked. The order is required, not cosmetic: the revoke ends
- *   this credential's auth, so a deletion that lands after it is refused with
- *   "Device session is no longer active", and an account that cannot sign back
- *   in never retries it. Both calls are serial but share ONE
- *   `CONTROL_PLANE_DEADLINE_MS` budget, so local sign-out waits at most 15 s
- *   for the pair; the alternative — running them concurrently — loses the
- *   deletion to the race. The push step is capped at half that budget, so a
- *   stalled unregister is retried from its record while the revoke still gets
- *   its own attempt on the budget that is left.
- * - A failed revoke is not recorded: see the record type for why. A failed
- *   push or activity-token unregister is merged into this account's record; a
- *   fully successful one leaves this account's record only when no earlier
- *   obligation for it is still pending, and never touches another account's
- *   record.
- */
-export async function runLogoutCleanup(): Promise<void> {
-  try {
-    const userId = readCachedUserId(queryClient);
-    // Terminal blanking can already be retiring tokens. Finish its record
-    // write before full logout merges into that same account's record.
-    await awaitActivityCleanupSettled();
-
-    // Push token outcome: 'none' → nothing to unregister; 'lookup-failed' →
-    // a server row may exist, so reconciliation re-reads the stable device
-    // token and the record marks the lookup as pending.
-    let pushToken: string | null = null;
-    let pushLookupFailed = false;
-    try {
-      const outcome = await getDevicePushTokenOutcome();
-      if (outcome.kind === 'token') {
-        pushToken = outcome.token;
-      } else if (outcome.kind === 'lookup-failed') {
-        pushLookupFailed = true;
-      }
-    } catch {
-      // Defensive: the outcome function never throws by contract.
-      pushLookupFailed = true;
-    }
-
-    // Unregister activity tokens (Live Activity / push-to-start) before the
-    // device session revoke: the revoke ends this token's auth, so a later
-    // delete can only answer 401. A failed unregister is recorded and retried
-    // at the next authenticated opportunity against the recorded tokens only.
-    const activityResult = await getGlanceableDelivery().unregisterTokens();
-    const needsActivityUnregister = !activityResult.ok;
-
-    // The device push token goes before the revoke, and the pair shares ONE
-    // control-plane budget; see `retireDeviceRemoteState`.
-    const unregister = await retireDeviceRemoteState(pushToken);
-
-    // A fulfilled unregister for a real token is a definitive outcome; emit
-    // it. No emit when there is no token (nothing was unregistered).
-    if (pushToken !== null && unregister.status === 'fulfilled') {
-      emitNotificationTokenUpdated('unregistered');
-    }
-
-    const needsPushUnregister =
-      pushLookupFailed || (pushToken !== null && unregister.status === 'rejected');
-
-    try {
-      await chainLogoutCleanupRecords(records => {
-        const pending = logoutCleanupRecordFor(records, userId);
-        const pushTokenHandled = pushToken !== null && unregister.status === 'fulfilled';
-        const record: LogoutCleanupRecord = {
-          userId,
-          // Keep token values still owed by an earlier logout of this
-          // account, minus the one this logout just unregistered.
-          pushTokens: uniqueTokens([
-            ...(pending?.pushTokens ?? []).filter(
-              token => !(pushTokenHandled && token === pushToken)
-            ),
-            ...(needsPushUnregister && pushToken !== null ? [pushToken] : []),
-          ]),
-          // This logout read the device token (or its absence) again, so its
-          // outcome supersedes an earlier unknown-token attempt.
-          pushLookupPending: pushLookupFailed,
-          needsActivityUnregister:
-            needsActivityUnregister || (pending?.needsActivityUnregister ?? false),
-          activityTokens: uniqueTokens([
-            ...(pending?.needsActivityUnregister ? pending.activityTokens : []),
-            ...(needsActivityUnregister ? activityResult.tokens : []),
-          ]),
-          activityRegistrations: uniqueRegistrations([
-            ...(pending?.needsActivityUnregister ? pending.activityRegistrations : []),
-            ...(needsActivityUnregister ? observedRegistrationVersions(activityResult.tokens) : []),
-          ]),
-          failedAt: Date.now(),
-        };
-        return hasLogoutCleanupObligation(record)
-          ? upsertLogoutCleanupRecord(records, record)
-          : removeLogoutCleanupRecord(records, userId);
-      });
-    } catch (error) {
-      // A record write failure is reported but never blocks logout: the push
-      // row stays removable on the next successful unregister.
-      Sentry.captureException(error, {
-        tags: { 'error.subsystem': 'auth', 'error.operation': 'write_logout_tombstone' },
-      });
-    }
-  } catch (error) {
-    // Never throw by contract: an unexpected failure anywhere in the gather
-    // phase must not abort sign-out.
-    Sentry.captureException(error, {
-      tags: { 'error.subsystem': 'auth', 'error.operation': 'run_logout_cleanup' },
-    });
-  }
 }
 
 export function logoutCleanupRecordFor(
@@ -456,7 +331,7 @@ export async function awaitActivityCleanupSettled(): Promise<void> {
  * where the prior scope's activity tokens must stop receiving APNs before the
  * new scope registers its own. The cached user id is read before any switch
  * clears it, so a failed unregister records the prior account's identity —
- * the same ordering `runLogoutCleanup` relies on. A successful unregister
+ * the same ordering the full logout relies on. A successful unregister
  * leaves every record untouched. A failure merges this account's pending push
  * cleanup and failed activity tokens so both survive a switch, and leaves the
  * other accounts' records untouched.

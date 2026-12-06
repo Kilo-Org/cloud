@@ -162,20 +162,6 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   metadataFetcher: (url, init) => fetch(url, init),
 };
 
-/**
- * The personal Cloud Agent history hydrate scope is registered but issued only while
- * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`: the paired Cloud Agent receiver accepts it once
- * Cloud Agent's session-history hydrate route is always on. The overlay hides exactly
- * that one scope from the existing authorize and token checks; every other entry answers as the
- * deployed registry does.
- */
-const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
-
-export function deployedScopeRegistry(env: Env): ScopeRegistry {
-  if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
-  return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
-}
-
 const delegationWindows = {
   issue: newExchangeWindows(),
   renew: newExchangeWindows(),
@@ -400,7 +386,7 @@ export async function handleRequest(
   }
   const mint = options ?? {
     ...DEPLOYED,
-    scopes: deployedScopeRegistry(env),
+    scopes: utsScopeEntry,
     ...deployedStsCallers(config, ctx),
   };
   if (pathname === MANAGER_JWKS_PATH) {
@@ -570,14 +556,8 @@ export async function handleRequest(
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
   const importContinuity = importContinuityFor(env, config, secrets);
-  const webAccountCopyEnabled = true;
   const internal = await handleInternalRequest(request, pathname, {
-    authoritySyncEnabled: true,
-    webAccountCopyEnabled,
-    credentialRemovalEnabled: true,
-    authorityHoldEnabled: true,
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
-    readinessRequested: true,
     organizationHold:
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
@@ -597,7 +577,6 @@ export async function handleRequest(
         ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
-    exactReplayEnabled: true,
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),
@@ -614,13 +593,13 @@ export async function handleRequest(
     canary,
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
     emailExists:
-      webAccountCopyEnabled && env.IDENTITY_STORE
-        ? primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx)
-        : undefined,
+      env.IDENTITY_STORE === undefined
+        ? undefined
+        : primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx),
     emailReserved:
-      webAccountCopyEnabled && env.IDENTITY_STORE
-        ? primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx)
-        : undefined,
+      env.IDENTITY_STORE === undefined
+        ? undefined
+        : primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx),
   });
   if (accountCheck !== null) return accountCheck;
   const grantsLive = await handleGrantsLiveRequest(request, pathname, {

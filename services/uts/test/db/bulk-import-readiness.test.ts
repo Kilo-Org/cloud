@@ -38,7 +38,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    webBrowserSignIn: true,
   };
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
@@ -48,7 +47,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
-  expect(bulkReadinessDeps(env, { ...config, webBrowserSignIn: undefined }, context)).toBeNull();
 
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
   const kid = 'bulk-gate-fixture';
@@ -63,13 +61,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     path: string,
     body: object,
     scope: string,
-    {
-      workload = 'web',
-      serviceTokens = admit,
-      configured = bulk,
-      bulkRequested = true,
-      authoritySyncEnabled = true,
-    } = {}
+    { workload = 'web', serviceTokens = admit, configured = bulk, bulkRequested = true } = {}
   ) {
     const jwt = await new SignJWT({ client_id: workload, req: workload, scope, env: 'production' })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
@@ -86,9 +78,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       body: JSON.stringify(body),
     });
     const response = await handleInternalRequest(request, path, {
-      authoritySyncEnabled,
-      credentialRemovalEnabled: true,
-      authorityHoldEnabled: true,
       bulkRequested,
       bulk: configured,
       serviceTokens,
@@ -327,10 +316,13 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       )
     ).rows[0]?.fresh_until
   ).toEqual(committedBefore);
-  // With the dormant selector off no receiver route exists, so the fence is unreachable.
-  await expect(
-    post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { configured: null, bulkRequested: false })
-  ).rejects.toThrow('The fixture route did not respond');
+  // The readiness routes always answer now; without a configured receiver they are not ready.
+  expect(
+    await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, {
+      configured: null,
+      bulkRequested: false,
+    })
+  ).toEqual(notReady);
 });
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {
@@ -342,7 +334,6 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    webBrowserSignIn: true,
   };
   const vars = {
     SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
@@ -440,7 +431,6 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    webBrowserSignIn: true,
   };
   const vars = {
     SIGNIN_GITLAB_CLIENT_ID: 'fixture-gitlab-uts',
@@ -531,7 +521,6 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
-    webBrowserSignIn: true,
   };
   const version = `sha256:${createHash('sha256').update('reviewed-anthropic').digest('hex')}`;
   const pair = {

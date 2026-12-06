@@ -57,16 +57,26 @@ beforeEach(() => {
   mocks.register.mockResolvedValue({ success: true });
   mocks.unregister.mockResolvedValue({ success: true });
   mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
-    await Promise.resolve();
-    const row = (token: string, sessionId: string | null) => ({ id: `reg:${token}:${sessionId ?? ''}`, updatedAt: '1', token, sessionId });
-    const activity = activityTokens.flatMap(token => {
-      const registered = mocks.register.mock.calls.map(([input]) => input).filter(input => input.token === token);
-      if (registered.length === 0) {
-        return [row(token, 'session-9')];
-      }
-      return registered.map(input => row(token, typeof input.sessionId === 'string' ? input.sessionId : null));
+    const row = (token: string, sessionId: string | null) => ({
+      id: `reg:${token}:${sessionId ?? ''}`,
+      updatedAt: '1',
+      token,
+      sessionId,
     });
-    return { expo: null, activity };
+    return {
+      expo: null,
+      activity: activityTokens.flatMap(token => {
+        const registered = mocks.register.mock.calls
+          .map(([input]) => input)
+          .filter(input => input.token === token);
+        if (registered.length === 0) {
+          return [row(token, 'session-9')];
+        }
+        return registered.map(input =>
+          row(token, typeof input.sessionId === 'string' ? input.sessionId : null)
+        );
+      }),
+    };
   });
   _resetAndroidSessionTokensForTests();
   resetTokenMutationQueue();

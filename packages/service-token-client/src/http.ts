@@ -64,6 +64,35 @@ async function identityBefore(identity: IdentityTokenSource, deadline: number): 
 }
 
 /**
+ * Lets the identity source drop a refused token, but never past the attempt's deadline: STS has
+ * already refused, so a source that hangs must not delay the refusal or a second mint. The
+ * abandoned promise keeps its rejection sink, so it cannot surface as unhandled.
+ */
+async function invalidatedBefore(
+  identity: IdentityTokenSource,
+  token: string,
+  deadline: number
+): Promise<boolean> {
+  const invalidate = identity.invalidate;
+  if (invalidate === undefined) return false;
+  const pending = Promise.resolve()
+    .then(() => invalidate.call(identity, token))
+    .catch(() => false);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    void pending;
+    return false;
+  }
+  const bound = Promise.withResolvers<boolean>();
+  const handle = setTimeout(() => bound.resolve(false), remaining);
+  try {
+    return await Promise.race([pending, bound.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
  * Mints over `POST /v1/token`. An identity provider that fails or returns an empty token is a
  * retryable failure, so the client keeps serving the tokens it holds. When STS answers
  * `identity_rejected`, the identity source hears of it through `invalidate`; when it drops a
@@ -110,12 +139,14 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
     async request => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
       const first = await mintWith(request, deadline);
-      if (first.result.status !== 'identity_rejected' || identity.invalidate === undefined) {
+      if (first.result.status !== 'identity_rejected') return first.result;
+      if (!(await invalidatedBefore(identity, first.token, deadline))) {
         return first.result;
       }
-      if (!(await identity.invalidate(first.token))) return first.result;
       const second = await mintWith(request, deadline);
-      if (second.result.status === 'identity_rejected') await identity.invalidate(second.token);
+      if (second.result.status === 'identity_rejected') {
+        await invalidatedBefore(identity, second.token, deadline);
+      }
       return second.result;
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }

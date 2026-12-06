@@ -1,6 +1,6 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { createServiceTokens } from './client';
-import type { InvalidatableServiceTokens } from './types';
+import type { InvalidatableServiceTokens, ServiceTokens } from './types';
 
 /**
  * STS answers a mint over the binding within its 5 s signer deadline; the rest is transit and a
@@ -31,4 +31,19 @@ export function createWorkerServiceTokens(binding: MintBinding): InvalidatableSe
     },
     { attemptTimeoutMs: WORKER_ATTEMPT_TIMEOUT_MS }
   );
+}
+
+const tokensByBinding = new WeakMap<MintBinding, ServiceTokens>();
+
+/**
+ * The isolate's one client for `binding`, created on first use. A caller with the binding at
+ * module scope can hold `createWorkerServiceTokens(binding)` directly instead.
+ */
+export function workerServiceTokensFor(binding: MintBinding): ServiceTokens {
+  let tokens = tokensByBinding.get(binding);
+  if (tokens === undefined) {
+    tokens = createWorkerServiceTokens(binding);
+    tokensByBinding.set(binding, tokens);
+  }
+  return tokens;
 }

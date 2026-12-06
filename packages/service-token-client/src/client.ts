@@ -12,6 +12,7 @@ import {
 import { ServiceTokenError, type ServiceTokenDeniedReason } from './errors';
 import type {
   InvalidatableServiceTokens,
+  ServiceTokenReadOptions,
   ServiceTokenRequest,
   ServiceTokensExecutionContext,
 } from './types';
@@ -235,7 +236,12 @@ export function createServiceTokens(
    * `OPEN_ATTEMPT_STALE_MS` is never joined; its own `send`, if it ever runs, mints only the entries
    * still running on it.
    */
-  function start(entry: Entry, at: number, owned: Owned[]): Attempt {
+  function start(
+    entry: Entry,
+    at: number,
+    owned: Owned[],
+    ctx: ServiceTokensExecutionContext | undefined
+  ): Attempt {
     const failure = entry.fetch.state === 'backing_off' ? entry.fetch.failure : null;
     if (open !== null && at >= open.startedAt + OPEN_ATTEMPT_STALE_MS) open = null;
     let attempt = open;
@@ -251,6 +257,9 @@ export function createServiceTokens(
         pending: true,
         wake: null,
       };
+      // Extended at launch, not when the read returns: an aborted or blocked read leaves the
+      // attempt running, and the runtime keeps it alive for `withinKeepAlive` alone.
+      if (ctx !== undefined) ctx.waitUntil(withinKeepAlive(own.settled));
       owned.push(own);
     }
     attempt.entries.push(entry);
@@ -287,7 +296,11 @@ export function createServiceTokens(
     return Promise.race([settled, bound.promise]).finally(() => clearTimeout(handle));
   }
 
-  async function read(entry: Entry, owned: Owned[]): Promise<string> {
+  async function read(
+    entry: Entry,
+    owned: Owned[],
+    ctx: ServiceTokensExecutionContext | undefined
+  ): Promise<string> {
     const arrivedAt = Date.now();
     /** The attempt this read started or joined; it waits for that one only. */
     let mine: Attempt | null = null;
@@ -311,7 +324,7 @@ export function createServiceTokens(
           );
         }
         if (!waiting) {
-          mine = start(entry, at, owned);
+          mine = start(entry, at, owned, ctx);
           continue;
         }
       } else {
@@ -321,7 +334,7 @@ export function createServiceTokens(
           fetch.state === 'idle' ||
           (fetch.state === 'backing_off' && at >= fetch.failure.retryAt)
         ) {
-          mine = start(entry, at, owned);
+          mine = start(entry, at, owned, ctx);
           continue;
         }
         if (usable) return held.token;
@@ -370,7 +383,11 @@ export function createServiceTokens(
   }
 
   return {
-    async get(target, ctx?: ServiceTokensExecutionContext) {
+    async get(
+      target: ServiceTokenRequest,
+      ctx?: ServiceTokensExecutionContext,
+      options?: ServiceTokenReadOptions
+    ) {
       if (
         !AudienceSchema.safeParse(target.audience).success ||
         !ScopeSchema.safeParse(target.scope).success ||
@@ -379,9 +396,22 @@ export function createServiceTokens(
         throw new ServiceTokenError({ reason: 'denied', deniedReason: 'invalid_request' }, target);
       }
       const entry = entryFor(target);
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason);
+      }
+      const abort = signal === undefined ? null : Promise.withResolvers<never>();
+      const onAbort =
+        signal === undefined || abort === null
+          ? null
+          : () => abort.reject(unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason));
+      if (signal !== undefined && onAbort !== null) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       const owned: Owned[] = [];
       try {
-        const token = await read(entry, owned);
+        const reading = read(entry, owned, ctx);
+        const token = abort === null ? await reading : await Promise.race([reading, abort.promise]);
         // A read that returns a held token can still own the renewal it started. Without a
         // lifetime extension the renewal runs before the read returns: a runtime that ends the
         // request, as workerd does, would cancel it, and only `waitUntil` lets it run on after.
@@ -393,12 +423,10 @@ export function createServiceTokens(
         }
         return token;
       } finally {
-        // Every exit hands this read's unsent or unanswered attempts to its own `waitUntil`, each
-        // for a bounded time: a call whose request ends is cancelled. Another request's attempt is
-        // never handed over.
-        if (ctx !== undefined) {
-          for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
+        if (signal !== undefined && onAbort !== null) {
+          signal.removeEventListener('abort', onAbort);
         }
+        // `start` already handed every attempt this read owns to `ctx.waitUntil`, at launch.
       }
     },
     invalidate(target, rejectedToken) {

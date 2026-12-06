@@ -1,7 +1,7 @@
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError } from '../src/errors';
-import { createHttpSecrets } from '../src/http';
+import { createHttpSecrets, type IdentityTokenSource } from '../src/http';
 
 const ETAG_1 = '"0123456789abcdef"';
 const ETAG_2 = '"fedcba9876543210"';
@@ -30,10 +30,23 @@ function json(body: unknown, status = 200): Response {
 }
 
 function notModified(etag: string, extra: Record<string, string> = {}): Response {
-  return new Response(null, { status: 304, headers: { ETag: etag, ...extra } });
+  return new Response(null, {
+    status: 304,
+    headers: {
+      ETag: etag,
+      [STS_STALE_HEADER]: 'false',
+      [STS_FETCHED_AT_HEADER]: '2026-11-25T00:00:00.000Z',
+      ...extra,
+    },
+  });
 }
 
-function setup(responses: Response[], getIdentityToken: () => string | Promise<string>) {
+/** A 304 that omits every header this client requires unless the test sets it. */
+function bareNotModified(headers: Record<string, string>): Response {
+  return new Response(null, { status: 304, headers });
+}
+
+function setup(responses: Response[], getIdentityToken: IdentityTokenSource) {
   const fetchFn = vi.fn<typeof fetch>();
   for (const response of responses) fetchFn.mockResolvedValueOnce(response);
   return {
@@ -44,6 +57,18 @@ function setup(responses: Response[], getIdentityToken: () => string | Promise<s
 
 function withToken(responses: Response[]) {
   return setup(responses, () => 'identity-token');
+}
+
+/** A transport that answers every request with a new response from `response`. */
+function always(
+  response: () => Response,
+  getIdentityToken: IdentityTokenSource = () => 'identity-token'
+) {
+  const fetchFn = vi.fn<typeof fetch>(async () => response());
+  return {
+    fetchFn,
+    secrets: createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn }),
+  };
 }
 
 function headersOf(init: RequestInit | undefined): Headers {
@@ -105,18 +130,19 @@ describe('createHttpSecrets', () => {
     });
   });
 
-  it('treats a 304 without the stale header as fresh', async () => {
-    const { secrets } = withToken([json(ok()), notModified(ETAG_1)]);
+  it('rejects a 304 that omits ETag, x-sts-stale or x-sts-fetched-at as retryable', async () => {
+    const cases: Record<string, string>[] = [
+      {},
+      { ETag: ETAG_1 },
+      { ETag: ETAG_1, [STS_STALE_HEADER]: 'false' },
+    ];
+    for (const headers of cases) {
+      const { secrets } = always(() => bareNotModified(headers));
 
-    await secrets.get(SECRET);
-    await advance(301);
-    await secrets.get(SECRET);
-
-    expect(await secrets.snapshot()).toEqual({
-      stale: false,
-      fetchedAt: new Date(NOW + 301_000).toISOString(),
-      etag: ETAG_1,
-    });
+      const error = await failureOf(secrets.get(SECRET));
+      expect(error).toBeInstanceOf(SecretUnavailableError);
+      expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    }
   });
 
   it('keeps the held bundle when a 304 carries an invalid stale header', async () => {
@@ -138,6 +164,66 @@ describe('createHttpSecrets', () => {
     const error = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'denied', retryable: false });
+  });
+
+  it('never follows a redirect: the bundle request is manual and a 3xx fails the attempt', async () => {
+    const redirects: (RequestRedirect | undefined)[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      redirects.push(init?.redirect);
+      // A followed redirect would carry the identity token to the target and answer its body.
+      return new Response(null, { status: 302, headers: { location: 'https://elsewhere.test/' } });
+    });
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken: () => 'identity-token',
+      fetch: fetchFn,
+    });
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(redirects.length).toBeGreaterThan(0);
+    expect(redirects.every(redirect => redirect === 'manual')).toBe(true);
+  });
+
+  it('asks once more with a fresh token when STS rejects an identity the source dropped', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn<typeof fetch>();
+    fetchFn
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockResolvedValueOnce(json(ok('fresh-token')));
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    expect(await secrets.get(SECRET)).toBe('fresh-token');
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(invalidate).toHaveBeenCalledWith('identity-1');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(headersOf(fetchFn.mock.calls[1][1]).get('Authorization')).toBe('Bearer identity-2');
+  });
+
+  it('keeps the denial when the identity source does not drop the rejected token', async () => {
+    const invalidate = vi.fn(async () => false);
+    const getIdentityToken = Object.assign(() => 'identity-token', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      json({ status: 'denied', reason: 'identity_rejected' }, 401)
+    );
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'denied', retryable: false });
+    expect(invalidate).toHaveBeenCalledWith('identity-token');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it('maps 403 to a non-retryable failure', async () => {
@@ -223,7 +309,12 @@ describe('createHttpSecrets', () => {
   });
 
   it('rejects a 304 to a request that sent no ETag', async () => {
-    const { secrets } = withToken([new Response(null, { status: 304 })]);
+    const { secrets } = always(() =>
+      bareNotModified({
+        [STS_STALE_HEADER]: 'false',
+        [STS_FETCHED_AT_HEADER]: '2026-11-25T00:00:00.000Z',
+      })
+    );
 
     const error = await failureOf(secrets.get(SECRET));
     expect(error).toBeInstanceOf(SecretUnavailableError);

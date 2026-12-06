@@ -52,10 +52,7 @@ export async function callCiObject<Reply extends object>(input: {
   call: () => Promise<Reply>;
   deadlineMs: number;
 }): Promise<Reply | null> {
-  const outcome = await callWithDeadline(
-    async () => plainCopy(await input.call()),
-    input.deadlineMs
-  );
+  const outcome = await callWithDeadline(input.call, input.deadlineMs);
   if (outcome.status === 'answered') return outcome.value;
   console.error(`sts: ${input.label} object call failed`, {
     workload: input.workload,

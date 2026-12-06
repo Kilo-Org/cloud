@@ -30,7 +30,6 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
-  STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -406,9 +405,6 @@ describe('STS scope registry', () => {
           'cloud-agent-next:org-pending-interactions.forward',
         ],
       },
-      'community-contributions-dashboard': {
-        scopes: ['community-contributions-dashboard:opencode.sync'],
-      },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
     expect(isRegisteredStsScope('web', 'web:sts.canary')).toBe(true);
@@ -432,12 +428,6 @@ describe('STS scope registry', () => {
     );
     // UTS's user scopes under the session-ingest audience are not STS scopes.
     expect(isRegisteredStsScope('session-ingest', 'session-ingest:sessions.read')).toBe(false);
-    expect(isRegisteredStsScope('web', 'community-contributions-dashboard:opencode.sync')).toBe(
-      false
-    );
-    expect(
-      isRegisteredStsScope('community-contributions-dashboard', 'web:mcp-catalog-token.mint')
-    ).toBe(false);
     expect(isRegisteredStsScope('web', 'cloud-agent-next:session.prepare')).toBe(false);
     expect(isRegisteredStsScope('cloud-agent-next', 'web:byoc-credentials.read')).toBe(false);
     // One scope per action: no catch-all internal scope under the Cloud Agent audience.
@@ -636,11 +626,6 @@ describe('STS scope registry', () => {
     ],
     ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
     ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
-    [
-      'community-contributions-dashboard:opencode.sync',
-      'community-contributions-dashboard',
-      STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
-    ],
     ['cloud-agent-next:session.prepare', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_PREPARE],
     ['cloud-agent-next:session.update', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_UPDATE],
     ['cloud-agent-next:session.cleanup', 'cloud-agent-next', STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP],

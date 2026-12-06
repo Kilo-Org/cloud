@@ -384,10 +384,10 @@ export class IdentityVerifier {
     }, timeoutMs);
     try {
       // Fetch can resolve at headers. Race the full read as well as aborting the outbound request.
-      return await Promise.race([
-        expiry.promise,
-        this.vercelJwksResponse(url, { ...init, signal: controller.signal }),
-      ]);
+      const response = this.vercelJwksResponse(url, { ...init, signal: controller.signal });
+      // The abort after the timeout can still reject the read after the race below settled.
+      void response.catch(() => undefined);
+      return await Promise.race([expiry.promise, response]);
     } finally {
       clearTimeout(timer);
     }

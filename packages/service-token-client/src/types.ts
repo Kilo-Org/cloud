@@ -13,12 +13,24 @@ export type ServiceTokensExecutionContext = {
 /** One token: one audience and exactly one scope of that audience (design 5.3). */
 export type ServiceTokenRequest = { audience: string; scope: string };
 
+export type ServiceTokenReadOptions = {
+  /**
+   * Aborts this read's wait only. An attempt the read started stays alive through `ctx.waitUntil`,
+   * so it can warm the cache for a later read, and the rejection is `unavailable`.
+   */
+  signal?: AbortSignal;
+};
+
 export type ServiceTokens = {
   /**
    * Resolves the token for one audience and scope, from memory when it holds a fresh one; throws
    * `ServiceTokenError` when it cannot. Create one client per isolate or process, at module scope.
    */
-  get(request: ServiceTokenRequest, ctx?: ServiceTokensExecutionContext): Promise<string>;
+  get(
+    request: ServiceTokenRequest,
+    ctx?: ServiceTokensExecutionContext,
+    options?: ServiceTokenReadOptions
+  ): Promise<string>;
 };
 
 export type InvalidatableServiceTokens = ServiceTokens & {

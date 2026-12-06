@@ -137,6 +137,66 @@ describe('first use', () => {
     expect(requests).toEqual([{ tokens: [WEB] }, { tokens: [INGEST] }]);
   });
 
+  it('hands a launched attempt to waitUntil at once and only once', async () => {
+    const hanging = Promise.withResolvers<MintResult>();
+    const { transport } = scripted(() => hanging.promise);
+    const tokens = client(transport);
+    const waitUntil = vi.fn();
+
+    const read = tokens.get(WEB, { waitUntil }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
+
+    hanging.resolve(unavailable({ tokens: [WEB] }));
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(await read).toMatchObject({ reason: 'unavailable' });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborting a wait rejects unavailable, removes the listener, and leaves the attempt running', async () => {
+    const answered = Promise.withResolvers<MintResult>();
+    const answer = issueAll();
+    const { transport } = scripted(() => answered.promise);
+    const tokens = client(transport);
+    const controller = new AbortController();
+    const added = vi.spyOn(controller.signal, 'addEventListener');
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const waitUntil = vi.fn();
+
+    const read = tokens.get(WEB, { waitUntil }, { signal: controller.signal }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    expect(await read).toMatchObject({ reason: 'unavailable' });
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(removed).toHaveBeenCalledTimes(1);
+    // The pending attempt was handed over at launch; aborting must not hand it over again.
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    // The attempt the aborted read started still lands and warms the cache.
+    answered.resolve(answer({ tokens: [WEB] }));
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('an already-aborted signal rejects without calling STS', async () => {
+    const { transport } = scripted(issueAll());
+    const controller = new AbortController();
+    controller.abort();
+    const error = await settleError(
+      client(transport).get(WEB, { waitUntil: vi.fn() }, { signal: controller.signal })
+    );
+    expect(error.reason).toBe('unavailable');
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it('splits a batch over 8 audiences, and two scopes of one audience, into calls STS accepts', async () => {
     const { transport, requests } = scripted(issueAll());
     const tokens = client(transport);

@@ -8,7 +8,7 @@ import {
   type OkBundle,
 } from '@kilocode/sts-contracts';
 import { SecretUnavailableError } from './errors';
-import type { Secrets, SecretsExecutionContext, SecretsSnapshot } from './types';
+import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues } from './types';
 
 /** Sends one bundle request and returns the validated result; a transport error rejects. */
 export type BundleTransport = (request: BundleRequest) => Promise<BundleResult>;
@@ -58,7 +58,7 @@ type Outcome =
 
 type CachedBundle = {
   etag: string;
-  /** Local receipt time of the last response that confirmed these values; ages the cache. */
+  /** Local receipt time of the last response that confirmed these values; ages a fresh copy. */
   receivedAt: number;
   stale: boolean;
   fetchedAt: string;
@@ -81,14 +81,13 @@ type Attempt = {
 };
 
 /**
- * An attempt this read started. Only this read awaits `settled` or hands it to `waitUntil`.
- * `wake` is set while the read sleeps in `waitFor`, so an answer wakes it at once; the one
+ * An attempt this read started. `start` hands `settled` to the read's own `waitUntil` at once.
+ * `wake` is set while the read sleeps in `waitFor`, so an answer wakes it sooner; the one
  * continuation on the call is registered in `start`, never once per poll.
  */
 type Owned = {
   attempt: Attempt;
   settled: Promise<void>;
-  pending: boolean;
   wake: (() => void) | null;
 };
 
@@ -97,7 +96,11 @@ type Failure = { error: SecretUnavailableError; count: number; retryAt: number }
 
 /** `failure` is null for the first attempt since a success, which a reader past the cache lifetime waits for. */
 type Running = { state: 'running'; attempt: Attempt; failure: Failure | null };
-type BackingOff = { state: 'backing_off'; failure: Failure };
+/**
+ * `attempt` is the one whose failure set the delay. A late `unavailable` answer from it extends
+ * `retryAt` with STS's `Retry-After`, without counting another failure.
+ */
+type BackingOff = { state: 'backing_off'; attempt: Attempt; failure: Failure };
 type Fetch = { state: 'idle' } | Running | BackingOff;
 
 type Cache =
@@ -117,8 +120,11 @@ export function createSecrets(
   requiredNames?: ReadonlySet<string>
 ): Secrets {
   let nextAttemptId = 1;
-  /** Id of the attempt whose success the cache holds; an older success never replaces it. */
-  let appliedSuccessId = 0;
+  /**
+   * Id of the attempt whose answer the cache holds, a denial included. An older answer never
+   * replaces it; a newer answer, even a success after an older attempt's denial, does.
+   */
+  let authoritativeAttemptId = 0;
   let cache: Cache = { phase: 'empty' };
   /**
    * Attempts still awaiting an answer, including timed-out ones whose success can still land.
@@ -127,15 +133,9 @@ export function createSecrets(
    */
   let inFlight = 0;
 
-  /** The attempt whose failure the cache would record; any other attempt's failure is dropped. */
-  function running(): Running | null {
-    if (cache.phase !== 'cold' && cache.phase !== 'ready') return null;
-    return cache.fetch.state === 'running' ? cache.fetch : null;
-  }
-
   function succeed(attempt: Attempt, bundle: CachedBundle): void {
-    if (cache.phase === 'denied' || attempt.id <= appliedSuccessId) return;
-    appliedSuccessId = attempt.id;
+    if (attempt.id <= authoritativeAttemptId) return;
+    authoritativeAttemptId = attempt.id;
     cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
   }
 
@@ -145,12 +145,31 @@ export function createSecrets(
     at: number,
     retryAfterMs: number
   ): void {
-    const current = running();
-    if (current === null || current.attempt !== attempt) return;
-    const count = (current.failure?.count ?? 0) + 1;
-    const failure = { error, count, retryAt: at + Math.max(backoffMs(count), retryAfterMs) };
-    if (cache.phase === 'cold') cache = { ...cache, fetch: { state: 'backing_off', failure } };
-    if (cache.phase === 'ready') cache = { ...cache, fetch: { state: 'backing_off', failure } };
+    if (cache.phase !== 'cold' && cache.phase !== 'ready') return;
+    const fetch = cache.fetch;
+    if (fetch.state === 'running') {
+      if (fetch.attempt !== attempt) return;
+      const count = (fetch.failure?.count ?? 0) + 1;
+      const failure = { error, count, retryAt: at + Math.max(backoffMs(count), retryAfterMs) };
+      const backingOff: BackingOff = { state: 'backing_off', attempt, failure };
+      if (cache.phase === 'cold') {
+        cache = { phase: 'cold', windowEndsAt: cache.windowEndsAt, fetch: backingOff };
+      } else {
+        cache = { phase: 'ready', bundle: cache.bundle, fetch: backingOff };
+      }
+      return;
+    }
+    if (fetch.state !== 'backing_off' || fetch.attempt !== attempt) return;
+    // A late answer from the attempt whose failure set the delay: STS's Retry-After can push the
+    // next attempt out, but it is not a new failure and a newer attempt stays untouched.
+    const retryAt = Math.max(fetch.failure.retryAt, at + retryAfterMs);
+    if (retryAt === fetch.failure.retryAt) return;
+    const extended: BackingOff = { ...fetch, failure: { ...fetch.failure, retryAt } };
+    if (cache.phase === 'cold') {
+      cache = { phase: 'cold', windowEndsAt: cache.windowEndsAt, fetch: extended };
+    } else {
+      cache = { phase: 'ready', bundle: cache.bundle, fetch: extended };
+    }
   }
 
   function timeOut(current: Running): void {
@@ -193,9 +212,11 @@ export function createSecrets(
         return;
       }
       case 'denied':
-        // A denial newer than the held bundle wins even when that bundle came from an older
-        // attempt's late success; a denial older than the held bundle is dropped.
-        if (attempt.id <= appliedSuccessId) return;
+        // A denial newer than every answer the cache holds wins even when an older attempt's
+        // late success already landed; a denial older than the held answer is dropped. A success
+        // newer than this denial still replaces it.
+        if (attempt.id <= authoritativeAttemptId) return;
+        authoritativeAttemptId = attempt.id;
         cache = { phase: 'denied', error: new SecretUnavailableError('denied') };
         return;
       case 'unavailable':
@@ -213,7 +234,7 @@ export function createSecrets(
   }
 
   /** Starts an attempt that the calling read owns and records it in `owned`. */
-  function start(at: number, owned: Owned[]): Attempt {
+  function start(at: number, owned: Owned[], ctx?: SecretsExecutionContext): Attempt {
     const attempt: Attempt = {
       id: nextAttemptId++,
       startedAt: at,
@@ -224,14 +245,15 @@ export function createSecrets(
       attempt,
       settled: requestBundle(transport, attempt.base?.etag).then(outcome => {
         inFlight--;
-        own.pending = false;
         apply(attempt, outcome);
         own.wake?.();
       }),
-      pending: true,
       wake: null,
     };
     owned.push(own);
+    // Register before this read can give up: a cancelled request drops the continuations of its
+    // own promises, while a joined reader may still be waiting for this attempt's answer.
+    if (ctx !== undefined) ctx.waitUntil(withinKeepAlive(own.settled));
     return attempt;
   }
 
@@ -250,8 +272,13 @@ export function createSecrets(
     for (const own of owned) own.wake = null;
   }
 
-  function usableStale(bundle: CachedBundle, at: number): CachedBundle {
-    if (at - bundle.receivedAt >= MAX_STALE_MS) {
+  /**
+   * A stale bundle is aged from `fetchedAt`, which a `not_modified` confirmation does not reset;
+   * a fresh one is aged from when this client received it.
+   */
+  function usable(bundle: CachedBundle, at: number): CachedBundle {
+    const since = bundle.stale ? Date.parse(bundle.fetchedAt) : bundle.receivedAt;
+    if (at - since >= MAX_STALE_MS) {
       throw new SecretUnavailableError('unavailable', {
         cause: new Error('the held bundle is past the 24 hour stale limit'),
       });
@@ -260,19 +287,14 @@ export function createSecrets(
   }
 
   /**
-   * Every exit, return or throw, hands this read's unanswered attempts to its own `waitUntil`,
-   * each for at most `KEEP_ALIVE_MS`: a call whose request ends is cancelled, and STS may already
-   * have written the delivery it answers. Another request's attempt is never handed over.
+   * Every attempt this read starts is handed to its own `waitUntil` in `start`, each for at most
+   * `KEEP_ALIVE_MS`: a call whose request ends is cancelled, and STS may already have written the
+   * delivery it answers. Another request's attempt is never handed over. Every return goes through
+   * `usable`, so no stale bundle outlives the 24 hour limit.
    */
   async function currentBundle(ctx?: SecretsExecutionContext): Promise<CachedBundle> {
     const owned: Owned[] = [];
-    try {
-      return await readBundle(owned);
-    } finally {
-      if (ctx !== undefined) {
-        for (const own of owned) if (own.pending) ctx.waitUntil(withinKeepAlive(own.settled));
-      }
-    }
+    return usable(await readBundle(owned, ctx), Date.now());
   }
 
   /** Settles with the call, or after `KEEP_ALIVE_MS` if it has not answered by then. */
@@ -282,7 +304,7 @@ export function createSecrets(
     return Promise.race([settled, bound.promise]).finally(() => clearTimeout(handle));
   }
 
-  async function readBundle(owned: Owned[]): Promise<CachedBundle> {
+  async function readBundle(owned: Owned[], ctx?: SecretsExecutionContext): Promise<CachedBundle> {
     const arrivedAt = Date.now();
     for (;;) {
       const at = Date.now();
@@ -293,7 +315,7 @@ export function createSecrets(
           cache = {
             phase: 'cold',
             windowEndsAt: at + FIRST_LOAD_DEADLINE_MS,
-            fetch: { state: 'running', attempt: start(at, owned), failure: null },
+            fetch: { state: 'running', attempt: start(at, owned, ctx), failure: null },
           };
           continue;
         case 'cold': {
@@ -327,7 +349,7 @@ export function createSecrets(
             continue;
           }
           if (at >= giveUpAt) throw failure.error;
-          cache = { ...cache, fetch: { state: 'running', attempt: start(at, owned), failure } };
+          cache = { ...cache, fetch: { state: 'running', attempt: start(at, owned, ctx), failure } };
           continue;
         }
         case 'ready': {
@@ -339,14 +361,14 @@ export function createSecrets(
             case 'idle':
               cache = {
                 ...cache,
-                fetch: { state: 'running', attempt: start(at, owned), failure: null },
+                fetch: { state: 'running', attempt: start(at, owned, ctx), failure: null },
               };
               continue;
             case 'backing_off':
-              if (at < fetch.failure.retryAt) return usableStale(bundle, at);
+              if (at < fetch.failure.retryAt) return bundle;
               cache = {
                 ...cache,
-                fetch: { state: 'running', attempt: start(at, owned), failure: fetch.failure },
+                fetch: { state: 'running', attempt: start(at, owned, ctx), failure: fetch.failure },
               };
               continue;
             case 'running': {
@@ -359,7 +381,7 @@ export function createSecrets(
                 await waitFor(owned, timesOutAt);
                 continue;
               }
-              return usableStale(bundle, at);
+              return bundle;
             }
           }
         }
@@ -368,25 +390,42 @@ export function createSecrets(
   }
 
   function value(bundle: CachedBundle, name: string): string {
-    const found = bundle.values[name];
-    if (found !== undefined) return found;
+    if (Object.hasOwn(bundle.values, name)) return bundle.values[name];
     throw new SecretUnavailableError(bundle.missing.has(name) ? 'missing' : 'not_granted', {
       secretName: name,
     });
   }
 
+  /** Fails a read until this workload's required names are all present and non-empty. */
+  function checkRequiredNames(bundle: CachedBundle): void {
+    if (requiredNames === undefined || bundle.checkedRequiredNames) return;
+    for (const requiredName of requiredNames) {
+      if (value(bundle, requiredName) === '') {
+        throw new SecretUnavailableError('missing', { secretName: requiredName });
+      }
+    }
+    bundle.checkedRequiredNames = true;
+  }
+
   return {
     async get(name, ctx) {
       const bundle = await currentBundle(ctx);
-      if (requiredNames !== undefined && !bundle.checkedRequiredNames) {
-        for (const requiredName of requiredNames) {
-          if (value(bundle, requiredName) === '') {
-            throw new SecretUnavailableError('missing', { secretName: requiredName });
-          }
-        }
-        bundle.checkedRequiredNames = true;
-      }
+      checkRequiredNames(bundle);
       return value(bundle, name);
+    },
+    async getMany(names, ctx): Promise<SecretsValues> {
+      const bundle = await currentBundle(ctx);
+      checkRequiredNames(bundle);
+      const wanted = new Set(names);
+      const values = Object.fromEntries(
+        Object.entries(bundle.values).filter(([name]) => wanted.has(name))
+      );
+      return {
+        etag: bundle.etag,
+        fetchedAt: bundle.fetchedAt,
+        stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
+        values,
+      };
     },
     async snapshot(ctx): Promise<SecretsSnapshot> {
       const bundle = await currentBundle(ctx);

@@ -757,24 +757,22 @@ export const establishLocalUtsSession = async (
   context: BrowserContext,
   webOrigin: string
 ): Promise<void> => {
-  if (process.env['UTS_DEV_REAL_STS'] !== 'true') {
-    return;
-  }
   const email = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
   const page = await context.newPage();
   await page.goto(
     `${webOrigin}/users/sign_in?fakeUser=${encodeURIComponent(email)}&callbackPath=%2F`
   );
   await page.close();
+  /* The issuer's own browser session, not the web cookie, is what authorize() reads. */
   await expect
     .poll(
       async () => {
-        const response = await context.request
-          .get(`${webOrigin}/api/auth/uts/session`)
-          .catch(() => null);
-        return response?.ok() === true ? response.text() : '';
+        const cookies = await context.cookies(webOrigin);
+        return cookies.some(
+          cookie => cookie.name === '__Host-uts_session' && cookie.value.length > 0
+        );
       },
       { timeout: 30_000 }
     )
-    .toContain('"status":"signed_in"');
+    .toBe(true);
 };

@@ -12,10 +12,13 @@ import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_ORG_AGENT_SCOPES } from './uts-scopes';
 import {
   clearOrgSessions,
+  deleteOrgRecord,
   listOrgSessions,
+  listRetiringOrgSessions,
   readOrgSession,
   utsOrgSessionStore,
   writeOrgSession,
+  writeRetiringOrgSession,
 } from './uts-org-session-store';
 import type { UtsAccount } from './uts-session';
 import { ACCOUNT_STORES_LOCK } from './account-lifecycle';
@@ -137,6 +140,26 @@ export function checkUtsOrgSession(
   );
 }
 
+// eslint-disable-next-line max-params -- target, identity, refresh token and grant id are separate inputs
+async function retireMintedGrant(
+  target: UtsTarget,
+  identity: { accountId: string; organizationId: string },
+  refreshToken: string,
+  grantId: string | null
+): Promise<void> {
+  try {
+    await revokeGrant(target, refreshToken);
+  } catch {
+    await writeRetiringOrgSession(target.environment, identity, {
+      accountId: identity.accountId,
+      grantId,
+      kind: 'revoking',
+      organizationId: identity.organizationId,
+      refreshToken,
+    });
+  }
+}
+
 /**
  * One organization's authorization: the issuer receives the organization id and exactly the two
  * Cloud Agent scopes, so the resulting grant can act only in that organization. A grant that
@@ -149,7 +172,8 @@ export async function signInUtsOrg(
   accountId: string,
   personalGrantId: string,
   organizationId: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  isAccountCleanupPending: () => Promise<boolean>
 ): Promise<UtsOrgSessionStatus> {
   if ((await readOrgSession(target.environment, accountId, organizationId)) !== undefined) {
     return checkUtsOrgSession(target, accountId, organizationId, signal);
@@ -184,12 +208,20 @@ export async function signInUtsOrg(
   const { refreshToken } = minted;
 
   return navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
-    if (signal.aborted) {
-      /* The window closed after the exchange: never drop the minted credential unredeemed. */
-      await revokeGrant(target, refreshToken).catch(() => {});
+    const recordIdentity = { accountId, organizationId };
+    const retireAndEnd = async (): Promise<UtsOrgSessionStatus> => {
+      await retireMintedGrant(target, recordIdentity, refreshToken, minted.account.grantId);
       return { kind: 'signedOut', reason: 'expired' };
-    }
-    return navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
+    };
+    try {
+      if (signal.aborted) {
+        /* The window closed after the exchange: never drop the minted credential unredeemed. */
+        return await retireAndEnd();
+      }
+      if (await isAccountCleanupPending().catch(() => true)) {
+        /* A durable cleanup owns this account: no new org grant may land. */
+        return await retireAndEnd();
+      }
       const personal = await readSession(target.environment).catch(() => null);
       if (
         personal?.kind !== 'active' ||
@@ -197,19 +229,39 @@ export async function signInUtsOrg(
         personal.account.subject !== accountId
       ) {
         /* The account ended or changed while the authorization window was open. */
-        await revokeGrant(target, refreshToken).catch(() => {});
-        return { kind: 'signedOut', reason: 'expired' };
+        return await retireAndEnd();
+      }
+      /* Finish or preserve any earlier retire-and-persist record before admitting a newcomer. */
+      for (const { key, record } of await listRetiringOrgSessions(target.environment, recordIdentity)) {
+        try {
+          // eslint-disable-next-line no-await-in-loop -- records are retired one at a time
+          await revokeGrant(target, record.refreshToken);
+          // eslint-disable-next-line no-await-in-loop -- the live record is deleted with its key
+          await deleteOrgRecord(target.environment, key);
+        } catch {
+          // eslint-disable-next-line no-await-in-loop -- the newcomer is retired inside the lock
+          return await retireAndEnd();
+        }
       }
       const existing = await readOrgSession(target.environment, accountId, organizationId);
-      if (existing !== undefined && existing.kind === 'active') {
-        /* Another exchange won while this window was open: keep the winner. */
-        await revokeGrant(target, refreshToken).catch(() => {});
-        return checkOrgGrant(target, accountId, organizationId, signal);
+      if (existing !== undefined) {
+        if (existing.kind === 'active') {
+          /* Another exchange won while this window was open: keep the winner. */
+          await retireMintedGrant(target, recordIdentity, refreshToken, minted.account.grantId);
+          return await checkOrgGrant(target, accountId, organizationId, signal);
+        }
+        /* A legacy revoking row occupies the slot: finish it or preserve it. */
+        try {
+          await revokeGrant(target, existing.refreshToken);
+          await clearOrgGrant(target, accountId, organizationId);
+        } catch {
+          return await retireAndEnd();
+        }
       }
       try {
         await writeOrgSession(
           target.environment,
-          { accountId, organizationId },
+          recordIdentity,
           {
             account: { grantId: minted.account.grantId, subject: minted.account.subject },
             keys,
@@ -220,18 +272,7 @@ export async function signInUtsOrg(
           signal
         );
       } catch {
-        try {
-          await revokeGrant(target, refreshToken);
-          await clearOrgGrant(target, accountId, organizationId);
-        } catch {
-          await writeOrgSession(target.environment, { accountId, organizationId }, {
-            accountId,
-            grantId: minted.account.grantId,
-            kind: 'revoking',
-            organizationId,
-            refreshToken,
-          });
-        }
+        await retireMintedGrant(target, recordIdentity, refreshToken, minted.account.grantId);
         return { kind: 'signedOut' };
       }
       for (const [scope, token] of minted.tokens) {
@@ -248,7 +289,13 @@ export async function signInUtsOrg(
         recheckAt: minted.account.expiresAt,
         subject: minted.account.subject,
       };
-    });
+    } catch {
+      /* The pre-write read failed: retire the minted grant before leaving the lock. */
+      await retireMintedGrant(target, recordIdentity, refreshToken, minted.account.grantId).catch(
+        () => {}
+      );
+      return { kind: 'signedOut', reason: 'issuer' };
+    }
   });
 }
 

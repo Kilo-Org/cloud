@@ -13,6 +13,7 @@ export function utsOrgSessionStore(environment: UtsEnvironment): string {
 }
 
 const objectStore = 'sessions';
+const recordKeySchema = z.string();
 
 const keysSchema = z.object({
   privateKey: z.instanceof(CryptoKey).refine(key => key.type === 'private' && !key.extractable),
@@ -206,6 +207,107 @@ export async function writeOrgSession(
   if (record === undefined) {
     notify(environment, identity);
   }
+}
+
+/** A retire-and-persist record never shares the key of the live grant it could not revoke. */
+export function retiringRecordKey(identity: OrgRecordIdentity, grantId: string | null): string {
+  return `${orgRecordKey(identity.accountId, identity.organizationId)}:revoking:${grantId ?? 'unknown'}`;
+}
+
+// eslint-disable-next-line max-params -- environment, key, record and abort signal are separate inputs
+async function writeAt(
+  environment: UtsEnvironment,
+  key: string,
+  record?: OrgSessionRecord,
+  signal?: AbortSignal
+): Promise<void> {
+  const checked = record === undefined ? undefined : recordSchema.parse(record);
+  const database = await openStore(environment);
+  try {
+    signal?.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const transaction = database.transaction(objectStore, 'readwrite');
+    transaction.addEventListener(
+      'complete',
+      () => {
+        resolve();
+      },
+      { once: true }
+    );
+    transaction.addEventListener(
+      'abort',
+      () => {
+        reject(transaction.error);
+      },
+      { once: true }
+    );
+    const store = transaction.objectStore(objectStore);
+    if (checked === undefined) {
+      store.delete(key);
+    } else {
+      store.put(checked, key);
+    }
+    await promise;
+  } finally {
+    database.close();
+  }
+}
+
+export async function writeRetiringOrgSession(
+  environment: UtsEnvironment,
+  identity: OrgRecordIdentity,
+  record: Extract<OrgSessionRecord, { kind: 'revoking' }>
+): Promise<void> {
+  await writeAt(environment, retiringRecordKey(identity, record.grantId ?? null), record);
+}
+
+export async function listRetiringOrgSessions(
+  environment: UtsEnvironment,
+  identity: OrgRecordIdentity
+): Promise<readonly { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[]> {
+  const database = await openStore(environment);
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<{ keys: IDBValidKey[]; values: unknown[] }>();
+    const transaction = database.transaction(objectStore);
+    const store = transaction.objectStore(objectStore);
+    const keysRequest = store.getAllKeys();
+    const valuesRequest = store.getAll();
+    transaction.addEventListener(
+      'complete',
+      () => {
+        resolve({ keys: keysRequest.result, values: valuesRequest.result });
+      },
+      { once: true }
+    );
+    transaction.addEventListener(
+      'error',
+      () => {
+        reject(transaction.error);
+      },
+      { once: true }
+    );
+    const { keys, values } = await promise;
+    const found: { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[] = [];
+    for (const [index, key] of keys.entries()) {
+      const record = recordSchema.safeParse(values[index]);
+      if (
+        record.success &&
+        record.data.kind === 'revoking' &&
+        record.data.accountId === identity.accountId &&
+        record.data.organizationId === identity.organizationId
+      ) {
+        const keyText = recordKeySchema.parse(key);
+        found.push({ key: keyText, record: record.data });
+      }
+    }
+    return found;
+  } finally {
+    database.close();
+  }
+}
+
+export async function deleteOrgRecord(environment: UtsEnvironment, key: string): Promise<void> {
+  await writeAt(environment, key);
 }
 
 /** Every organization grant of one account, for a remote retirement before deletion. */

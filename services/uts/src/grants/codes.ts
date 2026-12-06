@@ -38,6 +38,14 @@ import { endGrant } from './end';
 import { consumeProof, roleAllowsScopes, selectTokenScopes } from './refresh-queries';
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
 
+async function orgSsoRequired(tx: UtsDb, orgId: string): Promise<boolean> {
+  const [policy] = await tx
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(orgSsoPolicies)
+    .where(eq(orgSsoPolicies.orgId, orgId));
+  return policy?.enforcement === 'required';
+}
+
 async function authority(
   tx: UtsDb,
   accountId: string,
@@ -147,7 +155,11 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   ) {
     return { outcome: 'invalid_scope' };
   }
-  const requiresProof = mcp || mobile || extension || cliOrg?.kind === 'required';
+  const requiresProof =
+    mcp ||
+    mobile ||
+    (extension && orgId !== null && (await orgSsoRequired(tx, orgId))) ||
+    cliOrg?.kind === 'required';
   const proof =
     requiresProof && browserSessionId !== null && orgId !== null
       ? await selectedOrgSsoFromBrowser(
@@ -277,14 +289,15 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         }
       } else if (
         source.orgId === null ||
-        !(await selectedOrgSsoIsCurrent(
-          tx,
-          source.accountId,
-          source.orgId,
-          source.selectedSsoConnection,
-          source.selectedSsoOrganization,
-          source.selectedSsoActivation
-        ))
+        ((await orgSsoRequired(tx, source.orgId)) &&
+          !(await selectedOrgSsoIsCurrent(
+            tx,
+            source.accountId,
+            source.orgId,
+            source.selectedSsoConnection,
+            source.selectedSsoOrganization,
+            source.selectedSsoActivation
+          )))
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }

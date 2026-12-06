@@ -1,6 +1,7 @@
-import { browser } from '#imports';
+import { browser, storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+import { readPendingCleanup } from '@/src/shared/account-lifecycle';
 import type { AccountGrant } from '@/src/shared/account-lifecycle';
 import { onOrgSessionChange, orgSessionChanges } from '@/src/shared/uts-org-session-store';
 import { checkUtsOrgSession, signInUtsOrg } from '@/src/shared/uts-org-session';
@@ -125,7 +126,14 @@ export const useOrgGrant = (
           accountId,
           personalGrantId,
           organizationId,
-          capture.signal
+          capture.signal,
+          async () => {
+            try {
+              return (await readPendingCleanup(storage)) !== null;
+            } catch {
+              return true;
+            }
+          }
         );
         if (capture.signal.aborted) {
           return;

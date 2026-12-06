@@ -15,6 +15,7 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { errorName } from '../dos/common';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 
@@ -67,6 +68,21 @@ export const DB_MIGRATION_LEASE_DENIAL_REASONS = [
 ] as const;
 export type DbMigrationLeaseDenialReason = (typeof DB_MIGRATION_LEASE_DENIAL_REASONS)[number];
 
+/** Whether the caller asked to create a CI credential or revoke it. */
+export type CiCredentialOperation = 'create' | 'revoke';
+
+/**
+ * What a deploy-token or DB migration lease denial asked for. Rows in flight from a version
+ * before `operation` existed carry only the id a revoke names, so that id decides for them.
+ */
+export function denialOperation(
+  denial: DeployTokenDenial | DbMigrationLeaseDenial
+): CiCredentialOperation {
+  if (denial.operation !== undefined) return denial.operation;
+  const id = denial.kind === 'deploy_token' ? denial.tokenId : denial.leaseId;
+  return id === undefined ? 'create' : 'revoke';
+}
+
 type DenialBase = {
   /** `worker-binding` for a Worker's STS binding; `http` for a provider token on a route. */
   channel: 'worker-binding' | 'http';
@@ -96,6 +112,11 @@ export type TokenDenial = DenialBase & {
 export type DeployTokenDenial = DenialBase & {
   kind: 'deploy_token';
   reason: DeployTokenDenialReason;
+  /**
+   * What the caller asked for. Absent on rows from before the field existed; `denialOperation`
+   * infers it from the revoke id.
+   */
+  operation?: CiCredentialOperation;
   tokenId?: string;
 };
 
@@ -109,6 +130,11 @@ export type GithubAppTokenDenial = DenialBase & {
 export type DbMigrationLeaseDenial = DenialBase & {
   kind: 'db_migration_lease';
   reason: DbMigrationLeaseDenialReason;
+  /**
+   * What the caller asked for. Absent on rows from before the field existed; `denialOperation`
+   * infers it from the revoke id.
+   */
+  operation?: CiCredentialOperation;
   target?: DbMigrationLeaseTarget;
   leaseId?: string;
 };
@@ -147,6 +173,7 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     ...DenialBaseSchema,
     kind: z.literal('deploy_token'),
     reason: z.enum(DEPLOY_TOKEN_DENIAL_REASONS),
+    operation: z.enum(['create', 'revoke']).optional(),
     tokenId: CloudflareTokenIdSchema.optional(),
   }),
   z.strictObject({
@@ -158,6 +185,7 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     ...DenialBaseSchema,
     kind: z.literal('db_migration_lease'),
     reason: z.enum(DB_MIGRATION_LEASE_DENIAL_REASONS),
+    operation: z.enum(['create', 'revoke']).optional(),
     target: DbMigrationLeaseTargetSchema.optional(),
     leaseId: DbMigrationLeaseIdSchema.optional(),
   }),
@@ -185,6 +213,7 @@ export function denialKey(denial: Denial): string {
       denial.channel,
       denial.reason,
       denial.actor,
+      denialOperation(denial),
       denial.tokenId ?? null,
       claims,
     ]);
@@ -204,6 +233,7 @@ export function denialKey(denial: Denial): string {
       denial.channel,
       denial.reason,
       denial.actor,
+      denialOperation(denial),
       denial.target ?? null,
       denial.leaseId ?? null,
       claims,
@@ -212,11 +242,15 @@ export function denialKey(denial: Denial): string {
   return JSON.stringify([denial.channel, denial.reason, denial.actor, claims]);
 }
 
-/** The row that counts a reason's denials past the per-minute distinct limit. */
+/** The row that counts a reason's denials past the per-minute distinct limit, per channel. */
 export function overflowKey(denial: Denial): string {
+  const channel = denial.channel;
+  if (denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease') {
+    return `overflow:${channel}:${denial.kind}:${denialOperation(denial)}:${denial.reason}`;
+  }
   return denial.kind === undefined || denial.kind === 'bundle'
-    ? `overflow:${denial.reason}`
-    : `overflow:${denial.kind}:${denial.reason}`;
+    ? `overflow:${channel}:${denial.reason}`
+    : `overflow:${channel}:${denial.kind}:${denial.reason}`;
 }
 
 /** What an overflow row records: the kind, channel and reason, no actor details. */
@@ -226,11 +260,21 @@ export function overflowDenial(denial: Denial): Denial {
     case 'token':
       return { ...base, kind: 'token', reason: denial.reason };
     case 'deploy_token':
-      return { ...base, kind: 'deploy_token', reason: denial.reason };
+      return {
+        ...base,
+        kind: 'deploy_token',
+        reason: denial.reason,
+        operation: denialOperation(denial),
+      };
     case 'github_app_token':
       return { ...base, kind: 'github_app_token', reason: denial.reason };
     case 'db_migration_lease':
-      return { ...base, kind: 'db_migration_lease', reason: denial.reason };
+      return {
+        ...base,
+        kind: 'db_migration_lease',
+        reason: denial.reason,
+        operation: denialOperation(denial),
+      };
     default:
       return { ...base, reason: denial.reason };
   }
@@ -238,6 +282,19 @@ export function overflowDenial(denial: Denial): Denial {
 
 /** Distinct denials one isolate sends per minute before it counts the rest as overflow. */
 export const MAX_ISOLATE_DISTINCT_PER_MINUTE = 100;
+
+/**
+ * Overflow rows one minute can hold: one per kind and reason per channel, and one per operation
+ * for the two kinds that carry one. DenialBuffer's per-minute cap lets a batch hold this many
+ * overflow entries past the distinct ones, so the denial object's validation accepts every batch
+ * the buffer can build.
+ */
+export const MAX_OVERFLOW_KEYS =
+  (BUNDLE_DENIED_REASONS.length +
+    TOKEN_DENIED_REASONS.length +
+    GITHUB_APP_TOKEN_DENIAL_REASONS.length) *
+    2 +
+  (DEPLOY_TOKEN_DENIAL_REASONS.length + DB_MIGRATION_LEASE_DENIAL_REASONS.length) * 4;
 
 /**
  * Denials sent in one record call: `count` occurrences of `denial` (or of its reason when
@@ -262,20 +319,21 @@ export const DenialCountsSchema: z.ZodType<DenialCount[]> = z
     })
   )
   .min(1)
-  .max(MAX_RETRY_ENTRIES + MAX_ISOLATE_DISTINCT_PER_MINUTE + 8);
+  .max(MAX_RETRY_ENTRIES + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS);
 
 export function utcMinute(time: number): string {
   return new Date(time).toISOString().slice(0, 16);
+}
+
+/** The key an entry merges on: the overflow row of a reason, or the distinct denial. */
+function entryKey(count: { denial: Denial; overflow: boolean }): string {
+  return count.overflow ? overflowKey(count.denial) : denialKey(count.denial);
 }
 
 /**
  * One distinct denial of the current minute. `unsent` counts occurrences not yet handed to the
  * denial object; `sent` is false until a send of this entry succeeded or is in flight.
  */
-function entryKey(count: { denial: Denial; overflow: boolean }): string {
-  return count.overflow ? overflowKey(count.denial) : denialKey(count.denial);
-}
-
 type Pending = {
   minute: string;
   denial: Denial;
@@ -283,6 +341,9 @@ type Pending = {
   unsent: number;
   sent: boolean;
 };
+
+/** One denial-object hop: the counts of this batch, sent to the denial object of the caller's env. */
+type DenialSend = (counts: DenialCount[]) => Promise<void>;
 
 /**
  * Merges identical denials in one isolate per minute before the denial object hop. The first
@@ -294,8 +355,8 @@ type Pending = {
  * starts a backoff (10 s, doubling to 60 s, reset by a success) during which every denial is only
  * counted; the first denial after it sends everything held. So an isolate makes at most one hop
  * per backoff period while the denial object fails. Past `MAX_ISOLATE_DISTINCT_PER_MINUTE` distinct
- * denials a minute, further ones are counted per kind and reason as overflow. Counts still pending
- * when the isolate ends are lost.
+ * denials a minute, further ones are counted per channel, kind and reason as overflow. Counts still
+ * pending when the isolate ends are lost.
  */
 export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
@@ -305,16 +366,16 @@ export class DenialBuffer {
   private holdUntil = 0;
 
   constructor(
-    private readonly send: (counts: DenialCount[]) => Promise<void>,
     private readonly now: () => number,
     private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {}
   ) {}
 
   /**
    * Returns the hop to run after the response, or null when these denials only add to counts.
-   * While a backoff after a failed send runs, every denial is only counted.
+   * While a backoff after a failed send runs, every denial is only counted. `send` is the calling
+   * request's hop, never captured: the buffer outlives the request that first used it.
    */
-  add(...denials: Denial[]): Promise<void> | null {
+  add(send: DenialSend, ...denials: Denial[]): Promise<void> | null {
     const now = this.now();
     const minute = utcMinute(now);
     for (const [key, entry] of this.pending) {
@@ -346,7 +407,7 @@ export class DenialBuffer {
       batch.push(this.countOf(waiting));
       waiting.sent = true;
     }
-    return batch.length > 0 ? this.dispatch(batch) : null;
+    return batch.length > 0 ? this.dispatch(send, batch) : null;
   }
 
   /** Moves an entry's unsent occurrences into a count for the batch. */
@@ -361,9 +422,9 @@ export class DenialBuffer {
     return count;
   }
 
-  private async dispatch(batch: DenialCount[]): Promise<void> {
+  private async dispatch(send: DenialSend, batch: DenialCount[]): Promise<void> {
     try {
-      await this.send(batch);
+      await send(batch);
       this.failures = 0;
       this.holdUntil = 0;
     } catch (error) {
@@ -420,18 +481,17 @@ export function recordDenial(
   let buffer = buffers.get(config.environment);
   if (buffer === undefined) {
     buffer = new DenialBuffer(
-      counts => getDenialStub(env, config).record(counts),
       () => Date.now(),
       (error, counts) => {
         console.error('sts: denials could not be recorded; kept for the next hop', {
           denials: counts.length,
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorName(error),
         });
       }
     );
     buffers.set(config.environment, buffer);
   }
-  return buffer.add(...recordable);
+  return buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
 }
 
 /** Test seam: forgets every isolate buffer, so a test's first denial is sent again. */

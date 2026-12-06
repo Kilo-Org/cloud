@@ -14,6 +14,10 @@ import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -268,6 +272,8 @@ export async function handleLlmProxyRequest(
           // primary: the same payer may have just been debited by an earlier case request.
           noAutoTopUp: Boolean(benchmark),
           fresh: Boolean(benchmark),
+          // An organization bot key pays from the organization balance, never a member allowance.
+          organizationBot: isOrganizationBot(caller.botId),
         })
       : anonymousBalance
   );
@@ -275,7 +281,10 @@ export async function handleLlmProxyRequest(
     if (caller.kind !== 'signed-in' || !caller.organizationId) return null;
     return await getOrganizationGroupPolicyContext({
       organizationId: caller.organizationId,
-      subject: { type: 'member', kiloUserId: caller.user.id },
+      // An organization bot key inherits organization-level policy, never a member's groups.
+      subject: isOrganizationBot(caller.botId)
+        ? { type: 'defaultAccess' }
+        : { type: 'member', kiloUserId: caller.user.id },
       fromDb: readDb,
     });
   });
@@ -454,6 +463,11 @@ export async function handleLlmProxyRequest(
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
+  // Every personal accounting field names the request's principal, never the funding member.
+  const principalKiloUserId =
+    isOrganizationBot(botId) && organizationId
+      ? organizationBotUsageUserId(organizationId)
+      : user.id;
 
   // Resolve the header-derived usage fields once here so decide, usage, and the
   // classifier-overhead billing below share one read.
@@ -469,7 +483,7 @@ export async function handleLlmProxyRequest(
     : signedInBouncerRequest({
         ip: clientIp,
         ja4Digest,
-        userId: user.id,
+        userId: principalKiloUserId,
         organizationId,
         feature,
       });
@@ -658,7 +672,8 @@ export async function handleLlmProxyRequest(
       request: requestBodyParsed,
       requestedModel: effectiveModelIdLowerCased,
       fraudHeaders,
-      userId: user.id,
+      // Upstream safety attribution names the request's principal, never the funding member.
+      userId: principalKiloUserId,
       organizationId: organizationId ?? null,
       sessionId: headers.sessionId,
       taskId: headers.taskId,
@@ -717,7 +732,7 @@ export async function handleLlmProxyRequest(
               microdollarUsageId: usageId,
               benchmarkCase: Boolean(benchmark),
               organizationId,
-              kiloUserId: user.id,
+              kiloUserId: principalKiloUserId,
               apiKind: requestBodyParsed.kind,
               clientRequestId: headers.clientRequestId,
             },

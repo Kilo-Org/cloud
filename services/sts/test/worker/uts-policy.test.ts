@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SecretsBroker } from '../../src/broker';
-import { policyFor, policyIndex } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
 import { config, env } from './test-env';
 
@@ -48,7 +48,7 @@ const ROTATION_SECRETS = [
 ];
 
 it('allows only the login rotation caller to read its scoped production bundle', () => {
-  const rotation = policyFor('production', 'uts-login-rotation');
+  const rotation = policyIndex.get('production', 'uts-login-rotation');
   if (rotation === null) throw new Error('expected a login rotation policy');
   expect(rotation.identity).toEqual({ kind: 'worker-binding' });
   expect(rotation.audiences).toEqual([]);
@@ -75,7 +75,7 @@ describe('the uts policy', () => {
   it.each(['staging', 'production'] as const)(
     'grants exactly the UTS runtime secrets over a worker binding in %s, from /workloads/uts',
     environment => {
-      const policy = policyFor(environment, 'uts');
+      const policy = policyIndex.get(environment, 'uts');
       const production = environment === 'production';
       expect(policy).toEqual({
         workload: 'uts',

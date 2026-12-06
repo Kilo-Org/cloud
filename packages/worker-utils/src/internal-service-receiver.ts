@@ -7,6 +7,7 @@ import {
   type FailureReason,
   type Verifier,
 } from '@kilocode/verify';
+import { z } from 'zod';
 import { observeInternalAuth, type InternalAuthSink } from './internal-auth-observation';
 
 export { inspectBearerScope, type BearerInspection } from '@kilocode/verify';
@@ -43,10 +44,13 @@ const ACCEPTANCE: Readonly<Record<InternalCredentialAcceptMode, Acceptance>> = {
   'sts-only': { legacy: false, sts: true },
 };
 
+const InternalCredentialAcceptModeSchema = z.enum(INTERNAL_CREDENTIAL_ACCEPT_MODES);
+
 /** The credentials `mode` admits, or null when the value is outside the closed set. */
 export function internalCredentialAcceptance(mode: string | undefined): Acceptance | null {
   if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(ACCEPTANCE, mode) ? ACCEPTANCE[mode as InternalCredentialAcceptMode] : null;
+  const parsed = InternalCredentialAcceptModeSchema.safeParse(mode);
+  return parsed.success ? ACCEPTANCE[parsed.data] : null;
 }
 
 /**

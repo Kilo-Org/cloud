@@ -1,8 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
   BundleRequestSchema,
+  JWKS_PATH,
   LOCAL_STS_ISSUER,
+  STS_BUNDLE_HTTP_PATH,
   STS_SCOPE_REGISTRY,
+  STS_TOKEN_HTTP_PATH,
   scopeAudience,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -14,7 +17,15 @@ import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
 import { loadPolicies } from './policy/load';
 
-export { DenialDO, DeployTokenDO, SignerDO, TokenKeySetDO, TokenSignerDO } from './index';
+export {
+  DbMigrationLeaseDO,
+  DenialDO,
+  DeployTokenDO,
+  GithubAppTokenDO,
+  SignerDO,
+  TokenKeySetDO,
+  TokenSignerDO,
+} from './index';
 
 const scopes = {
   ...STS_SCOPE_REGISTRY,
@@ -83,13 +94,13 @@ export default {
     if (url.origin !== LOCAL_STS_ISSUER || env.STS_ISSUER !== LOCAL_STS_ISSUER) {
       return new Response(null, { status: 403 });
     }
-    if (
-      request.method === 'GET' &&
-      [MANAGER_JWKS_PATH, '/.well-known/jwks.json'].includes(url.pathname)
-    ) {
+    if (request.method === 'GET' && [MANAGER_JWKS_PATH, JWKS_PATH].includes(url.pathname)) {
       return await handleRequest(request, env, ctx, authority);
     }
-    if (request.method !== 'POST' || !['/v1/token', '/v1/bundle'].includes(url.pathname)) {
+    if (
+      request.method !== 'POST' ||
+      ![STS_TOKEN_HTTP_PATH, STS_BUNDLE_HTTP_PATH].includes(url.pathname)
+    ) {
       return new Response(null, { status: 404 });
     }
     const caller = localCaller(request, env);
@@ -104,7 +115,7 @@ export default {
       return new Response(null, { status: 400 });
     }
     const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
-    if (url.pathname === '/v1/token') {
+    if (url.pathname === STS_TOKEN_HTTP_PATH) {
       return mintResponse(await serveWorkerMint(env, config, caller, body, waitUntil, authority));
     }
     const parsed = BundleRequestSchema.safeParse(body);

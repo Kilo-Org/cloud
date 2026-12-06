@@ -35,6 +35,7 @@ import {
   allowsInferenceProviderUserByok,
   getEffectiveModelDecision,
   isModelAllowedForProviderKey,
+  resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
   type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
@@ -247,14 +248,22 @@ export async function collectDataCollectionRequiredAutoRoutingModelIds(
 // The gateway evaluation for named candidates, served to the auto-routing worker's CLI path.
 // A CLI request carries no provider privacy of its own, so only the organization's
 // data-collection setting can deny data-collection-required models.
+/** The wire request plus a local-only flag for the Gateway's organization bot principal. */
+export type GatewayDeniedModelsRequest = AutoRoutingDeniedModelsRequest & {
+  organizationBot?: boolean;
+};
+
 export async function deniedAutoRoutingModelIdsForMember(
-  request: AutoRoutingDeniedModelsRequest
+  request: GatewayDeniedModelsRequest
 ): Promise<string[]> {
-  const policy = await resolveOrganizationMemberModelPolicy({
-    organizationId: request.organizationId,
-    kiloUserId: request.userId,
-    fromDb: readDb,
-  });
+  // An organization bot key is not a member: organization-level policy only.
+  const policy = request.organizationBot
+    ? await resolveOrganizationDefaultModelPolicy({ organizationId: request.organizationId })
+    : await resolveOrganizationMemberModelPolicy({
+        organizationId: request.organizationId,
+        kiloUserId: request.userId,
+        fromDb: readDb,
+      });
   const candidateIds = [...new Set(request.modelIds.filter(id => !isVirtualAutoModelId(id)))];
   const [deniedByPolicy, deniedByPrivacy, deniedByGatewaySettings] = await Promise.all([
     deniedAutoRoutingCandidates(policy, candidateIds),

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
 
-// `stsServiceTokenIfHeld` over the real `createHttpServiceTokens` client: only the network (the STS
-// mint call) and the Vercel identity are faked. A held token must come back as a token, never as
-// `not_held`: the client answers it within microtasks (see `HELD_TOKEN_MARGIN_SECONDS`).
+// `stsServiceTokenIfHeldFrom` over the real `createHttpServiceTokens` client: only the network
+// (the STS mint call) and the Vercel identity are faked. A held token must come back as a token,
+// never as `not_held`: the client answers it within microtasks (see `HELD_TOKEN_MARGIN_SECONDS`).
 
 const mockWaitUntil = jest.fn<void, [Promise<unknown>]>();
 jest.mock('@vercel/functions', () => ({
@@ -63,10 +63,12 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('stsServiceTokenIfHeld over the real token client', () => {
+describe('stsServiceTokenIfHeldFrom over the real token client', () => {
   test('a cold read answers not_held at once; once minted, a held token is returned', async () => {
-    const { stsServiceTokenIfHeld } = await freshModule();
-    await expect(stsServiceTokenIfHeld('production', STS_O11Y_API_METRICS_WRITE)).resolves.toEqual({
+    const { stsServiceTokenIfHeldFrom } = await freshModule();
+    await expect(
+      stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
+    ).resolves.toEqual({
       kind: 'not_held',
     });
 
@@ -81,20 +83,22 @@ describe('stsServiceTokenIfHeld over the real token client', () => {
 
     for (let i = 0; i < 3; i++) {
       await expect(
-        stsServiceTokenIfHeld('production', STS_O11Y_API_METRICS_WRITE)
+        stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
       ).resolves.toEqual({ kind: 'token', token: 'held-token-1' });
     }
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   test('a held token past its renewal point is returned while the renewal runs on', async () => {
-    const { stsServiceTokenIfHeld } = await freshModule();
-    await stsServiceTokenIfHeld('production', STS_O11Y_API_METRICS_WRITE);
+    const { stsServiceTokenIfHeldFrom } = await freshModule();
+    await stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE);
     await settleBackground();
 
     // 250 s into a 300 s token: past renewal (240 s), inside the usable window (270 s).
     const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 250_000);
-    await expect(stsServiceTokenIfHeld('production', STS_O11Y_API_METRICS_WRITE)).resolves.toEqual({
+    await expect(
+      stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
+    ).resolves.toEqual({
       kind: 'token',
       token: 'held-token-1',
     });
@@ -102,14 +106,16 @@ describe('stsServiceTokenIfHeld over the real token client', () => {
 
     await settleBackground();
     expect(mockFetch).toHaveBeenCalledTimes(2);
-    await expect(stsServiceTokenIfHeld('production', STS_O11Y_API_METRICS_WRITE)).resolves.toEqual({
+    await expect(
+      stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
+    ).resolves.toEqual({
       kind: 'token',
       token: 'held-token-2',
     });
   });
 
   test('a refusal the client already holds is failed, not not_held', async () => {
-    const { stsServiceTokenIfHeld } = await freshModule();
+    const { stsServiceTokenIfHeldFrom } = await freshModule();
     const request = { audience: 'o11y', scope: 'o11y:alerting.read' };
     mockFetch.mockImplementation(async () =>
       Response.json({
@@ -117,12 +123,12 @@ describe('stsServiceTokenIfHeld over the real token client', () => {
         tokens: [{ status: 'denied', ...request, reason: 'scope_not_allowed' }],
       })
     );
-    await expect(stsServiceTokenIfHeld('production', request)).resolves.toEqual({
+    await expect(stsServiceTokenIfHeldFrom(STS_ISSUERS.production, request)).resolves.toEqual({
       kind: 'not_held',
     });
     await settleBackground();
 
-    const refused = await stsServiceTokenIfHeld('production', request);
+    const refused = await stsServiceTokenIfHeldFrom(STS_ISSUERS.production, request);
     expect(refused.kind).toBe('failed');
     expect(refused.kind === 'failed' ? refused.error : null).toMatchObject({
       name: 'ServiceTokenError',

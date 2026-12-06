@@ -24,6 +24,9 @@ export const MAX_AUDIENCES_PER_MINT = 8;
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
 
+/** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
+export const STS_TOKEN_HTTP_PATH = '/v1/token';
+
 /** The `iss` of STS-issued tokens, per environment; equals `STS_ISSUER` in `services/sts/wrangler.jsonc`. */
 export const STS_ISSUERS: Readonly<Record<StsEnvironment, string>> = {
   staging: 'https://sts-staging.kiloapps.io',

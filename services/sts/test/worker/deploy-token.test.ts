@@ -914,7 +914,7 @@ describe('mint', () => {
   it('recovers a lost manager assertion response on a fresh stub in the original deploy mint', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+    const { namespace, attempts, signedAssertions } = failManagerSigning(
       Object.assign(new Error('signer reply lost'), { retryable: true }),
       { failures: 1, timing: 'after-signing' }
     );
@@ -932,7 +932,6 @@ describe('mint', () => {
     expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
     expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
     expect(signedAssertions).toHaveLength(2);
-    expect(legacySign).not.toHaveBeenCalled();
     expect(cloudflare.creates()).toHaveLength(1);
     expect((await tokenEvents()).map(event => event.type)).toEqual([
       'ai.kilo.sts.deploy_token.minted',
@@ -952,7 +951,7 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(2);
     const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
-    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+    const { namespace, attempts, signedAssertions } = failManagerSigning(
       Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
       { failures: tries, timing: 'before-dispatch' }
     );
@@ -979,7 +978,6 @@ describe('mint', () => {
       expect(identity).toEqual(attempts[0]?.identity);
     }
     expect(signedAssertions).toHaveLength(0);
-    expect(legacySign).not.toHaveBeenCalled();
     expect(cloudflare.creates()).toHaveLength(2);
     // The reservation was given back: the failed attempt left no row for the run.
     expect(
@@ -2366,7 +2364,7 @@ dynamic:${value.grant}
     const grant = index.get('production', 'ci-deploy-x')?.dynamic[0];
     expect(grant).toMatchObject({ grant: 'cloudflare-deploy', ttlSeconds: 3600, zones: [] });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa:',
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::["x"]:[]`,
     ]);
   });
 
@@ -2383,7 +2381,7 @@ dynamic:${value.grant}
       intendedScripts: [],
     });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa::run40',
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::[]:[]:run40`,
     ]);
   });
 

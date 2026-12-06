@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebhookGate } from '../../src/infisical/webhook';
+import { WEBHOOK_SECRET_TTL_MS, WebhookGate } from '../../src/infisical/webhook';
 import { signWebhook, webhookBody } from './webhook';
 
 const SECRET = 'webhook-secret-from-the-refresher';
@@ -7,7 +7,7 @@ const SECRET = 'webhook-secret-from-the-refresher';
 function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
   let clock = Date.now();
   let loads = 0;
-  const instance = new WebhookGate({
+  const request = {
     loadSecret: async () => {
       loads += 1;
       if (options?.failLoads?.()) throw new Error('refresher unavailable');
@@ -15,10 +15,10 @@ function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
     },
     projectId: 'test-project-id',
     environmentSlug: 'staging',
-    now: () => clock,
-  });
+  };
+  const instance = new WebhookGate({ now: () => clock });
   return {
-    verify: (body: string, signature: string | null) => instance.verify(body, signature),
+    verify: (body: string, signature: string | null) => instance.verify(body, signature, request),
     loads: () => loads,
     advance: (ms: number) => {
       clock += ms;
@@ -75,6 +75,31 @@ describe('webhook gate', () => {
     expect(subject.loads()).toBe(2);
   });
 
+  it('reloads a rotated secret after its TTL, without a failed signature', async () => {
+    let current = SECRET;
+    const subject = gate({ secret: () => current });
+    const first = subject.body();
+    expect(await subject.verify(first, await signWebhook(SECRET, first))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(1);
+
+    current = 'a-rotated-secret';
+    subject.advance(WEBHOOK_SECRET_TTL_MS - 1);
+    const before = subject.body();
+    expect(await subject.verify(before, await signWebhook(SECRET, before))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(1);
+
+    subject.advance(1);
+    const after = subject.body();
+    expect(await subject.verify(after, await signWebhook(current, after))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(2);
+  });
+
   it('loads once per concurrent first request and retries a failed load a minute later', async () => {
     let failing = true;
     const subject = gate({ failLoads: () => failing });
@@ -117,6 +142,58 @@ describe('webhook gate', () => {
     expect(await subject.verify(genuine, await signWebhook(SECRET, genuine))).toEqual({
       status: 'refresh',
     });
+    expect(subject.loads()).toBe(2);
+  });
+
+  it('answers 503 instead of rejecting a rotated secret when its reload fails', async () => {
+    let current = SECRET;
+    let failing = false;
+    const subject = gate({ secret: () => current, failLoads: () => failing });
+    const first = subject.body();
+    expect((await subject.verify(first, await signWebhook(SECRET, first))).status).toBe('refresh');
+
+    // The secret rotates while the refresher is down: the only key held is the retired one.
+    current = 'a-rotated-secret';
+    failing = true;
+    subject.advance(WEBHOOK_SECRET_TTL_MS);
+    const rotated = subject.body();
+    await expect(subject.verify(rotated, await signWebhook(current, rotated))).rejects.toThrow(
+      'refresher unavailable'
+    );
+    expect(subject.loads()).toBe(2);
+
+    // A signature the held key proves still verifies: only an unprovable one becomes a 503.
+    const genuine = subject.body();
+    expect(await subject.verify(genuine, await signWebhook(SECRET, genuine))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(2);
+  });
+
+  it('answers 503 to a second rotated delivery during the reload cooldown, without a load', async () => {
+    let current = SECRET;
+    let failing = false;
+    const subject = gate({ secret: () => current, failLoads: () => failing });
+    const first = subject.body();
+    expect((await subject.verify(first, await signWebhook(SECRET, first))).status).toBe('refresh');
+
+    current = 'a-rotated-secret';
+    failing = true;
+    subject.advance(WEBHOOK_SECRET_TTL_MS);
+    const rotated = subject.body();
+    await expect(subject.verify(rotated, await signWebhook(current, rotated))).rejects.toThrow(
+      'refresher unavailable'
+    );
+    expect(subject.loads()).toBe(2);
+
+    // The sender retries 30 seconds later, still inside the one-minute reload cooldown: the held
+    // key can no more prove the rotated secret than before, so it answers 503 again, and the
+    // cooldown spends no second refresher call.
+    subject.advance(30_000);
+    const retried = subject.body();
+    await expect(subject.verify(retried, await signWebhook(current, retried))).rejects.toThrow(
+      'refresher unavailable'
+    );
     expect(subject.loads()).toBe(2);
   });
 

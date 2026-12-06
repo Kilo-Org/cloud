@@ -1,3 +1,7 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -88,7 +92,11 @@ async function takePreviewQuota(userId: string): Promise<NextResponse | null> {
 }
 
 /** Recheck the exact model IDs when the worker and gateway see different routing tables. */
-function previewPolicy(userId: string, organizationId: string | undefined) {
+function previewPolicy(
+  userId: string,
+  organizationId: string | undefined,
+  organizationBot: boolean
+) {
   return async (modelIds: readonly string[]): Promise<Set<string>> => {
     const unique = [...new Set(modelIds)];
     const denied = new Set(unique.filter(isVirtualAutoModelId));
@@ -106,6 +114,7 @@ function previewPolicy(userId: string, organizationId: string | undefined) {
       await deniedAutoRoutingModelIdsForMember({
         userId,
         organizationId,
+        organizationBot,
         modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
       })
     );
@@ -152,11 +161,19 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const parsed = await readPreviewInput(request);
     if (parsed instanceof NextResponse) return { kind: 'error', response: parsed } as const;
     const { profile, prompt } = parsed;
-    const limited = await takePreviewQuota(caller.user.id);
-    if (limited) return { kind: 'error', response: limited } as const;
-
     const { user, organizationId } = caller;
-    const account = await getBalanceAndOrgSettings(organizationId, user, readDb);
+    const organizationBot = isOrganizationBot(caller.botId);
+    const principalKiloUserId =
+      organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
+    const limited = await takePreviewQuota(principalKiloUserId);
+    if (limited) return { kind: 'error', response: limited } as const;
+    const account = await getBalanceAndOrgSettings(
+      organizationId,
+      user,
+      readDb,
+      undefined,
+      organizationBot
+    );
     const gatewaySettings = await resolveOrganizationGatewaySettings({
       organizationId,
       plan: account.plan,
@@ -171,13 +188,19 @@ export async function prepareAutoRoutingPreview(request: Request) {
       classifierRefusal.headers.set('cache-control', 'no-store');
       return { kind: 'error', response: classifierRefusal } as const;
     }
-    const paymentRefusal = paidUsageRejection({ user, organizationId, account, exempt: false });
+    const paymentRefusal = paidUsageRejection({
+      user,
+      organizationId,
+      account,
+      exempt: false,
+      organizationBot,
+    });
     if (paymentRefusal) {
       const response = await paymentRefusal();
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }
-    const deniedModels = previewPolicy(user.id, organizationId);
+    const deniedModels = previewPolicy(principalKiloUserId, organizationId, organizationBot);
     const table = organizationId ? await getCachedRoutingTable(profile) : null;
     if (organizationId && !table) {
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
@@ -193,7 +216,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const bouncer = signedInBouncerRequest({
       ip: bareIpLiteral(ipAddress),
       ja4Digest,
-      userId: user.id,
+      userId: principalKiloUserId,
       organizationId,
       feature,
     });
@@ -239,7 +262,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const result = await fetchAutoRoutingPreview({
       input,
       router: profile,
-      userId: user.id,
+      userId: principalKiloUserId,
       organizationId: organizationId ?? null,
       ...(dataCollection && { classifierProvider: { data_collection: dataCollection } }),
       ...(bouncerSpendWatch && { bouncerSpendWatch }),

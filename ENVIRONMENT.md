@@ -20,8 +20,7 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 
 ### Personal access tokens and organization bot keys
 
-- `PROFILE_PAT_ISSUER` - `uts` enables personal inference token creation and management for UTS browser sessions. Set to `manage` to stop creating tokens while keeping list and revoke available. Unset or `legacy` keeps the existing profile API key flow. The UTS modes keep a separately labeled legacy key for older Kilo clients. [SERVER]
-- `ORG_BOT_KEY_ISSUER` - `uts` enables org-owned inference key creation and management for owners and admins signed in via UTS. Set to `manage` to stop issuing keys without disabling list, keep, or revoke. Unset or `legacy` leaves the bot key panel and routes off. The organization member token route is unchanged. [SERVER]
+- Web always issues and manages personal access tokens and organization bot keys through UTS for a signed-in UTS browser session; there is no legacy issuer. The organization member token route is unchanged.
 - Keep both runtime-control selectors off until separately scoped same-session Web recovery for expired runtime authorization is reviewed, shipped, and verified. The five interactive controls cannot renew execution authorization.
 - `UTS_PAT_ACCEPT` - `on` lets the AI Gateway accept `kilo_pat_` credentials for inference. Set it only after the Gateway has its UTS feed and PAT lookup grants and its bearer mode accepts UTS. Unset keeps PAT acceptance off. The Web API never accepts PATs. [SERVER]
 

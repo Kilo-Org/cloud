@@ -53,6 +53,8 @@ export type GlanceableSnapshotAuth =
       kind: 'unavailable';
       reason: GlanceableSnapshotAuthFailure;
       deniedReason?: ServiceTokenError['deniedReason'];
+      retryAfterSeconds?: number;
+      errorName?: string;
     };
 
 function originOf(baseUrl: string): string | null {

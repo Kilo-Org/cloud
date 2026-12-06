@@ -169,6 +169,8 @@ async function cloudflareFetch(
       method: init.method,
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      // A redirected API call is not the call STS signed for: answer it as the response it is.
+      redirect: 'manual',
       signal: AbortSignal.timeout(CLOUDFLARE_FETCH_TIMEOUT_MS),
     });
   } catch (error) {

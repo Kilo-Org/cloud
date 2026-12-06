@@ -42,6 +42,10 @@ export type StsTokenRead =
       kind: 'unavailable';
       reason: StsTokenUnavailableReason;
       deniedReason?: ServiceTokenError['deniedReason'];
+      /** STS's hint for a retryable `token_unavailable`. */
+      retryAfterSeconds?: number;
+      /** The error's name for a failure STS did not classify; never its message. */
+      errorName?: string;
     };
 
 /** One token client per binding, so every sender of the isolate shares its held tokens. */
@@ -69,6 +73,19 @@ export async function readStsToken(
     if (error instanceof ServiceTokenError && error.reason === 'denied') {
       return { kind: 'unavailable', reason: 'token_denied', deniedReason: error.deniedReason };
     }
-    return { kind: 'unavailable', reason: 'token_unavailable' };
+    if (error instanceof ServiceTokenError) {
+      return {
+        kind: 'unavailable',
+        reason: 'token_unavailable',
+        ...(error.retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterSeconds: error.retryAfterSeconds }),
+      };
+    }
+    return {
+      kind: 'unavailable',
+      reason: 'token_unavailable',
+      errorName: error instanceof Error ? error.name : typeof error,
+    };
   }
 }

@@ -221,7 +221,7 @@ describe('authMiddleware', () => {
           status: 'ok' as const,
           workload: 'kilo-chat',
           environment: 'production' as const,
-          etag: '"missing"',
+          etag: '"0123456789abcdef"',
           stale: false,
           fetchedAt: new Date().toISOString(),
           secrets: {},

@@ -35,11 +35,6 @@ jest.mock('@/lib/account-linking-session', () => ({
   createAccountLinkingSession: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin'),
-  servesUtsBrowserSignIn: jest.fn(() => false),
-}));
-
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-authority-hold'),
   requiresWebAuthorityHold: jest.fn(async () => false),
@@ -106,7 +101,6 @@ import {
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { linkAccountToExistingUser } from '@/lib/user';
@@ -252,7 +246,6 @@ beforeEach(() => {
   cookieStore.clear();
   mockCredentialSession = null;
   mockCredentialSessionFamily = 'nextauth';
-  jest.mocked(servesUtsBrowserSignIn).mockReturnValue(false);
   jest.mocked(requiresWebAuthorityHold).mockResolvedValue(false);
   mockCreateLinkingSession.mockReset();
   mockSendCode.mockReset();
@@ -887,7 +880,6 @@ describe('user.unlinkAuthProvider', () => {
 
 describe('UTS browser sessions', () => {
   it('forwards the ChatGPT connect intent from a UTS browser session', async () => {
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
@@ -912,7 +904,6 @@ describe('UTS browser sessions', () => {
   });
 
   it('links a non-OpenAI provider while UTS serves sign-in', async () => {
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
@@ -928,27 +919,31 @@ describe('UTS browser sessions', () => {
   });
 
   it('refuses a non-OpenAI link after the UTS rollback without spending the code', async () => {
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
     const caller = await createSessionCallerForUser(user.id, { browserSessionFamily: 'uts' });
     const { code, challengeId } = await requestCode(caller, 'link', 'github');
 
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(false);
-    mockSendCode.mockClear();
-    await expect(
-      caller.user.requestSignInMethodChangeCode({ change: 'link', provider: 'github' })
-    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
-    expect(mockSendCode).not.toHaveBeenCalled();
-    await expect(
-      caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
-    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
-    expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+    const prior = process.env;
+    process.env = { ...prior, VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'preview' };
+    delete process.env.VERCEL;
+    try {
+      mockSendCode.mockClear();
+      await expect(
+        caller.user.requestSignInMethodChangeCode({ change: 'link', provider: 'github' })
+      ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+      expect(mockSendCode).not.toHaveBeenCalled();
+      await expect(
+        caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
+      ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired));
+      expect(mockCreateLinkingSession).not.toHaveBeenCalled();
+    } finally {
+      process.env = prior;
+    }
 
     // The refused attempt spent nothing, so the same code still works once the
     // deployment serves UTS again.
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
     await expect(
       caller.user.linkAuthProvider({ provider: 'github', code, challengeId })
     ).resolves.toEqual({ success: true });
@@ -968,7 +963,6 @@ describe('UTS browser sessions', () => {
   });
 
   it('refuses a link for a held account whose code predates the hold, then accepts it once clear', async () => {
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
     const user = await insertUser();
     await setSessionCookie(user);
     mockCredentialSessionFamily = 'uts';
@@ -998,7 +992,6 @@ describe('UTS browser sessions', () => {
   });
 
   it('lets a held account reconnect an already-linked ChatGPT provider', async () => {
-    jest.mocked(servesUtsBrowserSignIn).mockReturnValue(true);
     jest.mocked(requiresWebAuthorityHold).mockResolvedValue(true);
     const user = await insertUser();
     await addProvider(user.id, 'openai');

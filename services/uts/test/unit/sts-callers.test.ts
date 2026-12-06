@@ -214,9 +214,9 @@ describe('deployed STS callers', () => {
       await callers('staging').serviceTokens(`Bearer ${intruder}`, UTS_AUTHORITY_SCOPE)
     ).toEqual({ status: 'workload_refused', workload: 'cloud-agent' });
     const web = await stsToken('web', UTS_APP_EVENTS_SCOPE, { environment: 'production' });
-    expect(await callers('production').serviceTokens(`Bearer ${web}`, UTS_APP_EVENTS_SCOPE)).toEqual(
-      { status: 'workload_refused', workload: 'web' }
-    );
+    expect(
+      await callers('production').serviceTokens(`Bearer ${web}`, UTS_APP_EVENTS_SCOPE)
+    ).toEqual({ status: 'workload_refused', workload: 'web' });
   });
 
   it('hands the bot-token route any service workload on its scope, in every environment, and leaves the allow-list to its policies', async () => {

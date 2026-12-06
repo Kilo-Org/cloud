@@ -8489,7 +8489,6 @@ describe('createSessionWithLedger clone reconciliation', () => {
     getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
     const stub = makeDoStub();
     const ctx = modernContext(makeContext(stub), 'org-registration-test');
-    Object.assign(ctx.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
     const tokens = {
       'kilo-api': 'api-runtime-token',
       'kilo-gateway': 'gateway-runtime-token',

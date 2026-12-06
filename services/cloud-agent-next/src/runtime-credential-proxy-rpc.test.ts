@@ -257,7 +257,7 @@ it('recovers a lost first issue on the next connection at the original deadline'
     });
   try {
     const options = {
-      env: { RUNTIME_HANDLE_ISSUER: 'uts' },
+      env,
       storage: store,
       metadata: session,
       authorization: auth,

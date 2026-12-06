@@ -71,7 +71,7 @@ function isSidebarParentCandidate(metadata: SessionMetadata | null | undefined) 
   );
 }
 
-type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS' | 'UTS_WORKSPACE_SIDEBAR_ACCEPT'>;
+type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS'>;
 
 export async function acceptSidebarParent(
   env: SidebarEnv,
@@ -82,7 +82,6 @@ export async function acceptSidebarParent(
 ): Promise<WorkspaceParentBinding | undefined> {
   if (admission === undefined || !isSidebarParentCandidate(metadata)) return undefined;
   if (
-    env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
     !metadata.workspace?.worktreeId ||
     authorization?.state !== 'active'
   ) {
@@ -117,7 +116,6 @@ export async function replaySidebarParent(
   if (!isSidebarParentCandidate(metadata)) return;
   const parent = WorkspaceParentBindingSchema.safeParse(stored);
   if (
-    env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
     !parent.success ||
     authorization?.state !== 'active' ||
     parent.data.authorizationId !== authorization.id

@@ -31,21 +31,24 @@ void test('local Benchmark keeps the shared Gateway case-inference credential', 
   );
 });
 
-void test('local Benchmark keeps the Web bot-token mint', () => {
+void test('local Benchmark mints its bot tokens at UTS', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
   assert.equal(
     config.vars?.BENCHMARK_BOT_TOKEN_SOURCE,
-    'legacy',
-    'the local STS grant has no uts:bot-token.mint scope'
+    undefined,
+    'there is no Web-mint selector left to pin'
   );
-});
-
-void test('local Benchmark keeps the legacy unsplit debug key', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
   assert.equal(
     config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER,
-    'legacy',
-    'the local STS grant has no UTS mint scopes, so /admin/debug-cli keeps the Web credential'
+    undefined,
+    'the unsplit debug key is retired'
+  );
+  const workloads = JSON.parse(
+    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  ) as Record<string, { scopes: string[] }>;
+  assert.ok(
+    workloads['auto-routing-benchmark']?.scopes.includes('uts:bot-token.mint'),
+    'the local grant must let every environment mint at UTS'
   );
 });
 

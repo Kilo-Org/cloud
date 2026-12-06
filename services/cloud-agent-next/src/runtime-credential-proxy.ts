@@ -9,7 +9,6 @@ import {
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
 import {
-  localCredentialIssuer,
   requestUtsLocalCredential,
   type UtsLocalCredentialsEnv,
 } from './uts-local-credentials.js';
@@ -195,31 +194,20 @@ export function isUtsRuntimeHandle(value: string): boolean {
 }
 
 /**
- * The verifier a presented handle needs. With UTS handles selected, a UTS handle verifies at UTS;
- * any other verifies with this Worker's key and serves only when it is signed as a bot runtime's.
- * The owning session still admits a handle only from the issuer its own runtime kind uses.
+ * A UTS handle verifies at UTS; any other verifies with this Worker's key and serves only when it
+ * is signed as a bot runtime's. The owning session still admits a handle only from the issuer its
+ * own runtime kind uses.
  */
-function handleVerifier(
-  env: UtsLocalCredentialsEnv,
-  value: string
-): 'legacy' | 'uts' | 'bot' | null {
-  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
-  return issuer === 'uts' && !isUtsRuntimeHandle(value) ? 'bot' : issuer;
-}
-
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<RuntimeProxyHandleClaims | null> {
-  const issuer = handleVerifier(env, value);
-  if (issuer === 'uts') return verifyUtsRuntimeHandle(env, value, ctx);
-  if (issuer === null) return null;
+  if (isUtsRuntimeHandle(value)) return verifyUtsRuntimeHandle(env, value, ctx);
   const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
     readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
   );
-  if (issuer === 'bot' && claims !== null && !('runtime' in claims && claims.runtime === 'bot'))
-    return null;
+  if (claims !== null && !('runtime' in claims && claims.runtime === 'bot')) return null;
   return claims;
 }
 

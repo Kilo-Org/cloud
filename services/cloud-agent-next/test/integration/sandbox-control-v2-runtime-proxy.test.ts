@@ -736,16 +736,14 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
     expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
 
-    // A revoked local grant under the split issuer mode: a caller without a
-    // destination is denied locally without asking the scope members, while an
-    // explicit destination still reaches the surviving sibling.
-    const saved = await runInDurableObject(creator, async (instance, state) => {
+    // A revoked local grant: a caller without a destination is denied locally
+    // without asking the scope members, while an explicit destination still
+    // reaches the surviving sibling.
+    const saved = await runInDurableObject(creator, async (_instance, state) => {
       const authorization =
         await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
-      const mode: unknown = Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
       await state.storage.put(RUNTIME_AUTHORIZATION_KEY, { ...authorization, state: 'revoked' });
-      Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
-      return { authorization, mode };
+      return { authorization };
     });
     const scopeResolution = vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle');
     try {
@@ -792,13 +790,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         const lookup = instance.issueRuntimeProxyBackingToken;
         if (vi.isMockFunction(lookup)) lookup.mockRestore();
       });
-      await runInDurableObject(creator, async (instance, state) => {
+      await runInDurableObject(creator, async (_instance, state) => {
         await state.storage.put(RUNTIME_AUTHORIZATION_KEY, saved.authorization);
-        if (saved.mode === undefined) {
-          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-        } else {
-          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: saved.mode });
-        }
       });
     }
     expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
@@ -845,7 +838,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     await runInDurableObject(creator, async (instance, state) => {
       Object.assign(instance.env, {
         ENVIRONMENT: 'development',
-        CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN: 'on',
         STS: {
           mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
             status: 'ok',
@@ -1299,29 +1291,13 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     ).not.toBeNull();
     expect(fence).toHaveBeenCalledOnce();
 
-    // A caller without a destination under the split issuer mode is a permanent
-    // denial (401) after the one fence read that admits the handle, not a
-    // retryable failure.
-    const configuredMode = await runInDurableObject(sessionStub, instance => {
-      const value: unknown = Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-      Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
-      return value;
-    });
+    // A caller without a destination is a permanent denial (401) after the one
+    // fence read that admits the handle, not a retryable failure.
     fence.mockClear();
-    try {
-      await expect(
-        sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin)
-      ).resolves.toBeNull();
-      expect(fence).toHaveBeenCalledOnce();
-    } finally {
-      await runInDurableObject(sessionStub, instance => {
-        if (configuredMode === undefined) {
-          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-        } else {
-          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: configuredMode });
-        }
-      });
-    }
+    await expect(
+      sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', origin)
+    ).resolves.toBeNull();
+    expect(fence).toHaveBeenCalledOnce();
 
     let tokenRead = false;
     const releaseToken = Promise.withResolvers<void>();

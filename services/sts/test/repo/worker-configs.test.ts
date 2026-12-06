@@ -185,12 +185,11 @@ describe('repository Worker configs', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
   });
 
-  it('deploy the benchmark Web mint on an STS proof, not the shared secret', () => {
-    // Unsetting this var is the rollback to the shared mint secret, which needs the Web mint
-    // restored and auto-routing-benchmark.yaml's BOT_TOKEN_MINT_SECRET grant deployed first;
-    // production must send the proof.
+  it('deploy the benchmark bot mint without a Web-mint selector', () => {
     const { config } = readWorkerConfig(repoRoot, 'services/auto-routing-benchmark/wrangler.jsonc');
-    expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBe('sts');
+    expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBeUndefined();
+    expect(config.vars?.BENCHMARK_BOT_TOKEN_SOURCE).toBeUndefined();
+    expect(config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER).toBeUndefined();
   });
 
   it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {

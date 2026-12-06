@@ -79,7 +79,6 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { readCloudAgentNextSecret } from '../../secrets.js';
-import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
@@ -130,10 +129,11 @@ import {
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
-  sandboxGrantSelected,
 } from '../../uts-sandbox-grant.js';
-import { localCredentialIssuer } from '../../uts-local-credentials.js';
-import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
+import {
+  classifyRuntimeProxyFenceError,
+  readRuntimeProxyFence,
+} from './runtime-proxy-fence.js';
 import {
   SCOPE_BACKING_DENIED,
   type ScopeBackingAnswer,
@@ -2224,8 +2224,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
-    const issuer = botRuntime ? 'legacy' : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
-    if (!botRuntime && sandboxGrantSelected(this.env)) {
+    const issuer = botRuntime ? 'legacy' : 'uts';
+    if (!botRuntime) {
       const attemptId = issuance?.attemptId;
       if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
@@ -2390,7 +2390,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.hasSharedScope()) {
       // A caller without a destination cannot be served under a split issuer
       // mode, so it never asks the scope members. An invalid mode throws here.
-      if (target === undefined && runtimeTokenAudienceMode(this.env) !== 'combined') {
+      if (target === undefined && runtimeTokenAudienceMode() !== 'combined') {
         logRuntimeAuthorizationDiagnostic(
           this.metadata?.identity.sessionId,
           'renewal',
@@ -2582,7 +2582,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return renewStoredRuntimeAuthorization({
       metadata,
       beforeRenew,
-      audienceMode: () => runtimeTokenAudienceMode(this.env),
+      audienceMode: () => runtimeTokenAudienceMode(),
       destination,
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
       putAuthorization: authorization =>
@@ -3193,19 +3193,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * The handle issuer by runtime kind, never as a fallback: the selected UTS issuer serves user
    * runtimes through their sandbox grant, and a reserved bot keeps its lease-backed handle.
    */
-  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts' | null> {
-    return (await this.isReservedBot())
-      ? 'legacy'
-      : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts'> {
+    return (await this.isReservedBot()) ? 'legacy' : 'uts';
   }
 
   /** C5 serves user runtimes; a reserved bot has no runtime authorization and keeps its lease. */
   private async sandboxGrantSelected(): Promise<boolean> {
-    return sandboxGrantSelected(this.env) && !(await this.isReservedBot());
+    return !(await this.isReservedBot());
   }
 
   private async sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {
-    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(this.env, destination) : null;
+    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(destination) : null;
   }
 
   /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */
@@ -4328,8 +4326,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let hydration = this.historyHydrations.get(kiloSessionId);
     if (hydration === undefined) {
       hydration = (async () => {
-        // SESSION_INGEST_CALLER_AUTH; an unknown value throws here, before any export call.
-        const ingestCredential = await sessionIngestExportCredential(this.env, this.ctx);
         if (this.registration !== registration) return;
         await hydrateSessionHistory({
           db: this.db,
@@ -4341,7 +4337,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           kiloSessionId,
           rootKiloSessionId: registration.spec.kiloSessionId,
           userId: metadata.identity.userId,
-          ingestCredential,
           isCurrent: () => this.registration === registration,
           broadcast: event => this.broadcast(event),
         });

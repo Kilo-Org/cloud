@@ -124,18 +124,15 @@ describe('internalApiProtectedProcedure with STS', () => {
     ]);
   });
 
-  it('admits a webhook prepare token only for preparation with a user', async () => {
+  it('refuses an sts webhook prepare without a work grant', async () => {
     const workload = 'cloudflare-webhook-agent-ingest';
     const headers = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }),
     };
-    await expect(caller(headers, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
-      userId: 'usr_1',
-      workload,
+    await expect(caller(headers, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Bot work grant denied',
     });
-    await expect(
-      caller(headers, 'legacy-and-sts', { userId: '', authToken: '' }).prepareSession({})
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(caller(headers, 'legacy-and-sts').updateSession({})).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -157,37 +154,30 @@ describe('internalApiProtectedProcedure with STS', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
   });
 
-  it('admits Security Auto Analysis to prepare for the verified customer only', async () => {
+  it('refuses Security Auto Analysis without a work grant', async () => {
     const service = {
       [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
         scope: prepare,
         workload: 'security-auto-analysis',
       }),
     };
-    await expect(caller(service, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
-      userId: 'usr_1',
-      workload: 'security-auto-analysis',
+    await expect(caller(service, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Bot work grant denied',
     });
-    await expect(
-      caller(service, 'legacy-and-sts', { userId: '', authToken: '' }).prepareSession({})
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
     await expect(
       caller({ ...service, 'x-internal-api-key': SECRET }, 'legacy-and-sts').prepareSession({})
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it.each(['cloudflare-webhook-agent-ingest', 'security-auto-analysis'])(
-    'requires a work grant for %s when automation is enabled',
+    'requires a work grant for %s',
     async workload => {
       const ctx = context(
         { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }) },
         'legacy-and-sts'
       );
-      const automation = router.createCaller({
-        ...ctx,
-        env: { ...ctx.env, UTS_AUTOMATION_WORK_GRANT_ACCEPT: 'true' },
-      });
-      await expect(automation.prepareSession({})).rejects.toMatchObject({
+      await expect(router.createCaller(ctx).prepareSession({})).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: 'Bot work grant denied',
       });

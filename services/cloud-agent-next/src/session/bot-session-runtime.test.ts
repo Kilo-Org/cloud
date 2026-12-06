@@ -105,9 +105,7 @@ const fixture = await createUtsFixture();
 const env = {
   ENVIRONMENT: 'development',
   INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-  UTS_BOT_WORK_GRANT_ACCEPT: 'true',
   USER_BEARER_ACCEPT: 'legacy-and-uts',
-  UTS_KILO_API_WRITE_ACCEPT: 'true',
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',
@@ -335,16 +333,6 @@ afterAll(() => {
 });
 
 describe('installation grants at the Cloud Agent Worker boundary', () => {
-  it('does not reserve a runtime while the receiver is off', async () => {
-    resetRuntime();
-    const response = await request('prepareSession', await launchToken(), prepareBody, {
-      ...env,
-      UTS_BOT_WORK_GRANT_ACCEPT: undefined,
-    });
-    expect(response.status).not.toBe(200);
-    expect(stored.size).toBe(0);
-  });
-
   it('prepares and initiates a prompt using the session delegation, not the incoming JWT', async () => {
     resetRuntime();
     const token = await launchToken();
@@ -458,24 +446,19 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     );
     const token = await launchToken({ scope: 'cloud-agent-next:discord.session.launch' });
     const args = { cloudAgentSessionId: sessionId, discordRunStream: true };
-    const enabled = { ...env, UTS_DISCORD_RUN_STREAM_ACCEPT: 'true' };
     expect(
       (
-        await request(
-          'prepareSession',
-          token,
-          { ...prepareBody, createdOnPlatform: 'discord' },
-          enabled
-        )
+        await request('prepareSession', token, {
+          ...prepareBody,
+          createdOnPlatform: 'discord',
+        })
       ).status
     ).toBe(200);
     expect(session.admitDiscordRunStream).not.toHaveBeenCalled();
-    expect((await request('initiateFromKilocodeSessionV2', token, args)).status).toBe(403);
-    expect(session.send).not.toHaveBeenCalled();
     session.admitDiscordRunStream.mockRejectedValueOnce(botDependencyUnavailable());
-    expect((await request('initiateFromKilocodeSessionV2', token, args, enabled)).status).toBe(503);
+    expect((await request('initiateFromKilocodeSessionV2', token, args)).status).toBe(503);
     expect(session.send).not.toHaveBeenCalled();
-    const started = await request('initiateFromKilocodeSessionV2', token, args, enabled);
+    const started = await request('initiateFromKilocodeSessionV2', token, args);
     expect(started.status).toBe(200);
     await expect(started.json()).resolves.toMatchObject({
       result: { data: { discordRunStreamReference: streamReference } },
@@ -489,7 +472,7 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
         createdAt: Date.now(),
       },
     }));
-    const retry = await request('initiateFromKilocodeSessionV2', token, args, enabled);
+    const retry = await request('initiateFromKilocodeSessionV2', token, args);
     expect(retry.status).toBe(200);
     await expect(retry.json()).resolves.toMatchObject({
       result: { data: { discordRunStreamReference: streamReference } },

@@ -233,7 +233,6 @@ import {
   runtimeProxyClaimsMatchFence,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleExpiresAt,
-  verifyRuntimeCredentialProxyHandleWithSecretReader,
 } from '../../runtime-credential-proxy.js';
 import {
   ACCEPTED_HANDLES_MAX,
@@ -3107,14 +3106,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const claims =
-      this.env.RUNTIME_HANDLE_ISSUER && this.env.RUNTIME_HANDLE_ISSUER !== 'legacy'
-        ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
-        : await verifyRuntimeCredentialProxyHandleWithSecretReader(input.handle, async () => {
-            const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
-            if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
-            return secret;
-          });
+    const claims = await verifyRuntimeCredentialProxyHandle(
+      this.env,
+      input.handle,
+      this.ctx
+    );
     if (!claims) return { type: 'denied' };
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
@@ -4968,7 +4964,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (route === null || grant === null) return;
     const fence = this.runtimeProxyFenceFor(state);
     if (!(await this.isAdoptedScopeAtFence(grant, fence))) return;
-    if (this.env.RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
+    if (fence !== null) {
       const entries = await listAcceptedHandlesForScope(
         this.ctx.storage,
         scopeGrantId(grant),
@@ -5224,7 +5220,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       await onWrapperConnected(this.routeContext(next), restarted);
       if (
-        this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
         !restarted &&
         previous.connectionId !== null &&
         next.connectionId !== null &&
@@ -5638,7 +5633,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private launchReadyRuntimeRefresh(state: AllocationState): void {
-    if (this.env.RUNTIME_HANDLE_ISSUER !== 'uts' || state.kind !== 'connected') return;
+    if (state.kind !== 'connected') return;
     const pending = this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY);
     if (
       pending === undefined ||
@@ -5809,7 +5804,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (
         member === undefined ||
         runtimeProxyHandleGrantId(member.handle) !== runtimeProxyHandleGrantId(handle) ||
-        (this.env.RUNTIME_HANDLE_ISSUER === 'uts' && member.handle !== handle)
+        member.handle !== handle
       ) {
         try {
           await this.bindRuntimeCredentialProxyHandle({
@@ -6025,8 +6020,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const staleFence =
         candidate !== null &&
         (!sameRuntimeProxyControlBinding(input.mintFence, fence) ||
-          (this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
-            input.mintFence.connectionId !== fence.connectionId));
+          input.mintFence.connectionId !== fence.connectionId);
       if (staleFence) candidate = null;
       const canonical = await this.selectCanonicalForScope(grant, fence, input.sessionId);
       const choice = decideCanonicalHandle({
@@ -6045,10 +6039,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       } else if (choice.action === 'adopt-candidate' && candidate !== null) {
         candidateDigest = await digestRuntimeProxyHandle(candidate.handle);
         const present = acceptedDigests.has(candidateDigest);
-        const liveCount =
-          this.env.RUNTIME_HANDLE_ISSUER === 'uts'
-            ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
-            : entries.length;
+        const liveCount = entries.filter(
+          entry => entry.fence.connectionId === fence.connectionId
+        ).length;
         if (!present && liveCount >= ACCEPTED_HANDLES_MAX) {
           // The set is full: keep serving a valid canonical if there is one.
           if (canonical !== null && canonical.usable && canonical.exp > now) {
@@ -6351,20 +6344,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return null;
     }
-    const stamp =
-      this.env.RUNTIME_HANDLE_ISSUER === 'uts'
-        ? this.ctx.storage.kv.get<{ connectionId: string; ordinal: number }>(
-            'runtime_proxy_connection'
-          )
-        : undefined;
+    const stamp = this.ctx.storage.kv.get<{ connectionId: string; ordinal: number }>(
+      'runtime_proxy_connection'
+    );
     return {
       plane: 'control',
       allocationId,
       providerInstanceId: providerRef,
       connectionId,
-      ...(this.env.RUNTIME_HANDLE_ISSUER === 'uts'
-        ? { connectionOrdinal: stamp?.connectionId === connectionId ? stamp.ordinal : 0 }
-        : {}),
+      connectionOrdinal: stamp?.connectionId === connectionId ? stamp.ordinal : 0,
       wrapperInstanceId: wrapperId,
     };
   }
@@ -8312,13 +8300,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
     }
     const connectionId = crypto.randomUUID();
-    if (this.env.RUNTIME_HANDLE_ISSUER === 'uts') {
-      const previous = this.ctx.storage.kv.get<{ ordinal: number }>('runtime_proxy_connection');
-      this.ctx.storage.kv.put('runtime_proxy_connection', {
-        connectionId,
-        ordinal: (previous?.ordinal ?? 0) + 1,
-      });
-    }
+    const previous = this.ctx.storage.kv.get<{ ordinal: number }>('runtime_proxy_connection');
+    this.ctx.storage.kv.put('runtime_proxy_connection', {
+      connectionId,
+      ordinal: (previous?.ordinal ?? 0) + 1,
+    });
     this.releaseBoundSockets(ws, frame.allocationId);
     ws.serializeAttachment({
       credential,
@@ -9367,7 +9353,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           )
         : undefined;
     const readyRetry =
-      this.env.RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
+      state.kind === 'connected'
         ? this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY)
         : undefined;
     const readyRetryAt =

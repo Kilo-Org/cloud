@@ -8,14 +8,7 @@ import type { CloudAgentNextSecretsEnv } from './secrets.js';
 
 export type UtsLocalCredentialsEnv = CloudAgentNextSecretsEnv & {
   STS?: CloudAgentNextSecretsEnv['STS'] & Partial<MintBinding>;
-  RUNTIME_HANDLE_ISSUER?: string;
-  PREVIEW_SESSION_ISSUER?: string;
 };
-
-export function localCredentialIssuer(value: string | undefined): 'legacy' | 'uts' | null {
-  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
-  return value === 'uts' ? 'uts' : null;
-}
 
 const DenialSchema = z.object({
   error: z.string(),

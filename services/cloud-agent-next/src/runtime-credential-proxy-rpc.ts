@@ -6,7 +6,6 @@ import {
   UTS_RUNTIME_HANDLE_PATH,
 } from '@kilocode/uts-contracts';
 import {
-  localCredentialIssuer,
   requestUtsLocalCredential,
   type UtsLocalCredentialsEnv,
 } from './uts-local-credentials.js';
@@ -110,10 +109,7 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
   issuer?: 'legacy' | 'uts' | null;
 }): Promise<RuntimeProxyAuthorizationDenial | null> {
-  const issuer =
-    input.issuer === undefined
-      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
-      : input.issuer;
+  const issuer = input.issuer === undefined ? 'uts' : input.issuer;
   let claims;
   if (issuer === 'uts') {
     // Only a UTS handle: a Worker-signed one is a bot runtime's, never this session's.
@@ -263,10 +259,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     !((tokenExpiry(input.token) ?? 0) > now)
   )
     return null;
-  const issuer =
-    input.issuer === undefined
-      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
-      : input.issuer;
+  const issuer = input.issuer === undefined ? 'uts' : input.issuer;
   if (issuer === null) return null;
   const persistUtsHandle = async (grant: RuntimeProxyGrant, issuedAt: number) => {
     const { allocationId, ...fence } = current.fence;
@@ -411,10 +404,7 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
     () => null
   );
-  const issuer =
-    input.issuer === undefined
-      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
-      : input.issuer;
+  const issuer = input.issuer === undefined ? 'uts' : input.issuer;
   const claims =
     issuer === 'uts'
       ? isUtsRuntimeHandle(input.handle)

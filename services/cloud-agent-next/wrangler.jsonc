@@ -60,9 +60,6 @@
     // Deployment environment shared with the token minters' `env` claim
     // (`process.env.NODE_ENV` on the web app): admission refused on mismatch.
     "ENVIRONMENT": "production",
-    // Runtime token audiences: `per-destination` mints one token per service;
-    // `combined` keeps the earlier multi-audience token as the rollout fallback.
-    "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "GITHUB_APP_SLUG": "kiloconnect",
     "GITHUB_APP_BOT_USER_ID": "240665456",
@@ -78,14 +75,6 @@
     // deployment of its own.
     "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
-    // Scoped session calls and the history export send no credential: Session Ingest authorizes
-    // the SESSION_INGEST binding's props.caller. `env.dev` leaves it unset, so local `pnpm dev`
-    // keeps the legacy secret, because the local receiver's caller acceptance stays `legacy-only`.
-    // Rollback is `legacy`, and in production it needs the INTERNAL_API_SECRET grant restored in
-    // services/sts/policy/cloud-agent-next.yaml and deployed first: production reads every secret
-    // over STS, and the retained Secrets Store binding does not serve that read.
-    // src/session-ingest-caller-auth.ts.
-    "SESSION_INGEST_CALLER_AUTH": "binding",
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
@@ -99,19 +88,6 @@
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
-    // Scoped-browser arms the reviewed Web producers select, one route family each. While a
-    // line is absent the route keeps its legacy credential and the UTS metadata does not
-    // advertise it; rollback is deleting the line and redeploying. Both require the deployed
-    // `legacy-and-uts` dual mode above. src/middleware/auth.ts.
-    "UTS_ALLOCATION_OFFERS_READ_ACCEPT": "true",
-    "UTS_SOLE_WORKTREE_DELETE_ACCEPT": "true",
-    // Worktree chat create stays on the legacy credential; the receiver arm is added only by the
-    // activation change that also sets the Web producer's WORKTREE_CHAT_TOKEN_ISSUER.
-    // src/middleware/auth.ts.
-    // Opts the two personal environment-build reads into the scoped-browser admission. Absent
-    // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
-    // mode above must already be live. src/middleware/auth.ts.
-    "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
     // Inbound service credential (decision D59) of the tRPC internal guard and both balance
     // bypasses: production takes only a scoped STS token. The development profile below keeps the
     // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
@@ -209,8 +185,7 @@
       "props": { "caller": "cloud-agent-next" },
     },
     // UTS redeems this Worker's one-use stream and terminal tickets through its `TicketRedeemer`
-    // entrypoint, which authorizes `props.caller` for this Worker's audiences only. Nothing
-    // redeems while UTS_ENTRY_TICKET_ACCEPT is unset.
+    // entrypoint, which authorizes `props.caller` for this Worker's audiences only.
     {
       "binding": "UTS_TICKET_REDEEMER",
       "service": "uts",
@@ -486,7 +461,6 @@
         "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
         "STS_ENVIRONMENT": "staging",
         "STS_ISSUER": "http://localhost:8825",
-        "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
         "GITHUB_APP_SLUG": "kiloconnect-development",

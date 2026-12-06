@@ -19,7 +19,6 @@ import {
   RUNTIME_AUTHORIZATION_RECOVERY_WARNING_MS,
   getRuntimeAuthorizationRecoveryState,
   renewStoredRuntimeAuthorization,
-  runtimeTokenAudienceMode,
   runtimeTokenAuth,
   runtimeTokenFitsDestination,
   RuntimeTokenDestinationRequiredError,
@@ -71,9 +70,10 @@ const request = {
   destination: 'kilo-api',
 } as const;
 
-/** A mistyped deployment value: reading it throws, as at every mint site. */
-const invalidMode = () =>
-  runtimeTokenAudienceMode({ RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destinaton' });
+/** A reader that refuses, as a deployment-time configuration error would. */
+const invalidMode = (): RuntimeTokenAudienceMode => {
+  throw new ZodError([]);
+};
 
 describe('runtime authorization persistence', () => {
   it('leaves legacy tokens unchanged and reports legacy without a private record', async () => {
@@ -607,17 +607,6 @@ describe('per-destination runtime tokens', () => {
     // No readable audience: the destination's own verifier decides, as before.
     expect(runtimeTokenFitsDestination(signed(undefined), 'kilo-api')).toBe(true);
     expect(runtimeTokenFitsDestination('not-a-jwt', 'kilo-api')).toBe(true);
-  });
-
-  it('reads the rollout switch from the Worker environment', () => {
-    expect(runtimeTokenAudienceMode({})).toBe('combined');
-    expect(runtimeTokenAudienceMode({ RUNTIME_TOKEN_AUDIENCE_MODE: 'combined' })).toBe('combined');
-    expect(runtimeTokenAudienceMode({ RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' })).toBe(
-      'per-destination'
-    );
-    for (const value of ['PER-DESTINATION', '', true]) {
-      expect(() => runtimeTokenAudienceMode({ RUNTIME_TOKEN_AUDIENCE_MODE: value })).toThrow();
-    }
   });
 });
 

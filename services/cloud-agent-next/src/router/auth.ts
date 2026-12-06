@@ -284,7 +284,6 @@ export const internalApiProtectedProcedure = t.procedure.use(
       return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
     }
     if (
-      ctx.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
       admission.method === 'sts' &&
       (admission.workload === 'security-auto-analysis' ||
         admission.workload === 'cloudflare-webhook-agent-ingest')

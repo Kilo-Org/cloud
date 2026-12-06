@@ -587,14 +587,6 @@ it.each([
       originalUts.success && originalUts.data.fence.plane === 'control'
         ? originalUts.data.fence.connectionOrdinal
         : 0;
-    await runInDurableObject(sandbox, instance => {
-      instance.env.RUNTIME_HANDLE_ISSUER = 'uts';
-    });
-    await runInDurableObject(member.stub, instance => {
-      const bindings: unknown = Reflect.get(instance, 'env');
-      if (typeof bindings !== 'object' || bindings === null) throw new Error('Expected bindings');
-      Object.assign(bindings, { RUNTIME_HANDLE_ISSUER: 'uts' });
-    });
     let activeWrapper = wrapper;
     let activeHandle = member.handle;
     const { credential, allocationId } = launchIdentity(provider);
@@ -635,15 +627,6 @@ it.each([
     } finally {
       issueFaults.delete(member.sessionId);
       activeWrapper.close();
-      await runInDurableObject(sandbox, instance => {
-        delete instance.env.RUNTIME_HANDLE_ISSUER;
-      });
-      await runInDurableObject(member.stub, instance => {
-        const bindings: unknown = Reflect.get(instance, 'env');
-        if (typeof bindings === 'object' && bindings !== null) {
-          Reflect.deleteProperty(bindings, 'RUNTIME_HANDLE_ISSUER');
-        }
-      });
     }
   }
 );

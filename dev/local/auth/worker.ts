@@ -58,22 +58,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
       CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      // Production sends an STS proof for the Web mint; local rewrites the mint URL to
-      // loopback, which that sender refuses, so the dropped switch falls back to the
-      // shared secret.
-      BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
       // Production sends the Gateway's paid case-inference credential from STS; the local
       // STS grant carries only the Web scopes, so the dropped switch keeps the shared
       // capability secret.
       BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-      // Production mints catalog bot tokens at UTS; the local STS grant has no
-      // `uts:bot-token.mint` scope, so local runs keep the Web mint (its sender above is
-      // legacy too).
-      BENCHMARK_BOT_TOKEN_SOURCE: 'legacy',
-      // Production retires the single unsplit debug key; the local STS grant has no UTS
-      // mint scopes, so local runs keep the legacy unsplit Web credential (the source above
-      // is legacy too).
-      BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER: 'legacy',
     },
   },
   'code-review-infra': {

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { ZodType } from 'zod';
 import {
   classifyWrapperSocketLoss,
@@ -84,6 +85,10 @@ export async function readPassiveSession<T>(
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: messages.temporarilyUnavailable,
+        // Name the one expected retryable outcome on the wire, so the web Sentry
+        // initializer can drop it without hiding a thrown DO RPC failure, which
+        // keeps the same code and message but has no cause.
+        cause: { error: WRAPPER_SOCKET_LOSS_ERROR_CODE, retryable: true },
       });
     }
     if (result.error.code === 'runtime_offline') {

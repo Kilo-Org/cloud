@@ -721,7 +721,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     delete process.env.VERCEL_TARGET_ENV;
     mint.mockRejectedValueOnce(
       new (await import('@kilocode/service-token-client')).ServiceTokenError(
-        { reason: 'unavailable' },
+        { reason: 'unavailable', retryAfterSeconds: 5 },
         { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
       )
     );
@@ -742,7 +742,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   it('does not fall back to the configured secret when minting fails', async () => {
     mint.mockRejectedValueOnce(
       new (await import('@kilocode/service-token-client')).ServiceTokenError(
-        { reason: 'unavailable' },
+        { reason: 'unavailable', retryAfterSeconds: 5 },
         { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
       )
     );

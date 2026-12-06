@@ -179,7 +179,7 @@ describe('serviceSenderHeaders', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mint.mockRejectedValueOnce(
       new ServiceTokenError(
-        { reason: 'unavailable' },
+        { reason: 'unavailable', retryAfterSeconds: 5 },
         {
           audience: 'notifications',
           scope: 'notifications:internal.call',
@@ -197,7 +197,7 @@ describe('serviceSenderHeaders', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mint.mockRejectedValueOnce(
       new ServiceTokenError(
-        { reason: 'denied', deniedReason: 'not_entitled' },
+        { reason: 'denied', deniedReason: 'not_granted' },
         {
           audience: 'notifications',
           scope: 'notifications:internal.call',
@@ -207,7 +207,7 @@ describe('serviceSenderHeaders', () => {
     const error = await caught({ kind: 'sts', environment: 'production' });
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'refused',
-      reason: 'not_entitled',
+      reason: 'not_granted',
     });
   });
 

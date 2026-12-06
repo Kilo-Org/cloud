@@ -28,6 +28,7 @@ import {
   laneCancelledCaseCounts,
   listRuns,
 } from './db';
+import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
 import {
@@ -786,6 +787,59 @@ describe('D1 overload surfacing', () => {
   });
 });
 
+function dispatchEnv(db: D1Database): Env {
+  return {
+    BENCH_DB: db,
+    BENCH_QUEUE: { send: async () => {} },
+    BENCHMARK_SCHEDULER_CONFIG: '{"slots":2}',
+  } as unknown as Env;
+}
+
+/**
+ * A binding whose only failing batch is the copied-slot statement, so the plain case
+ * results read still succeeds and the finalization must fall back to it.
+ */
+function copyHistoryFailingD1(): { db: D1Database; failures: () => number } {
+  const base = sqliteD1(sqlite);
+  // Only this statement's bound form is refused, so every other batch keeps working.
+  const slotStatements = new WeakSet<D1PreparedStatement>();
+  let failures = 0;
+  const proxy = new Proxy(base, {
+    get(target, property) {
+      if (property === 'prepare')
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes('benchmark_runs AS prev_run')) return statement;
+          return new Proxy(statement, {
+            get(inner, innerProperty) {
+              if (innerProperty === 'bind')
+                return (...values: unknown[]) => {
+                  const bound = (inner.bind as (...args: unknown[]) => D1PreparedStatement)(
+                    ...values
+                  );
+                  slotStatements.add(bound);
+                  return bound;
+                };
+              const value = Reflect.get(inner, innerProperty);
+              return typeof value === 'function' ? value.bind(inner) : value;
+            },
+          });
+        };
+      if (property === 'batch')
+        return async (batch: D1PreparedStatement[]) => {
+          if (batch.some(statement => slotStatements.has(statement))) {
+            failures += 1;
+            throw new Error('D1_ERROR: copy history unavailable');
+          }
+          return target.batch(batch);
+        };
+      const value = Reflect.get(target, property);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as D1Database;
+  return { db: proxy, failures: () => failures };
+}
+
 describe('paid settlement races', () => {
   const CASES = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION).map(
     benchCase => benchCase.id
@@ -858,14 +912,6 @@ describe('paid settlement races', () => {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     }) as D1Database;
-  }
-
-  function dispatchEnv(db: D1Database): Env {
-    return {
-      BENCH_DB: db,
-      BENCH_QUEUE: { send: async () => {} },
-      BENCHMARK_SCHEDULER_CONFIG: '{"slots":2}',
-    } as unknown as Env;
   }
 
   it('publishes a pair a late grader completed after the accounting read', async () => {
@@ -943,6 +989,50 @@ describe('paid settlement races', () => {
     expect(cancelledReads).toHaveLength(2);
   });
 
+  it('publishes, releases and completes when the copy-history read fails', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    seedPaidRun(['vendor/complete', 'vendor/partial']);
+    // One fully measured pair and one that lost a canonical slot.
+    insertResults('vendor/complete', CASES);
+    insertResults('vendor/partial', CASES.slice(0, -1));
+    insertCaseRun({
+      model: 'vendor/partial',
+      caseId: CASES[CASES.length - 1] as string,
+      status: 'cancelled',
+    });
+
+    const probe = copyHistoryFailingD1();
+    const logs: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      logs.push(String(args[0]));
+    });
+    try {
+      await expect(dispatchScheduler(dispatchEnv(probe.db))).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    // Only the copy-history batch failed, it failed exactly once, and the finalization
+    // recorded the fallback instead of aborting.
+    expect(probe.failures()).toBe(1);
+    expect(logs.join('\n')).toContain('"event":"benchmark_paid_profile_attempt_error"');
+    // The complete pair still publishes and the incomplete pair still returns to the queue.
+    expect(profileRow('vendor/complete')).toEqual({ status: 'ready', run_id: 'run-paid' });
+    expect(profileRow('vendor/partial')).toEqual({ status: 'pending', run_id: null });
+    // Attempt recording is skipped, not fed an empty copy history: a copy must never be
+    // recorded as fresh progress, and settling would have written one row here.
+    expect(
+      Number(sqlite.prepare('SELECT COUNT(*) AS n FROM profile_attempt_history').get()?.n)
+    ).toBe(0);
+    expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-paid'").get()).toEqual(
+      { status: 'completed' }
+    );
+  });
+
   it('keeps one cancelled-slot read when no pair can be made complete by results', async () => {
     sqlite
       .prepare(
@@ -968,6 +1058,144 @@ describe('paid settlement races', () => {
 
     expect(profileRow('vendor/a')).toEqual({ status: 'pending', run_id: null });
     expect(captured.filter(sql => sql.includes('json_each(chunk.case_ids)'))).toHaveLength(1);
+  });
+});
+
+describe('copy-history failure fault injection', () => {
+  it('still records a dead platform lane and its failure streak', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    insertRun('run-lane', { purpose: 'platform', status: 'running' });
+    sqlite
+      .prepare(
+        "INSERT INTO run_models (run_id, model, variant, enqueued) VALUES ('run-lane', 'vendor/dead', '', 1)"
+      )
+      .run();
+    sqlite.prepare("INSERT INTO scheduler_runs (run_id) VALUES ('run-lane')").run();
+    insertChunk('chunk-lane', {
+      runId: 'run-lane',
+      model: 'vendor/dead',
+      caseIds: JSON.stringify(['case-a', 'case-b']),
+    });
+    // The lane died before writing any result, so the run has zero valid rows.
+    sqlite
+      .prepare(
+        `INSERT INTO run_lane_failures (
+          run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+        ) VALUES ('run-lane', 'vendor/dead', '', 0, 0, 0, ?, 'provider_unavailable')`
+      )
+      .run(AT);
+    insertProfile({
+      model: 'vendor/dead',
+      status: 'running',
+      runId: 'run-lane',
+      platformRequested: 1,
+    });
+
+    const probe = copyHistoryFailingD1();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchScheduler(dispatchEnv(probe.db))).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(probe.failures()).toBe(1);
+    // An empty result set cannot hide a copy, so the dead lane still records its failure:
+    // the profile leaves `running` for the orphan sweep and its streak advances.
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_class, failure_attempts FROM benchmark_profiles
+           WHERE model = 'vendor/dead'`
+        )
+        .get()
+    ).toEqual({ status: 'failed', failure_class: 'provider_unavailable', failure_attempts: 1 });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT outcome, failure_class FROM profile_attempt_history
+           WHERE run_id = 'run-lane'`
+        )
+        .all()
+    ).toEqual([{ outcome: 'failed', failure_class: 'provider_unavailable' }]);
+    expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-lane'").get()).toEqual(
+      { status: 'completed' }
+    );
+  });
+});
+
+describe('copy-history failure with a mixed paid run', () => {
+  it('releases a cancelled pair and still fails a dead pair', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    insertRun('run-mixed', { purpose: 'user', status: 'running', repetitions: 1 });
+    sqlite.prepare("INSERT INTO scheduler_runs (run_id) VALUES ('run-mixed')").run();
+    for (const model of ['vendor/cancelled', 'vendor/dead']) {
+      sqlite
+        .prepare(
+          "INSERT INTO run_models (run_id, model, variant, enqueued) VALUES ('run-mixed', ?, '', 1)"
+        )
+        .run(model);
+      insertChunk(`chunk-${model}`, {
+        runId: 'run-mixed',
+        model,
+        caseIds: JSON.stringify(['case-a', 'case-b']),
+      });
+      insertProfile({ model, status: 'running', runId: 'run-mixed' });
+    }
+    // The cancelled pair holds one valid row (a copy candidate) and lost a canonical slot.
+    insertCaseResult('run-mixed', 'vendor/cancelled', 'case-a');
+    insertCaseRun({ model: 'vendor/cancelled', caseId: 'case-b', status: 'cancelled' });
+    // The dead pair's lane failed before writing any result, so it owns no copy candidate.
+    sqlite
+      .prepare(
+        `INSERT INTO run_lane_failures (
+          run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+        ) VALUES ('run-mixed', 'vendor/dead', '', 0, 0, 0, ?, 'provider_unavailable')`
+      )
+      .run(AT);
+
+    const probe = copyHistoryFailingD1();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchScheduler(dispatchEnv(probe.db))).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(probe.failures()).toBe(1);
+    // No valid row can be a copy, so the dead pair still records its failure and backoff
+    // instead of returning to the queue with its streak untouched.
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_class, failure_attempts FROM benchmark_profiles
+           WHERE model = 'vendor/dead'`
+        )
+        .get()
+    ).toEqual({ status: 'failed', failure_class: 'provider_unavailable', failure_attempts: 1 });
+    // The cancelled pair's valid row could be a copy, so it is never settled without history:
+    // it is released exactly as before.
+    expect(
+      sqlite
+        .prepare("SELECT status, run_id FROM benchmark_profiles WHERE model = 'vendor/cancelled'")
+        .get()
+    ).toEqual({ status: 'pending', run_id: null });
+    expect(
+      sqlite
+        .prepare(`SELECT model, outcome FROM profile_attempt_history WHERE run_id = 'run-mixed'`)
+        .all()
+    ).toEqual([{ model: 'vendor/dead', outcome: 'failed' }]);
+    expect(
+      sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-mixed'").get()
+    ).toEqual({ status: 'completed' });
   });
 });
 
@@ -1150,5 +1378,27 @@ describe('terminal-incomplete paid close', () => {
     // The sync batch does not count; the single atomic snapshot groups once, and the live run
     // reuses it instead of scanning the same rows again.
     expect(countGroups).toBe(1);
+  });
+});
+
+describe('profile settlement query plans', () => {
+  it('checks every copied slot of a run with one self-join over both case_results keys', () => {
+    const detail = plan(COPIED_VALID_CASE_SLOTS_SQL);
+    // The run's own pairs come from its rows by primary-key prefix; no virtual table is
+    // scanned anywhere, so the statement can share a single-snapshot D1 batch.
+    expect(detail).toContain(
+      'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
+    );
+    expect(detail).toContain('SEARCH prev_run USING INDEX IX_benchmark_runs_router_started');
+    expect(detail).toContain(
+      'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH curr USING INDEX sqlite_autoindex_case_results_1 ' +
+        '(run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
+    );
+    // A scan of either side is the overload this statement replaced.
+    expect(detail).not.toMatch(/\bSCAN (?:prev|curr)\b/);
+    expect(detail).not.toMatch(/VIRTUAL TABLE/);
   });
 });

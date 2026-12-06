@@ -1054,7 +1054,7 @@ describe('authorization endpoint', () => {
         ...config,
         environment: 'production' as const,
         extensionReleaseClient: true,
-        ...(enabled ? { extensionSelectedOrg: true as const } : {}),
+        extensionSelectedOrg: enabled ? (true as const) : undefined,
       },
     });
     const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));

@@ -1401,7 +1401,10 @@ describe('authorize for kilo-web', () => {
   });
 
   it('answers 503 on the page, before any sign-in, without the Web sign-in', async () => {
-    const { response, calls } = await authorize(authorizeUrl(), true, undefined, config);
+    const { response, calls } = await authorize(authorizeUrl(), true, undefined, {
+      ...config,
+      webBrowserSignIn: undefined,
+    });
     expect(response.status).toBe(503);
     expect(response.headers.get('Location')).toBeNull();
     expect(calls).toEqual([]);

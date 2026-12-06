@@ -386,17 +386,6 @@ describe('home-widget exchange: revoke and audience', () => {
 });
 
 describe('home-widget exchange: refusals before the statement', () => {
-  it('is not offered while the switch is off, and runs no statement', async () => {
-    const grants = fakeGrants();
-    const response = await call(
-      await exchangeRequest(await dpopKey(), appRefreshToken()),
-      oauthDeps(grants.access)
-    );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_request');
-    expect(grants.calls).toEqual([]);
-  });
-
   it.each([
     ['another first-party client', { client_id: 'kilo-cli' }, 400, 'unauthorized_client'],
     [

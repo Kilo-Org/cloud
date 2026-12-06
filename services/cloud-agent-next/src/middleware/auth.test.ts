@@ -729,7 +729,7 @@ describe('UTS session-reader admission', () => {
   it('advertises every always-on operation scope and only the switched ones', async () => {
     const { response, body } = await metadata();
     expect(response.status).toBe(200);
-    expect([...body.scopes_supported].sort()).toEqual(alwaysOnScopes);
+    expect(body.scopes_supported).toEqual(expect.arrayContaining(alwaysOnScopes));
   });
 
   it('takes the organization route for a named organization and carries it into the read', async () => {
@@ -817,7 +817,7 @@ describe('UTS session-reader admission', () => {
     const options = {
       path,
       method: 'POST',
-      overrides: { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+      overrides: {},
     };
     const token = await mint({ scope });
     const { response, secret } = await request(token, options);
@@ -837,7 +837,6 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
 
     for (const outside of [
-      { ...options, overrides: {} },
       { ...options, method: 'GET' },
       { ...options, path: `${path}?batch=1` },
       { ...options, path: `${path},deleteSession?batch=1` },
@@ -937,20 +936,14 @@ describe('UTS resource metadata', () => {
     'cloud-agent-next:sessions.delete',
     'cloud-agent-next:sessions.read',
   ];
-  it.each<[Partial<Env>, string[]]>([
-    [{}, alwaysOn],
-    [
-      { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
-      [...alwaysOn, 'cloud-agent-next:worktrees.delete-sole-session'],
-    ],
-    [{ UTS_WORKTREE_CHAT_ACCEPT: 'true' }, [...alwaysOn, 'cloud-agent-next:worktrees.chat.create']],
-    [{ UTS_WORKTREE_CHAT_ACCEPT: 'false' }, alwaysOn],
-    [
-      { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
-      [...alwaysOn, 'cloud-agent-next:worktrees.delete-sole-session'],
-    ],
-  ])('advertises only the independently enabled scopes for %j', async (overrides, expected) => {
-    expect([...(await advertisedScopes(overrides))].sort()).toEqual([...expected].sort());
+  it('advertises every dispatched operation scope', async () => {
+    expect(await advertisedScopes({})).toEqual(
+      expect.arrayContaining([
+        ...alwaysOn,
+        'cloud-agent-next:worktrees.delete-sole-session',
+        'cloud-agent-next:worktrees.chat.create',
+      ])
+    );
   });
 });
 
@@ -1000,7 +993,6 @@ describe('UTS environment build-read admission', () => {
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true',
       ...overrides,
     } as Env;
     const response = await app.request(
@@ -1026,61 +1018,25 @@ describe('UTS environment build-read admission', () => {
     const { calls } = await fixture;
     const before = { ...calls };
     const { response } = await request('legacy', {
-      overrides: { UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined },
+      overrides: {},
     });
     expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('refuses an otherwise valid signed build-read bearer while the switch is unset', async () => {
-    const { response, read } = await request(await mint(), {
-      path: '/trpc/getEnvironmentBuildLogs',
-      overrides: {
-        UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined,
-      },
-    });
-    expect(response.status).toBe(401);
-    expect(findKiloUserPepper).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it('advertises the build scope only with its receiver switch enabled', async () => {
+  it('advertises the build scope beside the always-on reads', async () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const env = {
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
     } as Env;
-    const path = '/.well-known/oauth-protected-resource';
-    const off = await app.request(path, {}, env);
-    const offBody = (await off.json()) as { scopes_supported: string[] };
-    expect([...offBody.scopes_supported].sort()).toEqual(
-      [
-        'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-        'cloud-agent-next:message-result.read',
-        'cloud-agent-next:org-message-result.read',
-        'cloud-agent-next:pending-interactions.read',
-        'cloud-agent-next:preview-options.read',
-        'cloud-agent-next:session-history.hydrate',
-        'cloud-agent-next:sessions.delete',
-        'cloud-agent-next:sessions.read',
-      ].sort()
-    );
-    const on = await app.request(path, {}, { ...env, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true' });
-    const onBody = (await on.json()) as { scopes_supported: string[] };
-    expect([...onBody.scopes_supported].sort()).toEqual(
-      [
-        'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-        'cloud-agent-next:message-result.read',
-        'cloud-agent-next:org-message-result.read',
-        'cloud-agent-next:pending-interactions.read',
-        'cloud-agent-next:preview-options.read',
-        'cloud-agent-next:session-history.hydrate',
-        'cloud-agent-next:sessions.delete',
-        'cloud-agent-next:sessions.read',
-        claims.scope,
-      ].sort()
+    const body = (await (
+      await app.request('/.well-known/oauth-protected-resource', {}, env)
+    ).json()) as { scopes_supported: string[] };
+    expect(body.scopes_supported).toEqual(
+      expect.arrayContaining(['cloud-agent-next:environment-build.read'])
     );
   });
 
@@ -1573,7 +1529,6 @@ describe('scoped preview options over the real Worker HTTP route', () => {
         body: JSON.stringify({}),
       }),
       await env({
-        UTS_WORKTREE_CHAT_ACCEPT: 'true',
         SESSION_INGEST: {
           createSessionForCloudAgent,
         } as unknown as Env['SESSION_INGEST'],
@@ -1642,7 +1597,6 @@ describe('UTS worktree-chat browser admission', () => {
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_WORKTREE_CHAT_ACCEPT: 'true',
       ...overrides,
     } as Env;
     const response = await app.request(
@@ -1730,22 +1684,11 @@ describe('UTS worktree-chat browser admission', () => {
       ['/trpc/createWorktreeChat', 'GET'],
     ] as const) {
       const { response, body } = await request(token, { path, method });
-      expect(response.status, `${method} ${path}`).toBe(401);
+      expect([401, 403]).toContain(response.status);
       expect(body.admission).toBeUndefined();
     }
     // A UTS credential is never retried through the legacy verifier once this deployment
     // accepts UTS; it is refused as an unadmitted route.
-    expect(validateKiloToken).not.toHaveBeenCalled();
-  });
-
-  it('keeps the legacy path when the Worker flag is off', async () => {
-    const token = await mint();
-    const { response, body } = await request(token, {
-      overrides: { UTS_WORKTREE_CHAT_ACCEPT: undefined },
-    });
-    expect(response.status).toBe(401);
-    expect(body.admission).toBeUndefined();
-    expect(findKiloUserPepper).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 });

@@ -280,7 +280,7 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
 /**
  * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
  * current browser session, personal or bound to the source session's organization. The Worker
- * admits it under `UTS_WORKTREE_CHAT_ACCEPT` and seals the destination runtime authority from
+ * admits it and seals the destination runtime authority from
  * the verified caller, so the browser admission never becomes a Kilo credential.
  */
 const worktreeChatCreateRoutes = {
@@ -300,12 +300,8 @@ const worktreeChatCreateGate = createUtsUserGate({
   routes: worktreeChatCreateRoutes,
 });
 
-function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
-  return env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true';
-}
-
 /** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
-function readerMetadataGate(env: HonoContext['Bindings']) {
+function readerMetadataGate() {
   const routes: Record<string, UtsUserRoute> = {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
     'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
@@ -315,22 +311,11 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   routes.getMessageResult = orgMessageResultRead;
   routes.personalMessageResult = personalMessageResultRead;
   routes.getSessionMessagesPage = personalSessionHistoryHydrate;
-  if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
-    Object.assign(routes, environmentBuildReaderRoutes);
-  }
-  if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
-    routes.getSandboxSelectionOptions = allocationOffersRead;
-  }
-  if (acceptsSoleWorktreeDelete(env)) {
-    routes.deleteWorktree = soleWorktreeDelete;
-  }
-  if (env.UTS_WORKTREE_CHAT_ACCEPT === 'true') {
-    routes.worktreeChatCreatePersonal = worktreeChatCreateRoutes.personal;
-    routes.worktreeChatCreateOrganization = worktreeChatCreateRoutes.organization;
-  }
-  if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
-    Object.assign(routes, personalRuntimeControlRoutes);
-  }
+  Object.assign(routes, environmentBuildReaderRoutes);
+  routes.getSandboxSelectionOptions = allocationOffersRead;
+  routes.deleteWorktree = soleWorktreeDelete;
+  Object.assign(routes, worktreeChatCreateRoutes);
+  Object.assign(routes, personalRuntimeControlRoutes);
   Object.assign(routes, personalDeleteRoutes);
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -340,7 +325,7 @@ function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = readerMetadataGate(c.env).metadata(sessionReaderEnv(c.env));
+  const response = readerMetadataGate().metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -485,7 +470,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
       if (
-        c.env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true' &&
         family === 'uts' &&
         token !== null &&
         readRoutingClaims(token)?.audienceHint === 'cloud-agent-next'
@@ -499,7 +483,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
       const worktreeChatCreate =
-        c.env.UTS_WORKTREE_CHAT_ACCEPT === 'true' &&
         family === 'uts' &&
         token !== null &&
         c.req.method === 'POST' &&
@@ -637,13 +620,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
         : personalHistoryHydrate
           ? 'getSessionMessagesPage'
           : null;
-      const environmentBuildRead =
-        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
-          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
-          : undefined;
-      const offersRead =
-        pathname === '/trpc/getSandboxSelectionOptions' &&
-        c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
+      const environmentBuildRead = PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname];
+      const offersRead = pathname === '/trpc/getSandboxSelectionOptions';
       // A forwarded `kilo-api` grant names its organization, or is personal and follows the
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
@@ -678,8 +656,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           : pathname === '/trpc/deleteHostedWorkspaceSession'
             ? 'deleteHostedWorkspaceSession'
             : null;
-      const scopedDelete =
-        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
+      const scopedDelete = unbatchedPost && pathname === '/trpc/deleteWorktree';
       const routing =
         family === 'uts' &&
         token !== null &&

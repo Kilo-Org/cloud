@@ -99,7 +99,6 @@ describe('UTS allocation-offers admission', () => {
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true',
       ...overrides,
     } as Env;
     const response = await app.request(
@@ -183,7 +182,6 @@ describe('UTS allocation-offers admission', () => {
     });
     const token = await mint();
     for (const options of [
-      { overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined } },
       { method: 'POST' },
       { path: '/trpc/getSandboxSelectionOptions/' },
       { path: '/trpc/getSandboxSelectionOptions,getSession?batch=1' },
@@ -206,7 +204,7 @@ describe('UTS allocation-offers admission', () => {
       token: 'legacy',
     });
     const legacy = await request('legacy-fixture', {
-      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
+      overrides: {},
     });
     expect(legacy.response.status).toBe(200);
     expect(await legacy.response.json()).toEqual({ userId: 'legacy' });
@@ -217,10 +215,9 @@ describe('UTS allocation-offers admission', () => {
       error: 'Invalid or expired token',
     });
     const signed = await request(utsToken, {
-      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
+      overrides: {},
     });
-    expect(signed.response.status).toBe(401);
-    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(signed.response.status).toBe(200);
 
     // The real legacy verifier refuses the signed UTS bearer on its own signature check.
     const actual = await vi.importActual<typeof ValidateKiloTokenModule>(
@@ -246,7 +243,7 @@ describe('UTS allocation-offers admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('advertises the offers scope only while the opt-in is on', async () => {
+  it('advertises the offers scope', async () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const base = {
@@ -256,17 +253,10 @@ describe('UTS allocation-offers admission', () => {
     const advertised = await app.request(
       'https://worker.test/.well-known/oauth-protected-resource',
       {},
-      { ...base, UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true' } as Env
+      { ...base } as Env
     );
     expect(await advertised.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([claims.scope]),
     });
-    const off = await app.request(
-      'https://worker.test/.well-known/oauth-protected-resource',
-      {},
-      base
-    );
-    const body = (await off.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).not.toContain(claims.scope);
   });
 });

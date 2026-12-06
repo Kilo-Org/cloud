@@ -12,12 +12,6 @@ describe('cloud-agent-next wrangler.jsonc', () => {
     expect(unstable_readConfig({ config, env: 'dev' }).vars?.CLOUD_WAKEUP_ORG_IDS).toBe('');
   });
 
-  it('ships the worktree-chat UTS receiver off until its activation change', () => {
-    const production = unstable_readConfig({ config });
-
-    expect(production.vars?.UTS_WORKTREE_CHAT_ACCEPT).not.toBe('true');
-  });
-
   it('sends Session Ingest calls over the binding in production only', () => {
     const production = unstable_readConfig({ config });
     const development = unstable_readConfig({ config, env: 'dev' });

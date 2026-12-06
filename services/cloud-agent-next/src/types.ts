@@ -518,14 +518,11 @@ export type Env = {
   LOCAL_CLOUD_WAKEUPS?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
-  UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
   /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   /** Opts only GET /trpc/getMessageResult into the personal message-result read. */
   /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
-  UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
-  UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
   UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
@@ -536,10 +533,8 @@ export type Env = {
    * backing session token. Unset or anything else changes nothing.
    */
   CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
-  UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
   UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
   /** Opts only `POST /trpc/createWorktreeChat` into the exact browser worktree-chat scope. */
-  UTS_WORKTREE_CHAT_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
   UTS_ENTRY_TICKET_ACCEPT?: string;

@@ -140,7 +140,7 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     UTS_FEED: fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
   } as TRPCContext['env'];
-  const enabled = { ...env, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true' };
+  const enabled = env;
   const bearer = await fixture.mint(claims);
   const request = async (
     bindings: TRPCContext['env'],
@@ -164,11 +164,6 @@ it('enforces signed build-read admission through the Worker entrypoint', async (
     await Promise.allSettled(pending);
     return response;
   };
-
-  const off = await request(env, 'getEnvironmentBuildLogs', { environmentId, buildId });
-  expect(off.status).toBe(401);
-  expect(getWorkerDb).not.toHaveBeenCalled();
-  expect(coordinator.getByName).not.toHaveBeenCalled();
 
   const own = await request(enabled, 'getEnvironmentBuildStatus', { environmentId });
   expect(own.status).toBe(200);

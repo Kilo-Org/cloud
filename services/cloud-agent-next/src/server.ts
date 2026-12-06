@@ -665,6 +665,7 @@ async function verifyRuntimeProxyIngress(
   facadeBase: string | null
 ) {
   if (
+    c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
     isUtsRuntimeHandle(handle) &&
     (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
   ) {

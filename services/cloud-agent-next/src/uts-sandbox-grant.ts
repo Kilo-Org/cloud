@@ -16,7 +16,11 @@ import type {
   RuntimeTokenDestination,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { z } from 'zod';
-import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
+import {
+  localCredentialIssuer,
+  requestUtsLocalCredential,
+  type UtsLocalCredentialsEnv,
+} from './uts-local-credentials.js';
 
 /**
  * The Cloud Agent side of the sandbox grant (contract C5). The Session DO records one UTS grant
@@ -125,9 +129,20 @@ async function issue(
     : 'unavailable';
 }
 
+/**
+ * Whether this deployment dispatches the C5 sandbox grant. Production stays off until STS grants
+ * `uts:sandbox-grant.issue`/`uts:sandbox-token.mint` and UTS enables its grant routes.
+ */
+export function sandboxGrantSelected(env: SandboxGrantEnv): boolean {
+  return localCredentialIssuer(env.SANDBOX_GRANT_ISSUER) === 'uts';
+}
+
 /** The sandbox scope of a destination when the grant serves it, else null. */
-export function sandboxGrantScope(destination: RuntimeTokenDestination | undefined): string | null {
-  if (destination === undefined) return null;
+export function sandboxGrantScope(
+  env: SandboxGrantEnv,
+  destination: RuntimeTokenDestination | undefined
+): string | null {
+  if (!sandboxGrantSelected(env) || destination === undefined) return null;
   return DESTINATION_SCOPES[destination] ?? null;
 }
 

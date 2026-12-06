@@ -61,9 +61,15 @@ void test('local Session Ingest accepts the legacy Web and Worker credentials be
   );
 });
 
-void test('local Session Ingest keeps the legacy caller arm while production accepts the binding', () => {
+void test('local Session Ingest accepts the Cloud Agent Next binding beside the legacy arm', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
-  assert.equal(config.vars?.SESSION_INGEST_CALLER_ACCEPT, 'legacy-only');
+  assert.equal(config.vars?.SESSION_INGEST_CALLER_ACCEPT, 'legacy-and-binding');
+});
+
+void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/cloud-agent-next'), 0);
+  assert.equal(config.vars?.RUNTIME_HANDLE_ISSUER, 'uts');
+  assert.equal(config.vars?.SANDBOX_GRANT_ISSUER, 'uts');
 });
 
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {

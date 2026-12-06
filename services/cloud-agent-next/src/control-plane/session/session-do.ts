@@ -129,7 +129,9 @@ import {
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
+  sandboxGrantSelected,
 } from '../../uts-sandbox-grant.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import {
   SCOPE_BACKING_DENIED,
@@ -2201,6 +2203,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         token: null,
         mode: 'contained',
         delegation,
+        // Delegated-runtime handles have no sandbox grant yet; keep the matched Worker issuer.
+        issuer: 'legacy',
       });
     }
     // A stop that settles while this call is in flight fences it even before its attempt is known.
@@ -2221,8 +2225,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
-    const issuer = botRuntime ? 'legacy' : 'uts';
-    if (!botRuntime) {
+    const grantSelected = !botRuntime && (await this.sandboxGrantSelected());
+    // A UTS handle names its sandbox grant, so the grant gate selects the issuer too: until the
+    // grant routes are deployed, user runtimes keep the Worker-signed handle.
+    const issuer = grantSelected ? 'uts' : 'legacy';
+    if (grantSelected) {
       const attemptId = issuance?.attemptId;
       if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
@@ -3191,16 +3198,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * runtimes through their sandbox grant, and a reserved bot keeps its lease-backed handle.
    */
   private async runtimeHandleIssuer(): Promise<'legacy' | 'uts'> {
-    return (await this.isReservedBot()) ? 'legacy' : 'uts';
+    if (await this.isReservedBot()) return 'legacy';
+    // Delegated-runtime handles have no sandbox grant yet; verify with the matched Worker issuer.
+    if ((await this.readUtsRuntimeDelegation()) !== undefined) return 'legacy';
+    return (await this.sandboxGrantSelected()) ? 'uts' : 'legacy';
   }
 
   /** C5 serves user runtimes; a reserved bot has no runtime authorization and keeps its lease. */
   private async sandboxGrantSelected(): Promise<boolean> {
-    return !(await this.isReservedBot());
+    return (
+      localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER) === 'uts' &&
+      sandboxGrantSelected(this.env) &&
+      !(await this.isReservedBot())
+    );
   }
 
   private async sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {
-    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(destination) : null;
+    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(this.env, destination) : null;
   }
 
   /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */

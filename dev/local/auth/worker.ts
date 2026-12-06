@@ -38,6 +38,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true', UTS_AUTHORITY_SYNC_MODE: 'on' } },
   'uts-feed': { profile: 'local' },
+  'cloud-agent-next': {
+    vars: { RUNTIME_HANDLE_ISSUER: 'uts', SANDBOX_GRANT_ISSUER: 'uts' },
+  },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
   'auto-routing': {
     caller: 'auto-routing',
@@ -119,9 +122,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
-      // Production accepts the Cloud Agent Next binding props; local has no Cloud Agent Next
-      // caller, so keep the pre-cutover shared-key arm.
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-only',
+      // The local Cloud Agent Next worker sends the same binding props as production; keep the
+      // shared-key arm for the remaining local Web callers.
+      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
       // The shared receiver reads its STS settings as staging here and is given no canonical
       // resource origin, so the strict production value would answer every web-route request
       // with 500 server_misconfigured. Local Web sends the legacy credential anyway.

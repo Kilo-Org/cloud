@@ -518,6 +518,10 @@ export type Env = {
   LOCAL_CLOUD_WAKEUPS?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
+  /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
+  RUNTIME_HANDLE_ISSUER?: string;
+  /** `uts` dispatches the C5 sandbox grant; unset or `legacy` keeps the backing token. */
+  SANDBOX_GRANT_ISSUER?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   UTS_FEED?: UtsFeedBinding;
   /** UTS `TicketRedeemer` entrypoint, `props.caller` = this Worker's name. */

@@ -191,9 +191,9 @@ export function isUtsRuntimeHandle(value: string): boolean {
 }
 
 /**
- * A UTS handle verifies at UTS; any other verifies with this Worker's key and serves only when it
- * is signed as a bot runtime's. The owning session still admits a handle only from the issuer its
- * own runtime kind uses.
+ * A UTS handle verifies at UTS; a Worker-signed handle verifies with this Worker's key. Both stay
+ * valid until their own expiry, so a wrapper draining through the issuer flip can finish on the
+ * handle it already holds. The owning session still checks the handle's grant fence before use.
  */
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
@@ -201,11 +201,9 @@ export async function verifyRuntimeCredentialProxyHandle(
   ctx?: SecretsExecutionContext
 ): Promise<RuntimeProxyHandleClaims | null> {
   if (isUtsRuntimeHandle(value)) return verifyUtsRuntimeHandle(env, value, ctx);
-  const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
+  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
     readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
   );
-  if (claims !== null && !('runtime' in claims && claims.runtime === 'bot')) return null;
-  return claims;
 }
 
 async function verifyUtsRuntimeHandle(
@@ -281,7 +279,6 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   try {
     const verified = jwt.verify(value, secret, { algorithms: ['HS256'], ignoreExpiration: true });
     const claims = sessionClaimsSchema.safeParse(verified);
-    if (claims.success && claims.data.runtime !== 'bot') return null;
     return claims.success ? claims.data.exp * 1000 : null;
   } catch {
     return null;

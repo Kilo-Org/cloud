@@ -66,16 +66,24 @@ const CATALOG_SCOPE = {
   [KILO_GATEWAY_AUDIENCE]: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } as const;
 
+const LOCAL_BENCHMARK_HOSTS: Record<string, true> = {
+  localhost: true,
+  '127.0.0.1': true,
+  'host.docker.internal': true,
+};
+
 function utsIssuerForDestination(baseUrl: string): string {
-  switch (baseUrl) {
-    case 'https://api.kilo.ai':
-      return UTS_ENDPOINTS.production.issuer;
-    case 'http://localhost:3000':
-    case 'http://host.docker.internal:3000':
+  if (baseUrl === 'https://api.kilo.ai') return UTS_ENDPOINTS.production.issuer;
+  try {
+    // Local stacks offset every port by KILO_PORT_OFFSET, so only the loopback host is fixed.
+    const url = new URL(baseUrl);
+    if (url.protocol === 'http:' && Object.hasOwn(LOCAL_BENCHMARK_HOSTS, url.hostname)) {
       return UTS_ENDPOINTS.development.issuer;
-    default:
-      throw new Error('Benchmark UTS destination is not configured');
+    }
+  } catch {
+    // An unparseable destination falls through to the one refusal below.
   }
+  throw new Error('Benchmark UTS destination is not configured');
 }
 
 // This read of the issuer's response can only refuse; the receiver verifies the JWS.

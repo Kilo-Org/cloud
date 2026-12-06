@@ -20,12 +20,13 @@ describe('cloud-agent-next wrangler.jsonc', () => {
       'SESSION_INGEST_CALLER_AUTH',
       'UTS_WORKTREE_CHAT_ACCEPT',
       'UTS_ENTRY_TICKET_ACCEPT',
-      'SANDBOX_GRANT_ISSUER',
-      'RUNTIME_HANDLE_ISSUER',
       'PREVIEW_SESSION_ISSUER',
     ]) {
       expect(production.vars, name).not.toHaveProperty(name);
     }
+    // The handle and grant paths stay Worker-signed until the STS scopes and UTS routes deploy.
+    expect(production.vars?.RUNTIME_HANDLE_ISSUER).toBe('legacy');
+    expect(production.vars?.SANDBOX_GRANT_ISSUER).toBe('legacy');
   });
 
   it('sends code review status callbacks with STS and Security Auto Analysis over the binding', () => {

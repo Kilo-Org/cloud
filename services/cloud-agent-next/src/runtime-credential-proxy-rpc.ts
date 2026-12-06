@@ -5,7 +5,11 @@ import {
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_PATH,
 } from '@kilocode/uts-contracts';
-import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
+import {
+  localCredentialIssuer,
+  requestUtsLocalCredential,
+  type UtsLocalCredentialsEnv,
+} from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -106,17 +110,22 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
   issuer?: 'legacy' | 'uts' | null;
 }): Promise<RuntimeProxyAuthorizationDenial | null> {
-  const issuer = input.issuer === undefined ? 'uts' : input.issuer;
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   let claims;
-  if (issuer === 'uts') {
-    // Only a UTS handle: a Worker-signed one is a bot runtime's, never this session's.
-    claims = isUtsRuntimeHandle(input.handle)
-      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
-      : null;
-  } else if (issuer === 'legacy') {
+  if (issuer === 'uts' && isUtsRuntimeHandle(input.handle)) {
+    claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
+  } else if (issuer !== null) {
     const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx);
-    if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
-    claims = verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle);
+    if (issuer === 'legacy' && secret.length === 0) {
+      throw new Error('Runtime proxy signing secret is empty');
+    }
+    claims =
+      secret.length === 0
+        ? null
+        : verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle);
   }
   if (!claims) return null;
 
@@ -256,7 +265,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     !((tokenExpiry(input.token) ?? 0) > now)
   )
     return null;
-  const issuer = input.issuer === undefined ? 'uts' : input.issuer;
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   if (issuer === null) return null;
   const persistUtsHandle = async (grant: RuntimeProxyGrant, issuedAt: number) => {
     const { allocationId, ...fence } = current.fence;
@@ -401,12 +413,17 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
     () => null
   );
-  const issuer = input.issuer === undefined ? 'uts' : input.issuer;
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
+  // A wrapper draining through the issuer flip still presents its unexpired Worker handle, so a
+  // UTS-selected session admits a legacy-signed handle until that handle expires.
   const claims =
     issuer === 'uts'
       ? isUtsRuntimeHandle(input.handle)
         ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
-        : null
+        : verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
       : issuer === 'legacy'
         ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
         : null;

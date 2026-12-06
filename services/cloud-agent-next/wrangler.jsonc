@@ -88,6 +88,10 @@
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
+    // routes; flipping either here without those deployed breaks every user runtime prepare.
+    "RUNTIME_HANDLE_ISSUER": "legacy",
+    "SANDBOX_GRANT_ISSUER": "legacy",
     // Inbound service credential (decision D59) of the tRPC internal guard and both balance
     // bypasses: production takes only a scoped STS token. The development profile below keeps the
     // shared secret, and the Hono `/internal/*` routes take only STS in production and have no

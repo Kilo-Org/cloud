@@ -140,7 +140,7 @@ async function utsRuntimeFixture() {
     token: null,
     mode: 'contained',
     delegation: custody,
-    issuer: 'legacy',
+    issuer: 'legacy' as const,
   });
   if (typeof handle !== 'string') throw new Error('Expected a proxy handle');
   return {
@@ -152,7 +152,7 @@ async function utsRuntimeFixture() {
       storage: store,
       handle,
       allowUtsInference: true,
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
       metadata: async () => currentMetadata,
       delegation: async () => custody,
       authorization: async () => null,
@@ -170,7 +170,6 @@ describe('UTS runtime custody', () => {
     const { resolution, currentMetadata, custody } = await utsRuntimeFixture();
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
         ...resolution,
         allowUtsInference: false,
       })
@@ -185,7 +184,6 @@ describe('UTS runtime custody', () => {
     ]) {
       await expect(
         resolvePersistedRuntimeProxyCredential({
-          issuer: 'legacy',
           ...resolution,
           metadata: async () => currentMetadata,
           delegation: async () => mismatched,
@@ -204,7 +202,6 @@ describe('UTS runtime custody', () => {
     });
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
         ...resolution,
         fence: async () => liveFence,
       })
@@ -229,7 +226,7 @@ async function issue(input: {
     fence: input.currentFence === undefined ? fence() : input.currentFence,
     token: input.token === undefined ? signedToken(Date.now() + 2 * 60 * 60_000) : input.token,
     mode: 'contained',
-    issuer: 'legacy',
+    issuer: 'legacy' as const,
   });
   if (result !== null && typeof result !== 'string') throw new Error('Unexpected legacy denial');
   return result;
@@ -274,6 +271,7 @@ it('recovers a lost first issue on the next connection at the original deadline'
       token: signedToken(issueAt + 60_000),
       mode: 'contained' as const,
       sandboxSessionKey: `${session.identity.sessionId}:3`,
+      issuer: 'uts' as const,
     };
     expect(await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt })).toBeNull();
     const recovered = await issuePersistedRuntimeProxyGrant({
@@ -511,7 +509,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     const resolveWith = (currentFence: Fence) =>
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -635,7 +633,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env: { NEXTAUTH_SECRET: { get: getSecret } },
         storage: store,
         handle: handle!,
@@ -678,7 +676,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -709,7 +707,7 @@ describe('persisted runtime credential proxy RPC', () => {
       authorization: async () => authorization(),
       fence: async () => fence(),
       token: async () => token,
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
     };
 
     await resolvePersistedRuntimeProxyCredential(input);
@@ -726,7 +724,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -747,7 +745,7 @@ describe('persisted runtime credential proxy RPC', () => {
     const release = Promise.withResolvers<void>();
 
     const result = resolvePersistedRuntimeProxyCredential({
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
       env,
       storage: store,
       handle: handle!,
@@ -780,7 +778,7 @@ describe('persisted runtime credential proxy RPC', () => {
     const release = Promise.withResolvers<void>();
 
     const result = resolvePersistedRuntimeProxyCredential({
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
       env,
       storage: store,
       handle: handle!,
@@ -814,7 +812,7 @@ describe('persisted runtime credential proxy RPC', () => {
     const readFence = vi.fn(async () => fence(2));
     const resolveWith = (handle: string) =>
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle,
@@ -857,7 +855,7 @@ describe('persisted runtime credential proxy RPC', () => {
       let calls = 0;
 
       const resolved = await resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -901,7 +899,7 @@ describe('persisted runtime credential proxy RPC', () => {
     let calls = 0;
 
     const resolved = await resolvePersistedRuntimeProxyCredential({
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
       env,
       storage: store,
       handle: handle!,
@@ -941,7 +939,7 @@ describe('persisted runtime credential proxy RPC', () => {
     let calls = 0;
 
     const resolved = await resolvePersistedRuntimeProxyCredential({
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
       env,
       storage: store,
       handle: handle!,
@@ -988,7 +986,7 @@ describe('persisted runtime credential proxy RPC', () => {
         throw terminal;
       });
       const resolving = resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: input.handle,
@@ -1035,7 +1033,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -1064,7 +1062,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -1095,7 +1093,7 @@ describe('persisted runtime credential proxy RPC', () => {
 
     await expect(
       resolvePersistedRuntimeProxyCredential({
-        issuer: 'legacy',
+        issuer: 'legacy' as const,
         env,
         storage: store,
         handle: handle!,
@@ -1116,7 +1114,7 @@ describe('persisted runtime credential proxy RPC', () => {
     const handle = await issue({ store, currentFence: controlFence('connection_1'), token });
 
     await resolvePersistedRuntimeProxyCredential({
-      issuer: 'legacy',
+      issuer: 'legacy' as const,
       env,
       storage: store,
       handle: handle!,

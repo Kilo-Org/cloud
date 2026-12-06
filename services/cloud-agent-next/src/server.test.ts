@@ -938,6 +938,7 @@ describe('server runtime credential proxy', () => {
     async path => {
       const env = Object.assign(createEnv(), {
         WORKER_URL: 'https://worker.test',
+        RUNTIME_HANDLE_ISSUER: 'uts',
       });
       const header = Buffer.from(
         JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })

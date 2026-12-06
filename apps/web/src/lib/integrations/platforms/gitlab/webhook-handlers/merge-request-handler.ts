@@ -1,6 +1,7 @@
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { MergeRequestPayload } from '../webhook-schemas';
 import { GITLAB_ACTION, PLATFORM } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -113,28 +114,42 @@ async function verifyProjectWebhookCheckout(
 }
 
 export /**
- * Serializes recovery for one project. The queue is in-process: it holds no database connection,
- * so the recovery's own transaction and provider call cannot deadlock on the primary pool. Two
- * copies of the same delivery on one instance wait for each other before any token mutation.
+ * A durable, cross-instance claim for one project's recovery: Redis `SET NX PX` holds the fence
+ * for a bounded window, and nothing is held across the provider call but the key itself. A copy
+ * that cannot claim waits out the window and then re-runs the recovery, which is idempotent; a
+ * missing Redis fails open, as every other Redis guard in this app does.
  */
-const gitlabRecoveryQueues = new Map<string, Promise<unknown>>();
+const GITLAB_RECOVERY_CLAIM_MS = 60_000;
 
-function withGitLabProjectRecoveryLock<T>(
+async function withGitLabProjectRecoveryLock<T>(
   integrationId: string,
   projectId: string,
   recover: () => Promise<T>
 ): Promise<T> {
   const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
-  const previous = gitlabRecoveryQueues.get(key);
-  const next = (async () => {
-    if (previous) await previous.catch(() => undefined);
-    return recover();
-  })();
-  const entry = next.catch(() => undefined);
-  gitlabRecoveryQueues.set(key, entry);
-  return next.finally(() => {
-    if (gitlabRecoveryQueues.get(key) === entry) gitlabRecoveryQueues.delete(key);
-  });
+  let claimed = false;
+  try {
+    const redis = await getRedisClient();
+    claimed = (await redis.set(key, '1', { nx: true, px: GITLAB_RECOVERY_CLAIM_MS })) !== null;
+  } catch {
+    claimed = true;
+  }
+  if (!claimed) {
+    // Another copy owns the window: wait it out, then recover against the credential it left.
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+  }
+  try {
+    return await recover();
+  } finally {
+    if (claimed) {
+      try {
+        const redis = await getRedisClient();
+        await redis.del(key);
+      } catch {
+        // The claim expires on its own.
+      }
+    }
+  }
 }
 
 export async function handleMergeRequestCodeReview(

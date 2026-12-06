@@ -105,8 +105,9 @@ export async function enrollGitLabForgeGrant(
   }
 
   // Enrolment rotates and binds project credentials, and the binding lives in the integration
-  // row: that write advances the row's xmin. The reconnect fence compares against the version the
-  // enrolment itself produced, or enrolment would report its own sync as a reconnect.
+  // row: that write advances the row's xmin and timestamp. The reconnect fence compares against
+  // the version the enrolment itself produced (the locked read below drops the stale pre-enrolment
+  // timestamp), or enrolment would report its own sync as a reconnect.
   const [ownWrite] = await db
     .select({ version: sql<string>`${platform_integrations}.xmin::text` })
     .from(platform_integrations)
@@ -121,8 +122,7 @@ export async function enrollGitLabForgeGrant(
       .where(
         and(
           eq(platform_integrations.id, snapshot.integration.id),
-          eq(platform_integrations.integration_status, 'active'),
-          eq(platform_integrations.updated_at, snapshot.integration.updated_at)
+          eq(platform_integrations.integration_status, 'active')
         )
       )
       .for('update');

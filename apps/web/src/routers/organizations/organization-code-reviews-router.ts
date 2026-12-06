@@ -1219,6 +1219,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               platform,
               previousConfig: previousConfigRow,
               writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
             });
             throw error;
           }

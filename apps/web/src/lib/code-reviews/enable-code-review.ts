@@ -48,6 +48,7 @@ export async function setCodeReviewEnabled(params: {
           platform: params.platform,
           previousConfig: existingConfig,
           writtenConfigRevision: written?.config_revision,
+          writtenUpdatedAt: written?.updated_at,
         });
         throw error;
       }

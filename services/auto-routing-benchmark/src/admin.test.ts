@@ -155,6 +155,7 @@ vi.mock('./db', async importOriginal => {
     listCurrentPlatformProfileStatuses: vi.fn(),
     listCurrentFailedProfiles: vi.fn().mockResolvedValue([]),
     requeueRetryableCurrentProfiles: vi.fn(),
+    countRequeueableCurrentProfiles: vi.fn().mockResolvedValue(0),
     markProfilesFailedForRun: vi.fn(),
     markProfilesRunningForRun: vi.fn(),
     markProfilesReadyForRun: vi.fn(),
@@ -196,6 +197,7 @@ import {
   listCurrentFailedProfiles,
   listCurrentPlatformProfileStatuses,
   countCurrentProfilesByStatus,
+  requeueRetryableCurrentProfiles,
   listRuns,
   listRunningRunIds,
   listRunProgressCounts,
@@ -2041,6 +2043,7 @@ describe('GET /admin/registry', () => {
       user: { pending: 0, running: 0, ready: 0, failed: 0 },
       platformEntries: [],
       failedEntries: [],
+      requeueablePlatformFailed: 0,
     });
     expect(BenchmarkRegistryResponseSchema.parse(body).router).toBe(router);
     expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, router);
@@ -2091,6 +2094,140 @@ describe('GET /admin/registry', () => {
       router: 'efficient',
       engineIdentity: body.engineIdentity,
       repetitions: body.repetitions,
+    });
+  });
+});
+
+describe('POST /admin/registry/requeue', () => {
+  it('moves every retryable row now on the immediate route', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(3);
+
+    const response = await authedPost('/admin/registry/requeue-immediate', {
+      scope: 'platform',
+      router: 'efficient',
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ requeued: 3 });
+    expect(requeueRetryableCurrentProfiles).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ router: 'efficient' }),
+      'platform',
+      undefined,
+      { ignoreBackoff: true }
+    );
+  });
+
+  it('keeps the plain route due-only even when the body asks to ignore backoff', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(requeueRetryableCurrentProfiles).mockResolvedValue(0);
+
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'both',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ requeued: 0 });
+    expect(requeueRetryableCurrentProfiles).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ router: 'efficient' }),
+      'both',
+      undefined,
+      { ignoreBackoff: false }
+    );
+  });
+
+  it('returns 400 without a benchmark config', async () => {
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'platform',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'benchmark config not set: save it in the admin panel first',
+    });
+    expect(requeueRetryableCurrentProfiles).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid body before requeueing', async () => {
+    const response = await authedPost('/admin/registry/requeue', {
+      scope: 'nope',
+      ignoreBackoff: true,
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: 'Invalid requeue request',
+    });
+    expect(requeueRetryableCurrentProfiles).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /admin/registry/readmit', () => {
+  it('routes a failedOnly refresh fallback to the readmit transition', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const engineIdentity = computeEngineIdentity('decider', 'efficient');
+    // A historical permanent row at a repetition count no current config selects. A
+    // generic refresh clears it from the catalog; readmit requires this batch's reset
+    // row, and a readmit with no current row inserts none.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'a/b', '', ?, 7, 'unavailable', 'gone', 'catalog_absent', 1,
+          't0', NULL, 't0', 't0', 0, 1)`
+      )
+      .run(engineIdentity);
+
+    const response = await authedPost('/admin/registry/refresh', {
+      entries: [{ model: 'a/b', variant: null }],
+      mode: 'refresh',
+      failedOnly: true,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [{ model: 'a/b', variant: null }],
+      refusals: [],
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_profiles WHERE model = 'a/b' AND repetitions = 7`)
+        .get()
+    ).toEqual({ status: 'unavailable' });
+  });
+
+  it('pins the dedicated route to readmit even when the body asks for refresh', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const engineIdentity = computeEngineIdentity('decider', 'efficient');
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'a/b', '', ?, 3, 'pending', 't0', 't0', 1, 0)`
+      )
+      .run(engineIdentity);
+
+    const response = await authedPost('/admin/registry/readmit', {
+      entries: [{ model: 'a/b', variant: null }],
+      mode: 'refresh',
+    });
+
+    expect(response.status).toBe(200);
+    // A refresh would have matched the pending row and reported it refreshed; the
+    // dedicated route only performs the failed/unavailable readmit transition.
+    await expect(response.json()).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [{ model: 'a/b', variant: null }],
+      refusals: [],
     });
   });
 });

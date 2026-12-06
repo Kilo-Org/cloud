@@ -1135,8 +1135,10 @@ The client eval routes (`/v1/eval/*`, below) require their own `auto-routing-ben
 | `GET /admin/runs/:runId/summaries` | One run's model summaries; 404 when the run does not exist or belongs to another router (classifier runs are shared) |
 | `POST /admin/runs` | Classifier: start a run (`{kind: 'classifier', force}`). Decider: reconcile + drain the platform registry queue (`{kind: 'decider', queue: 'platform' \| 'user' \| 'both'}`; a `user` selector now retires without work, logging `benchmark_user_queue_retired`); `202` once a run row exists, with initialization left to the dispatcher |
 | `GET /admin/registry` | Queue counts, exact platform entry statuses and the failed entries of both demand flags (retryable and permanent, with class, attempts and retry window) under the current engine identity and repetitions |
-| `POST /admin/registry/requeue` | Put retryable failed registry rows whose retry window has passed back to `pending` (`{scope}`); permanent rows are skipped |
-| `POST /admin/registry/refresh` | Re-admit exact pairs (`{router, mode, entries}`), clearing their failure history; the console's per-row Re-admit uses `mode: 'refresh'` |
+| `POST /admin/registry/requeue` | Put retryable failed registry rows of the selected queue(s) whose retry window has passed back to `pending` (`{scope}`); permanent rows are skipped |
+| `POST /admin/registry/requeue-immediate` | Put every retryable failed registry row of the selected queue(s) back to `pending` now, ignoring the retry window (`{scope}`); permanent rows are skipped. A separate route so a promoted web deploy fails closed on a Worker that predates backoff-ignoring requeue |
+| `POST /admin/registry/refresh` | Re-admit exact pairs (`{router, mode, entries}`), clearing their failure history; `mode: 'readmit'` matches only failed/unavailable rows |
+| `POST /admin/registry/readmit` | Re-admit exact pairs through the dedicated readmit transition (`mode` is pinned to `readmit`); the console falls back to `/admin/registry/refresh` with `mode: 'refresh'` when an older Worker answers 404 |
 | `POST /admin/registry/remeasure-prompt-transport` | Dry-run, queue or cancel re-measures of prompt-transport-affected cases (`{router?, action, pairs?}`; `pairs` limits the plan to an explicit `[{model, variant}]` list) |
 | `GET /admin/routing-table` | Latest published **platform** routing table. Served from `AUTO_ROUTING_CONFIG` key `benchmark_routing_table_response_v1:<router>` only while its version matches the pointer `benchmark_routing_table_version_v1:<router>`. Every publish writes the pointer after its D1 write; a read that finds the pointer missing or different from D1 rewrites it. Every pointer writer re-reads D1 after its write and corrects it, and a body is cached only at the confirmed version. A publish that cannot write the pointer logs it, deletes the cached body and still flushes the gateway key, so the next read goes to D1 and repairs the pointer. The cached body expires after 10 minutes, so even a failed pointer write plus a failed body delete serves the previous table for at most that long. A location's KV edge cache can keep serving the previous pointer for up to about 60 seconds after a publish |
 | `GET /admin/classifier-winner` | Current classifier winner |
@@ -1358,8 +1360,10 @@ across repetition counts, so changing the configured count cannot restart a stre
 rejection (numbers ignored). Timeouts, content filters, throttles, empty output and wrong
 answers stay measurements.
 
-A retryable failure waits `2^(attempts-1)` hours, capped at a day, before
-`POST /admin/registry/requeue` takes it. Nothing re-admits a failed row automatically.
+A retryable failure waits `2^(attempts-1)` hours, capped at a day, before a default
+`POST /admin/registry/requeue` takes it. The console's **Requeue failed models** posts to
+`POST /admin/registry/requeue-immediate` and takes every retryable failed platform row at
+once. Nothing re-admits a failed row automatically.
 
 Currency: a profile is current only when `engine_identity`, `repetitions`, and
 exact variant match the live decider engine. The platform table never uses a stale row.
@@ -1559,12 +1563,16 @@ A failed entry is `failed` (retryable) or `unavailable` (permanent), classified 
   and never extend a new streak.
 - The next retry waits `2^(attempts-1)` hours, capped at 24.
 
-Recovery: **Requeue retryable** (admin, `POST /admin/registry/requeue`) puts every retryable
-row of a queue back to `pending` once its retry window has passed.
+Recovery: **Requeue failed models** (admin, `POST /admin/registry/requeue-immediate` with
+`{scope: 'platform'}`) puts every retryable failed platform row back to `pending` at once,
+including rows still inside their retry window. The plain `POST /admin/registry/requeue`
+moves only rows whose window has passed.
 A permanent row moves only through **Re-admit**: the console posts
-`POST /admin/registry/refresh` for that one pair with `mode: 'refresh'`, which clears its
-failure history, writes an attempt-history reset marker and puts it back to `pending` as
-soon as the catalog can run it. Re-admission never invalidates results: a `failed` or
+`POST /admin/registry/refresh` for that one pair with `mode: 'readmit'`, which matches only
+a failed or permanently failed row, clears its failure history, writes an attempt-history
+reset marker and puts it back to `pending` as soon as the catalog can run it. A row a
+concurrent bulk requeue already moved to `pending` is skipped and keeps
+`invalidated_at` unchanged. Re-admission never invalidates results: a `failed` or
 `unavailable` row keeps its previous `invalidated_at`, so every compatible past case stays
 reusable and a re-run pays only for what is missing. A live ready/pending row still gets the
 refresh's invalidation stamp, as before. An explicit retry pair on `POST /admin/profiles/register`

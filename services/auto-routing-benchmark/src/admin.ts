@@ -19,6 +19,7 @@ import {
   PLATFORM_MEASUREMENTS_PATH,
   PlatformMeasurementsResponseSchema,
   type AutoRouter,
+  type BenchmarkQueueSelector,
   DEFAULT_AUTO_ROUTER,
   DEFAULT_BENCHMARK_DECIDER_MODEL_IDS,
   BenchmarkConfigSchema,
@@ -112,6 +113,7 @@ import {
 } from './run';
 import {
   countCurrentProfilesByStatus,
+  countRequeueableCurrentProfiles,
   listCurrentFailedProfiles,
   listCurrentPlatformProfileStatuses,
   getClassifierWinner,
@@ -736,12 +738,16 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     };
     // Fences pending rows out of both counters; a missing marker fails closed in the readers.
     const cutoverAt = await readBenchmarkCutover(c.env.BENCH_DB);
-    const [platform, user, platformEntries, failedEntries] = await Promise.all([
-      countCurrentProfilesByStatus(c.env.BENCH_DB, current, 'platform', cutoverAt),
-      countCurrentProfilesByStatus(c.env.BENCH_DB, current, 'user', cutoverAt),
-      listCurrentPlatformProfileStatuses(c.env.BENCH_DB, current, cutoverAt),
-      listCurrentFailedProfiles(c.env.BENCH_DB, current),
-    ]);
+    const [platform, user, platformEntries, failedEntries, requeueablePlatformFailed] =
+      await Promise.all([
+        countCurrentProfilesByStatus(c.env.BENCH_DB, current, 'platform', cutoverAt),
+        countCurrentProfilesByStatus(c.env.BENCH_DB, current, 'user', cutoverAt),
+        listCurrentPlatformProfileStatuses(c.env.BENCH_DB, current, cutoverAt),
+        listCurrentFailedProfiles(c.env.BENCH_DB, current),
+        countRequeueableCurrentProfiles(c.env.BENCH_DB, current, 'platform', undefined, {
+          ignoreBackoff: true,
+        }),
+      ]);
     const toQueue = (rows: Awaited<ReturnType<typeof countCurrentProfilesByStatus>>) => {
       const queue: BenchmarkRegistryQueue = { pending: 0, running: 0, ready: 0, failed: 0 };
       for (const row of rows) queue[row.status] = row.count;
@@ -755,6 +761,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       user: toQueue(user),
       platformEntries,
       failedEntries,
+      requeueablePlatformFailed,
     });
   });
 
@@ -791,32 +798,48 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
   );
 
-  // Admin requeue of retryable failed registry rows whose retry window has passed.
-  // Permanent failures are re-admitted one at a time through /admin/registry/refresh.
-  // Charges no owner quota — an owner's own Retry goes through
+  // Admin requeue of retryable failed registry rows. `/requeue` honors the retry window;
+  // `/requeue-immediate` moves every retryable failed row now. A separate route lets a
+  // promoted web deploy fail closed (404) on an older Worker instead of silently writing
+  // due-only rows. Permanent failures are re-admitted one at a time through
+  // /admin/registry/refresh. Charges no owner quota — an owner's own Retry goes through
   // /admin/profiles/register and is quota-charged there.
+  const requeueRegistry = async (
+    c: Context<HonoEnv>,
+    body: { router: AutoRouter; scope: BenchmarkQueueSelector },
+    ignoreBackoff: boolean
+  ): Promise<Response> => {
+    const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
+    const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
+    if (!config) {
+      return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
+    }
+    const requeued = await requeueRetryableCurrentProfiles(
+      c.env.BENCH_DB,
+      {
+        router,
+        engineIdentity: computeEngineIdentity('decider', router),
+        repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+      },
+      body.scope,
+      undefined,
+      { ignoreBackoff }
+    );
+    return c.json({ requeued });
+  };
   app.post(
     '/admin/registry/requeue',
     zodJsonValidator(RequeueBenchmarkRegistryRequestSchema, {
       errorMessage: 'Invalid requeue request',
     }),
-    async c => {
-      const router = AutoRouterSchema.parse(c.req.query('router') ?? c.req.valid('json').router);
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
-      if (!config) {
-        return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
-      }
-      const requeued = await requeueRetryableCurrentProfiles(
-        c.env.BENCH_DB,
-        {
-          router,
-          engineIdentity: computeEngineIdentity('decider', router),
-          repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-        },
-        c.req.valid('json').scope
-      );
-      return c.json({ requeued });
-    }
+    c => requeueRegistry(c, c.req.valid('json'), false)
+  );
+  app.post(
+    '/admin/registry/requeue-immediate',
+    zodJsonValidator(RequeueBenchmarkRegistryRequestSchema, {
+      errorMessage: 'Invalid requeue request',
+    }),
+    c => requeueRegistry(c, c.req.valid('json'), true)
   );
 
   app.get('/admin/routing-table', async c =>

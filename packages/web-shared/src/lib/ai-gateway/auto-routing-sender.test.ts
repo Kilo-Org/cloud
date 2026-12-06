@@ -69,7 +69,9 @@ const BENCHMARK_GOVERNED_ROUTES: readonly [string, string, AutoRoutingSenderRout
   ['POST', '/admin/runs', 'benchmarkAdminWrite'],
   ['POST', '/admin/runs/:runId/cancel', 'benchmarkAdminWrite'],
   ['POST', '/admin/registry/refresh', 'benchmarkAdminWrite'],
+  ['POST', '/admin/registry/readmit', 'benchmarkAdminWrite'],
   ['POST', '/admin/registry/requeue', 'benchmarkAdminWrite'],
+  ['POST', '/admin/registry/requeue-immediate', 'benchmarkAdminWrite'],
   ['POST', '/admin/registry/remeasure-prompt-transport', 'benchmarkAdminWrite'],
   ['POST', '/admin/debug-cli', 'benchmarkAdminWrite'],
   ['POST', '/admin/profiles/register', 'benchmarkAdminWrite'],
@@ -163,6 +165,11 @@ describe('every admin call names the route family its receiver governs', () => {
     const named: { method: string; url: URL; route: AutoRoutingSenderRoute | undefined }[] = [];
     fetchMock.mockImplementation(async (url, init) => {
       named.push({ method: init?.method ?? 'GET', url: new URL(url), route: lastRoute });
+      // The readmit call answers 200 so its 404 fallback does not add a second request:
+      // this test pins one route family per logical call.
+      if (url.includes('/admin/registry/readmit')) {
+        return Response.json({ refreshed: [], unavailable: [], skipped: [] });
+      }
       return Response.json({ error: 'x' }, { status: 404 });
     });
     const context = {

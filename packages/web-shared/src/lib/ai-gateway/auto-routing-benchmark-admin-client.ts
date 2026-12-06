@@ -182,8 +182,21 @@ export function getBenchmarkRegistry(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
 
 export function requeueBenchmarkRegistry(
   scope: BenchmarkQueueSelector,
-  router: AutoRouter = DEFAULT_AUTO_ROUTER
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  options?: { ignoreBackoff?: boolean }
 ) {
+  if (options?.ignoreBackoff) {
+    return fetchBenchmarkAdmin(
+      'benchmarkAdminWrite',
+      `/admin/registry/requeue-immediate?router=${router}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ scope, router }),
+      },
+      RequeueBenchmarkRegistryResponseSchema
+    );
+  }
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
     `/admin/registry/requeue?router=${router}`,
@@ -199,18 +212,31 @@ export function requeueBenchmarkRegistry(
 /**
  * Re-admit one failed registry pair, retryable or permanent: its failure history is
  * cleared and it measures again on the next drain, unless the catalog cannot run it.
+ * The dedicated readmit route is tried first; a 404 means a Worker that predates it, so
+ * the legacy refresh route is called once with `mode: 'refresh'` for the same pair.
  */
-export function readmitBenchmarkProfile(
+export async function readmitBenchmarkProfile(
   entry: BenchmarkPair,
   router: AutoRouter = DEFAULT_AUTO_ROUTER
 ) {
+  const result = await fetchBenchmarkAdmin(
+    'benchmarkAdminWrite',
+    `/admin/registry/readmit?router=${router}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ router, mode: 'readmit', entries: [entry] }),
+    },
+    RefreshBenchmarkProfilesResponseSchema
+  );
+  if (result.status !== 404) return result;
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
     `/admin/registry/refresh?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ router, mode: 'refresh', entries: [entry] }),
+      body: JSON.stringify({ router, mode: 'refresh', entries: [entry], failedOnly: true }),
     },
     RefreshBenchmarkProfilesResponseSchema
   );

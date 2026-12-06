@@ -25,7 +25,6 @@ vi.mock('@/lib/storage-keys', () => ({
 }));
 vi.mock('@/lib/auth/uts-api', () => ({
   kiloApiAccessToken: () => Promise.resolve('token-1'),
-  kiloApiAccessToken: () => Promise.resolve('token-1'),
 }));
 vi.mock('@/lib/auth/uts-gateway', () => ({
   fetchPersonalGatewayModels: () =>

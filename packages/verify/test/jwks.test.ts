@@ -369,7 +369,7 @@ describe('unknown kid', () => {
     expect(h.stsJwks.calls).toBe(3);
   });
 
-  it('retries a failed unknown-kid refresh once its backoff passes', async () => {
+  it('computes Retry-After from the earliest next refresh during an unconfirmed unknown-kid cooldown', async () => {
     h.stsJwks.mode = 'fail';
     expect(await verifyWith(stranger)).toMatchObject({
       ok: false,
@@ -377,14 +377,23 @@ describe('unknown kid', () => {
       reason: 'jwks_unavailable',
     });
     expect(h.stsJwks.calls).toBe(2);
-    // Inside the backoff: no fetch, the retryable failure again.
-    expect(await verifyWith(stranger)).toMatchObject({ ok: false, status: 503 });
+
+    // Past the short fetch backoff, still inside the unknown-kid anti-DoS interval: no extra fetch,
+    // and Retry-After points at the scheduled refresh (~4 minutes) instead of clamping to 1 s.
+    advance(JWKS_RETRY_MS + 1);
+    const duringCooldown = await verifyWith(stranger);
+    expect(duringCooldown).toMatchObject({ ok: false, status: 503, reason: 'jwks_unavailable' });
+    if (!duringCooldown.ok && duringCooldown.retryAfterSeconds !== undefined) {
+      expect(duringCooldown.retryAfterSeconds).toBeGreaterThan(60);
+    } else {
+      expect.unreachable('expected retryAfterSeconds on 503');
+    }
     expect(h.stsJwks.calls).toBe(2);
 
-    // Past the backoff, still inside the unknown-kid interval: retry rather than pin 503.
-    advance(JWKS_RETRY_MS + 1);
+    // Once the scheduled refresh becomes due, the next lookup joins it and admits the key.
     h.stsJwks.mode = 'ok';
     h.stsJwks.keys = [h.sts.jwk, stranger.jwk];
+    advance(JWKS_REFRESH_AFTER_MS);
     expect(await verifyWith(stranger)).toMatchObject({ ok: true });
     expect(h.stsJwks.calls).toBe(3);
   });

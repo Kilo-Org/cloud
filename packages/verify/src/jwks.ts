@@ -379,10 +379,16 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     );
   }
 
-  function unavailable(now: number): { status: 'unavailable'; retryAfterSeconds: number } {
+  function unavailable(
+    now: number,
+    earliestRefreshAt?: number
+  ): { status: 'unavailable'; retryAfterSeconds: number } {
+    const backoffAt = refresh.state === 'failed' ? refresh.retryAt : now;
+    const retryAt =
+      earliestRefreshAt === undefined ? backoffAt : Math.max(backoffAt, earliestRefreshAt);
     return {
       status: 'unavailable',
-      retryAfterSeconds: retryAfterSeconds(refresh.state === 'failed' ? refresh.retryAt : now, now),
+      retryAfterSeconds: retryAfterSeconds(retryAt, now),
     };
   }
 
@@ -449,13 +455,14 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           : { status: 'unknown_kid' };
       }
       if (unknownKid !== null && now - unknownKid.attemptedAt < UNKNOWN_KID_REFRESH_INTERVAL_MS) {
-        // A confirmed absence stays a refusal until the interval passes. One from a failed
-        // refresh retries as its backoff allows; answering 503 for the whole interval would pin
-        // a single transient failure for five minutes.
         if (unknownKid.confirmed) return { status: 'unknown_kid' };
-        if (waiting) return unavailable(now);
-        refreshFor = start(scope, now).id;
-        continue;
+        // Keep the unknown-kid anti-DoS interval intact; advertise the earliest time a scheduled
+        // or cooldown-cleared refresh can run rather than clamping Retry-After to 1 s.
+        const nextRefreshAt = Math.min(
+          set.refreshAt,
+          unknownKid.attemptedAt + UNKNOWN_KID_REFRESH_INTERVAL_MS
+        );
+        return unavailable(now, nextRefreshAt);
       }
       if (waiting) return unavailable(now);
       unknownKid = { attemptedAt: now, confirmed: false };

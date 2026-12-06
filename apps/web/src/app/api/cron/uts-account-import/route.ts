@@ -9,7 +9,7 @@ import {
   webAccountCopyEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export const GET = createUtsAccountImportCron({
   config: () => utsAccountImportConfig(process.env),

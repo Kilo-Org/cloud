@@ -11,7 +11,6 @@ import type { BundleDO } from './dos/BundleDO';
 import type { DenialDO } from './dos/DenialDO';
 import type { DeployTokenDO } from './dos/DeployTokenDO';
 import type { GithubAppTokenDO } from './dos/GithubAppTokenDO';
-import type { LeaseDO } from './dos/LeaseDO';
 import type { RefresherDO } from './dos/RefresherDO';
 import type { SignerDO } from './dos/SignerDO';
 import type { TokenKeySetDO } from './dos/TokenKeySetDO';
@@ -44,22 +43,6 @@ const GithubAppRelayUrlSchema = z.union([
   z.literal(''),
   z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
 ]);
-
-/**
- * The Hyperdrive bindings of the replicas the lease object sweeps (README "Replica sessions"): a
- * comma list of binding names, each `LEASE_SWEEP_` and capitals, digits or `_`; empty sweeps none.
- * Each named binding must exist in the same block of `wrangler.jsonc` (repo check).
- */
-const ReplicaSweepBindingsSchema = z
-  .string()
-  .transform(value =>
-    value
-      .split(',')
-      .map(name => name.trim())
-      .filter(name => name.length > 0)
-  )
-  .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
-  .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
 
 const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
 
@@ -153,27 +136,14 @@ export const EnvVarsSchema = z.object({
   STS_ISSUER: z.url().transform(withoutTrailingSlash),
   MANAGER_BASE_URL: z.url().transform(withoutTrailingSlash),
   MANAGER_PROJECT_ID: z.string().min(1),
-  /**
-   * The project's slug, which the Infisical lease API takes instead of its id. Empty: this
-   * environment has no lease (every lease request answers `unavailable`).
-   */
-  MANAGER_PROJECT_SLUG: z.union([z.literal(''), z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)]),
   MANAGER_ENVIRONMENT_SLUG: z.string().min(1),
   MANAGER_IDENTITY_ID: z.string().min(1),
   /**
-   * The identity the deploy-token object reads `/ci/minting` as, one per environment
-   * (`sts-minting-production`, `sts-minting-staging`). Empty: those reads log in as
-   * `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior (README
+   * The identity the mint objects read `/ci/minting` as, one per environment
+   * (`sts-minting-production`, `sts-minting-staging`); every mint read uses it (README
    * "Cloudflare deploy tokens").
    */
-  MINTING_MANAGER_IDENTITY_ID: z.union([z.literal(''), z.string().min(1)]),
-  /**
-   * Whether the deploy-token object logs in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps it on
-   * the refresher identity while `SignerDO` already signs for the minting one, so a deploy that
-   * stages the id changes no login; a later deploy flips this to `on`. `on` with an empty id is
-   * refused (README "Cloudflare deploy tokens").
-   */
-  MINTING_MANAGER_IDENTITY_MODE: z.enum(['off', 'on']).default('off'),
+  MINTING_MANAGER_IDENTITY_ID: z.string().min(1),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -181,12 +151,10 @@ export const EnvVarsSchema = z.object({
    * Empty: this environment mints none.
    */
   CF_DEPLOY_ACCOUNT_ID: z.union([z.literal(''), z.string().regex(/^[0-9a-f]{32}$/)]),
-  LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
   DB_MIGRATION_LEASE_TARGETS: DbMigrationLeaseTargetsSchema,
   GITHUB_APP_RELAY_URL: GithubAppRelayUrlSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
-  JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
   JWKS_SNAPSHOT_PUBLIC_KEY: z
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
@@ -200,9 +168,6 @@ export const EnvVarsSchema = z.object({
  */
 export type ManagerPrincipal = 'refresher' | 'minting';
 
-/** Whether the deploy-token object logs in as its own `minting` identity. */
-export type MintingIdentityMode = 'off' | 'on';
-
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
   issuer: string;
@@ -213,8 +178,6 @@ export type ManagerLoginClaims = {
 export type ManagerConfig = {
   baseUrl: string;
   projectId: string;
-  /** Null when this environment has no lease. */
-  projectSlug: string | null;
   environmentSlug: string;
   identityId: string;
   login: ManagerLoginClaims;
@@ -226,14 +189,8 @@ export type StsConfig = {
   jurisdiction: 'eu' | 'none';
   /** The refresher identity's login: every folder read but `/ci/minting`. */
   manager: ManagerConfig;
-  /**
-   * The deploy-token object's own login, the `/ci/minting` read alone. Staged whenever
-   * `MINTING_MANAGER_IDENTITY_ID` is set, even while `mintingIdentityMode` is `off`, so
-   * `SignerDO` signs for it before any deploy switches the read to it.
-   */
+  /** The mint objects' own login, the `/ci/minting` read alone. */
   minting: ManagerConfig;
-  /** Whether the deploy-token object logs in as `minting` rather than the refresher. */
-  mintingIdentityMode: MintingIdentityMode;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
   /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
@@ -243,8 +200,6 @@ export type StsConfig = {
    * none (every deploy-token request answers `unavailable`).
    */
   cloudflareDeployAccountId: string | null;
-  /** The Hyperdrive binding names of the replicas the lease object sweeps; empty for none. */
-  replicaSweepBindings: readonly string[];
   /** Per-target connection config for CI database migration leases; empty when disabled. */
   dbMigrationLeaseTargets: Readonly<
     Partial<Record<DbMigrationLeaseTarget, DbMigrationTargetConfig>>
@@ -254,7 +209,7 @@ export type StsConfig = {
    * environment serves no snapshot (the route answers 404).
    */
   jwksSnapshotKeyVersion: string | null;
-  jwksSnapshotSigner: 'worker' | 'key-set';
+  /** The public half of the snapshot signing key; the object pins a bootstrap import to it. */
   jwksSnapshotPublicKey: string | undefined;
 };
 
@@ -263,19 +218,15 @@ export type Env = {
   STS_ISSUER: string;
   MANAGER_BASE_URL: string;
   MANAGER_PROJECT_ID: string;
-  MANAGER_PROJECT_SLUG: string;
   MANAGER_ENVIRONMENT_SLUG: string;
   MANAGER_IDENTITY_ID: string;
   MINTING_MANAGER_IDENTITY_ID: string;
-  MINTING_MANAGER_IDENTITY_MODE: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
   GITHUB_APP_RELAY_URL: string;
   CF_DEPLOY_ACCOUNT_ID: string;
-  LEASE_REPLICA_SWEEP_BINDINGS: string;
   DB_MIGRATION_LEASE_TARGETS?: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
-  JWKS_SNAPSHOT_SIGNER?: string;
   JWKS_SNAPSHOT_PUBLIC_KEY?: string;
   /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
@@ -285,7 +236,6 @@ export type Env = {
   STS_DENIAL_DO: DurableObjectNamespace<DenialDO>;
   STS_TOKEN_SIGNER_DO: DurableObjectNamespace<TokenSignerDO>;
   STS_TOKEN_KEY_SET_DO: DurableObjectNamespace<TokenKeySetDO>;
-  STS_LEASE_DO: DurableObjectNamespace<LeaseDO>;
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
   STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
   STS_DB_MIGRATION_LEASE_DO: DurableObjectNamespace<DbMigrationLeaseDO>;
@@ -307,7 +257,6 @@ function managerConfig(
   return {
     baseUrl: vars.MANAGER_BASE_URL,
     projectId: vars.MANAGER_PROJECT_ID,
-    projectSlug: vars.MANAGER_PROJECT_SLUG === '' ? null : vars.MANAGER_PROJECT_SLUG,
     environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
     identityId,
     login: {
@@ -321,32 +270,20 @@ function managerConfig(
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): StsConfig {
   const vars = EnvVarsSchema.parse(env);
-  if (vars.MINTING_MANAGER_IDENTITY_MODE === 'on' && vars.MINTING_MANAGER_IDENTITY_ID === '') {
-    throw new Error('MINTING_MANAGER_IDENTITY_MODE is on but MINTING_MANAGER_IDENTITY_ID is empty');
-  }
-  const manager = managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher');
   return {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
     jurisdiction: vars.DO_JURISDICTION,
-    manager,
-    // Empty: one identity and login subject for both reads, the pre-split behavior. Non-empty
-    // stages the minting login in `SignerDO` whether the mode below is on or off.
-    minting:
-      vars.MINTING_MANAGER_IDENTITY_ID === ''
-        ? manager
-        : managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
-    mintingIdentityMode: vars.MINTING_MANAGER_IDENTITY_MODE,
+    manager: managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher'),
+    minting: managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,
-    replicaSweepBindings: vars.LEASE_REPLICA_SWEEP_BINDINGS,
     dbMigrationLeaseTargets: vars.DB_MIGRATION_LEASE_TARGETS,
     jwksSnapshotKeyVersion:
       vars.JWKS_SNAPSHOT_KEY_VERSION === undefined || vars.JWKS_SNAPSHOT_KEY_VERSION === ''
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
-    jwksSnapshotSigner: vars.JWKS_SNAPSHOT_SIGNER,
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
   };
 }

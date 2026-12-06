@@ -24,8 +24,9 @@ import { anonymousWriter } from './network';
  * passkey button in their own window, because nothing else may use them up;
  * 30 of the page's passkey autofill challenges in a smaller window of their own, because the
  * autofill asks for one on every sign-in page view and ordinary page loads from a shared egress
- * must leave the button's 60 free; and 10 metadata fetches in their own window, so client lookups
- * never use up a sign-in.
+ * must leave the button's 60 free; 30 create-card POSTs in a window of their own, so confirming a
+ * sign-up never uses up a sign-in start; and 10 metadata fetches in their own window, so client
+ * lookups never use up a sign-in.
  * The count is plain data in the isolate, like the PAT miss limit:
  * a caller spread over many isolates gets more, which the rows' short lives, the store's
  * per-writer cap on pending device codes and the pruning of unconsented clients
@@ -40,6 +41,7 @@ const ALLOWANCES = {
   sso_connection_confirm: 60,
   passkey: 60,
   passkey_autofill: 30,
+  signup_create: 30,
   client_metadata: 10,
 } as const;
 const WINDOW_MS = 60_000;
@@ -60,6 +62,7 @@ export type AnonymousWrite =
   | 'sso_connection_lookup'
   | 'sso_connection_confirm'
   | 'email_sign_in_start'
+  | 'signup_create'
   | 'client_metadata_fetch';
 
 const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
@@ -73,6 +76,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   sso_connection_lookup: 'sso_connection_lookup',
   sso_connection_confirm: 'sso_connection_confirm',
   email_sign_in_start: 'shared',
+  signup_create: 'signup_create',
   client_metadata_fetch: 'client_metadata',
 };
 

@@ -483,11 +483,20 @@ function configuredSender() {
 }
 
 /** Attempts only committed effects; failures retain the same leased rows for the cron. */
-export async function pushCommittedWebAuthority(operationIds: readonly string[]): Promise<void> {
+export async function pushCommittedWebAuthority(
+  operationIds: readonly string[],
+  {
+    sender: suppliedSender,
+    signal: deadline,
+  }: {
+    sender?: WebAuthoritySender;
+    signal?: AbortSignal;
+  } = {}
+): Promise<void> {
   if (operationIds.length === 0 || !webAuthorityEnabled()) return;
-  const sender = configuredSender();
-  if (!sender) return;
-  const signal = AbortSignal.timeout(2_000);
+  const sender = suppliedSender ?? configuredSender();
+  if (!sender || deadline?.aborted) return;
+  const signal = deadline ?? AbortSignal.timeout(2_000);
   const { promise: expired, resolve } = Promise.withResolvers<void>();
   signal.addEventListener('abort', () => resolve(), { once: true });
   const send = async (row: ClaimedRow) => sender(row, signal);

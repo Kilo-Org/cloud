@@ -74,9 +74,9 @@ const GATEWAY_STAGING_AUDIENCES = [
 ];
 
 /**
- * The four database URLs web and ai-gateway read from their own bundles in staging and production
- * (decision D67): the primary of packages/db/src/database-url.ts, then the read replicas of
- * packages/web-shared/src/lib/read-replicas.ts.
+ * The four database URLs of decision D67: the primary of packages/db/src/database-url.ts, then
+ * the read replicas of packages/web-shared/src/lib/read-replicas.ts. Production grants them to
+ * web and ai-gateway; web also grants them in staging, where both read environment values.
  */
 const DATABASE_URL_SECRETS = [
   'POSTGRES_URL',
@@ -85,7 +85,7 @@ const DATABASE_URL_SECRETS = [
   'POSTGRES_REPLICA_EU_URL_2',
 ];
 
-/** Secrets the web policy grants everywhere and the ai-gateway policy grants in staging alone. */
+/** The shared-key and database secrets the web policy grants in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_CUSTOM_STAGING_SECRETS = [
   ...APP_SECRETS,
@@ -409,7 +409,7 @@ describe('policy token grants', () => {
     });
   });
 
-  it('refuses an audience equal to the workload, duplicates, and a dynamic grant that is no lease', () => {
+  it('refuses an audience equal to the workload, duplicates, and an unknown dynamic grant', () => {
     expect(() =>
       loadPolicies(
         {
@@ -1506,7 +1506,7 @@ secrets: [APP_TWO_SECRET]
       environments: ['staging', 'production'],
       audiences: GATEWAY_STAGING_AUDIENCES,
       scopes: GATEWAY_STAGING_SCOPES,
-      secrets: APP_SECRETS,
+      secrets: [],
       dynamic: [],
       environmentGrants: {},
     });
@@ -1589,7 +1589,7 @@ describe('dual-accept grants of the shipped policies', () => {
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
         audiences: production ? GATEWAY_PRODUCTION_AUDIENCES : GATEWAY_STAGING_AUDIENCES,
         scopes: production ? GATEWAY_PRODUCTION_SCOPES : GATEWAY_STAGING_SCOPES,
-        secrets: production ? GATEWAY_PRODUCTION_SECRETS : APP_SECRETS,
+        secrets: production ? GATEWAY_PRODUCTION_SECRETS : [],
       });
     }
   );
@@ -1631,23 +1631,34 @@ describe('dual-accept grants of the shipped policies', () => {
 });
 
 describe('database URL grants of the shipped policies (decision D67)', () => {
-  it.each(['staging', 'production'] as const)(
-    'grants exactly the four database URLs to web and ai-gateway and to no other policy in %s',
-    environment => {
-      for (const workload of ['web', 'ai-gateway']) {
-        expect(
-          policyFor(environment, workload)?.secrets.filter(name => name.startsWith('POSTGRES_'))
-        ).toEqual(DATABASE_URL_SECRETS);
-      }
+  it('grants the four database URLs to web alone in staging', () => {
+    expect(
+      policyFor('staging', 'web')?.secrets.filter(name => name.startsWith('POSTGRES_'))
+    ).toEqual(DATABASE_URL_SECRETS);
+    // The gateway enrolls bundle names only on its confirmed production target.
+    expect(policyFor('staging', 'ai-gateway')?.secrets).toEqual([]);
+    expect(
+      policyIndex
+        .forEnvironment('staging')
+        .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
+        .map(policy => policy.workload)
+    ).toEqual(['web']);
+  });
+
+  it('grants the four database URLs to web and ai-gateway in production', () => {
+    for (const workload of ['web', 'ai-gateway']) {
       expect(
-        policyIndex
-          .forEnvironment(environment)
-          .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
-          .map(policy => policy.workload)
-          .sort()
-      ).toEqual(['ai-gateway', 'web']);
+        policyFor('production', workload)?.secrets.filter(name => name.startsWith('POSTGRES_'))
+      ).toEqual(DATABASE_URL_SECRETS);
     }
-  );
+    expect(
+      policyIndex
+        .forEnvironment('production')
+        .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(['ai-gateway', 'web']);
+  });
 });
 
 const WORKFLOW_EXCHANGE_WORKERS = [
@@ -1825,6 +1836,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
+    'web:pages-auth.exchange': 'U1 Pages sign-in exchange',
+    'web:pages-auth.organization-members.read': 'U1 Pages member search',
     'community-contributions-dashboard:opencode.sync': 'CI',
     [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
       'STS internal relay mint; never granted to external policies',
@@ -1951,7 +1964,7 @@ describe('MCP catalog token mint grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no dynamic grant', () => {
     const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
       audiences: ['uts', 'web'],
@@ -2274,117 +2287,6 @@ secrets: []
         );
       }
     }
-  });
-});
-
-describe('policy lease grants', () => {
-  const grant = (name: string, max: number, fallback: number, active: number) =>
-    `  - grant: ${name}\n    maxTtlSeconds: ${max}\n    defaultTtlSeconds: ${fallback}\n    maxActive: ${active}\n`;
-  const worker = (dynamic: string) => `${valid}dynamic:\n${dynamic}`;
-  const github = (dynamic: string) => `
-workload: ci-migrate
-environments: [staging]
-identity:
-  kind: github-oidc
-  repository: acme/repo
-  repositoryId: '123'
-  repositoryOwnerId: '456'
-  environment: migrations
-  jobWorkflowRefs: [acme/repo/.github/workflows/deploy.yml@refs/heads/main]
-  events: [push]
-secrets: []
-dynamic:
-${dynamic}`;
-
-  it('accepts replica-read on a worker binding', () => {
-    const index = loadPolicies({
-      'app-one.yaml': worker(grant('replica-read', 9000, 3600, 2)),
-    });
-    expect(index.get('production', 'app-one')?.dynamic).toEqual([
-      { grant: 'replica-read', maxTtlSeconds: 9000, defaultTtlSeconds: 3600, maxActive: 2 },
-    ]);
-    expect(index.snapshot('production').map(entry => entry.dynamic)).toEqual([
-      ['replica-read:9000:3600:2'],
-    ]);
-  });
-
-  it('knows no ci-migration grant', () => {
-    const sources: Record<string, string>[] = [
-      { 'app-one.yaml': worker(grant('ci-migration', 3600, 3600, 1)) },
-      { 'ci-migrate.yaml': github(grant('ci-migration', 3600, 3600, 1)) },
-    ];
-    for (const source of sources) {
-      expectThrow(source, 'does not match the policy schema');
-    }
-  });
-
-  it('holds replica-read to a worker binding', () => {
-    expectThrow(
-      { 'ci-migrate.yaml': github(grant('replica-read', 3600, 3600, 1)) },
-      'dynamic replica-read is only for a worker-binding policy'
-    );
-  });
-
-  it('keeps lifetimes and active leases within the grant ceilings', () => {
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 28_801, 3600, 2)) },
-      'dynamic replica-read: maxTtlSeconds is above 28800'
-    );
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 3600, 7200, 2)) },
-      'defaultTtlSeconds is above maxTtlSeconds'
-    );
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 3600, 3600, 5)) },
-      'dynamic replica-read: maxActive is above 4'
-    );
-    expectThrow(
-      { 'app-one.yaml': worker(grant('replica-read', 3600, 60, 1)) },
-      'does not match the policy schema'
-    );
-    expectThrow(
-      {
-        'app-one.yaml': worker(
-          `${grant('replica-read', 3600, 3600, 1)}${grant('replica-read', 7200, 3600, 1)}`
-        ),
-      },
-      'dynamic lists a grant twice'
-    );
-  });
-
-  it('lists added and removed lease grants, with their limits, in the policy.changed event', () => {
-    const before = loadPolicies({ 'app-one.yaml': worker(grant('replica-read', 3600, 3600, 1)) });
-    const after = loadPolicies({ 'app-one.yaml': worker(grant('replica-read', 9000, 3600, 2)) });
-    const event = policyChangedEvent({
-      environment: 'production',
-      policyHash: 'after',
-      previousPolicyHash: 'before',
-      previous: before.snapshot('production'),
-      current: after.snapshot('production'),
-      previousAliases: [],
-      currentAliases: [],
-    });
-    expect(event.data.attributes).toMatchObject({
-      addedDynamic: ['app-one:replica-read:9000:3600:2'],
-      removedDynamic: ['app-one:replica-read:3600:3600:1'],
-      dynamicTruncated: false,
-    });
-  });
-
-  it('writes no dynamic field for a policy without lease grants, so a reader from before leases parses the snapshot', () => {
-    const plain = loadPolicies({ 'app-one.yaml': valid });
-    expect(plain.snapshot('production')[0]).not.toHaveProperty('dynamic');
-    // The strict snapshot reader of the stacked base: the same schema without `dynamic`.
-    const baseReader = PolicySnapshotSchema.element.omit({ dynamic: true }).array();
-    expect(
-      baseReader.safeParse(JSON.parse(JSON.stringify(plain.snapshot('production')))).success
-    ).toBe(true);
-    const leasing = loadPolicies({ 'app-one.yaml': worker(grant('replica-read', 3600, 3600, 1)) });
-    expect(baseReader.safeParse(leasing.snapshot('production')).success).toBe(false);
-    // The reader fills the token-grant lists a policy without token grants leaves out.
-    expect(
-      PolicySnapshotSchema.parse(JSON.parse(JSON.stringify(plain.snapshot('production'))))
-    ).toEqual(plain.snapshot('production').map(entry => ({ audiences: [], scopes: [], ...entry })));
   });
 });
 

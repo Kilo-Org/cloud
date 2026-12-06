@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -7,15 +8,12 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { isPagesAuthClient } from '@/lib/pages-auth/pages-auth-clients';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
+import { PAGES_AUTH_EXCHANGE_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
+import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
+import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
@@ -27,6 +25,8 @@ const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
   audience: z.string().min(1).max(200),
   state: z.string().regex(PAGES_AUTH_STATE_PATTERN),
+  origin: z.string().url().max(200).optional(),
+  verifier: z.string().min(1).max(200).optional(),
 });
 
 const TokenExchangeSchema = z
@@ -53,7 +53,14 @@ function refuse(status: number, error: string) {
 }
 
 type Exchange =
-  | { kind: 'code'; code: string; audience: string; state: string }
+  | {
+      kind: 'code';
+      code: string;
+      audience: string;
+      state: string;
+      origin?: string;
+      verifier?: string;
+    }
   | { kind: 'token'; token: string; audience: string };
 
 function parseExchange(body: unknown): Exchange | null {
@@ -97,9 +104,10 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * names.
  *
  * The Pages dev deployment calls this from its server with its `audience`
- * (`pages-dev`) and its secret as a bearer credential, plus one of:
+ * (`pages-dev`) and either its shared secret or an STS token for the
+ * `pages-dev` workload, plus one of:
  * - the code its callback received and the `state` it started the sign-in with
- *   (browser flow), or
+ *   (browser flow; a scoped token also sends `origin` and `verifier`), or
  * - a legacy agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access
  *   token for `pages-dev` when enabled. A token is only valid for its own deployment.
  *
@@ -135,25 +143,67 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * `invalid_token`. A UTS check that can't run right now gets 503 `temporarily_unavailable` with
  * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`.
  *
+ * A scoped STS caller exchanges a code only with its fixed deployment `origin` and a `verifier`,
+ * and the code must carry the matching challenge; a missing one is 400 `invalid_request`, a
+ * mismatched one 400 `invalid_code`. Its `{ token, audience }` exchange is unchanged: the Pages
+ * token already names the deployment.
+ *
  * The account is read again, since the code was minted up to a minute ago and a
  * token up to five: one that no longer exists, is blocked, or is on a
  * blacklisted email domain gets 403. UTS tokens also require a live session as seen in the UTS
  * revocation feed. Sign-in codes and legacy tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
+  // An unknown acceptance mode is a configuration fault: refuse every request before reading a
+  // body, so it can never fold into a 400.
+  if (pagesAuthAcceptMode() === null) return refuse(503, 'temporarily_unavailable');
   const body: unknown = await request.json().catch(() => null);
   const exchange = parseExchange(body);
   if (!exchange) return refuse(400, 'invalid_request');
   const { audience } = exchange;
 
-  const secret = extractBearerToken(request.headers.get('authorization'));
-  if (!(await isPagesAuthClient(audience, secret))) return refuse(401, 'invalid_client');
+  const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_GRANT);
+  if ('refusal' in caller) return caller.refusal;
+
+  if (caller.auth === 'sts') {
+    // A scoped code exchange names its own origin and proves the browser binding Kilo recorded. A
+    // Pages agent token is already audience-bound and needs neither.
+    if (exchange.kind === 'code') {
+      if (exchange.origin === undefined || exchange.verifier === undefined) {
+        return refuse(400, 'invalid_request');
+      }
+      const deployment = pagesAuthDeployment(audience);
+      if (!deployment || exchange.origin !== deployment.baseUrl) {
+        return refuse(400, 'invalid_request');
+      }
+    }
+  } else if (
+    exchange.kind === 'code' &&
+    (exchange.origin !== undefined || exchange.verifier !== undefined)
+  ) {
+    // The legacy contract has exactly three code fields; nothing new is accepted on it.
+    return refuse(400, 'invalid_request');
+  }
 
   let userId: string;
   if (exchange.kind === 'code') {
     const grant = await verifyPagesAuthCode(exchange.code);
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
       return refuse(400, 'invalid_code');
+    }
+    // An STS code exchange must present the browser binding Pages recorded: a challenge-less
+    // grant is only redeemable on the legacy path.
+    if (caller.auth === 'sts' && grant.challenge === undefined) {
+      return refuse(400, 'invalid_code');
+    }
+    if (grant.challenge !== undefined) {
+      if (
+        exchange.verifier === undefined ||
+        crypto.createHash('sha256').update(exchange.verifier).digest('base64url') !==
+          grant.challenge
+      ) {
+        return refuse(400, 'invalid_code');
+      }
     }
     userId = grant.userId;
   } else {
@@ -177,14 +227,8 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     userId = tokenUserId;
   }
 
-  // The Pages client secret is an internal shared secret (design section 6.5, item 9): the client
-  // check and the code/token validation both passed, so this acceptance is counted.
-  observeInternalAuth(
-    'web',
-    'pages_auth_exchange',
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
+  // The credential and the code/token both validated: this is an accepted caller.
+  observeInternalAuth('web', 'pages_auth_exchange', caller.auth, caller.caller);
 
   const user = await findUserById(userId);
   if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {

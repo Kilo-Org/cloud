@@ -5,7 +5,6 @@ import type { DbMigrationLeaseDO } from './DbMigrationLeaseDO';
 import type { DenialDO } from './DenialDO';
 import type { DeployTokenDO } from './DeployTokenDO';
 import type { GithubAppTokenDO } from './GithubAppTokenDO';
-import type { LeaseDO } from './LeaseDO';
 import type { RefresherDO } from './RefresherDO';
 import type { SignerDO } from './SignerDO';
 import type { TokenKeySetDO } from './TokenKeySetDO';
@@ -55,12 +54,6 @@ export function getSignerStub(env: Env, config: StsConfig): DurableObjectStub<Si
 
 export function getDenialStub(env: Env, config: StsConfig): DurableObjectStub<DenialDO> {
   const namespace = scoped(config, env.STS_DENIAL_DO);
-  return namespace.getByName(config.environment);
-}
-
-/** The environment's lease object: its lease records and the `sts:<environment>:leases` stream. */
-export function getLeaseStub(env: Env, config: StsConfig): DurableObjectStub<LeaseDO> {
-  const namespace = scoped(config, env.STS_LEASE_DO);
   return namespace.getByName(config.environment);
 }
 

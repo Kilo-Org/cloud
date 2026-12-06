@@ -86,11 +86,10 @@ export type SessionMessage = SessionSnapshot['messages'][number];
 
 /**
  * The STS audience and scope of Session Ingest's service-only
- * `POST /internal/session-access/invalidate`, granted to the `web` workload
- * only. It joins `STS_SCOPE_REGISTRY` in `@kilocode/sts-contracts` with the
- * registry-and-grants change; until then STS refuses it as `unknown_scope`.
- * The UTS user scopes under the same audience (`session-ingest:sessions.*`)
- * are a separate registry and never verify on this route.
+ * `POST /internal/session-access/invalidate`, in `STS_SCOPE_REGISTRY` and
+ * granted to the `web` workload alone. The UTS user scopes under the same
+ * audience (`session-ingest:sessions.*`) are a separate registry and never
+ * verify on this route.
  */
 export const SESSION_INGEST_INVALIDATE_SCOPE = {
   audience: 'session-ingest',

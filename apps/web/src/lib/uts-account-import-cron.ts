@@ -17,6 +17,9 @@ import {
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 
+/** A tick's work budget. The route's 300 s max duration leaves a minute for the response. */
+export const WORK_BUDGET_MS = 240_000;
+
 export function createUtsAccountImportCron({
   config,
   send,
@@ -44,9 +47,9 @@ export function createUtsAccountImportCron({
       backfill_mode: scan?.mode ?? 'off',
       drain_enabled: drain !== null,
     };
-    // A tick ends inside the one-minute schedule and the 75 s drain lease, leaving a hard buffer
-    // for the final wave's settlements and the lease release before the next cron fires.
-    const deadline = AbortSignal.timeout(45_000);
+    // A tick renews its 75 s drain lease at every wave, so one invocation can use four minutes;
+    // the route's 300 s max duration leaves a minute for the final settlements and the release.
+    const deadline = AbortSignal.timeout(WORK_BUDGET_MS);
     try {
       if (scan !== null) {
         const page = await scanUtsAccountPages(scan, AbortSignal.timeout(20_000));

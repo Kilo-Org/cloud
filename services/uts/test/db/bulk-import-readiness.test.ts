@@ -44,38 +44,21 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
     IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
-    UTS_AUTHORITY_SYNC_MODE: 'on',
-    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-    UTS_AUTHORITY_HOLD_MODE: 'on',
-    UTS_WEB_AUTHORITY_CALLERS: 'on',
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'workos',
   } as Env;
   const bulk = bulkReadinessDeps(env, config, context);
   expect(bulk).not.toBeNull();
-  for (const flag of [
-    'UTS_AUTHORITY_SYNC_MODE',
-    'UTS_CREDENTIAL_REMOVAL_SYNC_MODE',
-    'UTS_AUTHORITY_HOLD_MODE',
-    'UTS_WEB_AUTHORITY_CALLERS',
-    'UTS_ACCOUNT_IMPORT_BULK_RECEIVER',
-  ] as const) {
-    expect(bulkReadinessDeps({ ...env, [flag]: 'off' }, config, context)).toBeNull();
-  }
   expect(bulkReadinessDeps(env, { ...config, webBrowserSignIn: undefined }, context)).toBeNull();
 
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
   const kid = 'bulk-gate-fixture';
   const publicJwk = { ...(await exportJWK(key.publicKey)), kid, alg: 'EdDSA', use: 'sig' };
-  const callers = (allowAuthority: boolean) =>
-    deployedStsCallers(
-      config,
-      context,
-      () => async () => ({ body: { keys: [publicJwk] }, age: null, oldestAge: null }),
-      allowAuthority
-    ).serviceTokens;
-  const admit = callers(true);
-  const refuse = callers(false);
+  const admit = deployedStsCallers(config, context, () => async () => ({
+    body: { keys: [publicJwk] },
+    age: null,
+    oldestAge: null,
+  })).serviceTokens;
   const subjects = subjectDeps(env, context, config);
   async function post(
     path: string,
@@ -151,9 +134,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
 
   expect(await post(importPath, ordinary, importScope)).toEqual(notReady);
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { configured: null })).status).toBe(400);
-  expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { serviceTokens: refuse })).status).toBe(
-    403
-  );
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { workload: 'o11y' })).status).toBe(403);
   expect((await post(BULK_HEARTBEAT_PATH, {}, importScope)).status).toBe(403);
   expect((await post(BULK_HEARTBEAT_PATH, { ready: true }, syncScope)).status).toBe(400);
@@ -390,10 +370,6 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   const env = {
     IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
     IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
-    UTS_AUTHORITY_SYNC_MODE: 'on',
-    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-    UTS_AUTHORITY_HOLD_MODE: 'on',
-    UTS_WEB_AUTHORITY_CALLERS: 'on',
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     ...qualified,
@@ -486,10 +462,6 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
     ({
       IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
       IDENTITY_STORE_IMPORT: { connectionString: database.url('uts_import') },
-      UTS_AUTHORITY_SYNC_MODE: 'on',
-      UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-      UTS_AUTHORITY_HOLD_MODE: 'on',
-      UTS_WEB_AUTHORITY_CALLERS: 'on',
       UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
       ...(qualified
         ? {
@@ -590,10 +562,6 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     SIGNIN_ANTHROPIC_ASSERTION_ISSUER: 'fixture-anthropic-uts',
     SIGNIN_ANTHROPIC_ASSERTION_SUBJECT: 'fixture-anthropic-uts',
     SIGNIN_ANTHROPIC_ASSERTION_KEY_ID: 'fixture-anthropic-key',
-    UTS_AUTHORITY_SYNC_MODE: 'on',
-    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
-    UTS_AUTHORITY_HOLD_MODE: 'on',
-    UTS_WEB_AUTHORITY_CALLERS: 'on',
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
     UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
     UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ anthropic: pair }),

@@ -3,11 +3,17 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
   type UtsOAuthProvider,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
+import {
+  TURNSTILE_ACTION,
+  TURNSTILE_CREATE_ACTION,
+  TURNSTILE_RESPONSE_FIELD,
+} from './email/turnstile';
+import { maskedAddress } from './email/address';
 import { plainReturnPath } from './device/continuation';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
@@ -164,6 +170,28 @@ export function page(
 /** One provider tile of the sign-in page. */
 export type ProviderTile = { provider: UtsOAuthProvider; name: string };
 
+/**
+ * Each provider's tile name and its place on the sign-in page: the first `MAIN_TILES` places sit
+ * on the page in this order, the rest under "Other sign-in options". A record, so a new provider
+ * cannot be left without a place.
+ */
+export const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
+  anaconda: { name: 'Anaconda', place: 0 },
+  google: { name: 'Google', place: 1 },
+  github: { name: 'GitHub', place: 2 },
+  openai: { name: 'ChatGPT', place: 3 },
+  anthropic: { name: 'Claude', place: 4 },
+  apple: { name: 'Apple', place: 5 },
+  gitlab: { name: 'GitLab', place: 6 },
+  discord: { name: 'Discord', place: 7 },
+  linkedin: { name: 'LinkedIn', place: 8 },
+};
+
+/** A provider's display name, as its tile and the create card show it. */
+export function providerDisplayName(provider: UtsOAuthProvider): string {
+  return PROVIDER_TILES[provider].name;
+}
+
 /** The sign-in methods the page offers besides the passkey (`signInChoices`, src/signin/flows.ts). */
 export type SignInChoices = {
   /** The path the sign-in returns to: the authorization URL that showed the page, or another. */
@@ -200,6 +228,11 @@ export type SignInChoices = {
   device: { handoff: string | null } | null;
   /** The method the browser last signed in with (src/signin/last-method.ts): its "Last used" badge. */
   lastUsed: LastMethod | null;
+  /**
+   * `signup` asks for the create wording ("Create your Kilo account"); absent is the ordinary
+   * sign-in. Display context only, validated from the request's one `mode` value.
+   */
+  mode?: 'signup';
 };
 
 /** The terms line under the sign-in methods, in the wording and with the links of Web's sign-in. */
@@ -289,9 +322,95 @@ ${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choic
  * script switches a narrower form's widget to `compact` before Cloudflare's script, which the page
  * loads after it, renders it (src/signin/script.ts).
  */
-function turnstileWidget(siteKey: string, appearance: 'interaction-only' | 'always'): string {
+function turnstileWidget(
+  siteKey: string,
+  appearance: 'interaction-only' | 'always',
+  action = TURNSTILE_ACTION
+): string {
   const shown = appearance === 'always' ? '' : ` data-appearance="${appearance}"`;
-  return `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="flexible"${shown}></div>\n`;
+  return `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${escapeHtml(action)}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}" data-theme="dark" data-size="flexible"${shown}></div>\n`;
+}
+
+/**
+ * The one-click create card a new account sees after its sign-in proved an identity the identity
+ * store does not have (src/signin/signup/routes.ts). It names the provider and the masked address
+ * the card will create the account for, and it posts one same-origin form; an OAuth card also
+ * carries the quiet Turnstile widget (`create-account`), and an email card carries none, because
+ * the email start already passed Turnstile. The alternative link returns to the request that
+ * started the sign-in, so the user can pick another method.
+ */
+export function signUpCardPage(view: {
+  id: string;
+  provider: UtsOAuthProvider | 'email';
+  email: string;
+  returnTo: string;
+  siteKey: string | null;
+  clientOrigin: string | null;
+  notice: string | null;
+  status?: number;
+}): Response {
+  const provider = view.provider === 'email' ? 'email' : providerDisplayName(view.provider);
+  const notice =
+    view.notice === null
+      ? ''
+      : `<p class="notice notice-error" role="alert">${escapeHtml(view.notice)}</p>\n`;
+  const widget =
+    view.siteKey === null
+      ? ''
+      : turnstileWidget(view.siteKey, 'interaction-only', TURNSTILE_CREATE_ACTION);
+  return render(
+    'Create your Kilo account',
+    'signup',
+    `${notice}<p>Create your Kilo account with <strong>${escapeHtml(provider)}</strong> as ${escapeHtml(maskedAddress(view.email))}.</p>
+<form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
+<input type="hidden" name="id" value="${escapeHtml(view.id)}">
+${widget}<button type="submit">Create account and continue</button>
+</form>
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Use another sign-in method</a></p>`,
+    view.status ?? 200,
+    null,
+    view.siteKey !== null,
+    view.clientOrigin
+  );
+}
+
+/**
+ * The create card's `step_up` answer: the account's existing sign-in methods are providers the
+ * Web create will only link after the visitor has authenticated with one. Each tile starts that
+ * provider's ordinary sign-in, returning to the same authorization request the card came from.
+ */
+export function signUpStepUpPage(view: {
+  providers: readonly UtsOAuthProvider[];
+  returnTo: string;
+}): Response {
+  const query = escapeHtml(new URLSearchParams({ return_to: view.returnTo }).toString());
+  const tiles = view.providers
+    .map(
+      provider =>
+        `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${query}">${marked(PROVIDER_MARKS[provider], `Continue with ${providerDisplayName(provider)}`)}</a></li>`
+    )
+    .join('');
+  return page(
+    'Sign in to Kilo',
+    'signup-step-up',
+    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
+<ul class="providers" role="list">${tiles}</ul>
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+  );
+}
+
+/**
+ * The step-up answer when none of the account's sign-in methods can be used here: creating the
+ * account cannot continue. It never presumes an existing account, only the verification this
+ * sign-up needs.
+ */
+export function signUpStepUpUnavailablePage(): Response {
+  return messagePage(
+    'Create your Kilo account',
+    'Creating your account requires additional verification that is not available here. This sign-up cannot continue. Start again from the app.',
+    409,
+    null
+  );
 }
 
 /**
@@ -346,10 +465,14 @@ export function signInPage(choices: SignInChoices): Response {
     ? 'The passkey and the email code need JavaScript.'
     : 'The passkey sign-in needs JavaScript.';
   const noscript = scriptFree ? `${needs} The other sign-in methods work without it.` : needs;
+  const title =
+    choices.mode === 'signup' ? 'Create your Kilo account' : 'Sign in or create an account';
+  const lead =
+    choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
   return render(
-    'Sign in to Kilo',
+    title,
     'sign-in',
-    [...parts, LEGAL_LINE].join('\n') + deviceCodeHandoff(choices.device?.handoff ?? null),
+    lead + [...parts, LEGAL_LINE].join('\n') + deviceCodeHandoff(choices.device?.handoff ?? null),
     200,
     {
       rpId: choices.rpId,
@@ -674,7 +797,7 @@ export function confirmAppPage(
   appName: string,
   redirectUri: string,
   scopes: readonly string[] = [],
-  selected?: { organizationId: string; binding: string }
+  selected?: { organizationId: string; binding: string; allowDenial?: boolean }
 ): Response {
   const access =
     scopes.length === 0
@@ -694,6 +817,7 @@ export function confirmAppPage(
 ${organization}${access}<form method="post" id="confirm-app-form">
 ${confirmationField(selected?.binding)}
 <button type="submit" id="confirm-app">Continue</button>
+${selected?.allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
   );
   response.headers.set(
@@ -701,6 +825,25 @@ ${confirmationField(selected?.binding)}
     contentSecurityPolicy(formActionFor(redirectUri), null)
   );
   return response;
+}
+
+export function cliOrgSsoPage(
+  organizationId: string,
+  binding: string,
+  redirectUri: string
+): Response {
+  return page(
+    'Organization sign-in required',
+    'cli-org-sso',
+    `<p>To continue with Kilo CLI for organization <code>${escapeHtml(organizationId)}</code>, sign in with that organization's single sign-on.</p>
+<form method="post">
+${confirmationField(binding)}
+<button type="submit">Continue with SSO</button>
+<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>
+    </form>`,
+    200,
+    formActionFor(redirectUri)
+  );
 }
 
 /**

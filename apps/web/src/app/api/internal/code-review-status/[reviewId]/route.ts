@@ -30,6 +30,7 @@ import {
   listCodeReviewAttempts,
   createInfraRetryAttemptIfMissing,
   recordCodeReviewAttemptPublicationStatus,
+  recordGitLabRunningStatus,
   failCodeReviewAttemptAndParentForMissingPublication,
 } from '@/lib/code-reviews/db/code-reviews';
 import { isTerminalCodeReviewStatus } from '@/lib/code-reviews/dispatch/dispatch-constants';
@@ -1252,7 +1253,21 @@ async function updatePRGateCheck(
       }
     );
   } else if (platform === PLATFORM.GITLAB) {
-    // GitLab: update commit status
+    // GitLab: update commit status. GitLab cannot apply a second 'running'
+    // status: its run event only moves pending -> running, and a repeated post
+    // answers 400. A later running callback usually only adds session metadata,
+    // but skip its post only when GitLab already confirmed running for this
+    // exact commit. A failed or timed-out first post leaves no confirmation and
+    // retries; a new head commit, such as a merge-commit migration, does not
+    // match and gets its own status.
+    if (
+      reviewStatus === 'running' &&
+      review.status === 'running' &&
+      review.gitlab_running_status_sha === review.head_sha
+    ) {
+      return;
+    }
+
     const instanceUrl = getGitLabInstanceUrl(integration);
     const projectId = review.platform_project_id;
     const accessToken =
@@ -1261,7 +1276,7 @@ async function updatePRGateCheck(
 
     const state = mapStatusToGitLabState(reviewStatus, gateResult);
 
-    await setCommitStatus(
+    const outcome = await setCommitStatus(
       accessToken,
       projectId ?? review.repo_full_name,
       review.head_sha,
@@ -1277,6 +1292,23 @@ async function updatePRGateCheck(
       },
       instanceUrl
     );
+
+    if (state === 'running') {
+      try {
+        await recordGitLabRunningStatus({ codeReviewId: review.id, sha: review.head_sha });
+      } catch {
+        // Best effort: a lost confirmation only makes a later running callback
+        // post a duplicate that the adapter accepts. The raw error can carry the
+        // bound review ID and commit, so log only the stable event.
+        logExceptInTest('[code-review-status] Failed to record GitLab running status', {
+          reason: 'write_failed',
+        });
+      }
+    }
+
+    // The adapter already emitted the stable duplicate event. Do not report a
+    // status update that GitLab refused as a new one.
+    if (outcome === 'already-running') return;
 
     logExceptInTest(
       `[code-review-status] Updated commit status for GitLab MR ${review.repo_full_name}!${review.pr_number}`,

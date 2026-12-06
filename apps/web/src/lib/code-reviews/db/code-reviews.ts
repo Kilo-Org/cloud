@@ -36,7 +36,7 @@ import {
   getTableColumns,
   type SQL,
 } from 'drizzle-orm';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type { ReviewGuidelineImport } from '@kilocode/db/schema-types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { sanitizePostgresString } from '@kilocode/web-shared/lib/sanitize-jsonb';
@@ -1580,6 +1580,33 @@ export async function updateCodeReviewStatus(
   }
 }
 
+/**
+ * Records the commit whose GitLab `kilo/code-review` status GitLab confirmed
+ * `running`. A repeated running callback skips its post only while this matches
+ * the review's current head commit. A failed or timed-out post leaves the
+ * previous value (or null), so the next callback retries instead of leaving the
+ * merge request on a stale status.
+ */
+export async function recordGitLabRunningStatus(params: {
+  codeReviewId: string;
+  sha: string;
+}): Promise<void> {
+  try {
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ gitlab_running_status_sha: params.sha })
+      .where(eq(cloud_agent_code_reviews.id, params.codeReviewId));
+  } catch (error) {
+    // The raw Drizzle error and its bound parameters carry the review ID and
+    // commit. Keep one stable event with neither.
+    captureMessage('Code review GitLab running status confirmation failed', {
+      level: 'error',
+      tags: { operation: 'recordGitLabRunningStatus' },
+    });
+    throw error;
+  }
+}
+
 export async function updateCodeReviewStatusIfNonTerminal(
   reviewId: string,
   status: CodeReviewStatus,
@@ -2224,6 +2251,7 @@ export async function resetCodeReviewForRetry(reviewId: string): Promise<number>
         error_message: null,
         terminal_reason: null,
         check_run_id: null,
+        gitlab_running_status_sha: null,
         started_at: null,
         completed_at: null,
         // Clear the prior attempt's council outcome so a retry doesn't show stale

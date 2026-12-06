@@ -487,7 +487,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   it('classifies a transient mint outage as retryable and sends nothing', async () => {
     mint.mockRejectedValueOnce(
       new (await import('@kilocode/service-token-client')).ServiceTokenError(
-        { reason: 'unavailable' },
+        { reason: 'unavailable', retryAfterSeconds: 5 },
         { audience: 'kilo-chat', scope: 'kilo-chat:messages.post-as-user' }
       )
     );
@@ -508,7 +508,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   it('classifies an STS denial as non-retryable and sends nothing', async () => {
     mint.mockRejectedValueOnce(
       new (await import('@kilocode/service-token-client')).ServiceTokenError(
-        { reason: 'denied', deniedReason: 'not_entitled' },
+        { reason: 'denied', deniedReason: 'identity_rejected' },
         { audience: 'kilo-chat', scope: 'kilo-chat:messages.post-as-user' }
       )
     );

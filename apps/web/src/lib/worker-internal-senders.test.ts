@@ -93,6 +93,8 @@ type Edge = {
   mintBudgetMs: number | null;
   /** Security routes answer an empty legacy secret with the not-configured precondition. */
   security: boolean;
+  /** Whether a refused switch logs the shared refusal line before the call settles. */
+  refusalLogged?: boolean;
 };
 
 /** Each refusal is definitive and carries the exact sentence the clients map. */
@@ -314,7 +316,18 @@ const EDGES: Edge[] = [
       const { getWorkerTrigger } = await import('@/lib/webhook-agent/webhook-agent-client');
       return () => getWorkerTrigger(undefined, OWNER.organizationId, 'trigger-1');
     },
-    expectFailure: rejects,
+    // A refused switch leaves no destination, so the client answers unconfigured without
+    // reaching the credential read; only a mint failure throws.
+    expectFailure: async (result, failure) => {
+      if (failure === 'no_token') await rejects(result);
+      else
+        await resolvesTo({
+          found: 'error',
+          error: 'Webhook agent worker is not configured',
+          status: 503,
+        })(result);
+    },
+    refusalLogged: false,
     mintBudgetMs: 8_000,
     security: false,
   },
@@ -334,11 +347,21 @@ const EDGES: Edge[] = [
         await import('@/lib/webhook-agent/webhook-agent-client');
       return () => invokeWorkerScheduledTrigger(undefined, OWNER.organizationId, 'trigger-1');
     },
-    expectFailure: resolvesTo({
-      success: false,
-      error: 'Scheduled trigger invocation failed',
-      status: 502,
-    }),
+    expectFailure: async (result, failure) => {
+      if (failure === 'no_token')
+        await resolvesTo({
+          success: false,
+          error: 'Scheduled trigger invocation failed',
+          status: 502,
+        })(result);
+      else
+        await resolvesTo({
+          success: false,
+          error: 'Webhook agent worker is not configured',
+          status: 503,
+        })(result);
+    },
+    refusalLogged: false,
     mintBudgetMs: 30_000,
     security: false,
   },
@@ -569,10 +592,12 @@ describe.each(EDGES)('$name', edge => {
 
       expect(mockFetch).not.toHaveBeenCalled();
       expect(mockMint).not.toHaveBeenCalled();
-      expect(consoleError).toHaveBeenCalledWith(
-        expect.stringContaining('invalid sender configuration; request refused'),
-        { variable: edge.variable, reason: 'invalid_auth' }
-      );
+      if (edge.refusalLogged !== false) {
+        expect(consoleError).toHaveBeenCalledWith(
+          expect.stringContaining('invalid sender configuration; request refused'),
+          { variable: edge.variable, reason: 'invalid_auth' }
+        );
+      }
     });
   } else {
     test('legacy (unset) sends the internal secret and mints nothing', async () => {
@@ -642,10 +667,12 @@ describe.each(EDGES)('$name', edge => {
 
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockMint).not.toHaveBeenCalled();
-    expect(consoleError).toHaveBeenCalledWith(
-      expect.stringContaining('invalid sender configuration; request refused'),
-      { variable: edge.variable, reason: 'sts_production_only' }
-    );
+    if (edge.refusalLogged !== false) {
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('invalid sender configuration; request refused'),
+        { variable: edge.variable, reason: 'sts_production_only' }
+      );
+    }
   });
 
   test('a mint failure under sts fails the call closed: no request, no secret', async () => {

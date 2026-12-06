@@ -48,7 +48,7 @@ describe('runtime credential proxy', () => {
       leaseExpiresAt: now + 60_000,
       state: 'active',
     });
-    const handle = await issueRuntimeCredentialProxyHandle(env, grant);
+    const handle = await issueRuntimeCredentialProxyHandle(env, grant, undefined, undefined, true);
 
     const claims = await verifyRuntimeCredentialProxyHandle(env, handle);
     expect(claims).toMatchObject({
@@ -163,7 +163,7 @@ describe('runtime credential proxy', () => {
     if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, control)
+      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
     );
     expect(claims).not.toBeNull();
     expect(
@@ -218,7 +218,7 @@ describe('runtime credential proxy', () => {
     if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, control)
+      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
     );
     if (!claims) throw new Error('Expected control handle claims');
     const context = {
@@ -281,7 +281,7 @@ describe('runtime credential proxy', () => {
     });
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, legacyV2)
+      await issueRuntimeCredentialProxyHandle(env, legacyV2, undefined, undefined, true)
     );
     if (!claims) throw new Error('Expected legacy v2 handle claims');
     const context = {

@@ -614,10 +614,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const previewOptionsReadRoute = pathname === '/trpc/getPreviewOptions';
       // An organization-bearing token takes the organization route and any other token the
       // personal one; neither route falls back to the other's scope.
+      const messageResultPath = pathname === '/trpc/getMessageResult';
       const messageResultTokenOrg =
-        family === 'uts' && token !== null ? readRoutingClaims(token)?.claims?.org : undefined;
-      const messageResultRead = messageResultTokenOrg !== undefined;
-      const personalMessageResultRead = !messageResultRead;
+        family === 'uts' && token !== null && messageResultPath
+          ? readRoutingClaims(token)?.claims?.org
+          : undefined;
+      const messageResultRead = messageResultPath && messageResultTokenOrg !== undefined;
+      const personalMessageResultRead = messageResultPath && messageResultTokenOrg === undefined;
       const personalHistoryHydrate = pathname === '/trpc/getSessionMessagesPage';
       // Each personal route decides under its own scope only.
       const personalRoute = personalMessageResultRead

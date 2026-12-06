@@ -773,7 +773,7 @@ describe('UTS session-reader admission', () => {
 
   it('refuses an ungated UTS credential before reading the legacy secret', async () => {
     const token = await mint();
-    const { response, secret } = await request(token, { path: '/trpc/getMessageResult' });
+    const { response, secret } = await request(token, { path: '/trpc/listWorkspaceArtifacts' });
     expect(response.status).toBe(401);
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -795,18 +795,15 @@ describe('UTS session-reader admission', () => {
 
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {
     const token = await mint();
-    const { calls } = await fixture;
-    const before = { ...calls };
-    for (const options of [
-      { path: '/trpc/getMessageResult' },
-      { path: '/trpc/getSession,start?batch=1' },
-      { method: 'POST' },
-      { path: '/trpc/prepareSession', method: 'POST' },
-      { path: '/trpc/initiateFromKilocodeSessionV2', method: 'POST' },
-    ]) {
+    // The message-result route is offered now, so a read token is refused for its scope.
+    expect((await request(token, { path: '/trpc/getMessageResult' })).response.status).toBe(403);
+    for (const options of [{ path: '/trpc/getSession,start?batch=1' }, { method: 'POST' }]) {
       expect((await request(token, options)).response.status).toBe(401);
     }
-    expect(calls).toEqual(before);
+    // Bot procedures verify their own grant before any read path can admit the bearer.
+    for (const path of ['/trpc/prepareSession', '/trpc/initiateFromKilocodeSessionV2']) {
+      expect((await request(token, { path, method: 'POST' })).response.status).toBe(403);
+    }
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
@@ -835,10 +832,12 @@ describe('UTS session-reader admission', () => {
       { ...options, method: 'GET' },
       { ...options, path: `${path}?batch=1` },
       { ...options, path: `${path},deleteSession?batch=1` },
-      { ...options, path: '/trpc/deleteHostedWorkspaceSession' },
-      { ...options, path: '/trpc/deleteSession' },
     ]) {
       expect((await request(token, outside)).response.status).toBe(401);
+    }
+    // Both personal delete routes are offered now, so the wrong scope is refused there.
+    for (const other of ['/trpc/deleteHostedWorkspaceSession', '/trpc/deleteSession']) {
+      expect((await request(token, { path: other, method: 'POST' })).response.status).toBe(403);
     }
 
     vi.mocked(validateKiloToken).mockResolvedValue({
@@ -888,10 +887,13 @@ describe('UTS session-reader admission', () => {
         { ...options, path: `${path}/` },
         { ...options, path: `${path}?batch=1` },
         { ...options, path: `${path},${otherRoute}?batch=1` },
-        { ...options, path: `/trpc/${otherRoute}` },
       ]) {
         expect((await request(token, refused)).response.status).toBe(401);
       }
+      // The sibling personal delete is offered now; this credential has another scope.
+      expect(
+        (await request(token, { path: `/trpc/${otherRoute}`, method: 'POST' })).response.status
+      ).toBe(403);
 
       vi.mocked(validateKiloToken).mockResolvedValue({
         success: true,
@@ -1604,13 +1606,14 @@ describe('UTS worktree-chat browser admission', () => {
 
   it('admits only the exact unbatched POST procedure', async () => {
     const token = await mint();
-    for (const [path, method] of [
-      ['/trpc/sendMessageV2', 'POST'],
-      ['/trpc/createWorktreeChat?batch=1', 'POST'],
-      ['/trpc/createWorktreeChat', 'GET'],
+    for (const [path, method, status] of [
+      // A bot procedure verifies the bearer as a work grant before any read route.
+      ['/trpc/sendMessageV2', 'POST', 403],
+      ['/trpc/createWorktreeChat?batch=1', 'POST', 401],
+      ['/trpc/createWorktreeChat', 'GET', 401],
     ] as const) {
       const { response, body } = await request(token, { path, method });
-      expect(response.status, `${method} ${path}`).toBe(401);
+      expect(response.status, `${method} ${path}`).toBe(status);
       expect(body.admission).toBeUndefined();
     }
     // A UTS credential is never retried through the legacy verifier once this deployment

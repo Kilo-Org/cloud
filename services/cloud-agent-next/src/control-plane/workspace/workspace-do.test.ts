@@ -605,7 +605,9 @@ describe('workspace delegation and child registry', () => {
     });
     expect(record.delegationExpiresAt).toBe(authorization().delegationExpiresAt);
     expect(record.id).not.toBe(authorizationId);
-    expect(renew).toHaveBeenLastCalledWith(expect.objectContaining({ audienceMode: 'combined' }));
+    expect(renew).toHaveBeenLastCalledWith(
+      expect.objectContaining({ audienceMode: 'per-destination' })
+    );
     expect(delegated.token).toBe(delegated.tokens?.['kilo-api']);
     for (const destination of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
       expect(jwt.decode(delegated.tokens?.[destination] ?? '')).toMatchObject({

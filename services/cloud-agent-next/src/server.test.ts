@@ -27,6 +27,7 @@ const {
   runCloudAgentOutcomeCollectionMock,
   runCloudAgentOpenStockCollectionMock,
   requireCurrentSessionAccessMock,
+  reconcilePersonalSessionDeletesMock,
   getPgDbMock,
   loggerInfoMock,
   loggerWarnMock,
@@ -39,6 +40,7 @@ const {
   runCloudAgentOutcomeCollectionMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOpenStockCollectionMock: vi.fn().mockResolvedValue(undefined),
   requireCurrentSessionAccessMock: vi.fn(),
+  reconcilePersonalSessionDeletesMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
   loggerInfoMock: vi.fn(),
   loggerWarnMock: vi.fn(),
@@ -137,6 +139,11 @@ vi.mock('./session-access.js', () => ({
 
 vi.mock('./db/pg.js', () => ({
   getPgDb: getPgDbMock,
+}));
+
+vi.mock(import('./router/handlers/hosted-workspace-mutations.js'), async importOriginal => ({
+  ...(await importOriginal()),
+  reconcilePersonalSessionDeletes: reconcilePersonalSessionDeletesMock,
 }));
 
 vi.mock('@kilocode/db/client', () => ({
@@ -919,7 +926,10 @@ describe('server runtime credential proxy', () => {
         instanceGeneration: 1,
         leaseExpiresAt: Date.now() + 60_000,
         state: 'active',
-      })
+      }),
+      undefined,
+      undefined,
+      true
     );
   }
 
@@ -1121,7 +1131,10 @@ describe('server runtime credential proxy', () => {
         wrapperInstanceId: 'wrapper_proxy',
         leaseExpiresAt: Date.now() + 60_000,
         state: 'active',
-      })
+      }),
+      undefined,
+      undefined,
+      true
     );
     const firstResolve = vi.fn().mockResolvedValue({
       token: 'https://api.kilo.ai:backing-token',

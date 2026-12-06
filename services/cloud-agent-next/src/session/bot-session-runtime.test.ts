@@ -353,20 +353,14 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     'denies a stopped legacy bot before consulting Web (Web status %s)',
     async status => {
       const runtime = resetRuntime();
-      const bindings = { ...env, UTS_AUTOMATION_WORK_GRANT_ACCEPT: 'false' };
       const token = await launchToken();
-      expect((await request('prepareSession', token, prepareBody, bindings)).status).toBe(200);
+      expect((await request('prepareSession', token, prepareBody)).status).toBe(200);
       await expect(runtime.stop(async () => true)).resolves.toBe('confirmed');
       active.authorizationStatus = status;
 
-      const response = await request(
-        'initiateFromKilocodeSessionV2',
-        token,
-        {
-          cloudAgentSessionId: sessionId,
-        },
-        bindings
-      );
+      const response = await request('initiateFromKilocodeSessionV2', token, {
+        cloudAgentSessionId: sessionId,
+      });
       expect(response.status).toBe(403);
       expect(session.send).not.toHaveBeenCalled();
     }
@@ -427,7 +421,7 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
       scope: 'kilo-api:cloud-agent.sessions.write',
       client_id: 'kilo-extension',
     });
-    expect((await request('answerQuestion', bot, {})).status).toBe(401);
+    expect((await request('answerQuestion', bot, {})).status).toBe(403);
     // A user's Kilo API write grant is decided by its own prepare gate, never as a bot grant.
     expect((await request('prepareSession', human, prepareBody)).status).not.toBe(200);
     expect(session.reserve).not.toHaveBeenCalled();

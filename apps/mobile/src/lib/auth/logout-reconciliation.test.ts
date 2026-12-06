@@ -610,10 +610,40 @@ describe('attemptLogoutReconciliation', () => {
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(true);
   });
 
+  it('keeps a null-owned activity record without looking up or deleting its rows', async () => {
+    // The activity lookup is owner-scoped to the signed-in account: it can
+    // return that account's freshly registered rows for the same tokens, so an
+    // unknown-owner record is never looked up or deleted. The record stays
+    // until the 30-day expiry retires it.
+    cleanupMock.readState.records = [
+      makeRecord({
+        userId: null,
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-9'],
+        activityRegistrations: [],
+      }),
+    ];
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+      expect.objectContaining({
+        userId: null,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-9'],
+      }),
+    ]);
+  });
+
   it.each([
     { owner: 'u1', currentUser: 'u2', pending: false },
-    { owner: null, currentUser: 'u2', pending: true },
-    { owner: 'u1', currentUser: null, pending: true },
+    { owner: null, currentUser: 'u2', pending: false },
+    { owner: 'u1', currentUser: null, pending: false },
+    { owner: null, currentUser: null, pending: true },
   ])(
     'scopes the activity guard to owner $owner and current user $currentUser',
     async ({ owner, currentUser, pending }) => {

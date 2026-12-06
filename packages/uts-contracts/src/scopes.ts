@@ -951,11 +951,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     consentText: null,
   },
   // The ordinary catalog calls. A separate consent from the two model reads above, so its
-  // already-issued consent is never read as covering changes.
+  // already-issued consent is never read as covering changes. The mobile app's own Kilo tools
+  // server reads and calls the same catalog under its first-party grant.
   [KILO_MCP_CATALOG_INVOKE_SCOPE]: {
     audience: KILO_MCP_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [THIRD_PARTY_CLIENTS],
+    allowedClients: [THIRD_PARTY_CLIENTS, MOBILE],
     subjects: { kind: 'any_user' },
     thirdPartySafe: true,
     stepUp: false,

@@ -715,6 +715,7 @@ Workloads with a policy, all over `worker-binding`:
 | `notifications` | production | `services/notifications/wrangler.jsonc`; production reads the STS bundle only; staging and local development read the Secrets Store bindings |
 | `uts` | staging, production | `services/uts/wrangler.jsonc`; reads the STS bundle only; the `uts-local` config binds no STS |
 | `kilo-ai-attribution` | production | `services/ai-attribution/wrangler.jsonc`; production reads the STS bundle only; the `dev` block reads its `_DEV` store names |
+| `latency-ingest` | production | `services/latency-ingest/wrangler.jsonc`; production reads the STS bundle only; the `local` profile binds no STS and reads `.dev.vars` |
 | `auto-routing` | production | `services/auto-routing/wrangler.jsonc`; production reads the STS bundle only; the retained Secrets Store bindings are rollback copies |
 | `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
 | `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; production reads the STS bundle only; the named staging deployment keeps its Secrets Store bindings |

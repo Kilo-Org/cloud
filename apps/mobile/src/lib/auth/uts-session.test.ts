@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { CLOUD_AGENT_SESSIONS_READ_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
@@ -58,7 +58,7 @@ const STAGES = {
   production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
 } as const;
 
-function issued(scope: string, environment: keyof typeof STAGES = 'development') {
+function issued(scope: string, environment: keyof typeof STAGES = 'development', org?: string) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     sub: subject.userId,
@@ -68,6 +68,7 @@ function issued(scope: string, environment: keyof typeof STAGES = 'development')
     client_id: 'kilo-mobile',
     aud: 'kilo-api',
     scope,
+    ...(org === undefined ? {} : { org }),
     jti: '00000000-0000-4000-8000-000000000002',
     iat: now,
     exp: now + 600,
@@ -111,6 +112,29 @@ describe('mobile UTS grant ownership', () => {
       refresh_token: refreshToken,
     });
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
+  });
+
+  it('mints a personal scoped token and never names an organization on refresh', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockResolvedValue(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE));
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
+    ).resolves.toBeTypeOf('string');
+    expect(deps.requestUtsTokens).toHaveBeenLastCalledWith(
+      key,
+      new URLSearchParams({
+        scope: CLOUD_AGENT_SESSIONS_READ_SCOPE,
+        resource: 'urn:kilo:service:kilo-api',
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      })
+    );
+    // A second mint of the same scope serves the cached token.
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
+    ).resolves.toBeTypeOf('string');
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
   });
 
   it('only renews the selected resource and shares concurrent renewals of that scope', async () => {
@@ -195,7 +219,7 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
   });
 
-  it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {
+  it('leaves the session in place when the grant cannot mint one scope', async () => {
     const epoch = currentAuthEpoch();
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
     const remove = setMobileGrantRefusedHandler(refused);
@@ -204,11 +228,12 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'invalid_scope',
     });
-    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
-    // The owner is gone, so the exchange arm refuses rather than reusing a token.
-    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
-      code: 'resource_not_available',
-    });
+    // A scope the grant does not include is not an ended account session: only a refused grant is.
+    expect(refused).not.toHaveBeenCalled();
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(PROFILE_SCOPE));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
     remove();
   });
 

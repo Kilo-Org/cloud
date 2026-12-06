@@ -3584,7 +3584,7 @@ describe('user router - passkeys', () => {
   ): Promise<string> {
     const minted = await mintPasskeyManagementAuthorization({
       userId: kiloUserId,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation,
     });
     return minted.token;

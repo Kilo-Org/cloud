@@ -1,5 +1,6 @@
 import {
   getBenchmarkConfig,
+  getPaidBenchmarkProgress,
   updateBenchmarkConfig,
   listBenchmarkRuns,
   getBenchmarkRunSummaries,
@@ -529,5 +530,31 @@ describe('auto routing benchmark admin client', () => {
       error: { error: 'Request failed: 200' },
     });
     expect(mockFetch.mock.calls[0]?.[1].signal).toBe(controller.signal);
+  });
+
+  it('carries the Retry-After of an overloaded paid-benchmark reply', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      headers: new Headers({ 'retry-after': '7' }),
+      json: async () => ({
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      }),
+    });
+
+    await expect(
+      getPaidBenchmarkProgress({
+        action: 'progress',
+        ownerType: 'user',
+        ownerId: 'user-1',
+        routerId: 'router-1',
+      })
+    ).resolves.toMatchObject({
+      ok: false,
+      status: 503,
+      error: { message: 'Benchmark database is temporarily overloaded; retry shortly.' },
+      retryAfterSeconds: 7,
+    });
   });
 });

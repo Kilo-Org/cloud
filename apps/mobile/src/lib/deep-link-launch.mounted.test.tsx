@@ -29,7 +29,9 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...auth, hasSession: auth.token != null }),
+}));
 vi.mock('@/lib/auth/logout-cleanup', () => ({ unregisterActivityTokensAndTombstone: vi.fn() }));
 // The switch's privacy-snapshot side effect reaches the glanceable publisher
 // graph (components / native surfaces); the assertion is the selection, not it.

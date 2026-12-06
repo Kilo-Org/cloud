@@ -35,6 +35,24 @@ export class UpstreamApiError extends Error {
 }
 
 /**
+ * Marker class used to attach a worker `Retry-After` (whole seconds) to a TRPCError so the
+ * error-formatter surfaces it to the client in `err.data.retryAfterSeconds`.
+ *
+ * Usage:
+ *   throw new TRPCError({
+ *     code: 'SERVICE_UNAVAILABLE',
+ *     message: 'Benchmark service is temporarily overloaded.',
+ *     cause: new RetryAfterError(5),
+ *   });
+ */
+export class RetryAfterError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super('retry_after');
+    this.name = 'RetryAfterError';
+  }
+}
+
+/**
  * Marker for the context-level UNAUTHORIZED (no authenticated user / invalid
  * token). The error-formatter surfaces it as `data.authRequired`, letting the
  * mobile client sign the user out ONLY on a genuine session failure — and not
@@ -113,6 +131,7 @@ export const TrpcErrorDataSchema = z
     path: z.string().optional(),
     zodError: TrpcZodFlattenedErrorSchema.nullable(),
     upstreamCode: z.string().optional(),
+    retryAfterSeconds: z.number().int().positive().optional(),
     authRequired: z.boolean().optional(),
     accountBlocked: z.boolean().optional(),
     accountBlockedReason: z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional(),
@@ -207,6 +226,9 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
           ? z.flattenError(error.cause)
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
+      ...(error.cause instanceof RetryAfterError
+        ? { retryAfterSeconds: error.cause.retryAfterSeconds }
+        : {}),
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,
       accountBlockedReason:

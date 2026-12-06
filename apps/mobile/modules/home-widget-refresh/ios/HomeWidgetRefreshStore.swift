@@ -191,37 +191,33 @@ enum HomeWidgetRefreshStore {
         clearWidgetDataLocked(defaults)
         throw error
       }
-      if let requested = HomeWidgetUts.grant(config) {
+      guard let requested = HomeWidgetUts.grant(config) else {
         // The widget's only credential is a UTS child. A legacy bearer payload
         // is rejected, never stored or sent.
-        guard config["token"] == nil else { throw HomeWidgetUts.Failure.refused }
-        guard let id = requested["key"] as? String, let target = HomeWidgetUts.Target(key: id),
-              config["endpoint"] as? String == target.web + "/api/mobile/widgets" else { throw HomeWidgetUts.Failure.unavailable }
-        // A refusal that landed while the exchange was in flight wins, unless it
-        // names the predecessor the issuer replaced with the grant being
-        // configured.
-        let refused = readJSON(defaults, "homeWidgetUtsRefusal")
-        if HomeWidgetUtsPolicy.refused(
-          refusedKey: refused?["key"] as? String,
-          refusedScope: refused?["scopeKey"] as? String,
-          refusedGrantId: refused?["grantId"] as? String,
-          key: id,
-          scope: config["scopeKey"] as? String,
-          grantId: requested["grantId"] as? String ?? HomeWidgetUts.grant(previous)?["grantId"] as? String
-        ) { throw HomeWidgetUts.Failure.refused }
-        _ = try target.privateKey()
-        if requested["refreshToken"] == nil {
-          guard let stored = HomeWidgetUts.grant(previous), stored["key"] as? String == id,
-                previous?["scopeKey"] as? String == config["scopeKey"] as? String,
-                defaults.string(forKey: "homeWidgetGeneration") != nil else { throw HomeWidgetUts.Failure.refused }
-          config["uts"] = stored
-        }
-      } else {
-        // A build still on legacy auth configures the legacy bearer; a payload without one is
-        // not a widget credential.
-        guard let token = config["token"] as? String, !token.isEmpty else {
-          throw HomeWidgetUts.Failure.refused
-        }
+        throw HomeWidgetUts.Failure.refused
+      }
+      // A payload mixing a UTS child with a legacy bearer is refused too.
+      guard config["token"] == nil else { throw HomeWidgetUts.Failure.refused }
+      guard let id = requested["key"] as? String, let target = HomeWidgetUts.Target(key: id),
+            config["endpoint"] as? String == target.web + "/api/mobile/widgets" else { throw HomeWidgetUts.Failure.unavailable }
+      // A refusal that landed while the exchange was in flight wins, unless it
+      // names the predecessor the issuer replaced with the grant being
+      // configured.
+      let refused = readJSON(defaults, "homeWidgetUtsRefusal")
+      if HomeWidgetUtsPolicy.refused(
+        refusedKey: refused?["key"] as? String,
+        refusedScope: refused?["scopeKey"] as? String,
+        refusedGrantId: refused?["grantId"] as? String,
+        key: id,
+        scope: config["scopeKey"] as? String,
+        grantId: requested["grantId"] as? String ?? HomeWidgetUts.grant(previous)?["grantId"] as? String
+      ) { throw HomeWidgetUts.Failure.refused }
+      _ = try target.privateKey()
+      if requested["refreshToken"] == nil {
+        guard let stored = HomeWidgetUts.grant(previous), stored["key"] as? String == id,
+              previous?["scopeKey"] as? String == config["scopeKey"] as? String,
+              defaults.string(forKey: "homeWidgetGeneration") != nil else { throw HomeWidgetUts.Failure.refused }
+        config["uts"] = stored
       }
       if previous?["scopeKey"] as? String != config["scopeKey"] as? String ||
          previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int {
@@ -354,22 +350,57 @@ enum HomeWidgetRefreshStore {
   }
 
 
+  /// What the widget's stored credential says about waking, decided under the lock.
+  private enum RefreshCredential {
+    case noConfig
+    case legacy
+    case child([String: Any])
+  }
+
   /// The stored child grant can still refresh. When neither its cached access
   /// token nor its refresh token is usable, the widget keeps the last snapshot
   /// and stops waking until the app installs a replacement.
   static func refreshable() -> Bool {
-    guard let config = context(), let grant = HomeWidgetUts.grant(config) else { return true }
-    return HomeWidgetUtsPolicy.canRefresh(
-      accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
-      refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
-      now: HomeWidgetUts.now,
-      renewalMargin: HomeWidgetUts.renewalMargin
-    )
+    // Read, decide and delete run under the cross-process lock: the app writes this credential
+    // from its own process, and a config it installs between an unlocked read and the delete
+    // would be destroyed together with the legacy state it replaced.
+    guard
+      let credential = locked({ _ -> RefreshCredential in
+        guard let config = context() else { return .noConfig }
+        guard let grant = HomeWidgetUts.grant(config) else { return .legacy }
+        return .child(grant)
+      })
+    else { return true }
+    switch credential {
+    case .noConfig:
+      return true
+    case .legacy:
+      // A pre-UTS config carries no child grant this build can renew: drop the credential and
+      // the refresh keys so the timeline stops waking for it, keeping the frame already rendered.
+      _ = locked { defaults in
+        // Re-checked inside the lock: the app may have installed a config since the decision.
+        if let config = context(), HomeWidgetUts.grant(config) != nil { return }
+        SecItemDelete(keyQuery as CFDictionary)
+        defaults.removeObject(forKey: "homeWidgetRefreshAt")
+        defaults.removeObject(forKey: "homeWidgetRefreshDelay")
+        defaults.removeObject(forKey: "homeWidgetGeneration")
+        defaults.removeObject(forKey: "homeWidgetUtsPending")
+        defaults.synchronize()
+      }
+      return false
+    case .child(let grant):
+      return HomeWidgetUtsPolicy.canRefresh(
+        accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
+        refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
+        now: HomeWidgetUts.now,
+        renewalMargin: HomeWidgetUts.renewalMargin
+      )
+    }
   }
 
   static func widgetToken(_ config: [String: Any], _ generation: String) async throws -> String? {
-    // A build still on legacy auth uses its configured bearer; a UTS build uses only the child.
-    guard let grant = HomeWidgetUts.grant(config) else { return config["token"] as? String }
+    // The widget's only credential is a UTS child.
+    guard let grant = HomeWidgetUts.grant(config) else { return nil }
     guard let id = grant["key"] as? String, let target = HomeWidgetUts.Target(key: id),
           config["endpoint"] as? String == target.web + "/api/mobile/widgets" else { return nil }
     if let expiry = grant["accessExpiresAt"] as? Double, expiry > HomeWidgetUts.now + HomeWidgetUts.renewalMargin {

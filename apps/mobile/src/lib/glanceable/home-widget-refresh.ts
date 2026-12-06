@@ -12,7 +12,6 @@ import {
   reportHomeWidgetRefreshError as report,
 } from '../../../modules/home-widget-refresh/bridge';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
@@ -30,19 +29,12 @@ import {
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getHomeWidgetCopy } from './home-widget-copy';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import {
-  type LegacyHomeWidgetCredential,
-  type LegacyRefreshState,
-  syncLegacyHomeWidgetRefresh,
-} from './home-widget-legacy-refresh';
-
 export const HomeWidgetRefresh =
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
 let configurationEpoch = 0;
 let clearPromise: Promise<void> | null = null;
 let pendingUtsSync: Promise<void> | null = null;
-let legacyCredential: LegacyHomeWidgetCredential | null = null;
 let lastClearedOrgEpoch = 0;
 
 /**
@@ -65,31 +57,9 @@ let revokedCredential: {
 export function _resetHomeWidgetRefreshForTests(): void {
   configurationEpoch = 0;
   clearPromise = null;
-  legacyCredential = null;
   revokedCredential = null;
   lastClearedOrgEpoch = 0;
 }
-
-/** The module state the legacy provision path shares with the UTS path. */
-const legacyRefreshState: LegacyRefreshState = {
-  get module() {
-    return HomeWidgetRefresh;
-  },
-  getEpoch: () => configurationEpoch,
-  setEpoch: epoch => {
-    configurationEpoch = epoch;
-  },
-  pendingClear: () => clearPromise,
-  clear: () => clearHomeWidgetRefresh(),
-  getRevoked: () => revokedCredential,
-  setRevoked: value => {
-    revokedCredential = value;
-  },
-  getCredential: () => legacyCredential,
-  setCredential: value => {
-    legacyCredential = value;
-  },
-};
 
 async function clearNativeRefresh(): Promise<void> {
   try {
@@ -120,7 +90,6 @@ async function disableBackground(): Promise<void> {
 /** Clears protected native state even when no publisher remains mounted. */
 export async function clearHomeWidgetRefresh(): Promise<void> {
   configurationEpoch += 1;
-  legacyCredential = null;
   clearPromise ??= clearNativeRefresh();
   await clearPromise;
 }
@@ -146,11 +115,10 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
-  if (!MOBILE_USES_UTS) {
-    // A build still on legacy auth keeps the legacy provision/refresh path until it cuts over.
-    await syncLegacyHomeWidgetRefresh(context, legacyRefreshState);
-    return;
-  }
+  /* A clear issued after this call owns the operation. The epoch it claimed has to still be the
+     current one when the configuration is reached; otherwise the cancelled run would revive the
+     credential the clear just dropped. */
+  const claimedEpoch = configurationEpoch;
   if (!(await widgetUtsSupported(mobileUtsConfig().environment))) {
     await disableBackground();
     return;
@@ -160,7 +128,7 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   const previous = pendingUtsSync;
   const sync = (async () => {
     await previous;
-    if (authEpoch === currentAuthEpoch()) {
+    if (authEpoch === currentAuthEpoch() && configurationEpoch === claimedEpoch) {
       await configureHomeWidget(native, context);
     }
   })();

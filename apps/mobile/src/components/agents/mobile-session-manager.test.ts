@@ -37,9 +37,8 @@ const { configHolder, mockCreateSessionManager } = vi.hoisted(() => {
 vi.mock('@kilocode/cloud-agent-sdk', () => ({
   createSessionManager: mockCreateSessionManager,
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn(async () => 'test-token'),
-}));
+// The stream-ticket read mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: async () => 'test-token' }));
 vi.mock('@/components/agents/mobile-session-transport-payload', () => ({
   normalizeTransportPayload: vi.fn((x: unknown) => x),
 }));

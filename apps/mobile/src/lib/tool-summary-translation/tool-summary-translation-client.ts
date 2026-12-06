@@ -2,8 +2,7 @@ import { z } from 'zod';
 
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
+import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
@@ -27,7 +26,7 @@ const MAX_BATCH_TIMEOUT_MS = 60_000;
 /** Each extra text adds this much to the batch's abort deadline. */
 const PER_TEXT_TIMEOUT_MS = 2000;
 
-const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/gateway/chat/completions';
+const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/v1/chat/completions';
 const FEATURE_VALUE = 'tool-summary-translation';
 
 /** Wire contract for the chat-completions response. Untrusted upstream at the entry boundary. */
@@ -131,8 +130,8 @@ export async function requestToolSummaryTranslations({
   if (!scope.isCurrent()) {
     return nullResults(texts.length);
   }
-  const token = await getAuthTokenForRequest();
-  if (!token) {
+  const token = await gatewayAccessToken().catch(() => null);
+  if (token === null) {
     return nullResults(texts.length);
   }
   // The organization scope the translation is attributed to; null is personal.
@@ -177,7 +176,7 @@ export async function requestToolSummaryTranslations({
   }, timeoutMs);
 
   try {
-    const response = await fetch(`${API_BASE_URL}${GATEWAY_CHAT_COMPLETIONS_PATH}`, {
+    const response = await fetch(`${gatewayOrigin()}${GATEWAY_CHAT_COMPLETIONS_PATH}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({

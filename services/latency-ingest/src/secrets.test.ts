@@ -1,0 +1,106 @@
+import { describe, expect, it, vi } from 'vitest';
+import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { BINDINGS, readLatencyIngestSecret, type LatencyIngestSecretName } from './secrets.js';
+
+const NAMES: LatencyIngestSecretName[] = Object.values(BINDINGS);
+const ETAG = '"0123456789abcdef"';
+
+function okBundle(secrets: Record<string, string>, missing: string[] = []) {
+  return {
+    status: 'ok' as const,
+    workload: 'latency-ingest',
+    environment: 'production' as const,
+    etag: ETAG,
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing,
+  };
+}
+
+/** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
+function stsBinding(
+  reply: BundleBinding['getBundle'] = async () => okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' })
+) {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(reply);
+  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+}
+
+describe('readLatencyIngestSecret', () => {
+  it.each(NAMES)('reads %s from the STS bundle', async name => {
+    const sts = stsBinding(async () => okBundle({ [name]: 'bundle-value' }));
+
+    expect(
+      await readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, name)
+    ).toBe('bundle-value');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a name the bundle does not serve', async () => {
+    const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
+
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
+  });
+
+  it('refuses an empty value the bundle carries', async () => {
+    const sts = stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' }));
+
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/is empty in the STS bundle/);
+  });
+
+  it('fails closed without the STS binding even when a plain value is present', async () => {
+    await expect(
+      readLatencyIngestSecret(
+        { WORKER_ENV: 'production', NEXTAUTH_SECRET: 'unused-plain-value' },
+        'NEXTAUTH_SECRET'
+      )
+    ).rejects.toThrow(/STS service binding is missing/);
+  });
+
+  it('throws when STS denies the bundle request', async () => {
+    const sts = stsBinding(async () => ({ status: 'denied', reason: 'unknown_workload' }));
+
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
+  });
+
+  it('reads the plain development value without consulting STS', async () => {
+    const sts = stsBinding();
+    const env = {
+      WORKER_ENV: 'development',
+      NEXTAUTH_SECRET: 'dev-plain-value',
+      STS: sts.binding,
+    };
+
+    expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('dev-plain-value');
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('throws when the development value is missing', async () => {
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'development' }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+  });
+
+  it('throws when the development value is empty', async () => {
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'development', NEXTAUTH_SECRET: '' }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+  });
+
+  it('serves every read in an isolate from one bundle call', async () => {
+    const sts = stsBinding();
+    const env = { WORKER_ENV: 'production', STS: sts.binding };
+
+    expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
+    expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});

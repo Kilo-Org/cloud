@@ -111,6 +111,7 @@ vi.mock('./db', async importOriginal => {
     countCaseResultsByLane: vi.fn(),
     listLaneFailures: vi.fn(),
     getCaseResults: vi.fn(),
+    getCaseResultsWithCopiedSlots: vi.fn(),
     getExistingCaseResultIds: vi.fn(),
     reuseDeciderCaseResults: vi.fn(),
     getSummaries: vi.fn(),
@@ -138,6 +139,7 @@ import {
   countCaseResultsByLane,
   existsNewerCompletedRun,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getConfigRows,
   getExistingCaseResultIds,
   reuseDeciderCaseResults,
@@ -455,6 +457,10 @@ beforeEach(() => {
   vi.mocked(replaceModelSummaries).mockResolvedValue(undefined);
   vi.mocked(saveRoutingTable).mockResolvedValue(undefined);
   vi.mocked(getCaseResults).mockResolvedValue([]);
+  vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+    rows: [],
+    copiedSlots: new Set(),
+  });
   vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
   // Settled platform queue: nothing pending or running, so publishing is allowed.
   vi.mocked(countCurrentProfilesByStatus).mockResolvedValue([]);
@@ -882,7 +888,10 @@ describe('decider run completion', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model: 'vendor/m', variant: 'xhigh', rep: 0, n: DECIDER_CASES.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'vendor/m', 'xhigh'));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'vendor/m', 'xhigh'),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/m', 'xhigh');
 
@@ -940,7 +949,10 @@ describe('decider run completion', () => {
         failure_class: 'provider_unavailable',
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'vendor/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'vendor/a', ''),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/a', null);
 
@@ -991,7 +1003,10 @@ describe('decider run completion', () => {
         failure_class: null,
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'platform/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'platform/a', ''),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'platform/a', null);
 
@@ -1013,7 +1028,10 @@ describe('decider run completion', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model: 'platform/a', variant: '', rep: 0, n: DECIDER_CASES.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'platform/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'platform/a', ''),
+      copiedSlots: new Set(),
+    });
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
       { model: 'platform/a', variant: '', run_id: runId },
       { model: 'platform/b', variant: 'high', run_id: runId },
@@ -1506,7 +1524,10 @@ describe('decider run completion', () => {
         failure_class: 'provider_unavailable',
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue([...xRows, ...yRows]);
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: [...xRows, ...yRows],
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/x', null);
 

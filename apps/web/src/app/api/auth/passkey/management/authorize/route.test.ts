@@ -205,7 +205,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
       validatePasskeyManagementAuthorization({
         token: body.authorization,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       })
     ).resolves.toBe(true);
@@ -369,7 +369,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
       validatePasskeyManagementAuthorization({
         token: body.authorization,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       })
     ).resolves.toBe(true);
@@ -567,7 +567,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
       validatePasskeyManagementAuthorization({
         token: body.authorization,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       })
     ).resolves.toBe(true);

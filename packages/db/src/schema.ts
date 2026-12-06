@@ -8505,9 +8505,10 @@ export const passkey_management_authorizations = pgTable(
     kilo_user_id: text()
       .notNull()
       .references(() => kilocode_users.id, { onDelete: 'cascade' }),
-    device_session_id: uuid()
-      .notNull()
-      .references(() => device_sessions.id, { onDelete: 'cascade' }),
+    // Exactly one session binding names the grant: the legacy device session,
+    // or the UTS grant (`sid`) behind a verified UTS bearer.
+    device_session_id: uuid().references(() => device_sessions.id, { onDelete: 'cascade' }),
+    uts_sid: text(),
     operation: text().notNull().$type<'enroll' | 'rename' | 'remove'>(),
     state: text().notNull().default('issued').$type<'pending' | 'approved' | 'issued'>(),
     // The WorkOS organization the approving browser session must be signed in
@@ -8559,6 +8560,11 @@ export const passkey_management_authorizations = pgTable(
     check(
       'check_passkey_management_authorizations_consumed_at',
       sql`${table.state} = 'issued' OR ${table.consumed_at} IS NULL`
+    ),
+    // Exactly one session binding per grant.
+    check(
+      'check_passkey_management_authorizations_binding',
+      sql`num_nonnulls(${table.device_session_id}, ${table.uts_sid}) = 1`
     ),
   ]
 );

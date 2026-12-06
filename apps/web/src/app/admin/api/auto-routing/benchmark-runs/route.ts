@@ -11,6 +11,7 @@ import {
   listBenchmarkRuns,
   startBenchmarkRun,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -35,7 +36,7 @@ export async function GET(request: NextRequest) {
     kind: kind.success ? kind.data : undefined,
     purpose: purpose.success ? purpose.data : undefined,
   });
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
 export const POST = auditedAdminRoute(
@@ -60,6 +61,6 @@ export const POST = auditedAdminRoute(
     addAdminAuditMetadata({ kind, force, queue, router });
 
     const result = await startBenchmarkRun(kind, force, queue, router);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

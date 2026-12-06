@@ -1,17 +1,12 @@
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import { handleLatencyIngest } from './ingest.js';
+import { readLatencyIngestSecret, type LatencyIngestSecretsEnv } from './secrets.js';
 
-/** The Secrets Store binding: `get()` resolves the secret value or rejects. */
-type SecretsStoreSecret = { get(): Promise<string> };
-
-type LatencyIngestEnv = {
+export type LatencyIngestEnv = {
   LATENCY_RATE_LIMITER: RateLimit;
   MIN_APP_VERSION: string;
-  WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
-  /** A plain string under the local profile (`env.local`), read from `.dev.vars`. */
-  NEXTAUTH_SECRET?: SecretsStoreSecret | string;
-};
+} & LatencyIngestSecretsEnv;
 
 export default {
   async fetch(request: Request, env: LatencyIngestEnv, ctx: ExecutionContext): Promise<Response> {
@@ -32,9 +27,7 @@ export default {
       feed: env.UTS_FEED,
       readNextAuthSecret: async () => {
         try {
-          return typeof env.NEXTAUTH_SECRET === 'string'
-            ? env.NEXTAUTH_SECRET
-            : await env.NEXTAUTH_SECRET?.get();
+          return await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx);
         } catch {
           return undefined;
         }

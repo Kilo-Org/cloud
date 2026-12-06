@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -16,6 +17,7 @@ import {
 import {
   createPasskeyManagementSsoRequest,
   hasActiveNativeDeviceSession,
+  passkeyManagementBindingOf,
 } from '@/lib/auth/passkey-management';
 
 const START_PATH = '/api/auth/passkey/management/sso/start';
@@ -41,6 +43,7 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: START_PATH,
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
@@ -48,11 +51,17 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
   if (!auth.user) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
+  const binding = passkeyManagementBindingOf(auth);
+  if (binding === null) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
-  const deviceSessionId = auth.deviceSessionId;
-  if (!(await hasActiveNativeDeviceSession({ deviceSessionId, userId: auth.user.id }))) {
+  if (
+    binding.kind === 'device-session' &&
+    !(await hasActiveNativeDeviceSession({
+      deviceSessionId: binding.deviceSessionId,
+      userId: auth.user.id,
+    }))
+  ) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
 
@@ -93,7 +102,7 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
 
   const pending = await createPasskeyManagementSsoRequest({
     userId: auth.user.id,
-    deviceSessionId,
+    binding,
     operation: parsed.data.operation,
     ssoOrganizationId: authority.sourceOrganizationId,
   });

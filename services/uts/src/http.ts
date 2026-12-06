@@ -3,7 +3,6 @@ import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
@@ -428,8 +427,10 @@ export async function handleRequest(
   }
 
   const secrets = requestSecrets(env, config, ctx);
-  // The organization pending-interactions scopes stay unserved until `services/sts/policy/web.yaml`
+  // The MCP organization pending-interactions scopes stay unserved until `services/sts/policy/web.yaml`
   // grants Web both the STS liveness lookup and the forward token, and both receivers are deployed.
+  // The mobile scope is part of every mobile sign-in grant, so its issuance is unconditional: only
+  // the organization-bound grant's liveness route below stays gated.
   const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const oauth = oauthService(
@@ -439,9 +440,6 @@ export async function handleRequest(
     {
       ...mint,
       scopes(scope) {
-        if (scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled) {
-          return null;
-        }
         if (
           (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
             scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&

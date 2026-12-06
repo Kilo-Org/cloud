@@ -29,7 +29,9 @@ vi.mock('@/lib/trpc', async () => {
     }),
   };
 });
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => authState }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...authState, hasSession: authState.token != null }),
+}));
 // The permission read reaches the edit guard's bounce; expo-router is the native
 // runtime this node environment cannot load, and the guarded destination is
 // asserted on the settled-swap hook instead (its own suite covers the deferral).

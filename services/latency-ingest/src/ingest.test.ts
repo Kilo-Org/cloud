@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 // so import Node's explicitly to keep the two types identical.
 import { fileURLToPath, URL } from 'node:url';
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
@@ -14,7 +15,7 @@ import {
   MAX_VERSION_LENGTH,
   type LatencyIngestDeps,
 } from './ingest.js';
-import worker from './index.js';
+import worker, { type LatencyIngestEnv } from './index.js';
 
 const ENDPOINT = 'https://latency.kiloapps.io/v1/latency';
 const NEXTAUTH_SECRET = 'synthetic-latency-secret-0123456789abcdef';
@@ -700,6 +701,14 @@ describe('handleLatencyIngest bearer admission', () => {
 
     expect(response.status).toBe(503);
   });
+
+  it('answers 503 when the legacy signing secret is empty', async () => {
+    const { deps } = makeDeps({ readNextAuthSecret: async () => '' });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+  });
 });
 
 const TEST_CTX = {
@@ -707,14 +716,38 @@ const TEST_CTX = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
+const ETAG = '"0123456789abcdef"';
+
+function okBundle(secrets: Record<string, string>, missing: string[] = []) {
+  return {
+    status: 'ok' as const,
+    workload: 'latency-ingest',
+    environment: 'production' as const,
+    etag: ETAG,
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing,
+  };
+}
+
+/** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
+function stsBinding(reply: BundleBinding['getBundle'] = async () => okBundle({ NEXTAUTH_SECRET })) {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(reply);
+  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+}
+
 describe('worker entrypoint', () => {
-  function env(overrides: Partial<CloudflareEnv> = {}): CloudflareEnv {
+  function env(overrides: Partial<LatencyIngestEnv> = {}): LatencyIngestEnv {
     return {
       MIN_APP_VERSION: '1.0.12',
       LATENCY_RATE_LIMITER: { limit: async () => ({ success: true }) },
-      NEXTAUTH_SECRET: { get: async () => NEXTAUTH_SECRET },
+      WORKER_ENV: 'production',
+      STS: stsBinding().binding,
       ...overrides,
-    } as unknown as CloudflareEnv;
+    } as unknown as LatencyIngestEnv;
   }
 
   it('answers GET /health', async () => {
@@ -750,6 +783,78 @@ describe('worker entrypoint', () => {
       status: 204,
       outcome: 'ok',
     });
+  });
+
+  it('reads the legacy signing secret from the STS bundle', async () => {
+    const sts = stsBinding();
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(204);
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('answers 503 without the STS binding even when a plain secret is present', async () => {
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ WORKER_ENV: 'production', STS: undefined, NEXTAUTH_SECRET }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when the STS bundle does not serve the secret', async () => {
+    const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when the STS bundle carries an empty secret', async () => {
+    const sts = stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' }));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when STS denies the bundle request', async () => {
+    const sts = stsBinding(async () => ({ status: 'denied', reason: 'unknown_workload' }));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('reads the plain development secret without consulting STS', async () => {
+    const sts = stsBinding();
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ WORKER_ENV: 'development', NEXTAUTH_SECRET, STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(204);
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });
 

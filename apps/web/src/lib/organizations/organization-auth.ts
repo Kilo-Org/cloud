@@ -4,6 +4,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import type { Organization, User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -204,18 +205,29 @@ export async function getAuthorizedOrgContext(
       : getUserFromAuth;
 
   let utsScope = options.uts;
-  if (options.uts !== undefined && options.utsAlternate !== undefined) {
+  let signedOrganizationId: string | undefined;
+  if (options.uts !== undefined) {
     const headerList = options.requestHeaders ?? (await headers());
-    const presented = presentedUtsScope(
-      extractBearerToken(headerList.get('authorization') ?? '') ?? ''
-    );
-    if (presented === options.utsAlternate) utsScope = options.utsAlternate;
+    const authorization = headerList.get('authorization');
+    if (options.utsAlternate !== undefined) {
+      const presented = presentedUtsScope(extractBearerToken(authorization ?? '') ?? '');
+      if (presented === options.utsAlternate) utsScope = options.utsAlternate;
+    }
+    signedOrganizationId = await utsSignedOrganizationId(authorization);
   }
   const auth = await getUserFromAuthFn({
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
-    ...(utsScope !== undefined && { uts: { scope: utsScope, organizationId: id } }),
+    // A signed organization binds the token to the path organization, as on the
+    // tRPC receiver. A personal token carries no organization: it reaches the
+    // route without one and the membership check below decides, again as there.
+    ...(utsScope !== undefined && {
+      uts: {
+        scope: utsScope,
+        ...(signedOrganizationId !== undefined && { organizationId: id }),
+      },
+    }),
   });
   if (auth.authFailedResponse) {
     return {

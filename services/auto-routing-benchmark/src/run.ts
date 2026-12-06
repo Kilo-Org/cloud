@@ -40,6 +40,7 @@ import {
   ensureBenchmarkCutover,
   existsNewerCompletedRun,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getExistingCaseResultIds,
   laneCancelledCaseCounts,
   laneCaseExpectations,
@@ -181,7 +182,11 @@ import {
   unsupportedRejection,
   type ProfileFailure,
 } from './profile-failure';
-import { settleProfileRunAttempts } from './profile-failure-history';
+import {
+  isValidNewCaseResult,
+  settleProfileRunAttempts,
+  type SettleProfileAttempt,
+} from './profile-failure-history';
 import { pickClassifierWinner } from './winner';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { fetchBenchmarkUserToken, type BenchmarkTokenAudience } from './benchmark-token';
@@ -1830,6 +1835,30 @@ async function dispatchClaims(env: Env, config: SchedulerConfig): Promise<number
 }
 
 /**
+ * Finalize one settled scheduled run without letting its failure abort the tick. A run
+ * whose accounting query fails (an overloaded D1 included) must not starve the sibling
+ * finalizations or the claim pass that follows; its rows stay settled and the next tick
+ * retries it.
+ */
+async function settleScheduledRun(
+  env: Env,
+  runId: string,
+  ctx?: SecretsExecutionContext
+): Promise<void> {
+  try {
+    await finalizeRunIfComplete(env, runId, 'decider', await getRunState(env, runId), ctx);
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_settled_run_finalize_failed',
+        runId,
+        ...formatError(error),
+      })
+    );
+  }
+}
+
+/**
  * Claims for initialized runs before materializing uninitialized ones, so a large run
  * that takes several passes to initialize never holds back other runs' dispatch. A
  * pass that completes a run's initialization claims again to start its chunks.
@@ -1887,19 +1916,13 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
         caseId,
       });
     }
-    await finalizeRunIfComplete(
-      env,
-      claim.run_id,
-      'decider',
-      await getRunState(env, claim.run_id),
-      ctx
-    );
+    await settleScheduledRun(env, claim.run_id, ctx);
   }
   for (const runId of await listSettledSchedulerRuns(
     env.BENCH_DB,
     REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_QUEUE
   )) {
-    await finalizeRunIfComplete(env, runId, 'decider', await getRunState(env, runId), ctx);
+    await settleScheduledRun(env, runId, ctx);
   }
   let claimed = await dispatchClaims(env, config);
   if (await initializeScheduledRuns(env)) claimed += await dispatchClaims(env, config);
@@ -4450,6 +4473,9 @@ function laneKey(model: string, variant: string, rep: number): string {
   return JSON.stringify([model, variant, rep]);
 }
 
+/** Inverse of {@link laneKey}; storage-form variant, validated at the boundary. */
+const LANE_KEY_SCHEMA = z.tuple([z.string(), z.string(), z.number()]);
+
 /** Failure reason for rows a terminal run left claimed. */
 export const PROFILE_ORPHANED_CLAIM_FAILURE_REASON =
   'Benchmark run ended without settling this entry; requeue to re-measure.';
@@ -4476,6 +4502,11 @@ async function loadLaneAccounting(
   laneFailures: RunLaneFailureRow[];
   /** True when a cancelled case run removed a slot from this run's expectation. */
   hasCancelledSlots: boolean;
+  /**
+   * Pairs with at least one cancelled slot, application-form variant. Derived from the
+   * same accounting read, so a per-pair settlement never re-queries the chunks.
+   */
+  cancelledPairKeys: Set<string>;
 }> {
   const [laneCounts, laneFailures, expectations, cancelled, marker] = await Promise.all([
     countCaseResultsByLane(db, runId),
@@ -4496,6 +4527,12 @@ async function loadLaneAccounting(
       }))
     );
   let hasCancelledSlots = false;
+  const cancelledPairKeys = new Set<string>();
+  for (const [key, n] of cancelled) {
+    if (n <= 0) continue;
+    const [model, variant] = LANE_KEY_SCHEMA.parse(JSON.parse(key));
+    cancelledPairKeys.add(exactPairKey(model, variantFromStorage(variant)));
+  }
   const unfinished = lanes.filter(lane => {
     const key = laneKey(lane.model, lane.variant, lane.rep);
     // A lane that materialized chunks is complete at the slots those chunks hold: a
@@ -4520,6 +4557,7 @@ async function loadLaneAccounting(
     deadLaneKeys: new Set(laneFailures.map(f => laneKey(f.model, f.variant, f.rep))),
     laneFailures,
     hasCancelledSlots,
+    cancelledPairKeys,
   };
 }
 
@@ -4586,6 +4624,29 @@ function settledEntryFailures(
   });
 }
 
+/**
+ * Whether this attempt could own a copied measurement: it actually ran, and its pair has at
+ * least one valid row in the run. Only such an attempt needs copy history to be classified
+ * without counting a copy as fresh progress.
+ */
+function eligibleAttemptHasValidRow(
+  attempt: SettleProfileAttempt,
+  rows: readonly CaseResultRow[]
+): boolean {
+  if (
+    attempt.enqueued === false ||
+    attempt.cancelled === true ||
+    attempt.payerFailure === true ||
+    attempt.fenced === true
+  ) {
+    return false;
+  }
+  const variant = variantToStorage(attempt.entry.variant);
+  return rows.some(
+    row => row.model === attempt.entry.model && row.variant === variant && isValidNewCaseResult(row)
+  );
+}
+
 async function finalizeRunIfComplete(
   env: Env,
   runId: string,
@@ -4604,6 +4665,7 @@ async function finalizeRunIfComplete(
     deadLaneKeys,
     laneFailures,
     hasCancelledSlots,
+    cancelledPairKeys,
   } = await loadLaneAccounting(env.BENCH_DB, runId, state, caseCount);
   if (deadLanes.some(lane => !deadLaneKeys.has(laneKey(lane.model, lane.variant, lane.rep)))) {
     return;
@@ -4632,7 +4694,40 @@ async function finalizeRunIfComplete(
   // identical deterministic inputs → identical summaries; replaceModelSummaries
   // is a batched delete+insert; markRunCompleted and the per-entry profile
   // transitions guard on status='running'.
-  const rows = await getCaseResults(env.BENCH_DB, runId);
+  //
+  // Only a decider run settles attempts, and its copy detection must read the same
+  // SQLite snapshot as `rows`: a recovery grader can overwrite a slot between two D1
+  // calls, and the slots query would then see a row this finalization never read. If that
+  // read fails, fall back to the plain results with no copy history: the settle sites below
+  // then record only the attempts that cannot own a copy, and the run must still publish,
+  // release and complete.
+  let rows: CaseResultRow[];
+  let copiedSlots: ReadonlySet<string> | null = null;
+  if (kind === 'decider') {
+    try {
+      const snapshot = await getCaseResultsWithCopiedSlots(env.BENCH_DB, {
+        runId,
+        router: state.router,
+        engineIdentity: state.engineIdentity,
+      });
+      rows = snapshot.rows;
+      copiedSlots = snapshot.copiedSlots;
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event:
+            state.purpose === 'user'
+              ? 'benchmark_paid_profile_attempt_error'
+              : 'benchmark_profile_transition_error',
+          runId,
+          ...formatError(error),
+        })
+      );
+      rows = await getCaseResults(env.BENCH_DB, runId);
+    }
+  } else {
+    rows = await getCaseResults(env.BENCH_DB, runId);
+  }
   // Fresh results (enqueued models). Carried summaries (skipped models) stay in
   // model_summaries with carried=true and are included via getSummaries below.
   const freshSummaries = summarize(rows, kind);
@@ -4665,72 +4760,92 @@ async function finalizeRunIfComplete(
       const deadPairKeys = new Set(
         deadLanes.map(lane => exactPairKey(lane.model, variantFromStorage(lane.variant)))
       );
+      const expected =
+        state.repetitions * expectedCaseCount(kind, state.router, state.measurementRevision);
+      const measuredByPair = new Map<string, number>();
+      for (const row of rows) {
+        const key = exactPairKey(row.model, variantFromStorage(row.variant));
+        measuredByPair.set(key, (measuredByPair.get(key) ?? 0) + 1);
+      }
+      // The cancellation set was read before the results, so it can be stale in either
+      // direction: a late grader can make a cancelled slot usable, and a pause can cancel a slot
+      // that was clean at accounting time. Whenever the run may publish a pair, re-read the
+      // cancelled slots (one primary-key seek for the whole run) and decide on that state.
+      let effectiveCancelledPairKeys = cancelledPairKeys;
+      if (
+        enqueuedModels.some(model => {
+          const key = exactPairKey(model.model, variantFromStorage(model.variant));
+          return !deadPairKeys.has(key) && (measuredByPair.get(key) ?? 0) >= expected;
+        })
+      ) {
+        effectiveCancelledPairKeys = new Set<string>();
+        for (const [key, n] of await laneCancelledCaseCounts(env.BENCH_DB, runId)) {
+          if (n <= 0) continue;
+          const [model, variant] = LANE_KEY_SCHEMA.parse(JSON.parse(key));
+          effectiveCancelledPairKeys.add(exactPairKey(model, variantFromStorage(variant)));
+        }
+      }
       for (const model of enqueuedModels) {
         const entry = { model: model.model, variant: variantFromStorage(model.variant) };
         const key = exactPairKey(entry.model, entry.variant);
-        const cancelledSlots = await env.BENCH_DB.prepare(
-          `SELECT 1 FROM benchmark_runs AS run
-          CROSS JOIN scheduler_chunks AS chunk
-          CROSS JOIN json_each(chunk.case_ids) AS planned
-          JOIN benchmark_case_runs AS case_run
-            ON case_run.engine_identity = run.engine_identity
-            AND case_run.model = chunk.model AND case_run.variant = chunk.variant
-            AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
-          WHERE chunk.run_id = ? AND run.id = chunk.run_id AND chunk.model = ?
-            AND chunk.variant = ? AND case_run.status IN ('cancelled', 'paused')
-            AND case_run.result_usable = 0 LIMIT 1`
-        )
-          .bind(runId, entry.model, variantToStorage(entry.variant))
-          .first();
-        const measuredCases = rows.filter(
-          row => row.model === entry.model && row.variant === variantToStorage(entry.variant)
-        ).length;
-        const expected =
-          state.repetitions * expectedCaseCount(kind, state.router, state.measurementRevision);
-        const done = !deadPairKeys.has(key) && cancelledSlots === null && measuredCases >= expected;
+        const done =
+          !deadPairKeys.has(key) &&
+          !effectiveCancelledPairKeys.has(key) &&
+          (measuredByPair.get(key) ?? 0) >= expected;
         if (done) completePairs.push(entry);
         else releasedPairs.push(entry);
       }
-      // Record the attempt so a fresh valid measurement (a zero score included) counts as
-      // progress. A pair whose lane actually died behind six proven zero-progress runs is a
-      // model failure on a user-paid run too; a run stopped by a pause, a no-funds hold or
-      // an operator fence is `cancelled`, so it neither extends nor breaks the streak, and
-      // a partial run that never attempted its expected cases stays out of the history.
-      await settleProfileRunAttempts(env.BENCH_DB, {
-        runId,
-        router: state.router,
-        engineIdentity: state.engineIdentity,
-        repetitions: state.repetitions,
-        rows,
-        attempts: enqueuedModels.map(m => {
-          const entry = { model: m.model, variant: variantFromStorage(m.variant) };
-          const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
-          const failure = stopped?.failure ?? null;
-          const pairComplete = completePairs.some(
-            done => done.model === entry.model && done.variant === entry.variant
-          );
-          return {
-            entry,
-            enqueued: m.enqueued,
-            failure,
-            gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
-            // Per pair, never per run: a pair whose every materialized slot produced a
-            // result is a real attempt and resets its own streak, even when a sibling pair
-            // in the same request was paused or died. Only an incomplete pair is
-            // `cancelled`, which neither extends nor breaks the streak.
-            cancelled: !pairComplete && failure === null,
-            fenced: false,
-          };
-        }),
-      }).catch(error => {
-        console.warn(
-          JSON.stringify({
-            event: 'benchmark_paid_profile_attempt_error',
-            runId,
-            ...formatError(error),
-          })
+      const attempts: SettleProfileAttempt[] = enqueuedModels.map(m => {
+        const entry = { model: m.model, variant: variantFromStorage(m.variant) };
+        const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+        const failure = stopped?.failure ?? null;
+        const pairComplete = completePairs.some(
+          done => done.model === entry.model && done.variant === entry.variant
         );
+        return {
+          entry,
+          enqueued: m.enqueued,
+          failure,
+          gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+          // Per pair, never per run: a pair whose every materialized slot produced a
+          // result is a real attempt and resets its own streak, even when a sibling pair
+          // in the same request was paused or died. Only an incomplete pair is
+          // `cancelled`, which neither extends nor breaks the streak.
+          cancelled: !pairComplete && failure === null,
+          fenced: false,
+        };
       });
+      // Without copy history, record only attempts that cannot own a copy. A valid row could
+      // be a copied measurement, so an eligible attempt with one stays unrecorded (the streak
+      // keeps its value); an attempt with no valid row still records its failure and backoff.
+      const historyFreeAttempts =
+        copiedSlots === null
+          ? attempts.filter(attempt => !eligibleAttemptHasValidRow(attempt, rows))
+          : attempts;
+      if (copiedSlots !== null || historyFreeAttempts.length > 0) {
+        // Record the attempt so a fresh valid measurement (a zero score included) counts as
+        // progress. A pair whose lane actually died behind six proven zero-progress runs is a
+        // model failure on a user-paid run too; a run stopped by a pause, a no-funds hold or
+        // an operator fence is `cancelled`, so it neither extends nor breaks the streak, and
+        // a partial run that never attempted its expected cases stays out of the history.
+        await settleProfileRunAttempts(env.BENCH_DB, {
+          runId,
+          router: state.router,
+          engineIdentity: state.engineIdentity,
+          repetitions: state.repetitions,
+          rows,
+          copiedSlots: copiedSlots ?? new Set<string>(),
+          attempts: historyFreeAttempts,
+        }).catch(error => {
+          console.warn(
+            JSON.stringify({
+              event: 'benchmark_paid_profile_attempt_error',
+              runId,
+              ...formatError(error),
+            })
+          );
+        });
+      }
       // The readiness fence: while an alias promotion holds the readiness lease, a ready
       // publication must not land. `markProfilesReadyForEntries` writes nothing then, so the
       // run stays open (claimed) for the settled-run sweep to retry the whole finalization.
@@ -4784,36 +4899,49 @@ async function finalizeRunIfComplete(
     // A deferred publication (`deferred` below) is an *outcome*, not a thrown error, so it is
     // handled after the catch: completing the run here would settle it over a measurement that
     // never became ready, and the settled-run sweep only looks at running runs.
+    const attempts: SettleProfileAttempt[] = enqueuedModels.map(m => {
+      const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+      return {
+        entry: { model: m.model, variant: variantFromStorage(m.variant) },
+        enqueued: m.enqueued,
+        failure: stopped?.failure ?? null,
+        gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+        cancelled: false,
+        fenced: false,
+      };
+    });
+    // Without copy history, an eligible attempt with a valid row could have that row counted
+    // as fresh progress, so the whole transition is skipped exactly as if settling threw. If
+    // no eligible attempt has a valid row, every recorded outcome is a failure and safe to
+    // settle without history.
+    const platformCopiedSlots =
+      copiedSlots ??
+      (attempts.some(attempt => eligibleAttemptHasValidRow(attempt, rows))
+        ? null
+        : new Set<string>());
     let publicationDeferred = false;
     try {
-      await settleProfileRunAttempts(env.BENCH_DB, {
-        runId,
-        router: state.router,
-        engineIdentity: state.engineIdentity,
-        repetitions: state.repetitions,
-        rows,
-        attempts: enqueuedModels.map(m => {
-          const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
-          return {
-            entry: { model: m.model, variant: variantFromStorage(m.variant) },
-            enqueued: m.enqueued,
-            failure: stopped?.failure ?? null,
-            gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
-            cancelled: false,
-            fenced: false,
-          };
-        }),
-      });
-      const remeasured = await settleRemeasuresForRun(
-        env.BENCH_DB,
-        runId,
-        entryFailures.map(({ entry }) => entry)
-      );
-      // Recorded before the next transition: if the ready publication then throws, the run must
-      // still stay open for this deferral rather than complete over it in the catch below.
-      publicationDeferred = remeasured === 'deferred';
-      const published = await markProfilesReadyForRun(env.BENCH_DB, runId);
-      publicationDeferred = publicationDeferred || published === 'deferred';
+      if (platformCopiedSlots !== null) {
+        await settleProfileRunAttempts(env.BENCH_DB, {
+          runId,
+          router: state.router,
+          engineIdentity: state.engineIdentity,
+          repetitions: state.repetitions,
+          rows,
+          copiedSlots: platformCopiedSlots,
+          attempts,
+        });
+        const remeasured = await settleRemeasuresForRun(
+          env.BENCH_DB,
+          runId,
+          entryFailures.map(({ entry }) => entry)
+        );
+        // Recorded before the next transition: if the ready publication then throws, the run must
+        // still stay open for this deferral rather than complete over it in the catch below.
+        publicationDeferred = remeasured === 'deferred';
+        const published = await markProfilesReadyForRun(env.BENCH_DB, runId);
+        publicationDeferred = publicationDeferred || published === 'deferred';
+      }
     } catch (error) {
       console.warn(
         JSON.stringify({
@@ -5301,17 +5429,22 @@ export async function startPaidRequestRun(
       model: entry.model,
       variant: variantToStorage(entry.variant),
     }));
+    // `recount: false`: this request is already `active`, so the recount's `preparing`
+    // guard can never match — the statement was a dead full scan on every launch.
+    const markStatements = readyPairs.flatMap(pair =>
+      markServingPairReusedStatements(env.BENCH_DB, {
+        requestId: request.id,
+        router,
+        engineIdentity,
+        repetitions: policy.deciderRepetitions,
+        model: pair.model,
+        variant: pair.variant,
+        recount: false,
+      })
+    );
+    const livePairResultIndex = markStatements.length;
     const results = await env.BENCH_DB.batch([
-      ...readyPairs.flatMap(pair =>
-        markServingPairReusedStatements(env.BENCH_DB, {
-          requestId: request.id,
-          router,
-          engineIdentity,
-          repetitions: policy.deciderRepetitions,
-          model: pair.model,
-          variant: pair.variant,
-        })
-      ),
+      ...markStatements,
       readLiveRequestPairStatement(env.BENCH_DB, { requestId: request.id, pairs: readyPairs }),
       // Durable guard, same batch: if readiness withdrew in the window, the request fails
       // terminally (retryable, fresh estimate) instead of leaving JS state that a later
@@ -5325,7 +5458,7 @@ export async function startPaidRequestRun(
         repetitions: policy.deciderRepetitions,
       }),
     ]);
-    const liveRows = (results[readyPairs.length * 2]?.results ?? []) as Array<{
+    const liveRows = (results[livePairResultIndex]?.results ?? []) as Array<{
       model: string;
       variant: string;
     }>;

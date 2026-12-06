@@ -75,6 +75,11 @@ import {
   type BenchmarkLaneFailureClass,
   type ProfileFailure,
 } from './profile-failure';
+import {
+  copiedValidCaseSlotsStatement,
+  parseCopiedValidCaseSlots,
+  type CopiedCaseSlotRow,
+} from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
@@ -183,7 +188,9 @@ export async function getConfigRows(
   deciderModels: ConfigDeciderModelRow[];
 }> {
   const orm = drizzle(db);
-  const [configRows, classifierRows, deciderRows] = await Promise.all([
+  // One D1 batch instead of three round trips: the config page is read on every settings
+  // load, and each separate query is visible as load on the shared benchmark database.
+  const [configRows, classifierRows, deciderRows] = await orm.batch([
     orm.select().from(benchmarkConfig).where(eq(benchmarkConfig.router, router)).limit(1),
     orm.select().from(configClassifierModels).where(eq(configClassifierModels.router, router)),
     orm.select().from(configDeciderModels).where(eq(configDeciderModels.router, router)),
@@ -1266,6 +1273,27 @@ export async function quarantineProfileClaimsForRuns(
 }
 
 /**
+ * Cancelled-and-unusable case counts per lane of one run.
+ *
+ * The join order is load-bearing: SQLite reorders a plain `JOIN benchmark_case_runs` ahead
+ * of `json_each`, which then seeks only four of the five case-run primary-key columns and
+ * scans more rows than D1's per-window resource limit allows. Forcing the case-run join
+ * after the planned slots keeps the five-column PK seek for every planned case.
+ */
+export const LANE_CANCELLED_CASE_COUNTS_SQL = `SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
+  FROM benchmark_runs AS run
+  CROSS JOIN scheduler_chunks AS chunk
+  CROSS JOIN json_each(chunk.case_ids) AS planned
+  CROSS JOIN benchmark_case_runs AS case_run
+  WHERE run.id = ?
+    AND chunk.run_id = run.id
+    AND case_run.engine_identity = run.engine_identity
+    AND case_run.model = chunk.model AND case_run.variant = chunk.variant
+    AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
+    AND case_run.status IN ('cancelled', 'paused') AND case_run.result_usable = 0
+  GROUP BY chunk.model, chunk.variant, chunk.rep`;
+
+/**
  * Slots a paid lane no longer has to produce because their case run was cancelled (a
  * payer paused or the platform run was cancelled) and holds no usable result. They are
  * subtracted from the lane's materialized expectation so the run settles instead of
@@ -1276,19 +1304,7 @@ export async function laneCancelledCaseCounts(
   runId: string
 ): Promise<Map<string, number>> {
   const rows = await db
-    .prepare(
-      `SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
-      FROM benchmark_runs AS run
-      CROSS JOIN scheduler_chunks AS chunk
-      CROSS JOIN json_each(chunk.case_ids) AS planned
-      JOIN benchmark_case_runs AS case_run
-        ON case_run.engine_identity = run.engine_identity
-        AND case_run.model = chunk.model AND case_run.variant = chunk.variant
-        AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
-      WHERE chunk.run_id = ? AND run.id = chunk.run_id
-        AND case_run.status IN ('cancelled', 'paused') AND case_run.result_usable = 0
-      GROUP BY chunk.model, chunk.variant, chunk.rep`
-    )
+    .prepare(LANE_CANCELLED_CASE_COUNTS_SQL)
     .bind(runId)
     .all<{ model: string; variant: string; rep: number; n: number }>();
   return new Map(
@@ -1882,6 +1898,53 @@ export async function countCaseResultsByLane(
 
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
   return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
+}
+
+/** `case_results` columns D1 stores as 0/1 and Drizzle decodes to booleans. */
+type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
+  route_hit: number | null;
+  retried: number | null;
+};
+
+/**
+ * This run's case results together with its copied valid slots, read in ONE `db.batch` so
+ * both come from the same SQLite snapshot. Two separate reads could compare a snapshot row
+ * against a slot a recovery grader overwrote in between, settling a copy as fresh progress.
+ *
+ * The slots statement projects only identity columns, so the batch's two result sets are
+ * told apart by the full-row statement's `score` column.
+ */
+export async function getCaseResultsWithCopiedSlots(
+  db: D1Database,
+  input: { runId: string; router: AutoRouter; engineIdentity: string }
+): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
+  const { sql: rowsSql, params } = drizzle(db)
+    .select()
+    .from(caseResults)
+    .where(eq(caseResults.run_id, input.runId))
+    .toSQL();
+  const results = await db.batch<RawCaseResultRow | CopiedCaseSlotRow>([
+    db.prepare(rowsSql).bind(...params),
+    copiedValidCaseSlotsStatement(db, input),
+  ]);
+  const rows: CaseResultRow[] = [];
+  const slotRows: CopiedCaseSlotRow[] = [];
+  for (const result of results) {
+    for (const row of result.results) {
+      if (!('score' in row)) {
+        slotRows.push(row);
+        continue;
+      }
+      // Match `getCaseResults`' Drizzle decoding exactly: only these two columns carry a
+      // boolean mode, and null stays null.
+      rows.push({
+        ...row,
+        route_hit: row.route_hit === null ? null : Boolean(row.route_hit),
+        retried: row.retried === null ? null : Boolean(row.retried),
+      });
+    }
+  }
+  return { rows, copiedSlots: parseCopiedValidCaseSlots(slotRows) };
 }
 
 export async function getRoutingCaseResultsForEntries(

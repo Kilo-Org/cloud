@@ -12,6 +12,9 @@
   },
   "observability": {
     "enabled": true,
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   // Cloudflare logpush ships the structured client_latency lines to Axiom.
   "logpush": true,
@@ -32,20 +35,23 @@
   },
   // The bearer is verified before any telemetry is read: a UTS access token against the
   // revocation feed this binding reads (`latency-ingest`, admitted in
-  // services/uts-feed/src/reader.ts), a legacy Kilo JWT against the account signing secret below.
+  // services/uts-feed/src/reader.ts), a legacy Kilo JWT against the account signing secret STS
+  // serves from /shared.
   "services": [
+    // STS serves the secret bundle over the account-internal binding. `props.caller` is what STS
+    // authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // latency-ingest.yaml grants NEXTAUTH_SECRET, which resolves from /shared.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "latency-ingest" },
+    },
     {
       "binding": "UTS_FEED",
       "service": "uts-feed",
       "entrypoint": "FeedReader",
       "props": { "caller": "latency-ingest" },
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
     },
   ],
   "ratelimits": [
@@ -57,7 +63,8 @@
   ],
   "env": {
     // Local development only; no deploy workflow targets this name. NEXTAUTH_SECRET comes from
-    // .dev.vars as a plain string, so the local Worker never reads the production Secrets Store.
+    // .dev.vars as a plain string, and this block binds no STS, so the local Worker never reads
+    // the production secret.
     "local": {
       "name": "latency-ingest-local",
       "routes": [],

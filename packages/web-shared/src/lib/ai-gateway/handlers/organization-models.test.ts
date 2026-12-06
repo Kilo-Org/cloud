@@ -138,8 +138,33 @@ describe('GET /api/organizations/[id]/models', () => {
     expect(listAvailableModels).toHaveBeenCalledWith({
       organizationId: 'org-1',
     });
+    // The route takes a UTS bearer for the organization's catalog read, not only the legacy one.
+    // A request naming no signed organization (a personal token) is admitted
+    // on the scope alone; the procedure's membership check decides.
+    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
+      scope: 'kilo-api:organizations.read',
+    });
     await expect(response.json()).resolves.toEqual({
       data: [{ ...efficientModel, autoRouting: { models: [allowedModel.id] } }, allowedModel],
+    });
+  });
+
+  test('binds the bearer policy to the path organization for a signed-organization token', async () => {
+    listAvailableModels.mockResolvedValue({ data: [] });
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({ org: organizationId })}.signature`;
+
+    await handleOrganizationModelsRequest(
+      new NextRequest(`http://localhost:3000/api/organizations/${organizationId}/models`, {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      { params: Promise.resolve({ id: organizationId }) }
+    );
+
+    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
+      scope: 'kilo-api:organizations.read',
+      organizationId,
     });
   });
 

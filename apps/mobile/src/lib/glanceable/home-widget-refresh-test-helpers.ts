@@ -12,10 +12,7 @@ const mocks = vi.hoisted(() => {
   return {
     captureException: vi.fn(),
     addBreadcrumb: vi.fn(),
-    uts: false,
-    utsSupported: false,
     issue: vi.fn(),
-    legacyCredential: vi.fn(),
     owner: vi.fn(),
     revoke: vi.fn(),
     configure,
@@ -53,12 +50,7 @@ vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'http://localhost:3000',
   WEB_BASE_URL: 'http://localhost:3000',
 }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return mocks.uts;
-  },
-}));
-vi.mock('@/lib/auth/uts-widget-key', () => ({ widgetUtsSupported: () => mocks.utsSupported }));
+vi.mock('@/lib/auth/uts-widget-key', () => ({ widgetUtsSupported: () => true }));
 vi.mock('@/lib/auth/uts-config', () => ({
   mobileUtsConfig: () => ({ environment: 'development' }),
 }));
@@ -75,9 +67,6 @@ vi.mock('@/glanceable-android/live-update', () => ({
 
 vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
 vi.mock('@/lib/auth/trpc-unauthorized', () => ({ isExpectedAuthFailure: () => false }));
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: { activeSessions: { widgetCredential: { query: mocks.legacyCredential } } },
-}));
 vi.mock('@/lib/trpc-error', () => ({
   isTrpcClientError: () => false,
   readTrpcErrorField: () => undefined,
@@ -125,13 +114,7 @@ function configuredPayload(index: number): NativePayload {
 
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
-  mocks.uts = false;
-  mocks.utsSupported = false;
   mocks.issue.mockReset();
-  mocks.legacyCredential.mockReset().mockResolvedValue({
-    token: 'synthetic-legacy-widget',
-    expiresAt: Date.now() + 30 * 86_400_000,
-  });
   mocks.revoke.mockReset().mockResolvedValue(undefined);
   mocks.owner.mockReset().mockReturnValue('native:development:widget-reference');
   mocks.native.prepareUtsWidgetGrant.mockReset().mockResolvedValue('exchange');

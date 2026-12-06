@@ -119,7 +119,8 @@ curl -i -X POST http://localhost:8816/v1/latency \
 curl http://localhost:8816/health
 ```
 
-There are no secrets to configure; `.dev.vars.example` is documentation only.
+Local development reads `NEXTAUTH_SECRET` from `.dev.vars` as a plain string (see
+`.dev.vars.example`); the deployed Worker reads it from the STS bundle.
 
 ## Deployment Configuration
 
@@ -128,6 +129,8 @@ There are no secrets to configure; `.dev.vars.example` is documentation only.
   The key is the Cloudflare edge client IP (`cf-connecting-ip`), because the caller-supplied
   bearer is not verified and would let a caller rotate a fresh bucket per request.
 - `MIN_APP_VERSION` var — bump it when a release must be retired.
+- `NEXTAUTH_SECRET` is read over the `STS` `SecretsBroker` service binding from Infisical
+  `/shared`; `services/sts/policy/latency-ingest.yaml` grants it.
 - `observability.enabled` and `logpush: true` so the structured lines reach Axiom.
 
 Tests and typecheck:

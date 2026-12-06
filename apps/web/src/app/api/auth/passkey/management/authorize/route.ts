@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
@@ -21,6 +22,7 @@ import {
   discardPasskeyManagementAuthorization,
   hasActiveNativeDeviceSession,
   mintPasskeyManagementAuthorization,
+  passkeyManagementBindingOf,
   type MintedPasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 
@@ -74,6 +76,7 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: AUTHORIZE_PATH,
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
@@ -83,18 +86,22 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   }
 
   // A cookie session is the browser's own path and a bearer without a device
-  // session is an ordinary API key: neither may mint a management grant.
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
+  // session (legacy or UTS) is an ordinary API key: neither may mint a grant.
+  const binding = passkeyManagementBindingOf(auth);
+  if (binding === null) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
 
-  // Read the session on the primary: a revocation written elsewhere must
+  // Read a legacy session on the primary: a revocation written elsewhere must
   // refuse this request, and a CLI device-auth session may not manage passkeys.
-  const sessionActive = await hasActiveNativeDeviceSession({
-    deviceSessionId: auth.deviceSessionId,
-    userId: auth.user.id,
-  });
-  if (!sessionActive) {
+  // A UTS bearer's grant was verified live for this request already.
+  if (
+    binding.kind === 'device-session' &&
+    !(await hasActiveNativeDeviceSession({
+      deviceSessionId: binding.deviceSessionId,
+      userId: auth.user.id,
+    }))
+  ) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
 
@@ -174,7 +181,7 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     try {
       minted = await mintPasskeyManagementAuthorization({
         userId: auth.user.id,
-        deviceSessionId: auth.deviceSessionId,
+        binding,
         operation: data.operation,
       });
       const committed = await commitSignInCode(data.email, data.code, data.challengeId);
@@ -209,7 +216,7 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   try {
     minted = await mintPasskeyManagementAuthorization({
       userId: auth.user.id,
-      deviceSessionId: auth.deviceSessionId,
+      binding,
       operation: data.operation,
     });
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { CLOUD_AGENT_SESSIONS_READ_SCOPE } from '@/lib/auth/uts-config';
 import { API_BASE_URL } from '@/lib/config';
 
 /**
@@ -63,7 +64,14 @@ export async function fetchCloudAgentStreamTicket(
   organizationId?: string,
   options?: FetchStreamTicketOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
-  const token = await getAuthTokenForRequest();
+  // The route needs a session; a grant that cannot mint one leaves the header off, so the route
+  // answers its own 401 and the caller classifies a status instead of an unmapped throw.
+  let token: string | null = null;
+  try {
+    token = await kiloApiAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE);
+  } catch {
+    token = null;
+  }
   const body = {
     cloudAgentSessionId: sessionId,
     ...(organizationId ? { organizationId } : {}),
@@ -72,7 +80,7 @@ export async function fetchCloudAgentStreamTicket(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
     },
     body: JSON.stringify(body),
     ...(options?.signal ? { signal: options.signal } : {}),

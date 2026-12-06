@@ -210,6 +210,47 @@ vi.mock('expo-device', () => ({
   DeviceType: { UNKNOWN: 0, PHONE: 1, TABLET: 2, DESKTOP: 3, TV: 4 },
 }));
 
+// `expo-secure-store` reads the native keychain, and a test project has none: its
+// module lookup throws before a suite's own state exists. The stub answers like a
+// store holding nothing, which is the state every suite that mocks this module
+// itself (over a hundred of them) starts from. A suite that keeps keychain state
+// mocks this module itself and wins.
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: () => Promise.resolve(null),
+  setItemAsync: () => Promise.resolve(),
+  deleteItemAsync: () => Promise.resolve(),
+  isAvailableAsync: () => Promise.resolve(false),
+  canUseBiometricAuthentication: () => false,
+  AFTER_FIRST_UNLOCK: 'afterFirstUnlock',
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 'afterFirstUnlockThisDeviceOnly',
+  WHEN_PASSCODE_SET_THIS_DEVICE_ONLY: 'whenPasscodeSetThisDeviceOnly',
+  WHEN_UNLOCKED: 'whenUnlocked',
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'whenUnlockedThisDeviceOnly',
+  ALWAYS: 'always',
+  ALWAYS_THIS_DEVICE_ONLY: 'alwaysThisDeviceOnly',
+}));
+
+// `expo-web-browser` opens a real browser session through its native module, which
+// a test project does not have. The stub answers a session the person dismissed:
+// nothing opens, and every caller's cancellation path is the one it reaches. A
+// suite that drives the browser mocks this module itself and wins.
+vi.mock('expo-web-browser', () => ({
+  openAuthSessionAsync: () => Promise.resolve({ type: 'dismiss' }),
+  openBrowserAsync: () => Promise.resolve({ type: 'opened' }),
+  dismissAuthSession: () => undefined,
+  dismissBrowser: () => undefined,
+  warmUpAsync: () => Promise.resolve(),
+  coolDownAsync: () => Promise.resolve(),
+  maybeCompleteAuthSession: () => undefined,
+  WebBrowserResultType: {
+    CANCEL: 'cancel',
+    DISMISS: 'dismiss',
+    OPENED: 'opened',
+    LOCKED: 'locked',
+  },
+  WebBrowserPresentationStyle: { AUTOMATIC: 'automatic', FULL_SCREEN: 'fullScreen' },
+}));
+
 // Haptics are decoration, and the app's wrapper already settles a rejected
 // call; the stub resolves like a device with a haptic engine. The enums keep
 // the library's values so a caller's argument is the same one it sends on a

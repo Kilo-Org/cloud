@@ -58,6 +58,7 @@ import * as z from 'zod';
 import {
   createWorkerAdminFetch,
   ErrorBodySchema,
+  parseRetryAfterSeconds,
   WORKER_ADMIN_TIMEOUT_MS,
   WORKER_TOKEN_UNAVAILABLE_ERROR,
   workerAdminCredential,
@@ -359,7 +360,7 @@ export type PaidBenchmarkWorkerError = { code: string | null; message: string };
 
 export type PaidBenchmarkWorkerResult<T> =
   | { ok: true; body: T }
-  | { ok: false; status: number; error: PaidBenchmarkWorkerError };
+  | { ok: false; status: number; error: PaidBenchmarkWorkerError; retryAfterSeconds?: number };
 
 function readPaidBenchmarkError(status: number, body: unknown): PaidBenchmarkWorkerError {
   const parsed = PaidBenchmarkErrorSchema.safeParse(body);
@@ -434,10 +435,17 @@ async function postPaidBenchmark<T>(
   }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
+    // A busy worker answers 503 (D1 overload) or 429 with `Retry-After`; the UI names that wait
+    // instead of only saying "try again".
+    const retryAfterSeconds =
+      response.status === 503 || response.status === 429
+        ? parseRetryAfterSeconds(response.headers)
+        : undefined;
     return {
       ok: false,
       status: response.status,
       error: readPaidBenchmarkError(response.status, body),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     };
   }
   const parsed = schema.safeParse(body);

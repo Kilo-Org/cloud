@@ -1,0 +1,11 @@
+# The latency-ingest Worker (services/latency-ingest/wrangler.jsonc). It reads its runtime secret
+# over the `STS` SecretsBroker binding; the deployment has no `SECRETS_SOURCE` selector and no
+# Secrets Store binding. NEXTAUTH_SECRET resolves from /shared. The `local` profile deploys no STS
+# binding and reads a plain string from `.dev.vars`.
+workload: latency-ingest
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NEXTAUTH_SECRET

@@ -906,7 +906,7 @@ describe('passkey', () => {
     async function mintEnrollGrant(deviceSessionId: string, kiloUserId = userId) {
       return mintPasskeyManagementAuthorization({
         userId: kiloUserId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       });
     }
@@ -925,7 +925,7 @@ describe('passkey', () => {
         consumePasskeyManagementAuthorization({
           token: grant.token,
           userId,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
           operation: 'enroll',
           challengeId,
           fromDb: tx,
@@ -940,7 +940,7 @@ describe('passkey', () => {
       await bindPasskeyManagementChallenge({
         token: grant.token,
         userId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         challengeId,
       });
 
@@ -996,7 +996,7 @@ describe('passkey', () => {
       await bindPasskeyManagementChallenge({
         token: grant.token,
         userId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         challengeId: firstOptions.challengeId,
       });
       await verifyNativeRegistration(

@@ -7,10 +7,7 @@ import {
   readProfileOrganizationRows,
   type ProfileOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  KILO_API_UTS_SCOPES,
-  permissionPolicyUtsAuthEnabled,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -154,7 +151,7 @@ export async function GET(request: NextRequest): Promise<
     ? organizations.filter(({ id }) => id === organizationScope)
     : organizations;
   let clientContext = clientProfile?.clientContext ?? { status: 'unavailable' as const };
-  if (clientContext.status === 'available' && permissionPolicyUtsAuthEnabled()) {
+  if (clientContext.status === 'available') {
     const visibleOrganizations = new Set(profileOrganizations.map(({ id }) => id));
     const { pendingOrganizationIds } = await reconcileWebOrganizationMemberships(
       user.id,

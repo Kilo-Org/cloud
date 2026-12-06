@@ -34,7 +34,6 @@ import { readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
-  userBearerAcceptance,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -71,6 +70,11 @@ const serviceReceiver = createInternalServiceReceiver({
   routes: [SERVICE_ROUTES.dispatch, SERVICE_ROUTES.download],
   resourcePath: '/internal/exports',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  // Production requires the STS service token without a selector, so no deployment mode can
+  // admit the shared key there; the switch governs non-production deployments. A shared-key
+  // rollback must restore the INTERNAL_API_SECRET grant in
+  // services/sts/policy/user-data-export.yaml and deploy it first, because every read goes over STS.
+  production: env => env.WORKER_ENV === 'production',
 });
 
 /**
@@ -103,22 +107,7 @@ type Authentication =
   | { status: 'refused'; response: Response };
 
 function userBearerEnv(env: ExportEnv): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
-}
-
-/**
- * Production requires the STS service token without a selector, so no deployment mode can admit
- * the shared key there; the switch governs non-production deployments. Mirrors notifications'
- * `webReceiverEnv`. A shared-key rollback must restore the INTERNAL_API_SECRET grant in
- * services/sts/policy/user-data-export.yaml and deploy it first, because every read goes over STS.
- */
-function productionReceiverEnv(env: ExportEnv): ExportEnv {
-  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
-  const admitsLegacy =
-    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
-  return env.WORKER_ENV === 'production' && admitsLegacy
-    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
-    : env;
+  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
@@ -151,7 +140,6 @@ async function authenticatedUserId(
   gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
   const route = userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
-  const receiverEnv = productionReceiverEnv(env);
   let internalApiSecret: string | undefined;
   let nextAuthSecret: string | undefined;
   async function checkLegacy(): Promise<Response | null> {
@@ -167,7 +155,9 @@ async function authenticatedUserId(
 
   try {
     if (route === null) {
-      const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
+      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+        production: env.WORKER_ENV === 'production',
+      });
       if (acceptance?.legacy !== true || acceptance.sts) {
         return { status: 'refused', response: new Response(null, { status: 404 }) };
       }
@@ -175,7 +165,7 @@ async function authenticatedUserId(
     } else {
       const refusal = await serviceReceiver.admit(
         request,
-        receiverEnv,
+        env,
         SERVICE_ROUTES[route],
         checkLegacy,
         {
@@ -194,10 +184,8 @@ async function authenticatedUserId(
   const token = extractBearerToken(request.headers.get('authorization'));
 
   let userId: string | null;
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
   const decision =
-    legacyOnly || route === null
+    route === null
       ? ({ kind: 'legacy' } as const)
       : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
   if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
@@ -291,17 +279,13 @@ export default {
     if (request.method === 'GET' && url.pathname === '/health') {
       return Response.json({ ok: true, service: 'user-data-export' });
     }
-    // RFC 9728 metadata, named by every UTS 401 challenge; absent while the Worker admits no UTS.
-    if (
-      request.method === 'GET' &&
-      url.pathname === RESOURCE_METADATA_PATH &&
-      userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true
-    ) {
+    // RFC 9728 metadata, named by every UTS 401 challenge.
+    if (request.method === 'GET' && url.pathname === RESOURCE_METADATA_PATH) {
       return userDataExportGate.metadata(userBearerEnv(env));
     }
     if (request.method === 'GET' && url.pathname === serviceReceiver.metadataPath) {
       // The challenge every production 401 sends must resolve against the same pinned profile.
-      const metadata = serviceReceiver.protectedResourceMetadata(productionReceiverEnv(env));
+      const metadata = serviceReceiver.protectedResourceMetadata(env);
       if (metadata !== null) return metadata;
     }
     const authentication = await authenticatedUserId(request, env, ctx);

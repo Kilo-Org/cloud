@@ -7,10 +7,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockConfig.expectedOrigin;
   },
 }));
-jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
-  stsServiceToken: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
+  return { ...actual, stsServiceToken: jest.fn(), stsServiceTokenWithin: jest.fn() };
+});
 jest.mock('@vercel/functions', () => ({
   ...jest.requireActual<object>('@vercel/functions'),
   waitUntil: jest.fn(),
@@ -19,8 +19,11 @@ jest.mock('@vercel/functions', () => ({
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
-import { waitUntil } from '@vercel/functions';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  StsTokenTimeoutError,
+  stsServiceToken,
+  stsServiceTokenWithin,
+} from '@kilocode/web-shared/lib/sts-service-tokens';
 import { secureProxyCredential } from './secure-proxy-sender';
 import { SECURE_PROXY_COLD_TOKEN_WAIT_MS } from './secure-proxy-sts';
 
@@ -28,15 +31,42 @@ const mockConfig: { expectedOrigin: string | undefined } = {
   expectedOrigin: undefined,
 };
 const mintedToken = jest.mocked(stsServiceToken);
-const keptAlive = jest.mocked(waitUntil);
+const mintedWithin = jest.mocked(stsServiceTokenWithin);
 const PROXY_URL = 'https://secure-proxy.example.com/api/proxy';
 const PROXY_ORIGIN = 'https://secure-proxy.example.com';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
 
+/** The shared bounded read over the mocked mint: a real timer the fake clock advances. */
+async function withinMock(
+  environment: string,
+  request: { audience: string; scope: string },
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<string> {
+  const env = environment === 'staging' ? 'staging' : 'production';
+  const mint = mintedToken(env, request);
+  if (options.timeoutMs === undefined && options.signal === undefined) return mint;
+  // A mint that loses the race keeps running in production; never let it reject unhandled.
+  void mint.catch(() => undefined);
+  const ended = Promise.withResolvers<never>();
+  const timer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => ended.reject(new StsTokenTimeoutError()), options.timeoutMs);
+  const onAbort = () => ended.reject(new StsTokenTimeoutError());
+  if (options.signal?.aborted === true) onAbort();
+  else options.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([mint, ended.promise]);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 beforeEach(() => {
   mockConfig.expectedOrigin = PROXY_ORIGIN;
   mintedToken.mockReset();
-  keptAlive.mockReset();
+  mintedWithin.mockReset().mockImplementation(withinMock);
   // As `apps/ai-gateway/next.config.mjs` inlines it; a `kilocode-app` test deletes it.
   process.env.KILO_STS_WORKLOAD = 'ai-gateway';
 });
@@ -53,6 +83,11 @@ describe('secureProxyCredential', () => {
     await expect(
       secureProxyCredential({ proxyUrl: PROXY_URL, runtime: PRODUCTION })
     ).resolves.toEqual({ kind: 'ready', authorization: 'Bearer sts-token' });
+    expect(mintedWithin).toHaveBeenCalledWith(
+      'production',
+      STS_SECURE_PROXY_FORWARD,
+      expect.objectContaining({ timeoutMs: SECURE_PROXY_COLD_TOKEN_WAIT_MS })
+    );
     expect(mintedToken).toHaveBeenCalledWith('production', STS_SECURE_PROXY_FORWARD);
   });
 
@@ -119,13 +154,11 @@ describe('secureProxyCredential', () => {
     await jest.advanceTimersByTimeAsync(SECURE_PROXY_COLD_TOKEN_WAIT_MS);
     await expect(pending).resolves.toEqual({ kind: 'unavailable', reason: 'credential_not_held' });
 
-    // The same attempt the client is running, not a second mint, handed to `waitUntil`: a frozen
-    // instance still finishes it, and its answer is the token the retry reads.
+    // One read of the client's shared attempt, never a second mint started by the timeout.
     expect(mintedToken).toHaveBeenCalledTimes(1);
-    expect(keptAlive).toHaveBeenCalledTimes(1);
-    const kept = keptAlive.mock.calls[0][0];
+    // The attempt keeps running: its late answer is neither lost nor an unhandled rejection.
     mint.resolve('sts-token');
-    await expect(kept).resolves.toEqual({ kind: 'token', token: 'sts-token' });
+    await mint.promise;
   });
 
   it('ends the cold wait early when the client aborts', async () => {
@@ -148,10 +181,11 @@ describe('secureProxyCredential', () => {
     expect(settled).toBe(false);
     controller.abort();
     await expect(pending).resolves.toEqual({ kind: 'unavailable', reason: 'credential_not_held' });
-    expect(keptAlive).toHaveBeenCalledTimes(1);
+    mint.resolve('sts-token');
+    await mint.promise;
   });
 
-  it('shares one cold mint between concurrent calls and keeps it alive for each', async () => {
+  it('shares one cold mint between concurrent calls and refuses each inside the bound', async () => {
     const mint = Promise.withResolvers<string>();
     mintedToken.mockReturnValue(mint.promise);
     jest.useFakeTimers();
@@ -172,12 +206,8 @@ describe('secureProxyCredential', () => {
     ]);
     // One read per call of the client's single attempt, and no mint started by the timeout.
     expect(mintedToken).toHaveBeenCalledTimes(2);
-    expect(keptAlive).toHaveBeenCalledTimes(2);
     mint.resolve('sts-token');
-    await expect(Promise.all(keptAlive.mock.calls.map(([kept]) => kept))).resolves.toEqual([
-      { kind: 'token', token: 'sts-token' },
-      { kind: 'token', token: 'sts-token' },
-    ]);
+    await mint.promise;
   });
 
   it.each([

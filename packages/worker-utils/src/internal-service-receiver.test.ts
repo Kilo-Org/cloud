@@ -1,9 +1,14 @@
-import { STS_ISSUERS, STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { resetInternalAuthObservation } from './internal-auth-observation';
 import {
   createInternalServiceReceiver,
+  internalCredentialAcceptance,
   type InternalReceiverEnv,
   type InternalRouteContract,
 } from './internal-service-receiver';
@@ -326,6 +331,30 @@ describe('logs', () => {
   });
 });
 
+describe('internalCredentialAcceptance', () => {
+  it.each([
+    { mode: undefined, expected: { legacy: false, sts: true } },
+    { mode: '', expected: { legacy: false, sts: true } },
+    { mode: 'legacy-only', expected: { legacy: false, sts: true } },
+    { mode: 'legacy-and-sts', expected: { legacy: false, sts: true } },
+    { mode: 'sts-only', expected: { legacy: false, sts: true } },
+    { mode: 'disabled', expected: { legacy: false, sts: false } },
+  ])('pins $mode to STS in production', ({ mode, expected }) => {
+    expect(internalCredentialAcceptance(mode, { production: true })).toEqual(expected);
+  });
+
+  it('refuses a value outside the closed set in production, never a default', () => {
+    expect(internalCredentialAcceptance('both', { production: true })).toBeNull();
+  });
+
+  it('leaves a non-production deployment to its selector', () => {
+    expect(internalCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
+    expect(internalCredentialAcceptance('')).toEqual({ legacy: true, sts: false });
+    expect(internalCredentialAcceptance('legacy-and-sts')).toEqual({ legacy: true, sts: true });
+    expect(internalCredentialAcceptance('both')).toBeNull();
+  });
+});
+
 describe('protected-resource metadata', () => {
   it('lists the origin, issuer and scopes only in an STS mode', async () => {
     expect(receiver().protectedResourceMetadata(env('legacy-only'))).toBeNull();
@@ -376,5 +405,140 @@ describe('protected-resource metadata', () => {
     const twice = await r.admit(mixed, env('legacy-and-sts'), ROUTE, legacyFor(mixed), options);
     expect(twice?.status).toBe(400);
     expect(twice?.headers.get('www-authenticate')).toContain(`resource_metadata="${pathMetadata}"`);
+  });
+
+  it.each(['authorization', 'Authorization', 'AUTHORIZATION'])(
+    'advertises the bearer header for the %s header',
+    async header => {
+      const r = createInternalServiceReceiver({
+        receiver: 'notifications',
+        audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+        routes: [ROUTE],
+        authorizationHeader: header,
+      });
+      expect(await r.protectedResourceMetadata(env('legacy-and-sts'))?.json()).toMatchObject({
+        bearer_methods_supported: ['header'],
+      });
+    }
+  );
+
+  it('omits the bearer methods for a custom header nothing standard carries', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      authorizationHeader: 'X-Internal-Token',
+    });
+    const metadata = await r.protectedResourceMetadata(env('legacy-and-sts'))?.json();
+    expect(metadata).toMatchObject({
+      resource: ORIGIN,
+      authorization_servers: [ISSUER],
+      scopes_supported: [ROUTE.scope],
+    });
+    expect(metadata).not.toHaveProperty('bearer_methods_supported');
+  });
+
+  it('advertises extra scopes beside the routes', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      extraScopes: ['webhook:execution.callback'],
+    });
+    expect(await r.protectedResourceMetadata(env('legacy-and-sts'))?.json()).toMatchObject({
+      scopes_supported: [ROUTE.scope, 'webhook:execution.callback'],
+    });
+  });
+
+  it('reads a fixed origin per environment and the deployment issuer', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      resourceOrigins: { staging: 'https://notifications.staging.test' },
+    });
+    const fixed = { ...env('legacy-and-sts'), STS_RESOURCE_ORIGIN: undefined };
+
+    expect(await r.protectedResourceMetadata(fixed)?.json()).toEqual({
+      resource: 'https://notifications.staging.test',
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [ROUTE.scope],
+    });
+    const req = request({ authorization: `Bearer ${await token()}` });
+    expect(await r.admit(req, fixed, ROUTE, legacyFor(req), options)).toBeNull();
+  });
+
+  it('refuses a fixed-origin receiver with no origin for its environment', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      resourceOrigins: { production: 'https://notifications.test' },
+    });
+    const staging = { ...env('sts-only'), STS_RESOURCE_ORIGIN: undefined };
+
+    expect(r.protectedResourceMetadata(staging)).toBeNull();
+    const req = request({ authorization: 'Bearer not-a-jwt' });
+    expect((await r.admit(req, staging, ROUTE, legacyFor(req), options))?.status).toBe(500);
+  });
+
+  it('names the local origin for the loopback issuer a local run serves', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      resourceOrigins: { staging: 'https://notifications.staging.test' },
+      localOrigin: 'http://localhost:8804',
+    });
+    const local = {
+      ...env('legacy-and-sts'),
+      STS_RESOURCE_ORIGIN: undefined,
+      STS_ISSUER: LOCAL_STS_ISSUER,
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      return url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`
+        ? Response.json(jwks)
+        : new Response(null, { status: 404 });
+    });
+
+    expect(await r.protectedResourceMetadata(local)?.json()).toMatchObject({
+      resource: 'http://localhost:8804',
+      authorization_servers: [LOCAL_STS_ISSUER],
+    });
+    const req = request({ authorization: `Bearer ${await token({ iss: LOCAL_STS_ISSUER })}` });
+    expect(await r.admit(req, local, ROUTE, legacyFor(req), options)).toBeNull();
+  });
+
+  it('pins a production receiver to STS whatever the selector says', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      production: receiverEnv => receiverEnv.WORKER_ENV === 'production',
+    });
+    const production = { ...env('legacy-only'), WORKER_ENV: 'production' };
+    const legacy = request({ [ROUTE.legacyHeader]: SECRET });
+
+    expect((await r.admit(legacy, production, ROUTE, legacyFor(legacy), options))?.status).toBe(
+      401
+    );
+    expect(await r.protectedResourceMetadata(production)?.json()).toMatchObject({
+      resource: ORIGIN,
+      authorization_servers: [ISSUER],
+    });
+
+    // A non-production deployment keeps its selector.
+    const local = { ...env('legacy-only'), WORKER_ENV: 'development' };
+    const localLegacy = request({ [ROUTE.legacyHeader]: SECRET });
+    expect(await r.admit(localLegacy, local, ROUTE, legacyFor(localLegacy), options)).toBeNull();
+
+    // An explicit disable still refuses every request in production.
+    const disabled = { ...env('disabled'), WORKER_ENV: 'production' };
+    const refused = request({ [ROUTE.legacyHeader]: SECRET });
+    expect(await r.admit(refused, disabled, ROUTE, legacyFor(refused), options)).toMatchObject({
+      status: 401,
+    });
   });
 });

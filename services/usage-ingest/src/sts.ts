@@ -1,8 +1,4 @@
-import {
-  createWorkerServiceTokens,
-  type MintBinding,
-  type ServiceTokens,
-} from '@kilocode/service-token-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 import {
   STS_ISSUERS,
   STS_USAGE_PUBLISH,
@@ -80,12 +76,4 @@ export function publishVerifierFor(config: PublishVerifyConfig): Verifier<false>
     };
   }
   return verifier.instance;
-}
-
-/** The writer's token client, one per isolate, keyed by the binding. */
-let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
-
-export function writerTokensFor(binding: MintBinding): ServiceTokens {
-  if (tokens?.binding !== binding) tokens = { binding, client: createWorkerServiceTokens(binding) };
-  return tokens.client;
 }

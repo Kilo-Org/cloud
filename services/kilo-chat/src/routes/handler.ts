@@ -31,8 +31,9 @@ import { setTypingFor, stopTypingFor } from '../services/typing';
 import { resolveUserDisplayInfo, type UserDisplayInfo } from '../services/user-lookup';
 import contentDisposition from 'content-disposition';
 import { mintGetUrl, mintPutUrl } from '../util/presigner';
-import { readKiloChatSecret } from '../secrets';
-import { requestContext } from '../util/request-context';
+import { readKiloChatSecrets } from '../secrets';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type {
   CreateMessageResponse,
   EditMessageResponse,
@@ -108,6 +109,41 @@ function parseSandboxId(c: HonoCtx) {
     return { ok: false as const, response: c.json({ error: 'Invalid sandboxId' }, 400) };
   }
   return { ok: true as const, data: result.data };
+}
+
+const R2_RETRY_AFTER_SECONDS = 5;
+
+/**
+ * The R2 media credentials of one attachment request. A bundle STS could not serve is an outage
+ * to retry; a name the bundle does not hold stays the caller's plain 503, and every other
+ * failure propagates unchanged.
+ */
+async function readR2Credentials(c: HonoCtx) {
+  try {
+    const credentials = await readKiloChatSecrets(
+      c.env,
+      ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
+      honoExecutionCtx(c)
+    );
+    const accessKeyId = credentials.R2_ACCESS_KEY_ID;
+    const secretAccessKey = credentials.R2_SECRET_ACCESS_KEY;
+    if (!accessKeyId || !secretAccessKey) {
+      return {
+        ok: false as const,
+        response: c.json({ error: 'R2 credentials unavailable' }, 503),
+      };
+    }
+    return { ok: true as const, accessKeyId, secretAccessKey };
+  } catch (error) {
+    if (!(error instanceof SecretUnavailableError && error.retryable)) throw error;
+    return {
+      ok: false as const,
+      response: c.json({ error: 'R2 credentials temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': String(R2_RETRY_AFTER_SECONDS),
+      }),
+    };
+  }
 }
 
 /**
@@ -643,12 +679,9 @@ export async function handleAttachmentInit(c: HonoCtx) {
     return c.json({ error: init.error }, 400);
   }
 
-  const ctx = requestContext(c);
-  const accessKeyId = await readKiloChatSecret(c.env, 'R2_ACCESS_KEY_ID', ctx);
-  const secretAccessKey = await readKiloChatSecret(c.env, 'R2_SECRET_ACCESS_KEY', ctx);
-  if (!accessKeyId || !secretAccessKey) {
-    return c.json({ error: 'R2 credentials unavailable' }, 503);
-  }
+  const r2 = await readR2Credentials(c);
+  if (!r2.ok) return r2.response;
+  const { accessKeyId, secretAccessKey } = r2;
 
   const { url, headers } = await mintPutUrl({
     accountId: c.env.R2_ACCOUNT_ID,
@@ -707,12 +740,9 @@ export async function handleAttachmentGetUrl(c: HonoCtx) {
     return c.json({ error: 'Attachment not found' }, 404);
   }
 
-  const ctx = requestContext(c);
-  const accessKeyId = await readKiloChatSecret(c.env, 'R2_ACCESS_KEY_ID', ctx);
-  const secretAccessKey = await readKiloChatSecret(c.env, 'R2_SECRET_ACCESS_KEY', ctx);
-  if (!accessKeyId || !secretAccessKey) {
-    return c.json({ error: 'R2 credentials unavailable' }, 503);
-  }
+  const r2 = await readR2Credentials(c);
+  if (!r2.ok) return r2.response;
+  const { accessKeyId, secretAccessKey } = r2;
 
   const responseContentDisposition = row.mimeType.startsWith('image/')
     ? undefined

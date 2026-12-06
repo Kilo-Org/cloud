@@ -10,10 +10,7 @@ import {
   KILO_API_UTS_MIXED_SCOPES,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import {
-  KILO_API_UTS_PROCEDURE_SCOPES,
-  ORG_PENDING_INTERACTIONS_PROCEDURE,
-} from './kilo-api-uts-procedures';
+import { ORG_PENDING_INTERACTIONS_PROCEDURE } from './kilo-api-uts-procedures';
 
 const pendingPath = ORG_PENDING_INTERACTIONS_PROCEDURE;
 
@@ -21,12 +18,7 @@ export function orgPendingInteractionsUtsPolicy(
   request: Request,
   info: ControlPlaneRequestInfo
 ): KiloApiUtsPolicy | undefined {
-  if (
-    process.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT !== 'true' ||
-    KILO_API_UTS_PROCEDURE_SCOPES[pendingPath] !== KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE ||
-    !info.calls?.some(call => call.path === pendingPath)
-  )
-    return undefined;
+  if (!info.calls?.some(call => call.path === pendingPath)) return undefined;
 
   const authorization = request.headers.get('authorization');
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return undefined;

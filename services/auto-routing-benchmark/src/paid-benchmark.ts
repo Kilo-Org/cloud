@@ -157,8 +157,8 @@ const RECEIPT_POLL_DELAYS_MS = [250, 500, 1_000];
 type PaidBenchmarkEnv = HonoEnv['Bindings'];
 
 /** The bindings a receipt read needs; a caller can pass its own narrower Worker env. */
-type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'KILO_WEB_API_BASE_URL' | 'STS'> &
-  WebInternalAuthEnv & { STS_ENVIRONMENT?: string };
+type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'STS'> &
+  WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string; STS_ENVIRONMENT?: string };
 
 type RequestCounts = {
   total: number;
@@ -1240,6 +1240,7 @@ async function readUsageReceipts(
   const remaining = (limits.deadline ?? Date.now() + 10_000) - Date.now();
   const timeout = AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining)));
   const signal = limits.signal ? AbortSignal.any([limits.signal, timeout]) : timeout;
+  const url = new URL(BENCHMARK_USAGE_RECEIPTS_PATH, env.KILO_WEB_API_BASE_URL).href;
   // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
   // `web:usage.receipts.read` STS token; without one the receipts are unreachable for now.
   const credential = await webInternalCredential(
@@ -1248,13 +1249,16 @@ async function readUsageReceipts(
     {
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-    }
+    },
+    url,
+    { ctx, signal }
   );
   if (credential.kind === 'unavailable') return null;
   let response: Response;
   try {
-    response = await fetchImpl(new URL(BENCHMARK_USAGE_RECEIPTS_PATH, env.KILO_WEB_API_BASE_URL), {
+    response = await fetchImpl(url, {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/json', [credential.header]: credential.value },
       body: JSON.stringify({ usageIds }),
       signal,

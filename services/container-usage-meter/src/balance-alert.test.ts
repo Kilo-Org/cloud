@@ -15,7 +15,10 @@ type Fixture = {
 };
 
 /** Uses the production secret source and defaults to the legacy sender. */
-function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {}): Fixture {
+function fixture(
+  vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string; baseUrl?: string } = {}
+): Fixture {
+  const { baseUrl, ...overrides } = vars;
   const store = vi.fn(async () => LEGACY);
   const mintTokens = vi.fn<MintTokens>(async request => ({
     status: 'ok',
@@ -30,12 +33,12 @@ function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {})
   }));
   return {
     env: {
-      KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+      KILOCODE_BACKEND_BASE_URL: baseUrl ?? 'https://api.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: store },
       WORKER_ENV: 'production',
       STS: { mintTokens },
-      ...vars,
-    },
+      ...overrides,
+    } as AlertEnv,
     store,
   };
 }
@@ -80,6 +83,7 @@ describe('balance alert in production', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
+      expect(init?.redirect).toBe('manual');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
       expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
     }
@@ -97,6 +101,21 @@ describe('balance alert in production', () => {
 
     await notify(f);
 
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(f.store).not.toHaveBeenCalled();
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
+    ]);
+  });
+
+  it('mints nothing and sends nothing when the base URL is outside the web origins', async () => {
+    const f = fixture({ baseUrl: 'https://not-the-web.example' });
+    const fetchMock = stubFetch();
+    const mint = vi.spyOn(f.env.STS!, 'mintTokens');
+
+    await notify(f);
+
+    expect(mint).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(f.store).not.toHaveBeenCalled();
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([

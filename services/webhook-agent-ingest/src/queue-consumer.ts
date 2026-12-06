@@ -37,12 +37,31 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { cloudAgentServiceBearer } from './cloud-agent-service-token';
+import {
+  CloudAgentCredentialRefusedError,
+  CloudAgentCredentialUnavailableError,
+  cloudAgentServiceBearer,
+} from './cloud-agent-service-token';
+import { executionCallbackAcceptance } from './util/callback-sts';
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
   await response.body?.cancel();
   throw new Error('Cloud Agent returned an unexpected redirect');
+}
+
+/** The longest pause a `Retry-After` from the session prepare may ask for. */
+const PREPARE_RETRY_AFTER_MAX_SECONDS = 300;
+
+/**
+ * A `Retry-After` delta-seconds header as the queue's delay, clamped to 1..300 s. Anything else,
+ * an HTTP-date or a malformed value included, asks for no particular delay.
+ */
+function prepareRetryDelayFrom(headers: Headers): number | undefined {
+  const value = headers.get('retry-after');
+  if (value === null || !/^\d+$/.test(value.trim())) return undefined;
+  const seconds = Number(value);
+  return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
 }
 
 // Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
@@ -472,18 +491,23 @@ async function processWebhookMessage(
     const { token } = await getOrMintToken(env, triggerConfig);
 
     if (cloudAgentSessionId === null) {
-      const callbackTokenSecret = await readSecret(env, 'CALLBACK_TOKEN_SECRET');
       const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
+      // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
+      // STS only (production) proves every callback with the per-request capability, so reading
+      // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
+      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
+      const callbackToken = legacyCallbackAccepted
+        ? await deriveCallbackToken({
+            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+            scope: 'webhook-execution-callback',
+            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+          })
+        : null;
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,
         headers: {
-          'X-Callback-Token': callbackToken,
+          ...(callbackToken === null ? {} : { 'X-Callback-Token': callbackToken }),
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
           'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
@@ -612,13 +636,16 @@ async function processWebhookMessage(
           }
         })();
         if (prepareResponse.status >= 500) {
-          if (
-            prepareResponse.status === 503 &&
-            (errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
+          if (prepareResponse.status === 503) {
+            const retryAfter = prepareRetryDelayFrom(prepareResponse.headers);
+            if (retryAfter !== undefined) prepareRetryDelaySeconds = retryAfter;
+            if (
+              errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
               (errorMessage.startsWith('Repository ') &&
-                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`)))
-          ) {
-            prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`))
+            ) {
+              prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+            }
           }
           throw new Error(`prepareSession failed: ${prepareResponse.status} - ${errorMessage}`);
         }
@@ -789,6 +816,7 @@ async function processWebhookMessage(
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
       !(error instanceof UnconfirmedSessionRegistrationError) &&
+      !(error instanceof CloudAgentCredentialRefusedError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS
@@ -797,8 +825,12 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         attempt: message.attempts,
       });
-      if (prepareRetryDelaySeconds === undefined) message.retry();
-      else message.retry({ delaySeconds: prepareRetryDelaySeconds });
+      const retryDelaySeconds =
+        error instanceof CloudAgentCredentialUnavailableError
+          ? error.retryAfterSeconds
+          : prepareRetryDelaySeconds;
+      if (retryDelaySeconds === undefined) message.retry();
+      else message.retry({ delaySeconds: retryDelaySeconds });
       return;
     }
 

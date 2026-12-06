@@ -4,7 +4,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 }));
 
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -67,12 +67,24 @@ describe('UTS deployment selection', () => {
     expect(utsDeploymentEnvironment(env)).toBe(expected);
   });
 
-  test.each(['', STS_ISSUERS.production, 'http://sts.localhost.test'])(
+  test.each([STS_ISSUERS.production, 'http://sts.localhost.test'])(
     'refuses a development feed transport with noncanonical STS issuer %s',
     stsUrl => {
       expect(utsEnvironmentTransportFor('development', stsUrl).status).toBe('unconfigured');
     }
   );
+
+  test('defaults an unset development STS_URL to the loopback issuer and mints against it', () => {
+    const config = utsEnvironmentTransportFor('development', '');
+    expect(config.status).toBe('configured');
+    readTokenFrom.mockResolvedValue(FEED_TOKEN);
+    if (config.status === 'configured') config.transport.prewarmFeedToken(() => {});
+    expect(readTokenFrom).toHaveBeenCalledWith(LOCAL_STS_ISSUER, {
+      audience: UTS_FEED_AUDIENCE,
+      scope: UTS_FEED_READ_SCOPE,
+    });
+    expect(readToken).not.toHaveBeenCalled();
+  });
 
   test("accepts the local feed config's loopback issuer and mints against it", () => {
     const wrangler = readFileSync(

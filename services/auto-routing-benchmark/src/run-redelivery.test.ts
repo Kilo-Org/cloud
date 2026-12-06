@@ -1,7 +1,12 @@
 import { BENCHMARK_CASE_INFERENCE_PATH } from '@kilocode/auto-routing-contracts';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { stsBinding } from './test-support/sts-bundle';
+import { DEFAULT_BENCHMARK_ORG_ID } from '@kilocode/auto-routing-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+} from '@kilocode/uts-contracts';
+import { mintingStsBinding, utsBotToken, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -46,9 +51,11 @@ describe('a paid case whose queue invocation is canceled (production migrations 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      Response.json({ token: 'kilo-user-token', expiresAt: '2026-10-16T13:00:00.000Z' })
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+      const body = JSON.parse(init.body) as { audience: string; scope: string };
+      return Response.json(utsBotTokenAnswer(body.audience, body.scope));
+    });
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
     sqlite
@@ -102,14 +109,11 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       // Every provider call goes through the case-scoped capability, which is signed only with
       // the dedicated key; the shared key stays bound to prove it is not used.
       INTERNAL_API_SECRET_PROD: { get: async () => LEGACY_INTERNAL_SECRET },
-      BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
-      STS: stsBinding({
+      STS: mintingStsBinding({
         BENCHMARK_CASE_CAPABILITY_SECRET: CAPABILITY_SECRET,
         INTERNAL_API_SECRET: LEGACY_INTERNAL_SECRET,
-        BOT_TOKEN_MINT_SECRET: 'mint-secret',
       }),
-      KILO_WEB_API_BASE_URL: 'https://app.test',
-      KILO_CLI_API_URL: 'https://api.test',
+      KILO_CLI_API_URL: 'http://localhost:3000',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',
     } as unknown as Env;
 
@@ -119,7 +123,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
         id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
         max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
         admission_marker
-      ) VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 3, 0, 1, ?, 'bot-internal-benchmark', 'benchmark-org', ?)
+      ) VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 3, 0, 1, ?, 'bot-internal-benchmark', '${DEFAULT_BENCHMARK_ORG_ID}', ?)
     `)
       .run(
         RUN_ID,
@@ -327,7 +331,9 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       verifyCaseInferenceCapability([LEGACY_INTERNAL_SECRET], headers, NOW)
     ).resolves.toBeNull();
     // A case capability never carries the platform bot token for inference.
-    expect(inferenceProxy.catalog?.authorization).toBe('Bearer kilo-user-token');
+    expect(inferenceProxy.catalog?.authorization).toBe(
+      `Bearer ${utsBotToken(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE)}`
+    );
   }
 
   async function redeliverAt(time: number) {
@@ -614,10 +620,9 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       sqlite.prepare('DELETE FROM scheduler_chunks WHERE id <> ?').run(claim.id);
       env = {
         ...env,
-        STS: stsBinding({
+        STS: mintingStsBinding({
           BENCHMARK_CASE_CAPABILITY_SECRET: capabilitySecret,
           INTERNAL_API_SECRET: LEGACY_INTERNAL_SECRET,
-          BOT_TOKEN_MINT_SECRET: 'mint-secret',
         }),
       } as unknown as Env;
 
@@ -650,10 +655,9 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       // failing the lane as an ambiguous execution of our own orphaned write.
       env = {
         ...env,
-        STS: stsBinding({
+        STS: mintingStsBinding({
           BENCHMARK_CASE_CAPABILITY_SECRET: CAPABILITY_SECRET,
           INTERNAL_API_SECRET: LEGACY_INTERNAL_SECRET,
-          BOT_TOKEN_MINT_SECRET: 'mint-secret',
         }),
       } as unknown as Env;
       const retryAt = NOW + 60_000;

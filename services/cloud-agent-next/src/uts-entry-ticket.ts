@@ -1,23 +1,10 @@
-import {
-  cloudAgentEntryTicketResource,
-  isUtsTicket,
-  redeemUtsTicket,
-} from '@kilocode/worker-uts-auth/ticket';
+import { cloudAgentEntryTicketResource, redeemUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { STREAM_TICKET_AUDIENCE, TERMINAL_TICKET_AUDIENCE } from './auth.js';
 import type { Env } from './types.js';
 
 type EntryTarget =
   | { purpose: 'stream'; cloudAgentSessionId: string }
   | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string };
-
-/**
- * Whether this entry request carries a UTS one-use ticket this deployment redeems. Unset
- * `UTS_ENTRY_TICKET_ACCEPT` keeps every ticket on the legacy path, which refuses a UTS ticket as
- * an invalid signature.
- */
-export function selectsUtsEntryTicket(env: Env, ticket: string): boolean {
-  return env.UTS_ENTRY_TICKET_ACCEPT === 'true' && isUtsTicket(ticket);
-}
 
 /**
  * Redeems a selected UTS entry ticket for exactly `target`. UTS consumes it atomically and checks

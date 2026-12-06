@@ -96,10 +96,8 @@ describe('deployed e2e Worker fence', () => {
     );
   });
 
-  it('does not inherit the production Session Ingest caller switch without its binding', () => {
-    expect(source.vars?.SESSION_INGEST_CALLER_AUTH).toBe('binding');
+  it('does not inherit a Session Ingest binding', () => {
     const config = render(PROBE_HOST);
-    expect(config.vars).not.toHaveProperty('SESSION_INGEST_CALLER_AUTH');
     expect(config.services ?? []).not.toContainEqual(
       expect.objectContaining({ binding: 'SESSION_INGEST' })
     );

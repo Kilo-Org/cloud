@@ -217,7 +217,6 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
       }),
-      GITHUB_USER_TOKEN_BEARER_ACCEPT: 'legacy-and-uts',
       GITHUB_APP_CLIENT_ID: 'fixture-client',
       GITHUB_OAUTH_BASE_URL: 'http://127.0.0.1:8890',
       STS: testSts({
@@ -352,7 +351,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     }
   );
 
-  it('refuses a revoked grant, a wrong token shape and a disabled row before any release', async () => {
+  it('refuses a revoked grant, a wrong token shape and another scope before any release', async () => {
     await bind(owner, FIXTURE_REVOKED_SESSION);
     expect((await release(await workflowToken(owner, FIXTURE_REVOKED_SESSION))).status).toBe(401);
 
@@ -392,11 +391,6 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         )
       ).status
     ).toBe(403);
-
-    env.GITHUB_USER_TOKEN_BEARER_ACCEPT = undefined;
-    expect((await release(await workflowToken(owner, grant))).status).toBe(401);
-    env.USER_BEARER_ACCEPT = 'legacy-and-uts';
-    expect((await release(await workflowToken(owner, grant))).status).toBe(401);
   });
 
   it('keeps the existing rotate and rejected-version checks under the UTS arm', async () => {
@@ -423,7 +417,6 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   });
 
   it('runs no binding SQL off the UTS arm and keeps the web assertion release', async () => {
-    env.GITHUB_USER_TOKEN_BEARER_ACCEPT = undefined;
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -443,23 +436,12 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         status: 200,
         body: { connected: true, token: credential },
       });
-      env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
       expect((await release(await workflowToken(owner, randomUUID()))).status).toBe(503);
     } finally {
       await database.db.execute(
         sql`ALTER TABLE user_github_forge_grants_hidden RENAME TO user_github_forge_grants`
       );
     }
-
-    // `uts-only` refuses the web assertion.
-    env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'uts-only';
-    const again = await signGitUserAssertion(
-      key,
-      { kiloUserId: owner },
-      { route: TOKEN_PATH, environment: 'staging' },
-      bytes
-    );
-    expect((await release(again)).status).toBe(401);
   });
 
   it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {

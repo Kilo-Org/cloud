@@ -1,13 +1,10 @@
 import {
-  createWorkerServiceTokens,
   ServiceTokenError,
-  type InvalidatableServiceTokens,
+  workerServiceTokensFor,
   type MintBinding,
 } from '@kilocode/service-token-client';
 import { STS_CLOUD_AGENT_NEXT_SESSION_PREPARE } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
-
-const tokensByBinding = new WeakMap<MintBinding, InvalidatableServiceTokens>();
 
 type PrepareAuthFailureCode =
   | 'INVALID_CONFIG'
@@ -33,13 +30,10 @@ export async function cloudAgentPrepareHeaders(
       'Cloud Agent preparation requires the STS binding'
     );
   }
-  let tokens = tokensByBinding.get(binding);
-  if (!tokens) {
-    tokens = createWorkerServiceTokens(binding);
-    tokensByBinding.set(binding, tokens);
-  }
   try {
-    const serviceToken = await tokens.get(STS_CLOUD_AGENT_NEXT_SESSION_PREPARE);
+    const serviceToken = await workerServiceTokensFor(binding).get(
+      STS_CLOUD_AGENT_NEXT_SESSION_PREPARE
+    );
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${controlToken}`,

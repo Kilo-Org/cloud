@@ -315,6 +315,13 @@ describe('the UTS scope registry', () => {
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.read', ['kilo-web'], true, 300, false],
     ['git-token-service:bitbucket.repositories.read', ['kilo-web'], true, 600, true],
+    [
+      'latency-ingest:telemetry.write',
+      ['kilo-mobile', 'kilo-cli', 'kilo-extension', 'kilo-web'],
+      true,
+      600,
+      false,
+    ],
   ] as const)(
     'lists %s for %j, session %s, %i seconds, org claim %s, and no PAT carries it',
     (scope, clients, requiresSession, lifetime, orgClaim) => {

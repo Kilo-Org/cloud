@@ -254,11 +254,11 @@ describe('STS token checks', () => {
     expect(response.status).toBe(status);
     expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
-    // The refusal line alone names the route family and its scope.
-    const refusal = logs.find(line => line.includes('"auto_routing_sts_refused"'));
+    // The refusal line alone names the route and the rule.
+    const refusal = logs.find(line => line.includes('"internal_receiver_sts_refused"'));
     expect(JSON.parse(refusal ?? '{}')).toMatchObject({
-      family: 'decide',
-      scope: 'auto-routing:decide',
+      receiver: 'auto-routing',
+      route: 'decide',
       status,
     });
   });

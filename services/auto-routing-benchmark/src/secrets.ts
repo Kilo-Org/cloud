@@ -1,14 +1,9 @@
-import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
-
-/** The same `STS` handle as the web service-token client declares it. */
-type ServiceTokenBinding = NonNullable<WebInternalAuthEnv['STS']>;
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
-  type BundleBinding,
-  type Secrets,
+  workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -24,11 +19,10 @@ import {
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
  *
- * `BOT_TOKEN_MINT_SECRET` has no production read either: production mints every bot token at UTS
- * over `uts:bot-token.mint` and pins `BENCHMARK_BOT_MINT_SENDER_AUTH=sts`, so only the
- * non-production legacy Web-mint arm reads it from its local STS bundle. The policy no longer
- * grants it. Nothing reads the bindings below in production: they are the rollback copies the
- * policy/reader name check and the copier table's retained entries still track.
+ * `BOT_TOKEN_MINT_SECRET` has no read either: catalog and split-debug bot tokens are minted at UTS
+ * over `uts:bot-token.mint` in every environment, and no Web-mint arm remains. The policy does not
+ * grant it. Nothing reads the bindings below in production: the policy/reader name check and the
+ * copier table's retained entries still track them.
  */
 export const BINDINGS = {
   BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',
@@ -40,31 +34,16 @@ export const BINDINGS = {
 export type AutoRoutingBenchmarkSecretName = keyof typeof BINDINGS;
 
 export type AutoRoutingBenchmarkSecretsEnv = {
-  /**
-   * The one `STS` binding: `service: "sts"`, entrypoint `SecretsBroker`. A Worker that also mints
-   * web service tokens types the same handle with that client's RPC surface, so the reader accepts
-   * either shape and narrows to the bundle it reads; both name the same runtime binding.
-   */
-  STS?: BundleBinding | ServiceTokenBinding;
+  /** The one `STS` binding: `service: "sts"`, entrypoint `SecretsBroker`. */
+  STS?: StsBinding;
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
- * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
- * routes. A missing context only costs the `waitUntil` keep-alive for a bundle revalidation; it
+ * The request's Hono execution context, or undefined outside one (the way unit tests call the
+ * routes). A missing context only costs the `waitUntil` keep-alive for a bundle revalidation; it
  * never changes which secret a read returns.
  */
-export function requestContext(c: {
-  executionCtx: SecretsExecutionContext;
-}): SecretsExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch {
-    return undefined;
-  }
-}
+export { honoExecutionCtx as requestContext };
 
 /**
  * Reads one secret from the bundle and returns it as stored, empty included, so every caller keeps
@@ -81,14 +60,7 @@ export async function readAutoRoutingBenchmarkSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  // Both shapes name the one `SecretsBroker` binding; the bundle surface is the one read here.
-  const bundleBinding = binding as BundleBinding;
-  let client = stsClients.get(bundleBinding);
-  if (client === undefined) {
-    client = createWorkerSecrets(bundleBinding);
-    stsClients.set(bundleBinding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
 /**

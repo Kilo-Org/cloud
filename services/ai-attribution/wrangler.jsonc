@@ -60,6 +60,14 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "kilo-ai-attribution" },
     },
+    // The revocation feed of the user routes' UTS arm (src/util/auth.ts). The feed admits this
+    // deployed name in production (services/uts-feed/src/reader.ts).
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "kilo-ai-attribution" },
+    },
   ],
   "routes": [
     {

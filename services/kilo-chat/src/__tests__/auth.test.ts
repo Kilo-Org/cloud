@@ -176,6 +176,65 @@ describe('authMiddleware', () => {
     expect(await response.json()).toEqual({ callerId: 'user-xyz-789', callerKind: 'user' });
   });
 
+  it('re-reads the signer for a rotated bundle instead of pinning the first value', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    expect((await request(token)).response.status).toBe(200);
+
+    // The bundle rotates: the same token no longer verifies, so no isolate-lifetime cache may
+    // keep serving the first value.
+    const rotated = {
+      ...defaultEnv,
+      STS: stsBinding({ NEXTAUTH_SECRET: 'rotated-secret-that-is-long-enough-for-hs256' }),
+    };
+    expect((await request(token, rotated)).response.status).toBe(401);
+  });
+
+  it('answers 503 to retry when STS cannot serve the signer', async () => {
+    vi.useFakeTimers();
+    try {
+      const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+      const unavailable = {
+        ...defaultEnv,
+        STS: {
+          getBundle: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 5 }),
+        },
+      };
+      const pending = request(token, unavailable);
+      await vi.advanceTimersByTimeAsync(25_500);
+      const { response, downstreamCalls } = await pending;
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
+      expect(downstreamCalls()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers 401 when the signer is missing rather than waiting for it', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    const missing = {
+      ...defaultEnv,
+      STS: {
+        getBundle: async () => ({
+          status: 'ok' as const,
+          workload: 'kilo-chat',
+          environment: 'production' as const,
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: {},
+          missing: ['NEXTAUTH_SECRET'],
+        }),
+      },
+    };
+    const { response, downstreamCalls } = await request(token, missing);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    expect(downstreamCalls()).toBe(0);
+  });
+
   it.each([
     ['an expired JWT', () => signToken({ audience: KILO_CHAT_AUDIENCE, expiresInSeconds: -60 })],
     ['a malformed bearer', () => 'not-a-jwt'],
@@ -296,9 +355,7 @@ describe('UTS bearer on the chat routes', () => {
 
   async function utsRequest(
     token: string,
-    options: { mode?: string; feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {
-      mode: 'legacy-and-uts',
-    }
+    options: { feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {}
   ) {
     const feed = options.feed === undefined ? (await fixture).feed : options.feed;
     let downstreamCalls = 0;
@@ -313,7 +370,6 @@ describe('UTS bearer on the chat routes', () => {
       ...workerEnv,
       STS: defaultEnv.STS,
       WORKER_ENV: options.workerEnv ?? 'development',
-      USER_BEARER_ACCEPT: options.mode,
       UTS_FEED: feed ?? undefined,
     };
     const response = await app.request(
@@ -335,12 +391,11 @@ describe('UTS bearer on the chat routes', () => {
   const mint = async (claims: Partial<FixtureClaims> = {}) =>
     (await fixture).mint({ ...chatClaims, ...claims });
 
-  it('keeps the unset mode legacy-only without touching the feed', async () => {
+  it('admits a legacy token without touching the feed', async () => {
     const { calls } = await fixture;
     const before = { ...calls };
     const legacy = await signToken({ audience: KILO_CHAT_AUDIENCE, env: 'development' });
     expect((await utsRequest(legacy, {})).response.status).toBe(200);
-    expect((await utsRequest(await mint(), {})).response.status).toBe(401);
     expect(calls).toEqual(before);
     expect(dbState.lookupCount).toBe(1);
   });
@@ -455,8 +510,8 @@ describe('UTS bearer on the chat routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
-  it('refuses a UTS token without a feed binding and leaves dual-mode legacy usable', async () => {
-    const options = { mode: 'legacy-and-uts', feed: null };
+  it('refuses a UTS token without a feed binding and leaves legacy usable', async () => {
+    const options = { feed: null };
     const { response, downstreamCalls } = await utsRequest(await mint(), options);
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -476,7 +531,6 @@ describe('UTS bearer on the chat routes', () => {
       stale.feed.head(),
     ]).finally(() => clock.mockRestore());
     const { response, downstreamCalls } = await utsRequest(await stale.mint(chatClaims), {
-      mode: 'legacy-and-uts',
       workerEnv: 'production',
       feed: { ...stale.feed, bootstrap: async () => bootstrap, head: async () => head },
     });
@@ -520,7 +574,6 @@ describe('UTS bearer on the chat routes', () => {
     const worker = new KiloChatService(ctx, {
       ...workerEnv,
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: (await fixture).feed,
       EVENT_SERVICE: { ...workerEnv.EVENT_SERVICE, pushEvent },
       NOTIFICATIONS: { ...workerEnv.NOTIFICATIONS, clearBadgeBucketForUser },
@@ -563,7 +616,6 @@ describe('UTS bearer on the chat routes', () => {
       ...workerEnv,
       STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET, GATEWAY_TOKEN_SECRET: TEST_JWT_SECRET }),
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
     });
     const token = await mint();
@@ -608,15 +660,5 @@ describe('UTS bearer on the chat routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');
     expect(downstreamCalls).toBe(0);
-  });
-
-  it('refuses every bearer in disabled mode', async () => {
-    const { response } = await utsRequest(await mint(), { mode: 'disabled' });
-    expect(response.status).toBe(401);
-  });
-
-  it('answers 500 for a mode outside the closed set', async () => {
-    const { response } = await utsRequest(await mint(), { mode: 'on' });
-    expect(response.status).toBe(500);
   });
 });

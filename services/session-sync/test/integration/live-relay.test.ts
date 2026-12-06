@@ -341,7 +341,7 @@ it.each(['relay', 'presence'])(
     const response = await app.request(
       path,
       { method: 'POST', headers: { authorization: `Bearer ${token}` }, body },
-      { ...testEnv, UTS_SESSION_SYNC_ENABLED: undefined }
+      testEnv
     );
     clock.mockRestore();
     expect(read).toBe(true);

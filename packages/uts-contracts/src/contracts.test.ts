@@ -223,13 +223,14 @@ describe('the AI gateway resource', () => {
         `${origin}/api/v1/chat`,
         `${origin}/api/v1/chat/completions/`,
         `${origin}/api/v1/chat/completions?stream=true`,
-        `${origin}/api/v1/systemone`,
         `${origin}/api/v1/internal/benchmark/case-inference`,
         `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}`.toUpperCase(),
       ]) {
         expect(audienceOfResource(near, environment)).toBeNull();
       }
-      expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBeNull();
+      expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBe(
+        `${origin}/api/v1/systemone`
+      );
       expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
     }
   );

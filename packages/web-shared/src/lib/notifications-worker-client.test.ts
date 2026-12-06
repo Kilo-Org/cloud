@@ -631,6 +631,19 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('treats an explicit KILO_STS_WORKLOAD=web as the web build', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts');
+    await client.dispatchSpendAlertPush(spendAlertInput);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     'https://notifications.example.test',
     'https://notifications.kiloapps.io:8443',
@@ -739,5 +752,32 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
 
     await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
     expect(sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('sends the production web dispatch with an STS token to the notifications origin only', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', origin);
+
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [[url, init]] = fetchMock.mock.calls;
+    expect(url).toBe(`${origin}/internal/v1/dispatch`);
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-token');
+    expect(new Headers(init.headers).get('x-internal-secret')).toBeNull();
+  });
+
+  it('refuses a production web dispatch pointed away from the notifications origin', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', 'https://notifications.attacker.test');
+
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(false);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mint).not.toHaveBeenCalled();
   });
 });

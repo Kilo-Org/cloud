@@ -1,7 +1,7 @@
-import { ServiceTokenError } from '@kilocode/service-token-client';
+import { ServiceTokenError, workerServiceTokensFor } from '@kilocode/service-token-client';
 import { STS_USAGE_RECORD } from '@kilocode/sts-contracts';
 import { logSafely } from './diagnostics';
-import { writerTokensFor, type StsEnv } from './sts';
+import type { StsEnv } from './sts';
 
 /**
  * The queue writer's one credential: an `STS_USAGE_RECORD` service token minted over the `STS`
@@ -35,7 +35,7 @@ export function createWriterCredentials(
       return { unavailable: 'writer_token_unavailable' };
     }
     try {
-      return { serviceToken: await writerTokensFor(env.STS).get(STS_USAGE_RECORD, ctx) };
+      return { serviceToken: await workerServiceTokensFor(env.STS).get(STS_USAGE_RECORD, ctx) };
     } catch (error) {
       logOnce(
         error instanceof ServiceTokenError

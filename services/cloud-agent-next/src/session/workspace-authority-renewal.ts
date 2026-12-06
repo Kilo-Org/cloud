@@ -67,7 +67,7 @@ export async function renewWorkspaceAuthorityForUserSend(input: {
       resourceId: workspaceSessionId,
       environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(env),
-      audienceMode: runtimeTokenAudienceMode(env),
+      audienceMode: runtimeTokenAudienceMode(),
       ...(status.organizationId === null ? {} : { organizationId: status.organizationId }),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'admission', reason),

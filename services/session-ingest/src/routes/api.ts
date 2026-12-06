@@ -723,24 +723,15 @@ async function deleteOwnedLeafSession(
 
 accountErasureApi.get(accountErasureReceiver.metadataPath, c => {
   if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
-  return (
-    accountErasureReceiver.protectedResourceMetadata({
-      ...c.env,
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-    }) ?? c.notFound()
-  );
+  return accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
 });
 accountErasureApi.post(
   '/internal/account-erasure/delete-leaf',
   async (c, next) => {
     if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
-    const refusal = await accountErasureReceiver.admit(
-      c.req.raw,
-      { ...c.env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
-      accountErasureRoute,
-      async () => c.notFound(),
-      { waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise) }
-    );
+    const refusal = await accountErasureReceiver.admitSts(c.req.raw, c.env, accountErasureRoute, {
+      waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise),
+    });
     if (refusal) return refusal;
     return next();
   },
@@ -1841,10 +1832,7 @@ api.post(
     const declaredOrganizationId = bodyParse.data.organization_id;
     // A cutover or scoped rename must name the tenant it committed under; an older sender that
     // omits it is refused before any admission, never defaulted to the current row.
-    if (
-      (c.get('userBearer') === 'uts' || renameArm(c.env) !== 'off') &&
-      declaredOrganizationId === undefined
-    ) {
+    if (c.get('userBearer') === 'uts' && declaredOrganizationId === undefined) {
       return c.json({ success: false, error: 'tenant_required' }, 400);
     }
 
@@ -1869,7 +1857,7 @@ api.post(
     }
 
     const stub = getUserConnectionDO(c.env, { kiloUserId });
-    if (renameArm(c.env) !== 'off') {
+    if (renameArm(c.env) === 'ready') {
       // The tenant used for admission comes from the primary SQL row; authorization is then
       // resolved for exactly that tenant, and the Durable Object holds the same decision under
       // its lock through the pending write and the send. A cached organization answer can never
@@ -1890,7 +1878,12 @@ api.post(
       if (tenant === undefined) {
         return c.json({ success: false, error: 'session_not_found' }, 404);
       }
-      if (declaredOrganizationId !== tenant.organizationId) {
+      // Only a sender that names its tenant is held to it; a legacy title-only payload keeps
+      // working, and the row's tenant is the one admission and delivery use.
+      if (
+        declaredOrganizationId !== undefined &&
+        declaredOrganizationId !== tenant.organizationId
+      ) {
         return c.json({ success: false, error: 'tenant_changed' }, 409);
       }
       const accessible = await resolveAccessibleKiloSession(c.env, {
@@ -1935,8 +1928,21 @@ api.post(
     if (!accessibleSession) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
-    return c.json({ delivered }, 200);
+    // A newly admitted legacy rename records the tenant it was verified under, so an offline CLI
+    // catch-up can replay it under that tenant. The DO re-checks the committed title and owner
+    // under its lock; an old unmarked record stays deferred.
+    const result =
+      accessibleSession.organizationId === null
+        ? await stub.notifyPersonalSessionRenamed(kiloUserId, parsed.data, bodyParse.data.title)
+        : await stub.notifyOrganizationSessionRenamed(
+            kiloUserId,
+            accessibleSession.organizationId,
+            parsed.data,
+            bodyParse.data.title
+          );
+    return result === null
+      ? c.json({ success: false, error: 'session_not_found' }, 404)
+      : c.json(result, 200);
   }
 );
 

@@ -118,7 +118,13 @@ async function authorize(request: NextRequest): Promise<Response | null> {
   if (result.caller.kind !== 'service' || result.caller.workload !== 'auto-routing') {
     return Response.json(
       { error: 'insufficient_scope', scope },
-      { status: 403, headers: { 'cache-control': 'no-store' } }
+      {
+        status: 403,
+        headers: {
+          'cache-control': 'no-store',
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${metadataUrl}"`,
+        },
+      }
     );
   }
   observeInternalAuth('ai-gateway', 'auto_routing_denied_models', 'sts', result.caller.workload);

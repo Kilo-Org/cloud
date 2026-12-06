@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
-import { authorize, exchange, type AuthEnv } from '../../src/auth';
+import { authorize, exchange, verifyGrant, type AuthEnv } from '../../src/auth';
 import { exchangeResponseSchema } from '../../src/protocol';
 import { stsBinding } from '../sts-fixture';
 
@@ -263,8 +263,7 @@ describe('UTS token exchange against the account database', () => {
     subject: string,
     organizationID?: string,
     lifetime = 600,
-    tokenOrg: string | null = organizationID ?? null,
-    mode = 'legacy-and-uts'
+    tokenOrg: string | null = organizationID ?? null
   ) {
     const { feed, mint } = await fixture;
     const now = Math.floor(Date.now() / 1000);
@@ -279,12 +278,11 @@ describe('UTS token exchange against the account database', () => {
     return exchange(request(token, organizationID), {
       ...env,
       STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
-      USER_BEARER_ACCEPT: mode,
       UTS_FEED: feed,
     });
   }
 
-  it('returns the resource-bound UTS credential itself, with the issuer’s expiry', async () => {
+  it('answers a Worker sync grant bounded by the UTS credential expiry', async () => {
     const user = await account();
     const { feed, mint } = await fixture;
     for (const lifetime of [600, 120]) {
@@ -297,30 +295,33 @@ describe('UTS token exchange against the account database', () => {
         iat: now,
         exp,
       });
-      const response = await exchange(request(token), {
+      const exchangeEnv = {
         ...env,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        UTS_SESSION_SYNC_ENABLED: 'true',
+        STS: stsBinding({ SESSION_SYNC_SECRET: GRANT_SECRET }),
         UTS_FEED: feed,
-      });
+      };
+      const response = await exchange(request(token), exchangeEnv);
       expect(response.status).toBe(200);
       const body = exchangeResponseSchema.parse(await response.json());
-      // No Worker-local grant: the issuer-signed, feed-checked token is the credential.
-      expect(body.token).toBe(token);
-      expect(Date.parse(body.expiresAt)).toBe(exp * 1000);
+      // Pre-cutover NativeSyncClient expects a legacy sync grant, never the UTS token itself.
+      expect(body.token).not.toBe(token);
+      expect(Date.parse(body.expiresAt)).toBeLessThanOrEqual(exp * 1000);
+      await expect(verifyGrant(body.token, exchangeEnv)).resolves.toMatchObject({
+        principal: { userID: user.id, tenant: { type: 'user', id: user.id } },
+      });
       expect(body).toMatchObject({ userID: user.id, tenant: { type: 'user', id: user.id } });
     }
   });
 
-  it('keeps the uts-only exchange result usable while direct admission is off', async () => {
+  it('keeps the exchanged UTS token usable as a direct credential', async () => {
     const user = await account();
-    const response = await utsExchange(user.id, undefined, 600, null, 'uts-only');
+    const response = await utsExchange(user.id, undefined, 600, null);
     expect(response.status).toBe(200);
     const { token } = exchangeResponseSchema.parse(await response.json());
     const data = new Request('https://session-sync.test/v1/sessions', {
       headers: { authorization: `Bearer ${token}` },
     });
-    await expect(authorize(data, { ...env, USER_BEARER_ACCEPT: 'uts-only' })).resolves.toEqual({
+    await expect(authorize(data, env)).resolves.toEqual({
       userID: user.id,
       tenant: { type: 'user', id: user.id },
     });
@@ -332,8 +333,6 @@ describe('UTS token exchange against the account database', () => {
     const { feed, mint } = await fixture;
     const directEnv = {
       ...env,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      UTS_SESSION_SYNC_ENABLED: 'true',
       UTS_FEED: feed,
     };
     const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: user.id, org });

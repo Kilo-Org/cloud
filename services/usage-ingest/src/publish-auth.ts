@@ -12,6 +12,7 @@ import { logSafely } from './diagnostics';
 import {
   publishVerifierFor,
   publishVerifyConfig,
+  RESOURCE_METADATA_PATH,
   USAGE_INGEST_RESOURCE_ORIGINS,
   type StsEnv,
 } from './sts';
@@ -169,9 +170,17 @@ export async function authorizePublish(
       reason: 'workload',
       auth_caller: workload ?? result.caller.kind,
     }));
+    // Name the scope and its metadata, so a sender with a token for another workload can recover
+    // without guessing either the contract or the issuer.
     return Response.json(
-      { error: 'insufficient_scope' },
-      { status: 403, headers: { 'cache-control': 'no-store' } }
+      { error: 'insufficient_scope', scope: STS_USAGE_PUBLISH.scope },
+      {
+        status: 403,
+        headers: {
+          'cache-control': 'no-store',
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${STS_USAGE_PUBLISH.scope}", resource_metadata="${USAGE_INGEST_RESOURCE_ORIGINS[configured.environment]}${RESOURCE_METADATA_PATH}"`,
+        },
+      }
     );
   }
   observeInternalAuth(

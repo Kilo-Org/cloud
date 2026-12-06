@@ -152,9 +152,6 @@ async function handleRuntimeCatalog(
   audience: z.infer<typeof AudienceSchema>
 ) {
   const headers = CATALOG_CACHE_HEADERS.perCaller;
-  if (process.env.KILO_API_RUNTIME_CATALOG_ACCEPT !== 'true') {
-    return new NextResponse(null, { status: 404, headers });
-  }
   const auth = await getUserFromRuntimeUtsBearer(request.headers, {
     scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
     organizationId,

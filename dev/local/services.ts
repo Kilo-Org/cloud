@@ -291,7 +291,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'latency-ingest': {
     group: 'observability',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/latency-ingest',
   },
   'cloudflare-ai-attribution': {
@@ -716,6 +716,9 @@ function buildServiceDefs(): ServiceDef[] {
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'O11Y_API_METRICS_SENDER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=ai-gateway',
+          // The local benchmark Worker mints its catalog tokens at UTS; the gateway verifies
+          // them under this selector (`packages/web-shared/.../bot-catalog-auth.ts`).
+          'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
           'pnpm',
           'run',
           'dev',

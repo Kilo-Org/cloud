@@ -295,3 +295,6 @@ export {
   autoCommitRecordSchema,
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
+
+export { honoExecutionCtx } from './sts-sender.js';
+export type { HonoExecutionContext, StsBinding } from './sts-sender.js';

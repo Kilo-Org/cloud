@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -14,9 +13,9 @@ import {
  * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
  * `x-internal-api-key` checks read the plain Worker secret of that name, and outbound requests
  * present the Secrets Store copy `INTERNAL_API_SECRET_PROD`. Production pins every one of those
- * arms to STS (`INTERNAL_CREDENTIAL_ACCEPT`, the `/internal/*` route acceptance,
- * `SESSION_INGEST_CALLER_AUTH` and both web senders), so the policy no longer grants the name and
- * no production read asks for it; both bindings stay until their deletion pass.
+ * arms to STS (`INTERNAL_CREDENTIAL_ACCEPT`, the `/internal/*` route acceptance, and both web
+ * senders), so the policy no longer grants the name and no production read asks for it; both
+ * bindings stay until their deletion pass.
  * `readCloudAgentNextStoreSecret` serves the second family.
  *
  * `CLOUD_AGENT_SENTRY_DSN` stays outside this module: it is a client-side public key whose
@@ -84,9 +83,6 @@ export function secretsSource(
   return source;
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * Reads one canonical name from the bundle. `ctx` belongs to the invocation doing the read (the
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
@@ -101,12 +97,7 @@ async function readBundleSecret(
   if (binding === undefined) {
     throw new Error('the STS source is selected but the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
 /**

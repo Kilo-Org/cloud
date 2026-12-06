@@ -5,7 +5,6 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   createUtsUserGate,
-  userBearerAcceptance,
   userBearerFamily,
   type UtsFeedBinding,
   type UtsUserRoute,
@@ -33,12 +32,6 @@ import { readBoundedBytes } from './lib/bounded-read.js';
 
 export type GitAssertionEnv = InternalReceiverEnv & {
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
-  USER_BEARER_ACCEPT?: string;
-  GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
-  BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT?: string;
-  /** The GitLab project-exact credential read's own `USER_BEARER_ACCEPT` mode. */
-  GITLAB_CREDENTIALS_BEARER_ACCEPT?: string;
-  BITBUCKET_CODE_REVIEW_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -68,6 +61,9 @@ export const gitServiceReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   routes: [...routes.values()],
+  // Production requires the STS service token without a selector: a stale legacy mode can never
+  // re-admit the shared secret there. The switch governs non-production deployments.
+  production: env => env.WORKER_ENV === 'production',
 });
 
 /** The web app is the one workload that mints from `git-forge` workflow grants. */
@@ -157,111 +153,58 @@ const UTS_GATE_ROUTES: Record<UtsGateRoute, UtsUserRoute> = {
 const utsGate = createUtsUserGate({ audience: 'git-token-service', routes: UTS_GATE_ROUTES });
 
 /**
- * The routes that accept a UTS user assertion beside the web app's STS workload token. Each row
- * reads its own accept variable (`USER_BEARER_ACCEPT` modes: unset or `legacy-only` refuses a UTS
- * assertion, `legacy-and-uts` admits both, `uts-only` refuses every other user credential), so
- * enabling one row never enables another. `workflow` rows admit only a token minted from a
- * durable workflow grant by one of `FORGE_WORKLOADS`; the others only a browser-session token.
+ * The routes that accept a UTS user assertion beside the web app's STS workload token. Every row
+ * accepts one. `workflow` rows admit only a token minted from a durable workflow grant by one of
+ * `FORGE_WORKLOADS`; the others only a browser-session token.
  */
 const UTS_ASSERTION_ROUTES: Partial<
-  Record<
-    GitTokenRoute,
-    {
-      gate: UtsGateRoute;
-      acceptVar:
-        | 'USER_BEARER_ACCEPT'
-        | 'GITHUB_USER_TOKEN_BEARER_ACCEPT'
-        | 'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT'
-        | 'GITLAB_CREDENTIALS_BEARER_ACCEPT'
-        | 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT';
-      workflow: boolean;
-    }
-  >
+  Record<GitTokenRoute, { gate: UtsGateRoute; workflow: boolean }>
 > = {
   '/internal/github-user-authorizations/disconnect': {
     gate: 'disconnect',
-    acceptVar: 'USER_BEARER_ACCEPT',
     workflow: false,
   },
   '/internal/github-user-authorizations/token': {
     gate: 'githubUserToken',
-    acceptVar: 'GITHUB_USER_TOKEN_BEARER_ACCEPT',
     workflow: true,
   },
   '/internal/bitbucket/workspace-access-token': {
     gate: 'bitbucketWorkspaceToken',
-    acceptVar: 'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT',
     workflow: true,
   },
   '/internal/gitlab/credentials': {
     gate: 'gitlabCredentials',
-    acceptVar: 'GITLAB_CREDENTIALS_BEARER_ACCEPT',
     workflow: true,
   },
   '/internal/bitbucket/code-review/pull-request': {
     gate: 'bitbucketCodeReviewPullRequest',
-    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
   },
   '/internal/bitbucket/code-review/webhooks/ensure': {
     gate: 'bitbucketCodeReviewWebhookEnsure',
-    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
   },
   '/internal/bitbucket/code-review/webhooks/delete': {
     gate: 'bitbucketCodeReviewWebhookDelete',
-    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
   },
   '/internal/bitbucket/repositories': {
     gate: 'bitbucketRepositories',
-    acceptVar: 'USER_BEARER_ACCEPT',
     workflow: false,
   },
 };
 
-function utsGateEnv(env: GitAssertionEnv, mode: string | undefined) {
-  return { mode, environment: env.WORKER_ENV ?? env.ENVIRONMENT, feed: env.UTS_FEED };
+function utsGateEnv(env: GitAssertionEnv) {
+  return { environment: env.WORKER_ENV ?? env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
-/**
- * RFC 9728 metadata for the routes this deployment currently accepts UTS assertions on. The gate is
- * built from the rows whose own accept variable admits a UTS assertion, so `scopes_supported` lists
- * only the scopes of routes this deployment serves. With no row accepting one, it answers the
- * gate's 404, as a deployment that serves no user token does.
- */
+/** RFC 9728 metadata for every UTS assertion route this Worker serves. */
 export function gitBrowserResourceMetadata(env: GitAssertionEnv): Response {
-  const routes: Record<string, UtsUserRoute> = {};
-  let mode: string | undefined;
-  for (const route of Object.values(UTS_ASSERTION_ROUTES)) {
-    if (route === undefined) continue;
-    const candidate = env[route.acceptVar];
-    if (userBearerAcceptance(candidate)?.uts !== true) continue;
-    routes[route.gate] = UTS_GATE_ROUTES[route.gate];
-    mode ??= candidate;
-  }
-  if (mode === undefined) return utsGate.metadata(utsGateEnv(env, undefined));
-  return createUtsUserGate({ audience: 'git-token-service', routes }).metadata(
-    utsGateEnv(env, mode)
-  );
+  return utsGate.metadata(utsGateEnv(env));
 }
 
 const noStore = { 'Cache-Control': 'no-store' };
 const legacy = { kind: 'legacy' } as const;
-
-/**
- * Production requires the STS service token without a selector: `WORKER_ENV=production` ignores
- * `INTERNAL_CREDENTIAL_ACCEPT`, so a stale legacy mode can never re-admit the shared secret. The
- * switch governs non-production deployments. Mirrors `user-data-export`.
- */
-export function productionReceiverEnv(env: GitAssertionEnv): GitAssertionEnv {
-  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
-  const admitsLegacy =
-    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
-  return env.WORKER_ENV === 'production' && admitsLegacy
-    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
-    : env;
-}
 
 function refused(status: number, error: string): Admission {
   return { kind: 'refused', response: Response.json({ error }, { status, headers: noStore }) };
@@ -269,7 +212,7 @@ function refused(status: number, error: string): Admission {
 
 /** The STS-protected resource document of the receiver, under the production pin. */
 export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | null {
-  return gitServiceReceiver.protectedResourceMetadata(productionReceiverEnv(env));
+  return gitServiceReceiver.protectedResourceMetadata(env);
 }
 
 let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;
@@ -287,25 +230,21 @@ export async function admitGitAssertion(
   path: GitTokenRoute,
   ctx?: ExecutionContext
 ): Promise<Admission> {
-  const receiverEnv = productionReceiverEnv(env);
-  const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: env.WORKER_ENV === 'production',
+  });
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
   const serviceHeader = request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
   const utsRoute = UTS_ASSERTION_ROUTES[path];
-  // A row's `uts-only` (or an invalid value) refuses every user credential but a UTS assertion.
-  const userCredentialLegacy =
-    utsRoute === undefined || userBearerAcceptance(env[utsRoute.acceptVar])?.legacy === true;
   if (acceptance?.legacy && !acceptance.sts) {
-    return assertion !== null || serviceHeader || !userCredentialLegacy
-      ? refused(401, 'unauthorized')
-      : legacy;
+    return assertion !== null || serviceHeader ? refused(401, 'unauthorized') : legacy;
   }
   const route = routes.get(path);
   if (!route) return refused(500, 'server_misconfigured');
   let workload: string | undefined;
   const refusal = await gitServiceReceiver.admit(
     request,
-    receiverEnv,
+    env,
     route,
     async () =>
       assertion === null
@@ -319,15 +258,12 @@ export async function admitGitAssertion(
     }
   );
   if (refusal !== null) return { kind: 'refused', response: refusal };
-  if (workload === undefined) return userCredentialLegacy ? legacy : refused(401, 'unauthorized');
+  if (workload === undefined) return legacy;
   if (!assertion) return refused(401, 'unauthorized');
   if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
     if (utsRoute === undefined) return refused(401, 'unauthorized');
-    const decision = await utsGate.decide(
-      assertion,
-      utsGateEnv(env, env[utsRoute.acceptVar]),
-      utsRoute.gate,
-      promise => ctx?.waitUntil(promise)
+    const decision = await utsGate.decide(assertion, utsGateEnv(env), utsRoute.gate, promise =>
+      ctx?.waitUntil(promise)
     );
     if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
     // `legacy` here is a row that does not accept UTS assertions yet.
@@ -372,8 +308,6 @@ export async function admitGitAssertion(
       grantId: utsRoute.workflow ? decision.caller.sessionId : null,
     };
   }
-  if (!userCredentialLegacy) return refused(401, 'unauthorized');
-
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   const source = env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS;
   if (!source || !environment.success) return refused(503, 'authentication_unavailable');

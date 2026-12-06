@@ -28,7 +28,7 @@ import { type TicketMintRequest } from './do/connection-ticket-do';
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
 
-type Bindings = Env & Pick<BearerAuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_FEED'>;
+type Bindings = Env & Pick<BearerAuthEnv, 'UTS_FEED'>;
 
 const app = new Hono<{ Bindings: Bindings }>();
 const ACCEPTED_WEBSOCKET_PROTOCOL = 'kilo.events.v1';
@@ -109,13 +109,9 @@ app.use('*', async (c, next) => {
 
 app.get('/health', c => c.json({ ok: true }));
 
-// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  eventServiceUserGate.metadata({
-    mode: c.env.USER_BEARER_ACCEPT,
-    environment: c.env.WORKER_ENV,
-    feed: c.env.UTS_FEED,
-  })
+  eventServiceUserGate.metadata({ environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED })
 );
 
 function acceptsWebSocketProtocol(header: string | undefined): boolean {

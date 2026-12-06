@@ -20,8 +20,11 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
-import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
-import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  serviceTokenRefusalHeaders,
+} from './internal-service-auth.js';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -49,7 +52,8 @@ import {
 import type { HostedTenant } from './hosted-tenant.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { isControlSession } from './session-identity.js';
-import { redeemUtsEntryTicket, selectsUtsEntryTicket } from './uts-entry-ticket.js';
+import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
@@ -222,7 +226,7 @@ async function handleTerminalWebSocket(
     return new Response('Missing ticket', { status: 401 });
   }
 
-  if (selectsUtsEntryTicket(env, ticket)) {
+  if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
     const redeemed = await redeemUtsEntryTicket(env, ticket, {
       purpose: 'terminal',
@@ -890,30 +894,20 @@ async function forwardRuntimeCredentialProxy(
     const request = createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText);
     const response =
       scopedV2Headers !== null
-        ? await forwardCloudAgentSessionScopeV2Request(
-            request,
-            c.env,
-            {
-              authorization: `Bearer ${credential.token}`,
-              scopeHeaders: scopedV2Headers,
-              runtimeProxyAttestation: proof,
-            },
-            requestContext(c)
-          )
+        ? await forwardCloudAgentSessionScopeV2Request(request, c.env, {
+            authorization: `Bearer ${credential.token}`,
+            scopeHeaders: scopedV2Headers,
+            runtimeProxyAttestation: proof,
+          })
         : scopedV1
-          ? await forwardCloudAgentSessionScopeRequest(
-              request,
-              c.env,
-              {
-                authorization: `Bearer ${credential.token}`,
-                sessionIngestScope: {
-                  cloudAgentSessionId: claims.sessionId,
-                  rootKiloSessionId: claims.kiloSessionId,
-                },
-                runtimeProxyAttestation: proof,
+          ? await forwardCloudAgentSessionScopeRequest(request, c.env, {
+              authorization: `Bearer ${credential.token}`,
+              sessionIngestScope: {
+                cloudAgentSessionId: claims.sessionId,
+                rootKiloSessionId: claims.kiloSessionId,
               },
-              requestContext(c)
-            )
+              runtimeProxyAttestation: proof,
+            })
           : await fetch(request, { redirect: 'manual' });
     if (!response.ok) {
       logRuntimeProxyRequestFailed({
@@ -963,11 +957,6 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
     const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
     return hosted.bindStream ? hosted.bindStream(response) : response;
   }
-  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-  if (!acceptance) {
-    return c.text('User bearer authentication is unavailable', 503);
-  }
-  if (!acceptance.legacy) return c.text('Invalid or expired token', 401);
   const nextAuthSecret = await readCloudAgentNextSecret(
     c.env,
     'NEXTAUTH_SECRET',
@@ -1013,7 +1002,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     return c.text('Missing ticket', 401);
   }
 
-  if (selectsUtsEntryTicket(c.env, ticket)) {
+  if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
     const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
       purpose: 'stream',
@@ -1043,7 +1032,6 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   }
 
   if (ticket.startsWith('ds1.')) {
-    if (c.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true') return c.text('Invalid ticket', 401);
     let target: DiscordStreamTarget | null;
     try {
       target = await redeemDiscordRunStream(c.env, requestContext(c), cloudAgentSessionId, ticket);
@@ -1280,6 +1268,17 @@ app.use(
           stack: error.stack,
         })
         .error('tRPC error');
+    },
+    responseMeta: ({ errors }) => {
+      // A service-token refusal already built the challenge and retry hints the client needs;
+      // the tRPC envelope must not drop them.
+      const headers = new Headers();
+      for (const error of errors) {
+        const refusal = serviceTokenRefusalHeaders(error.cause);
+        if (refusal === null) continue;
+        for (const [name, value] of Object.entries(refusal)) headers.set(name, value);
+      }
+      return { headers };
     },
   })
 );

@@ -142,36 +142,35 @@ export class WebhookGate {
     request: WebhookRequest
   ): Promise<WebhookOutcome> {
     const now = this.options.now();
-    const key = await this.currentKey(now, request.loadSecret);
-    const outcome = await this.check(body, signature, key, now, request);
+    let key = await this.currentKey(now, request.loadSecret);
+    let outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
-    if (!this.mayReload(now)) {
-      // A peer request may have installed a newer key while `check()` was running: recheck until
-      // the currently installed key has been tested.
-      let checkedKey = key;
-      while (this.loaded !== null && this.loaded.key !== checkedKey) {
-        checkedKey = this.loaded.key;
-        const rechecked = await this.check(body, signature, checkedKey, now, request);
-        if (rechecked.status !== 'rejected' || rechecked.reason !== 'bad_signature') {
-          return rechecked;
-        }
-      }
-      // A load is in flight, a load newer than `loaded` failed, or the held key is past its TTL:
-      // the refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
-      const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
-      if (this.loadsInFlight > 0 || this.failedSeq > this.loadedSeq || stale) {
-        throw this.reloadError ?? new Error('webhook secret reload is in progress or cooling down');
-      }
-      return outcome;
+    let reloaded = false;
+    if (this.mayReload(now)) {
+      reloaded = true;
+      key = await this.load(now, request.loadSecret);
+      outcome = await this.check(body, signature, key, now, request);
+      if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
     }
-    const reloaded = await this.load(now, request.loadSecret);
-    const retried = await this.check(body, signature, reloaded, now, request);
-    if (retried.status === 'rejected') {
+    // A peer request may have installed a newer key while `check()` was running: recheck until
+    // the currently installed key has been tested.
+    while (this.loaded !== null && this.loaded.key !== key) {
+      key = this.loaded.key;
+      outcome = await this.check(body, signature, key, now, request);
+      if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
+    }
+    // A load is in flight, a load newer than `loaded` failed, or the held key is past its TTL:
+    // the refusal cannot prove the signature is wrong, so answer 503 for retry instead of 401.
+    const stale = this.loaded !== null && now - this.loaded.at >= WEBHOOK_SECRET_TTL_MS;
+    if (this.loadsInFlight > 0 || this.failedSeq > this.loadedSeq || stale) {
+      throw this.reloadError ?? new Error('webhook secret reload is in progress or cooling down');
+    }
+    if (reloaded) {
       console.warn('sts: manager webhook signature does not match the current secret', {
         environment: request.environmentSlug,
       });
     }
-    return retried;
+    return outcome;
   }
 
   /**

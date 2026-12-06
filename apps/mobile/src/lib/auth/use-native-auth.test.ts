@@ -489,7 +489,8 @@ describe('useNativeAuth apple sign-in', () => {
       expect.any(AbortSignal)
     );
     expect(authMock.signInWithUtsSession).toHaveBeenCalledWith(SESSION, expect.any(AbortSignal));
-    expect(announcingToast.success).toHaveBeenCalled();
+    // A returning sign-in must not be announced as a created account.
+    expect(announcingToast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -774,6 +775,6 @@ describe('useNativeAuth pending account link', () => {
     expect(authMock.signInWithUtsSession).toHaveBeenCalled();
     expect(onPendingLinkResolved).toHaveBeenCalled();
     expect(mounted(resultRef).pendingLinkFailure).toBeUndefined();
-    expect(announcingToast.success).toHaveBeenCalled();
+    expect(announcingToast.success).not.toHaveBeenCalled();
   });
 });

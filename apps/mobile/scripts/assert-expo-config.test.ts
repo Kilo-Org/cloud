@@ -100,8 +100,11 @@ describe('assert-expo-config', () => {
     const reversed = writeVariant(config => {
       config.scheme = ['com.kilocode.kiloapp', 'kiloapp'];
     });
+    const onlyLegacy = writeVariant(config => {
+      config.scheme = 'kiloapp';
+    });
     expect(run(['--config', both]).status).toBe(0);
-    expect(run(['--config', fixturePath]).status).toBe(1);
+    expect(run(['--config', onlyLegacy]).status).toBe(1);
     expect(run(['--config', reversed]).output).toContain('with Kilo links first');
   });
 

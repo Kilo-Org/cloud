@@ -53,7 +53,13 @@ vi.mock('@/lib/hooks/use-app-lifecycle', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ token: mockedAuth.token, isLoading: false, isSigningOut: false }),
+  // A UTS grant holds no bearer, so the mount keys on the session; the fake's token stands for it.
+  useAuth: () => ({
+    token: mockedAuth.token,
+    hasSession: mockedAuth.token !== null,
+    isLoading: false,
+    isSigningOut: false,
+  }),
 }));
 
 vi.mock('@tanstack/react-query', () => ({

@@ -37,8 +37,10 @@ vi.mock('expo-crypto', () => ({
   },
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: async (): Promise<string> => 'token',
+// The personal catalogue is a gateway read through the UTS grant; the fake names the origin the
+// suite's fetch stub answers and leaves the grant out of a headless test.
+vi.mock('@/lib/auth/uts-gateway', () => ({
+  fetchPersonalGatewayModels: () => fetch('https://api.example.com/api/v1/models'),
 }));
 
 // The outbox is a native SQLCipher chain; the fake below mirrors the two reads

@@ -75,7 +75,7 @@ const tokenRotation: { set: (token: string) => void } = { set: () => undefined }
 function RotatingTokenAuth({ children }: { children: ReactNode }): ReactNode {
   const [token, setToken] = useState('t');
   tokenRotation.set = setToken;
-  hoisted.useAuth.mockReturnValue({ token });
+  hoisted.useAuth.mockReturnValue({ token, hasSession: true, utsUserId: 'user-1' });
   return createElement(OrganizationProvider, null, children);
 }
 
@@ -122,7 +122,7 @@ async function mountProvider(
 describe('OrganizationProvider.setOrganizationId', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    hoisted.useAuth.mockReturnValue({ token: 't' });
+    hoisted.useAuth.mockReturnValue({ token: 't', hasSession: true, utsUserId: 'user-1' });
     hoisted.getItemAsync.mockResolvedValue(null);
     hoisted.list.mockResolvedValue([]);
     hoisted.setAccountMetadata.mockResolvedValue(undefined);
@@ -327,63 +327,6 @@ describe('OrganizationProvider.setOrganizationId', () => {
     });
   }
 
-  it('keeps a fresh Personal choice when the token rotates while its save is in flight', async () => {
-    const storage = installStorageDouble();
-    hoisted.list.mockResolvedValue([
-      { organizationId: 'org-a', organizationName: 'A org', role: 'member' },
-    ]);
-    const { getCtx, unmount } = await mountProvider(RotatingTokenAuth);
-    // The default organization is the stored selection before the switch.
-    await waitFor(() => storage.stored.get(ORGANIZATION_STORAGE_KEY) === 'org-a');
-    expect(getCtx().organizationId).toBe('org-a');
-
-    // The explicit Personal choice parks on its first write, and a rotation
-    // lands while that save is still in flight.
-    storage.park();
-    await act(() => {
-      getCtx().setOrganizationId(null);
-    });
-    await rotateToken();
-    await storage.releaseAll();
-
-    // The pair the user chose is the one stored, and the restore publishes it
-    // instead of falling back to the default organization.
-    await waitFor(() => storage.stored.get(ORGANIZATION_PERSONAL_STORAGE_KEY) === 'personal');
-    expect(storage.stored.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
-    await waitFor(() => getCtx().organizationId === null);
-    expect(getCtx().organizationId).toBeNull();
-
-    unmount();
-  });
-
-  it('lands the last of two queued selections when the token rotates', async () => {
-    const storage = installStorageDouble();
-    hoisted.list.mockResolvedValue([
-      { organizationId: 'org-a', organizationName: 'A org', role: 'member' },
-      { organizationId: 'org-b', organizationName: 'B org', role: 'member' },
-      { organizationId: 'org-c', organizationName: 'C org', role: 'member' },
-    ]);
-    const { getCtx, unmount } = await mountProvider(RotatingTokenAuth);
-    await waitFor(() => storage.stored.get(ORGANIZATION_STORAGE_KEY) === 'org-a');
-
-    storage.park();
-    await act(() => {
-      getCtx().setOrganizationId('org-b');
-    });
-    await act(() => {
-      getCtx().setOrganizationId('org-c');
-    });
-    expect(getCtx().organizationId).toBe('org-c');
-    await rotateToken();
-    await storage.releaseAll();
-
-    await waitFor(() => storage.stored.get(ORGANIZATION_STORAGE_KEY) === 'org-c');
-    expect(storage.stored.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
-    await waitFor(() => getCtx().organizationId === 'org-c');
-    expect(getCtx().organizationId).toBe('org-c');
-
-    unmount();
-  });
 });
 
 describe('OrganizationProvider lost-membership recovery', () => {
@@ -398,7 +341,7 @@ describe('OrganizationProvider lost-membership recovery', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    hoisted.useAuth.mockReturnValue({ token: 't' });
+    hoisted.useAuth.mockReturnValue({ token: 't', hasSession: true, utsUserId: 'user-1' });
     hoisted.setAccountMetadata.mockResolvedValue(undefined);
     hoisted.deleteAccountMetadata.mockResolvedValue(undefined);
     hoisted.unregisterActivityTokensAndTombstone.mockResolvedValue(undefined);

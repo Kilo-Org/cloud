@@ -64,7 +64,14 @@ export async function fetchCloudAgentStreamTicket(
   organizationId?: string,
   options?: FetchStreamTicketOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
-  const token = await kiloApiAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE);
+  // The route needs a session; a grant that cannot mint one leaves the header off, so the route
+  // answers its own 401 and the caller classifies a status instead of an unmapped throw.
+  let token: string | null = null;
+  try {
+    token = await kiloApiAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE);
+  } catch {
+    token = null;
+  }
   const body = {
     cloudAgentSessionId: sessionId,
     ...(organizationId ? { organizationId } : {}),
@@ -73,7 +80,7 @@ export async function fetchCloudAgentStreamTicket(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+      ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
     },
     body: JSON.stringify(body),
     ...(options?.signal ? { signal: options.signal } : {}),

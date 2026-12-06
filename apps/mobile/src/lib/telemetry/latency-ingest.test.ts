@@ -30,10 +30,6 @@ vi.mock('@/lib/client-metadata', () => ({
   }),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn().mockResolvedValue('session-token'),
-}));
-
 const SAMPLES: LatencySample[] = [
   {
     requestId: 'req-1',
@@ -83,7 +79,6 @@ describe('postLatencyBatch', () => {
     expect(init.method).toBe('POST');
     expect(init.headers).toMatchObject({
       'content-type': 'application/json',
-      Authorization: 'Bearer session-token',
       'x-kilo-client': 'mobile',
       'x-kilo-app-platform': 'ios',
       'x-kilo-app-version': '1.2.3',

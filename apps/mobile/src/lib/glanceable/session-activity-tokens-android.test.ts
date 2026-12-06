@@ -16,7 +16,7 @@ import {
 import { resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
-  register: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
+  register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
@@ -43,12 +43,8 @@ vi.mock('@/lib/auth/logout-reconciliation', () => ({
   }),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: vi.fn(async () => {
-    await Promise.resolve();
-    return 'auth-token';
-  }),
-}));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('auth-token') }));
 
 const CTX = { userId: 'user-1', organizationId: null };
 const FOLLOW = { sessionId: 'session-1', ...CTX };
@@ -56,7 +52,7 @@ const FOLLOW = { sessionId: 'session-1', ...CTX };
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.deviceToken = 'ExponentPushToken[device]';
-  mocks.register.mockResolvedValue(undefined);
+  mocks.register.mockResolvedValue({ success: true });
   mocks.unregister.mockResolvedValue(undefined);
   _resetAndroidSessionTokensForTests();
   resetTokenMutationQueue();

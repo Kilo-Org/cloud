@@ -24,7 +24,7 @@ import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
  */
 
 const mocks = vi.hoisted(() => ({
-  register: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
+  register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
@@ -44,9 +44,8 @@ vi.mock('@/lib/auth/logout-reconciliation', () => ({
   hasPendingActivityUnregister: () => Promise.resolve(false),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve('auth-token'),
-}));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('auth-token') }));
 
 const CTX = { userId: 'user-1', organizationId: null };
 const FOLLOW = { sessionId: 'session-1', ...CTX };
@@ -65,7 +64,7 @@ const identityStore = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.deviceToken = 'ExponentPushToken[device]';
-  mocks.register.mockResolvedValue(undefined);
+  mocks.register.mockResolvedValue({ success: true });
   mocks.unregister.mockResolvedValue(undefined);
   stored.clear();
   stored.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);

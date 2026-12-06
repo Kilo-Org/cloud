@@ -53,6 +53,7 @@ import {
 } from '@/lib/auth/passkey';
 import {
   consumePasskeyManagementAuthorization,
+  passkeyManagementBindingOf,
   validatePasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 import {
@@ -945,7 +946,8 @@ async function runWithPasskeyManagement(
   }
   // An ordinary API key, a CLI device-auth session, or any delegated
   // credential can never manage passkeys.
-  if (ctx.credential !== 'human_bearer' || !ctx.deviceSessionId) {
+  const binding = passkeyManagementBindingOf(ctx);
+  if (binding === null) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED',
@@ -955,13 +957,12 @@ async function runWithPasskeyManagement(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'PASSKEY_MANAGEMENT_REQUIRED' });
   }
   const authorization = params.authorization;
-  const deviceSessionId = ctx.deviceSessionId;
 
   const granted = await db.transaction(async tx => {
     const spent = await consumePasskeyManagementAuthorization({
       token: authorization,
       userId: ctx.user.id,
-      deviceSessionId,
+      binding,
       operation: params.operation,
       fromDb: tx,
     });
@@ -1163,11 +1164,8 @@ export const userRouter = createTRPCRouter({
                   },
                 });
               } else {
-                if (
-                  ctx.credential !== 'human_bearer' ||
-                  !ctx.deviceSessionId ||
-                  !input.managementAuthorization
-                ) {
+                const binding = passkeyManagementBindingOf(ctx);
+                if (binding === null || !input.managementAuthorization) {
                   throw new TRPCError({
                     code: 'FORBIDDEN',
                     message: 'PASSKEY_MANAGEMENT_REQUIRED',
@@ -1176,7 +1174,7 @@ export const userRouter = createTRPCRouter({
                 const grant = {
                   token: input.managementAuthorization,
                   userId: ctx.user.id,
-                  deviceSessionId: ctx.deviceSessionId,
+                  binding,
                   operation: 'remove',
                 } as const;
                 removed.passkey = await removeHeldPasskey({

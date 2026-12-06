@@ -65,14 +65,14 @@ describe('passkey management authorizations', () => {
 
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll',
     });
 
     const check = {
       token: minted.token,
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll' as const,
     };
 
@@ -88,7 +88,7 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'rename',
     });
 
@@ -96,7 +96,7 @@ describe('passkey management authorizations', () => {
       consumePasskeyManagementAuthorization({
         token: minted.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'remove',
       })
     ).resolves.toBe(false);
@@ -110,7 +110,7 @@ describe('passkey management authorizations', () => {
     const otherSession = await insertNativeSession(other.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: owner.id,
-      deviceSessionId: ownerSession,
+      binding: { kind: 'device-session', deviceSessionId: ownerSession },
       operation: 'remove',
     });
 
@@ -118,7 +118,7 @@ describe('passkey management authorizations', () => {
       consumePasskeyManagementAuthorization({
         token: minted.token,
         userId: other.id,
-        deviceSessionId: otherSession,
+        binding: { kind: 'device-session', deviceSessionId: otherSession },
         operation: 'remove',
       })
     ).resolves.toBe(false);
@@ -130,7 +130,7 @@ describe('passkey management authorizations', () => {
     const secondSession = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId: firstSession,
+      binding: { kind: 'device-session', deviceSessionId: firstSession },
       operation: 'remove',
     });
 
@@ -138,7 +138,7 @@ describe('passkey management authorizations', () => {
       consumePasskeyManagementAuthorization({
         token: minted.token,
         userId: user.id,
-        deviceSessionId: secondSession,
+        binding: { kind: 'device-session', deviceSessionId: secondSession },
         operation: 'remove',
       })
     ).resolves.toBe(false);
@@ -149,7 +149,7 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll',
     });
 
@@ -161,7 +161,7 @@ describe('passkey management authorizations', () => {
     const check = {
       token: minted.token,
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll' as const,
     };
     await expect(validatePasskeyManagementAuthorization(check)).resolves.toBe(false);
@@ -181,14 +181,14 @@ describe('passkey management authorizations', () => {
 
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'remove',
     });
     await expect(
       consumePasskeyManagementAuthorization({
         token: minted.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'remove',
       })
     ).resolves.toBe(true);
@@ -199,13 +199,13 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'remove',
     });
     const check = {
       token: minted.token,
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'remove' as const,
     };
 
@@ -225,7 +225,7 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'rename',
     });
     await db
@@ -237,13 +237,13 @@ describe('passkey management authorizations', () => {
       consumePasskeyManagementAuthorization({
         token: minted.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'rename',
       }),
       consumePasskeyManagementAuthorization({
         token: minted.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'rename',
       }),
     ]);
@@ -263,7 +263,7 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll',
     });
 
@@ -276,7 +276,7 @@ describe('passkey management authorizations', () => {
       validatePasskeyManagementAuthorization({
         token: minted.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       })
     ).resolves.toBe(false);
@@ -290,7 +290,7 @@ describe('passkey management authorizations', () => {
       consumePasskeyManagementAuthorization({
         token: 'not-a-minted-token',
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
       })
     ).resolves.toBe(false);
@@ -301,7 +301,7 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll',
     });
     const challengeId = randomUUID();
@@ -310,7 +310,7 @@ describe('passkey management authorizations', () => {
       bindPasskeyManagementChallenge({
         token: minted.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         challengeId,
       })
     ).resolves.toBe(true);
@@ -318,7 +318,7 @@ describe('passkey management authorizations', () => {
     const base = {
       token: minted.token,
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll' as const,
     };
     await expect(
@@ -340,13 +340,13 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const minted = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll',
     });
     const base = {
       token: minted.token,
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll' as const,
     };
 
@@ -371,12 +371,12 @@ describe('passkey management authorizations', () => {
     const deviceSessionId = await insertNativeSession(user.id);
     const live = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'enroll',
     });
     const stale = await mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation: 'remove',
     });
     await db
@@ -405,7 +405,7 @@ describe('passkey management authorizations', () => {
     async function startRequest(kiloUserId: string, deviceSessionId: string) {
       return createPasskeyManagementSsoRequest({
         userId: kiloUserId,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll',
         ssoOrganizationId: organizationId,
       });
@@ -420,7 +420,7 @@ describe('passkey management authorizations', () => {
         readPasskeyManagementSsoRequest({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         })
       ).resolves.toEqual({
         state: 'pending',
@@ -431,7 +431,7 @@ describe('passkey management authorizations', () => {
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         })
       ).resolves.toBeNull();
       // The public request id is not a grant: presenting it as one matches no
@@ -440,7 +440,7 @@ describe('passkey management authorizations', () => {
         consumePasskeyManagementAuthorization({
           token: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
           operation: 'enroll',
         })
       ).resolves.toBe(false);
@@ -462,7 +462,7 @@ describe('passkey management authorizations', () => {
       const grant = await collectPasskeyManagementSsoGrant({
         requestId: started.requestId,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       });
       if (!grant) {
         throw new Error('a collected grant was expected');
@@ -470,7 +470,7 @@ describe('passkey management authorizations', () => {
       const check = {
         token: grant.token,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'enroll' as const,
       };
       await expect(validatePasskeyManagementAuthorization(check)).resolves.toBe(true);
@@ -481,7 +481,7 @@ describe('passkey management authorizations', () => {
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         })
       ).resolves.toBeNull();
       await expect(
@@ -539,7 +539,7 @@ describe('passkey management authorizations', () => {
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         })
       ).resolves.toBeNull();
     });
@@ -562,7 +562,7 @@ describe('passkey management authorizations', () => {
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         })
       ).resolves.toBeNull();
     });
@@ -582,14 +582,14 @@ describe('passkey management authorizations', () => {
         readPasskeyManagementSsoRequest({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId: otherSession,
+          binding: { kind: 'device-session', deviceSessionId: otherSession },
         })
       ).resolves.toBeNull();
       await expect(
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId: otherSession,
+          binding: { kind: 'device-session', deviceSessionId: otherSession },
         })
       ).resolves.toBeNull();
     });
@@ -608,17 +608,17 @@ describe('passkey management authorizations', () => {
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         }),
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         }),
         collectPasskeyManagementSsoGrant({
           requestId: started.requestId,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         }),
       ]);
 
@@ -632,7 +632,7 @@ describe('passkey management authorizations', () => {
         validatePasskeyManagementAuthorization({
           token: firstGrant.token,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
           operation: 'enroll',
         })
       ).resolves.toBe(true);
@@ -643,7 +643,7 @@ describe('passkey management authorizations', () => {
       const deviceSessionId = await insertNativeSession(user.id);
       const minted = await mintPasskeyManagementAuthorization({
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'remove',
       });
 
@@ -658,7 +658,7 @@ describe('passkey management authorizations', () => {
         consumePasskeyManagementAuthorization({
           token: minted.token,
           userId: user.id,
-          deviceSessionId,
+          binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
           operation: 'remove',
         })
       ).resolves.toBe(false);

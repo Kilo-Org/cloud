@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
-import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
+import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
 /** The one route that mints options and verifies the assertion, both server-side. */
 const AUTHENTICATE_ROUTE = '/api/auth/passkey/authenticate';
@@ -354,7 +354,7 @@ export async function registerPasskey(
     return { status: 'error', failure: 'unsupported' };
   }
 
-  const authHeaders = buildAuthHeaders(await kiloApiAccessToken(PROFILE_SCOPE));
+  const authHeaders = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
   const authorization = { managementAuthorization: options.managementAuthorization };
   const optionsResult = await postAuth(
     REGISTER_ROUTE,

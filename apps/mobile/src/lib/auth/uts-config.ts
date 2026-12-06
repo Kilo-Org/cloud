@@ -23,6 +23,7 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
+export const ACCOUNT_SECURITY_WRITE_SCOPE = 'kilo-api:account-security.write';
 export const EXA_SCOPE = 'kilo-api:exa.search';
 export const CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
 export const EVENT_SCOPE = 'event-service:events.subscribe';

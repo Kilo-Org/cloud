@@ -36,10 +36,14 @@ export async function readLatencyIngestSecret(
 ): Promise<string> {
   if (env.WORKER_ENV === 'development') {
     const value = env.NEXTAUTH_SECRET;
-    if (typeof value !== 'string') throw new Error(`${name} is not configured`);
+    if (typeof value !== 'string' || value.length === 0) {
+      throw new Error(`${name} is not configured`);
+    }
     return value;
   }
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
-  return workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(binding).get(name, ctx);
+  if (value.length === 0) throw new Error(`${name} is empty in the STS bundle`);
+  return value;
 }

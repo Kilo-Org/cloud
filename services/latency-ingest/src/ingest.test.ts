@@ -701,6 +701,14 @@ describe('handleLatencyIngest bearer admission', () => {
 
     expect(response.status).toBe(503);
   });
+
+  it('answers 503 when the legacy signing secret is empty', async () => {
+    const { deps } = makeDeps({ readNextAuthSecret: async () => '' });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+  });
 });
 
 const TEST_CTX = {
@@ -802,6 +810,18 @@ describe('worker entrypoint', () => {
 
   it('answers 503 when the STS bundle does not serve the secret', async () => {
     const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when the STS bundle carries an empty secret', async () => {
+    const sts = stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' }));
 
     const response = await worker.fetch(
       post({ samples: [sample()] }),

@@ -38,7 +38,7 @@
   // services/uts-feed/src/reader.ts), a legacy Kilo JWT against the account signing secret STS
   // serves from /shared.
   "services": [
-    // STS serves both entry points over the account-internal binding. `props.caller` is what STS
+    // STS serves the secret bundle over the account-internal binding. `props.caller` is what STS
     // authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // latency-ingest.yaml grants NEXTAUTH_SECRET, which resolves from /shared.
     {

@@ -1919,7 +1919,7 @@ test('every Worker deploy job retries a failed dependency install at most three 
         ...workers.jobs[job].steps.filter(step => (step.run ?? '').includes('pnpm install'))
       );
     }
-    assert.equal(installRuns.length, 7);
+    assert.equal(installRuns.length, 8);
 
     for (const { run } of installRuns) {
       for (const [failures, status, calls, sleeps] of [
@@ -1963,6 +1963,7 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     ['deploy-session-ingest-sts', 'services/session-ingest'],
     ['deploy-session-sync-sts', 'services/session-sync'],
     ['deploy-cloud-agent-after-dependencies-sts', 'services/cloud-agent-next'],
+    ['deploy-sts-first-sts', 'services/sts'],
     ['deploy-uts-sts', 'services/uts'],
     ['deploy-uts-feed-after-uts-sts', 'services/uts-feed'],
   ]) {
@@ -2239,7 +2240,9 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
     '${{ jobs.detect-changes.outputs.deploy-uts-feed-after-uts }}'
   );
   const changed = workers.jobs['deploy-changed-sts'];
-  assert.equal(changed.needs, undefined);
+  assert.equal(changed.needs, 'deploy-sts-first-sts');
+  assert.match(changed.if, /deploy_sts_first != 'true'/);
+  assert.match(changed.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.equal(changed.strategy.matrix.worker, '${{ fromJson(inputs.worker_matrix) }}');
   assert.match(changed.if, /inputs\.worker_matrix != '\[\]'/);
   assert.match(changed.if, /inputs\.worker_matrix != ''/);
@@ -2632,6 +2635,7 @@ test('every Worker deployment path retries a deploy once', () => {
     ['deploy-session-ingest-sts', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-session-sync-sts', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-cloud-agent-after-dependencies-sts', 'Deploy cloud-agent-next', 'deploy-cloud-agent'],
+    ['deploy-sts-first-sts', 'Deploy sts', 'deploy'],
     ['deploy-uts-sts', 'Deploy uts', 'deploy'],
     ['deploy-uts-feed-after-uts-sts', 'Deploy uts-feed', 'deploy'],
   ]) {
@@ -2665,7 +2669,8 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   );
 
   const ingest = workers.jobs['deploy-session-ingest-sts'];
-  assert.equal(ingest.needs, undefined);
+  assert.equal(ingest.needs, 'deploy-sts-first-sts');
+  assert.match(ingest.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.equal(jobRuns(ingest, { vars: {}, target_environment: 'production' }), true);
   assert.equal(ingest.environment, '${{ inputs.target_environment }}');
   assert.equal(ingest['timeout-minutes'], 25);
@@ -2708,7 +2713,13 @@ test('the ordered production path takes both workers out of the parallel matrix'
   assert.ok(start >= 0 && end > start, 'the matrix filter must exist');
   const loop = script.slice(start, end + reassignment.length);
 
-  const filter = (changed, ordered, utsOrdered = 'false', syncOrdered = 'false') =>
+  const filter = (
+    changed,
+    ordered,
+    utsOrdered = 'false',
+    syncOrdered = 'false',
+    stsOrdered = 'false'
+  ) =>
     execFileSync(
       'bash',
       [
@@ -2721,6 +2732,7 @@ test('the ordered production path takes both workers out of the parallel matrix'
           `DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST=${ordered}`,
           `DEPLOY_UTS_FEED_AFTER_UTS=${utsOrdered}`,
           `DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC=${syncOrdered}`,
+          `DEPLOY_STS_FIRST=${stsOrdered}`,
           `CHANGED=(${changed.map(dir => `'${dir}'`).join(' ')})`,
           loop,
           'printf "%s\\n" "${CHANGED[@]}"',
@@ -2771,6 +2783,32 @@ test('the ordered production path takes both workers out of the parallel matrix'
     ['services/scim-sync'],
     'both prerequisites and Cloud Agent leave the matrix together'
   );
+  assert.deepEqual(
+    filter(['services/sts', 'services/latency-ingest'], 'false', 'false', 'false', 'true'),
+    ['services/latency-ingest'],
+    'the ordered STS path owns the STS Worker'
+  );
+  assert.deepEqual(
+    filter(['services/sts'], 'false', 'false', 'false', 'true'),
+    [],
+    'an STS-only change leaves an empty matrix behind the ordered path'
+  );
+  assert.deepEqual(
+    filter(
+      ['services/sts', 'services/uts', 'services/uts-feed', 'services/scim-sync'],
+      'false',
+      'true',
+      'false',
+      'true'
+    ),
+    ['services/scim-sync'],
+    'STS and both UTS Workers leave the matrix together'
+  );
+  assert.deepEqual(
+    filter(['services/sts', 'services/latency-ingest'], 'false'),
+    ['services/sts', 'services/latency-ingest'],
+    'an unchanged STS keeps every Worker in the matrix'
+  );
 });
 
 test('the UTS feed Worker deploys after the UTS mint Worker job when both change', () => {
@@ -2811,7 +2849,8 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
   assert.equal(decide([]), 'false');
 
   const mint = workers.jobs['deploy-uts-sts'];
-  assert.equal(mint.needs, undefined);
+  assert.equal(mint.needs, 'deploy-sts-first-sts');
+  assert.match(mint.if, /needs\.deploy-sts-first-sts\.result == 'success'/);
   assert.equal(jobRuns(mint, { vars: {}, target_environment: 'production' }), true);
   assert.equal(mint.environment, '${{ inputs.target_environment }}');
 
@@ -2834,6 +2873,135 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
         "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
       );
     }
+  }
+});
+
+test('the STS Worker deploys before every Worker that reads its secret bundle', () => {
+  const detect = workers.jobs['detect-changes'];
+  assert.equal(
+    detect.outputs['deploy-sts-first'],
+    '${{ steps.set-matrix.outputs.deploy-sts-first }}'
+  );
+  assert.equal(workers.on.workflow_call.inputs.deploy_sts_first.default, '');
+  assert.equal(
+    workers.on.workflow_call.outputs['deploy-sts-first'].value,
+    '${{ jobs.detect-changes.outputs.deploy-sts-first }}'
+  );
+
+  // The flag is set whenever services/sts changed, and the decision is emitted before the
+  // matrix filter removes it.
+  const script = detect.steps.find(step => step.id === 'set-matrix').run;
+  const start = script.indexOf('DEPLOY_STS_FIRST=false');
+  const end = script.indexOf('echo "deploy-sts-first=');
+  assert.ok(start >= 0 && end > start, 'the STS order decision must exist');
+  const decide = changed =>
+    execFileSync(
+      'bash',
+      [
+        '--noprofile',
+        '--norc',
+        '-eo',
+        'pipefail',
+        '-c',
+        [
+          `CHANGED=(${changed.map(dir => `'${dir}'`).join(' ')})`,
+          script.slice(start, end),
+          'echo "$DEPLOY_STS_FIRST"',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8' }
+    ).trim();
+  assert.equal(decide(['services/sts', 'services/latency-ingest']), 'true');
+  assert.equal(decide(['services/latency-ingest']), 'false');
+  assert.equal(decide([]), 'false');
+  assert.equal(decide(['services/sts-admin']), 'false');
+
+  // An STS-only change publishes `[]`, not an empty string: the deploy call runs the ordered
+  // job and the empty-call guard stays skipped.
+  assert.equal(
+    evaluateExpression(workers.jobs['missing-selection'].if, {
+      cancelled: false,
+      github: { repository: 'Kilo-Org/cloud' },
+      inputs: { worker: '', base_sha: '', worker_matrix: '[]' },
+      needs: { 'deploy-pinned-version': { result: 'skipped' } },
+    }),
+    false,
+    'an STS-only matrix is a selection, not an empty call'
+  );
+
+  // Both pipelines forward the detected flag into the deploy call.
+  for (const deployment of [production, staging]) {
+    assert.equal(
+      deployment.jobs['deploy-workers'].with.deploy_sts_first,
+      '${{ needs.detect-workers.outputs.deploy-sts-first }}'
+    );
+  }
+
+  const first = workers.jobs['deploy-sts-first-sts'];
+  assert.equal(
+    first.if,
+    "github.repository == 'Kilo-Org/cloud' && inputs.deploy_sts_first == 'true'"
+  );
+  assert.equal(first.name, 'Deploy sts before dependent workers');
+  assert.equal(first.environment, '${{ inputs.target_environment }}');
+  assert.deepEqual(first.permissions, {
+    contents: 'read',
+    actions: 'read',
+    'id-token': 'write',
+  });
+  const deploys = first.steps.filter(step => step.uses?.startsWith('cloudflare/wrangler-action@'));
+  assert.equal(deploys.length, 2);
+  for (const step of deploys) {
+    assert.equal(step.with.workingDirectory, 'services/sts');
+    assert.equal(
+      step.with.command,
+      "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
+    );
+  }
+
+  // Every dependent path waits for the ordered deployment, and a failed prerequisite keeps a
+  // dependent Worker from starting: its cached `denied` bundle would outlive the STS rollout.
+  for (const id of [
+    'deploy-changed-sts',
+    'deploy-session-ingest-sts',
+    'deploy-session-sync-sts',
+    'deploy-uts-sts',
+  ]) {
+    const job = workers.jobs[id];
+    assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts'], id);
+    assert.match(job.if, /!cancelled\(\)/, id);
+    assert.match(job.if, /inputs\.deploy_sts_first != 'true'/, id);
+    assert.match(job.if, /needs\.deploy-sts-first-sts\.result == 'success'/, id);
+    const context = result => ({
+      cancelled: false,
+      github: { repository: 'Kilo-Org/cloud' },
+      inputs: {
+        worker_matrix: '["services/latency-ingest"]',
+        deploy_sts_first: 'true',
+        deploy_cloud_agent_after_session_ingest: 'true',
+        deploy_cloud_agent_after_session_sync: 'true',
+        deploy_uts_feed_after_uts: 'true',
+      },
+      needs: { 'deploy-sts-first-sts': { result } },
+    });
+    assert.equal(
+      evaluateExpression(job.if, context('failure')),
+      false,
+      `${id} must not start after a failed STS deploy`
+    );
+    assert.equal(
+      evaluateExpression(job.if, context('success')),
+      true,
+      `${id} must start after a successful STS deploy`
+    );
+    assert.equal(
+      evaluateExpression(job.if, {
+        ...context('skipped'),
+        inputs: { ...context('skipped').inputs, deploy_sts_first: '' },
+      }),
+      true,
+      `${id} runs without an ordered STS deploy`
+    );
   }
 });
 
@@ -3401,6 +3569,7 @@ test('only Vercel stage, promotion, decision, db-gate, identity-store migration,
 const runtimePublish = workflow('cloud-agent-runtime-publish');
 const mcpCatalog = workflow('kilo-mcp-catalog');
 const ORDERED_WORKER_DEPLOYS = [
+  'deploy-sts-first-sts',
   'deploy-session-ingest-sts',
   'deploy-session-sync-sts',
   'deploy-cloud-agent-after-dependencies-sts',
@@ -3559,19 +3728,22 @@ const satisfiedConditions = {
     deploy_cloud_agent_after_session_ingest: 'true',
     deploy_cloud_agent_after_session_sync: 'true',
     deploy_uts_feed_after_uts: 'true',
+    deploy_sts_first: 'false',
     target_environment: 'production',
   },
   needs: {
+    'deploy-sts-first-sts': { result: 'success' },
     'deploy-session-ingest-sts': { result: 'success' },
     'deploy-session-sync-sts': { result: 'success' },
     'deploy-uts-sts': { result: 'success' },
   },
 };
 
-function jobRuns(job, { vars, target_environment }) {
+function jobRuns(job, { vars, target_environment, inputs = {}, needs = {} }) {
   const value = evaluateExpression(job.if, {
     ...satisfiedConditions,
-    inputs: { ...satisfiedConditions.inputs, target_environment },
+    inputs: { ...satisfiedConditions.inputs, target_environment, ...inputs },
+    needs: { ...satisfiedConditions.needs, ...needs },
     vars,
   });
   return value !== '' && value !== false && value !== undefined && value !== null;
@@ -4548,10 +4720,10 @@ test('Session Sync ordering follows the selected matrix, including broad detecti
 
 test('Cloud Agent deploy requires every selected prerequisite to succeed', () => {
   const sync = workers.jobs['deploy-session-sync-sts'];
-  assert.equal(sync.needs, undefined);
+  assert.equal(sync.needs, 'deploy-sts-first-sts');
   assert.equal(
     sync.if,
-    "github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_sync == 'true'"
+    "!cancelled() && (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') && github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_sync == 'true'"
   );
   assert.equal(sync.environment, '${{ inputs.target_environment }}');
   const deploys = sync.steps.filter(step => step.uses?.startsWith('cloudflare/wrangler-action@'));

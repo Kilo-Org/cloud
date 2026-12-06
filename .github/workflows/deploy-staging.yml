@@ -261,6 +261,7 @@ jobs:
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
+      deploy_sts_first: ${{ needs.detect-workers.outputs.deploy-sts-first }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   record-deployment:

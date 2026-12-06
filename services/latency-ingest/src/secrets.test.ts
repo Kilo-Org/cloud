@@ -46,6 +46,14 @@ describe('readLatencyIngestSecret', () => {
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
+  it('refuses an empty value the bundle carries', async () => {
+    const sts = stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' }));
+
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'production', STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/is empty in the STS bundle/);
+  });
+
   it('fails closed without the STS binding even when a plain value is present', async () => {
     await expect(
       readLatencyIngestSecret(
@@ -78,6 +86,12 @@ describe('readLatencyIngestSecret', () => {
   it('throws when the development value is missing', async () => {
     await expect(
       readLatencyIngestSecret({ WORKER_ENV: 'development' }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+  });
+
+  it('throws when the development value is empty', async () => {
+    await expect(
+      readLatencyIngestSecret({ WORKER_ENV: 'development', NEXTAUTH_SECRET: '' }, 'NEXTAUTH_SECRET')
     ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
   });
 

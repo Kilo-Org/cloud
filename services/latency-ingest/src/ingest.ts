@@ -81,7 +81,7 @@ export type LatencyIngestDeps = {
   environment: string | undefined;
   /** The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
   feed: UtsFeedBinding | undefined;
-  /** The account signing secret, from the Secrets Store binding. */
+  /** The account signing secret, from the STS bundle (or local `.dev.vars`). */
   readNextAuthSecret(): Promise<string | undefined>;
   /** The request's own lifetime, for the verifier's feed scheduling. */
   waitUntil(promise: Promise<unknown>): void;
@@ -200,7 +200,7 @@ async function authenticateBearer(
     return 401;
   }
   const secret = await deps.readNextAuthSecret();
-  if (secret === undefined) return 503;
+  if (secret === undefined || secret.length === 0) return 503;
   try {
     await verifyKiloTokenForResource(token, secret, {
       audience: KILO_API_AUDIENCE,

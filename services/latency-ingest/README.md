@@ -119,8 +119,8 @@ curl -i -X POST http://localhost:8816/v1/latency \
 curl http://localhost:8816/health
 ```
 
-There are no secrets to configure; `.dev.vars.example` is documentation only. The local profile
-reads `NEXTAUTH_SECRET` from `.dev.vars` as a plain string.
+Local development reads `NEXTAUTH_SECRET` from `.dev.vars` as a plain string (see
+`.dev.vars.example`); the deployed Worker reads it from the STS bundle.
 
 ## Deployment Configuration
 

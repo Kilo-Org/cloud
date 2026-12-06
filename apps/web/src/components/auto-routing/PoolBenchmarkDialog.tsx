@@ -25,12 +25,11 @@ import { BenchmarkProgressPanel } from './BenchmarkProgressPanel';
 import { BenchmarkQuotePanel } from './BenchmarkQuotePanel';
 import { BenchmarkRoutingTable } from './BenchmarkRoutingTable';
 import {
-  BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS,
-  BENCHMARK_PROGRESS_POLL_INTERVAL_MS,
   type BenchmarkFailureCopy,
   type CasePageState,
   applyCasePage,
   beginCasePage,
+  benchmarkProgressRefetchInterval,
   benchmarkRequestErrorCopy,
   casePageState,
   keepStartNotice,
@@ -84,17 +83,7 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
 
   const progressQuery = useQuery({
     ...trpc.customRouterBenchmarks.progress.queryOptions({ slug, organizationId, requestId }),
-    refetchInterval: current => {
-      const data = current.state.data;
-      if (data === undefined || data.status === 'empty') return false;
-      if (data.status === 'active' || data.status === 'preparing') {
-        return BENCHMARK_PROGRESS_POLL_INTERVAL_MS;
-      }
-      // A settled request may still have admitted calls with no receipt yet.
-      return (data.pendingModelRequests ?? 0) > 0
-        ? BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
-        : false;
-    },
+    refetchInterval: current => benchmarkProgressRefetchInterval(current.state.data),
   });
   // A quote is a read of the whole pool's missing work. Issue one only when the
   // pool has no benchmark request to show, or the owner explicitly asks.

@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   AUTO_ROUTERS,
   type AutoRouter,
@@ -139,6 +139,58 @@ async function runDailyPlatformSync(
   );
 }
 
+const D1_OVERLOAD_FRAGMENTS = [
+  'D1 DB is overloaded',
+  'Too many requests queued',
+  'Too many resources consumed within a 10 second window',
+  'Requests queued for too long',
+  'code: 7429',
+];
+
+/** The error and its wrapped causes, outermost first (bounded against cycles). */
+function errorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
+    chain.push(current);
+    current = typeof current === 'object' && 'cause' in current ? current.cause : null;
+  }
+  return chain;
+}
+
+/**
+ * The overload evidence in a D1 error chain, or null for an ordinary failure. Drizzle hides
+ * the driver error in `cause`, so the top-level message alone is not enough.
+ */
+function d1OverloadEvidence(error: unknown): string | null {
+  for (const item of errorChain(error)) {
+    if (typeof item === 'object' && item !== null && 'code' in item && item.code === 7429)
+      return 'D1_ERROR code 7429';
+    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
+    if (message === null) continue;
+    const fragment = D1_OVERLOAD_FRAGMENTS.find(value => message.includes(value));
+    if (fragment !== undefined) return fragment;
+  }
+  return null;
+}
+
+export function isD1OverloadError(error: unknown): boolean {
+  return d1OverloadEvidence(error) !== null;
+}
+
+/**
+ * The D1/SQLite diagnostic line in an error's cause chain. Only driver diagnostics are
+ * returned: an arbitrary upstream or SDK body in `cause` is never logged from here.
+ */
+function d1DiagnosticCause(error: unknown): string | null {
+  for (const item of errorChain(error)) {
+    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
+    if (message === null) continue;
+    if (message.includes('D1_ERROR') || message.includes('SQLITE_')) return message;
+  }
+  return null;
+}
+
 export const app = new Hono<HonoEnv>();
 
 // Containers cannot hold the backend secret; the paid-execution claim token
@@ -165,8 +217,53 @@ registerAdminRoutes(app);
 registerClientEvalRoutes(app);
 registerPaidBenchmarkRoutes(app);
 
+/**
+ * `app.onError`: a D1 overload becomes a retryable 503 with a short `Retry-After`, while
+ * every other failure keeps the generic 500. The overload evidence lives in the wrapped
+ * cause, so the raw SQL and driver text never reach the client.
+ */
+export function benchmarkErrorHandler(
+  err: Error,
+  c: Context<HonoEnv>
+): Response | Promise<Response> {
+  const overload = d1OverloadEvidence(err);
+  if (overload !== null) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_overloaded',
+        path: c.req.path,
+        error: err.message,
+        cause: overload,
+      })
+    );
+    return new Response(
+      JSON.stringify({
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      }),
+      {
+        status: 503,
+        headers: { 'content-type': 'application/json', 'Retry-After': '5' },
+      }
+    );
+  }
+  // A non-overload driver fault still hides its reason in the cause; surface only the
+  // D1/SQLite line so the log is actionable without exposing anything else the chain holds.
+  const d1Cause = d1DiagnosticCause(err);
+  if (d1Cause !== null)
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_error',
+        path: c.req.path,
+        error: err.message,
+        cause: d1Cause,
+      })
+    );
+  return createErrorHandler()(err, c);
+}
+
 app.notFound(createNotFoundHandler());
-app.onError(createErrorHandler());
+app.onError(benchmarkErrorHandler);
 
 export default {
   fetch: app.fetch,

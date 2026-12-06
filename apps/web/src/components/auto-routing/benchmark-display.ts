@@ -11,11 +11,33 @@ import type {
 } from '@kilocode/auto-routing-contracts';
 import { TRPCClientError } from '@trpc/client';
 
-/** How often an in-flight request refreshes its case page. */
+/** How often a request still staging its last slots refreshes its case page. */
 export const BENCHMARK_PROGRESS_POLL_INTERVAL_MS = 3000;
+
+/**
+ * How often an `active` request refreshes. Activation freezes the case set, so an active
+ * run only changes as its cases settle; polling at the staging cadence during multi-hour
+ * runs creates avoidable load on the shared benchmark database.
+ */
+export const BENCHMARK_ACTIVE_POLL_INTERVAL_MS = 15_000;
 
 /** Slower refresh for a settled request that still waits on admitted call receipts. */
 export const BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS = 20_000;
+
+/**
+ * How often the dialog re-reads one request: fast while it stages, slow once active, and
+ * only while a settled request still has admitted calls with no receipt yet.
+ */
+export function benchmarkProgressRefetchInterval(
+  progress: PaidBenchmarkProgress | undefined
+): number | false {
+  if (progress === undefined || progress.status === 'empty') return false;
+  if (progress.status === 'preparing') return BENCHMARK_PROGRESS_POLL_INTERVAL_MS;
+  if (progress.status === 'active') return BENCHMARK_ACTIVE_POLL_INTERVAL_MS;
+  return (progress.pendingModelRequests ?? 0) > 0
+    ? BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
+    : false;
+}
 
 /** Display order of the six case states, independent of the wire order. */
 export const CASE_STATUS_ORDER: readonly PaidBenchmarkCaseStatus[] = [

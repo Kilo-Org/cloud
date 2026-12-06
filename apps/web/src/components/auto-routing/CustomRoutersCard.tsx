@@ -25,6 +25,7 @@ import {
   BASE_ROUTER_OPTIONS,
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
   MODE_OPTIONS,
+  customRouterProgressRefetchInterval,
   customRoutersQueryKey,
   deleteCustomRouter,
   entryLabel,
@@ -211,7 +212,11 @@ function CustomRouterItem({
       organizationId,
     }),
     enabled: needsProgress,
-    refetchInterval: needsProgress ? CUSTOM_ROUTERS_POLL_INTERVAL_MS : false,
+    // Poll only while the request that was fetched is actually live. A settled, paused or
+    // failed request (or no request at all) has nothing to advance, so a read-only card
+    // must stop reading it every few seconds.
+    refetchInterval: current =>
+      needsProgress ? customRouterProgressRefetchInterval(current.state.data) : false,
   });
   const pausedRequest = useMemo<PausedRequestInfo | null>(
     () => (progressQuery.data === undefined ? null : pausedRequestInfo(progressQuery.data)),

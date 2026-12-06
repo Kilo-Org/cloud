@@ -1830,6 +1830,30 @@ async function dispatchClaims(env: Env, config: SchedulerConfig): Promise<number
 }
 
 /**
+ * Finalize one settled scheduled run without letting its failure abort the tick. A run
+ * whose accounting query fails (an overloaded D1 included) must not starve the sibling
+ * finalizations or the claim pass that follows; its rows stay settled and the next tick
+ * retries it.
+ */
+async function settleScheduledRun(
+  env: Env,
+  runId: string,
+  ctx?: SecretsExecutionContext
+): Promise<void> {
+  try {
+    await finalizeRunIfComplete(env, runId, 'decider', await getRunState(env, runId), ctx);
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_settled_run_finalize_failed',
+        runId,
+        ...formatError(error),
+      })
+    );
+  }
+}
+
+/**
  * Claims for initialized runs before materializing uninitialized ones, so a large run
  * that takes several passes to initialize never holds back other runs' dispatch. A
  * pass that completes a run's initialization claims again to start its chunks.
@@ -1887,19 +1911,13 @@ export async function dispatchScheduler(env: Env, ctx?: SecretsExecutionContext)
         caseId,
       });
     }
-    await finalizeRunIfComplete(
-      env,
-      claim.run_id,
-      'decider',
-      await getRunState(env, claim.run_id),
-      ctx
-    );
+    await settleScheduledRun(env, claim.run_id, ctx);
   }
   for (const runId of await listSettledSchedulerRuns(
     env.BENCH_DB,
     REGISTRY_QUEUES * MAX_RUNNING_RUNS_PER_QUEUE
   )) {
-    await finalizeRunIfComplete(env, runId, 'decider', await getRunState(env, runId), ctx);
+    await settleScheduledRun(env, runId, ctx);
   }
   let claimed = await dispatchClaims(env, config);
   if (await initializeScheduledRuns(env)) claimed += await dispatchClaims(env, config);
@@ -4450,6 +4468,9 @@ function laneKey(model: string, variant: string, rep: number): string {
   return JSON.stringify([model, variant, rep]);
 }
 
+/** Inverse of {@link laneKey}; storage-form variant, validated at the boundary. */
+const LANE_KEY_SCHEMA = z.tuple([z.string(), z.string(), z.number()]);
+
 /** Failure reason for rows a terminal run left claimed. */
 export const PROFILE_ORPHANED_CLAIM_FAILURE_REASON =
   'Benchmark run ended without settling this entry; requeue to re-measure.';
@@ -4476,6 +4497,11 @@ async function loadLaneAccounting(
   laneFailures: RunLaneFailureRow[];
   /** True when a cancelled case run removed a slot from this run's expectation. */
   hasCancelledSlots: boolean;
+  /**
+   * Pairs with at least one cancelled slot, application-form variant. Derived from the
+   * same accounting read, so a per-pair settlement never re-queries the chunks.
+   */
+  cancelledPairKeys: Set<string>;
 }> {
   const [laneCounts, laneFailures, expectations, cancelled, marker] = await Promise.all([
     countCaseResultsByLane(db, runId),
@@ -4496,6 +4522,12 @@ async function loadLaneAccounting(
       }))
     );
   let hasCancelledSlots = false;
+  const cancelledPairKeys = new Set<string>();
+  for (const [key, n] of cancelled) {
+    if (n <= 0) continue;
+    const [model, variant] = LANE_KEY_SCHEMA.parse(JSON.parse(key));
+    cancelledPairKeys.add(exactPairKey(model, variantFromStorage(variant)));
+  }
   const unfinished = lanes.filter(lane => {
     const key = laneKey(lane.model, lane.variant, lane.rep);
     // A lane that materialized chunks is complete at the slots those chunks hold: a
@@ -4520,6 +4552,7 @@ async function loadLaneAccounting(
     deadLaneKeys: new Set(laneFailures.map(f => laneKey(f.model, f.variant, f.rep))),
     laneFailures,
     hasCancelledSlots,
+    cancelledPairKeys,
   };
 }
 
@@ -4604,6 +4637,7 @@ async function finalizeRunIfComplete(
     deadLaneKeys,
     laneFailures,
     hasCancelledSlots,
+    cancelledPairKeys,
   } = await loadLaneAccounting(env.BENCH_DB, runId, state, caseCount);
   if (deadLanes.some(lane => !deadLaneKeys.has(laneKey(lane.model, lane.variant, lane.rep)))) {
     return;
@@ -4668,26 +4702,13 @@ async function finalizeRunIfComplete(
       for (const model of enqueuedModels) {
         const entry = { model: model.model, variant: variantFromStorage(model.variant) };
         const key = exactPairKey(entry.model, entry.variant);
-        const cancelledSlots = await env.BENCH_DB.prepare(
-          `SELECT 1 FROM benchmark_runs AS run
-          CROSS JOIN scheduler_chunks AS chunk
-          CROSS JOIN json_each(chunk.case_ids) AS planned
-          JOIN benchmark_case_runs AS case_run
-            ON case_run.engine_identity = run.engine_identity
-            AND case_run.model = chunk.model AND case_run.variant = chunk.variant
-            AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
-          WHERE chunk.run_id = ? AND run.id = chunk.run_id AND chunk.model = ?
-            AND chunk.variant = ? AND case_run.status IN ('cancelled', 'paused')
-            AND case_run.result_usable = 0 LIMIT 1`
-        )
-          .bind(runId, entry.model, variantToStorage(entry.variant))
-          .first();
         const measuredCases = rows.filter(
           row => row.model === entry.model && row.variant === variantToStorage(entry.variant)
         ).length;
         const expected =
           state.repetitions * expectedCaseCount(kind, state.router, state.measurementRevision);
-        const done = !deadPairKeys.has(key) && cancelledSlots === null && measuredCases >= expected;
+        const done =
+          !deadPairKeys.has(key) && !cancelledPairKeys.has(key) && measuredCases >= expected;
         if (done) completePairs.push(entry);
         else releasedPairs.push(entry);
       }
@@ -5301,17 +5322,22 @@ export async function startPaidRequestRun(
       model: entry.model,
       variant: variantToStorage(entry.variant),
     }));
+    // `recount: false`: this request is already `active`, so the recount's `preparing`
+    // guard can never match — the statement was a dead full scan on every launch.
+    const markStatements = readyPairs.flatMap(pair =>
+      markServingPairReusedStatements(env.BENCH_DB, {
+        requestId: request.id,
+        router,
+        engineIdentity,
+        repetitions: policy.deciderRepetitions,
+        model: pair.model,
+        variant: pair.variant,
+        recount: false,
+      })
+    );
+    const livePairResultIndex = markStatements.length;
     const results = await env.BENCH_DB.batch([
-      ...readyPairs.flatMap(pair =>
-        markServingPairReusedStatements(env.BENCH_DB, {
-          requestId: request.id,
-          router,
-          engineIdentity,
-          repetitions: policy.deciderRepetitions,
-          model: pair.model,
-          variant: pair.variant,
-        })
-      ),
+      ...markStatements,
       readLiveRequestPairStatement(env.BENCH_DB, { requestId: request.id, pairs: readyPairs }),
       // Durable guard, same batch: if readiness withdrew in the window, the request fails
       // terminally (retryable, fresh estimate) instead of leaving JS state that a later
@@ -5325,7 +5351,7 @@ export async function startPaidRequestRun(
         repetitions: policy.deciderRepetitions,
       }),
     ]);
-    const liveRows = (results[readyPairs.length * 2]?.results ?? []) as Array<{
+    const liveRows = (results[livePairResultIndex]?.results ?? []) as Array<{
       model: string;
       variant: string;
     }>;

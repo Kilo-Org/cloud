@@ -30,6 +30,20 @@ export const MODE_OPTIONS: Array<{ value: AutoRoutingMode; label: string }> = [
 
 export const CUSTOM_ROUTERS_POLL_INTERVAL_MS = 15_000;
 
+/**
+ * How often the card re-reads its pool's benchmark request. Only a request that is still
+ * staging or measuring changes; a settled, paused or failed one (or no request at all)
+ * returns `false` so an idle page stops reading the shared database every 15 s.
+ */
+export function customRouterProgressRefetchInterval(
+  progress: PaidBenchmarkProgress | undefined
+): number | false {
+  if (progress === undefined) return false;
+  return progress.status === 'preparing' || progress.status === 'active'
+    ? CUSTOM_ROUTERS_POLL_INTERVAL_MS
+    : false;
+}
+
 export function customRoutersQueryKey(organizationId: string | undefined) {
   return ['auto-routing-custom-routers', organizationId ?? 'personal'] as const;
 }

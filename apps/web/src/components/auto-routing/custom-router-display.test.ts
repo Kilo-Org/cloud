@@ -4,6 +4,8 @@ import type {
   PaidBenchmarkProgress,
 } from '@kilocode/auto-routing-contracts';
 import {
+  CUSTOM_ROUTERS_POLL_INTERVAL_MS,
+  customRouterProgressRefetchInterval,
   entryRoutingStatus,
   hasUnsettledEntries,
   pausedRequestInfo,
@@ -390,5 +392,52 @@ describe('hasUnsettledEntries', () => {
       entries: [entry()],
     } as Parameters<typeof hasUnsettledEntries>[0][number];
     expect(hasUnsettledEntries([router])).toBe(false);
+  });
+});
+
+describe('custom router progress refetch interval', () => {
+  function requestAt(status: PaidBenchmarkProgress['status']): PaidBenchmarkProgress {
+    const fields = {
+      id: '00000000-0000-4000-8000-000000000004',
+      estimateMicrodollars: 0,
+      maximumMicrodollars: 0,
+      chargedMicrodollars: 0,
+      billedModelRequests: 0,
+      kiloCoveredModelRequests: 0,
+      kiloCoveredMicrodollars: 0,
+      counts: { queued: 0, running: 0, reused: 0, done: 0, failed: 0, paused: 0 },
+      cases: [],
+      nextCursor: null,
+    };
+    switch (status) {
+      case 'empty':
+        return { status };
+      case 'failed':
+        return { ...fields, status, reason: 'credit unavailable', retryable: true };
+      case 'paused':
+        return { ...fields, status, reason: null };
+      default:
+        return { ...fields, status };
+    }
+  }
+
+  it('does not poll without a request or for an empty pool', () => {
+    expect(customRouterProgressRefetchInterval(undefined)).toBe(false);
+    expect(customRouterProgressRefetchInterval(requestAt('empty'))).toBe(false);
+  });
+
+  it('polls while a request is staging or measuring', () => {
+    expect(customRouterProgressRefetchInterval(requestAt('preparing'))).toBe(
+      CUSTOM_ROUTERS_POLL_INTERVAL_MS
+    );
+    expect(customRouterProgressRefetchInterval(requestAt('active'))).toBe(
+      CUSTOM_ROUTERS_POLL_INTERVAL_MS
+    );
+  });
+
+  it('stops polling once the request settles', () => {
+    for (const status of ['paused', 'failed', 'completed'] as const) {
+      expect(customRouterProgressRefetchInterval(requestAt(status))).toBe(false);
+    }
   });
 });

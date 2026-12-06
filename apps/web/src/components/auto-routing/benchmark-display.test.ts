@@ -11,7 +11,11 @@ import { TRPCClientError } from '@trpc/client';
 import type { RootRouter } from '@/routers/root-router';
 import {
   applyCasePage,
+  BENCHMARK_ACTIVE_POLL_INTERVAL_MS,
+  BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS,
+  BENCHMARK_PROGRESS_POLL_INTERVAL_MS,
   beginCasePage,
+  benchmarkProgressRefetchInterval,
   benchmarkRequestErrorCopy,
   blockedModelCopy,
   casePageState,
@@ -69,7 +73,8 @@ const REQUEST_ID = '00000000-0000-4000-8000-000000000002';
 
 function progress(
   status: Exclude<PaidBenchmarkProgress['status'], 'empty'>,
-  counts: CaseCounts = {}
+  counts: CaseCounts = {},
+  pendingModelRequests?: number
 ): PaidBenchmarkProgress {
   const fields = {
     id: REQUEST_ID,
@@ -79,6 +84,7 @@ function progress(
     billedModelRequests: 0,
     kiloCoveredModelRequests: 0,
     kiloCoveredMicrodollars: 0,
+    ...(pendingModelRequests === undefined ? {} : { pendingModelRequests }),
     counts: { ...ZERO_CASE_COUNTS, ...counts },
     cases: [] as PaidBenchmarkCase[],
     nextCursor: null,
@@ -492,5 +498,35 @@ describe('route reasons', () => {
     expect(rows[0]?.reason).toContain('Best accuracy per dollar');
     expect(rows[1]?.candidates).toBeNull();
     expect(rows[1]?.reason).toContain('falls back to its default model (vendor/default)');
+  });
+});
+
+describe('benchmark progress refetch interval', () => {
+  it('does not poll without a request or for an empty pool', () => {
+    expect(benchmarkProgressRefetchInterval(undefined)).toBe(false);
+    expect(benchmarkProgressRefetchInterval({ status: 'empty' })).toBe(false);
+  });
+
+  it('polls staging quickly and an active run slowly', () => {
+    expect(benchmarkProgressRefetchInterval(progress('preparing'))).toBe(
+      BENCHMARK_PROGRESS_POLL_INTERVAL_MS
+    );
+    expect(benchmarkProgressRefetchInterval(progress('active'))).toBe(
+      BENCHMARK_ACTIVE_POLL_INTERVAL_MS
+    );
+  });
+
+  it('stops polling a settled request with no admitted call awaiting a receipt', () => {
+    for (const status of ['completed', 'failed', 'paused'] as const) {
+      expect(benchmarkProgressRefetchInterval(progress(status, {}, 0))).toBe(false);
+    }
+  });
+
+  it('keeps polling a settled request while an admitted call awaits a receipt', () => {
+    for (const status of ['completed', 'failed', 'paused'] as const) {
+      expect(benchmarkProgressRefetchInterval(progress(status, {}, 2))).toBe(
+        BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
+      );
+    }
   });
 });

@@ -26,6 +26,7 @@ import {
 } from './internal-service-auth.js';
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
+import { reportTrpcFailure } from './trpc-failure-report.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
 import {
@@ -1252,22 +1253,7 @@ app.use(
       path?: string;
       ctx?: Pick<TRPCContext, 'userId' | 'validatedSessionAccess'>;
     }) => {
-      const access = ctx?.validatedSessionAccess;
-      captureCloudAgentException(error, {
-        operation: path ?? 'trpc',
-        userId: ctx?.userId,
-        ...(access && {
-          sessionId: access.cloudAgentSessionId,
-          orgId: access.organizationId ?? '(personal)',
-        }),
-      });
-      logger.setTags({ path });
-      logger
-        .withFields({
-          error: error.message,
-          stack: error.stack,
-        })
-        .error('tRPC error');
+      reportTrpcFailure(error, path, ctx);
     },
     responseMeta: ({ errors }) => {
       // A service-token refusal already built the challenge and retry hints the client needs;

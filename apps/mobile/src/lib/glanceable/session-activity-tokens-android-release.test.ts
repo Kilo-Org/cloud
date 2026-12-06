@@ -135,7 +135,9 @@ describe('releasing a row written by an earlier process', () => {
     await releaseAndroidSessionToken('session-1');
 
     const deleted = mocks.unregister.mock.calls.flatMap(call =>
-      (call[0].registrations as { id: string }[]).map(row => row.id.slice(4, row.id.lastIndexOf(':')))
+      (call[0].registrations as { id: string }[]).map(row =>
+        row.id.slice(4, row.id.lastIndexOf(':'))
+      )
     );
     expect(deleted).toHaveLength(2);
     expect(deleted).toEqual(

@@ -65,9 +65,7 @@ beforeEach(() => {
           .map(([input]) => input)
           .filter(input => input.token === token);
         if (registered.length === 0) {
-          return [
-            { id: `reg:${token}:session-9`, updatedAt: '1', token, sessionId: 'session-9' },
-          ];
+          return [{ id: `reg:${token}:session-9`, updatedAt: '1', token, sessionId: 'session-9' }];
         }
         return registered.map(input => ({
           id: `reg:${token}:${String(input.sessionId ?? '')}`,

@@ -2733,14 +2733,14 @@ describe('warm needs-input answer', () => {
 describe('cold iOS background delivery', () => {
   const rows = new Map<string, { kind: string; organizationId: string | null }>();
 
-/** The tokens one unregister mock call names, in either wire form. */
-function unregisteredMockTokens(input: {
-  token?: string;
-  registrations?: { id: string }[];
-}): string[] {
-  if (input.token !== undefined) return [input.token];
-  return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
-}
+  /** The tokens one unregister mock call names, in either wire form. */
+  function unregisteredMockTokens(input: {
+    token?: string;
+    registrations?: { id: string }[];
+  }): string[] {
+    if (input.token !== undefined) return [input.token];
+    return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
+  }
   const native = {
     id: 'remote-activity',
     exists: true,

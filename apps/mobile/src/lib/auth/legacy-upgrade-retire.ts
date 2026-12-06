@@ -109,4 +109,3 @@ export async function tombstoneLegacyUpgradePushRegistration(
   await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY).catch(() => undefined);
   return true;
 }
-

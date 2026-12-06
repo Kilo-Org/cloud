@@ -21,10 +21,7 @@ const trpcMock = vi.hoisted(() => ({
 }));
 
 /** The tokens one unregister call names, in either wire form. */
-function unregisteredTokens(input: {
-  token?: string;
-  registrations?: { id: string }[];
-}): string[] {
+function unregisteredTokens(input: { token?: string; registrations?: { id: string }[] }): string[] {
   if (input.token !== undefined) return [input.token];
   return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
 }
@@ -137,11 +134,13 @@ function trackRemoteTokens(): Map<string, string | null> {
       return { success: true };
     }
   );
-  trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token?: string; registrations?: { id: string }[] }) => {
-    await Promise.resolve(undefined);
-    for (const token of unregisteredTokens(input)) rows.delete(token);
-    return { success: true };
-  });
+  trpcMock.unregisterActivityToken.mutate.mockImplementation(
+    async (input: { token?: string; registrations?: { id: string }[] }) => {
+      await Promise.resolve(undefined);
+      for (const token of unregisteredTokens(input)) rows.delete(token);
+      return { success: true };
+    }
+  );
   return rows;
 }
 
@@ -386,13 +385,15 @@ describe('delivery registerTokens', () => {
     await vi.waitFor(() => {
       expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalled();
     });
-    trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token?: string; registrations?: { id: string }[] }) => {
-      await Promise.resolve();
-      if (unregisteredTokens(input).includes('ExponentPushToken[failed-row]')) {
-        throw new Error('Request timed out');
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await Promise.resolve();
+        if (unregisteredTokens(input).includes('ExponentPushToken[failed-row]')) {
+          throw new Error('Request timed out');
+        }
+        return { success: true };
       }
-      return { success: true };
-    });
+    );
 
     const result = await getGlanceableDelivery().unregisterTokens('scope');
 
@@ -476,7 +477,9 @@ describe('delivery registerTokens', () => {
     setActiveToken('access-2', null);
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ registrations: [{ id: 'reg:token-1:', updatedAt: '1' }] });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [{ id: 'reg:token-1:', updatedAt: '1' }],
+    });
     expect(rows.size).toBe(0);
   });
 
@@ -672,11 +675,13 @@ describe('delivery registerTokens', () => {
     });
 
     const deleteGate = Promise.withResolvers<undefined>();
-    trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token?: string; registrations?: { id: string }[] }) => {
-      await deleteGate.promise;
-      for (const token of unregisteredTokens(input)) rows.delete(token);
-      return { success: true };
-    });
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await deleteGate.promise;
+        for (const token of unregisteredTokens(input)) rows.delete(token);
+        return { success: true };
+      }
+    );
     const cleanup = getGlanceableDelivery().unregisterTokens();
     getGlanceableDelivery().registerTokens(snapshot(), 'new-org', 'u1');
     await flushRegistration();

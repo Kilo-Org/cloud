@@ -63,13 +63,7 @@ import {
   type CloudflareDeployPins,
 } from '../constants';
 import * as schema from '../db/deploy-token-schema';
-import {
-  readConfig,
-  type Env,
-  type ManagerConfig,
-  type ManagerPrincipal,
-  type StsConfig,
-} from '../env';
+import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
@@ -77,20 +71,6 @@ import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../poli
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
-
-/**
- * The login the `/ci/minting` read uses. Its own `minting` identity only while its mode is `on`;
- * until then the refresher's, so staging the id and flipping the mode are separate deploys and
- * either order of version skew keeps minting working (README "Cloudflare deploy tokens").
- */
-export function mintingLogin(config: StsConfig): {
-  manager: ManagerConfig;
-  principal: ManagerPrincipal;
-} {
-  return config.mintingIdentityMode === 'on'
-    ? { manager: config.minting, principal: 'minting' }
-    : { manager: config.manager, principal: 'refresher' };
-}
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -325,7 +305,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #db: DeployTokenDatabase;
   readonly #audit: AuditLog;
   readonly #stream: string;
-  /** The `/ci/minting` read's client: the minting identity only while its mode is `on`. */
+  /** The `/ci/minting` read's client, logged in as the minting identity. */
   readonly #manager: InfisicalClient;
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
@@ -349,9 +329,8 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
-    const minting = mintingLogin(config);
-    this.#manager = new InfisicalClient(minting.manager, () =>
-      signManagerAssertion(env, config, minting.principal)
+    this.#manager = new InfisicalClient(config.minting, () =>
+      signManagerAssertion(env, config, 'minting')
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);

@@ -53,7 +53,6 @@ import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { DbMigrationLeaseGrantSchema, type DbMigrationLeaseGrant } from '../policy/schema';
-import { mintingLogin } from './DeployTokenDO';
 
 type DbMigrationLeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DbMigrationLeaseRow = typeof schema.dbMigrationLease.$inferSelect;
@@ -197,9 +196,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:db-migration-leases`;
-    const minting = mintingLogin(config);
-    this.#manager = new InfisicalClient(minting.manager, () =>
-      signManagerAssertion(env, config, minting.principal)
+    this.#manager = new InfisicalClient(config.minting, () =>
+      signManagerAssertion(env, config, 'minting')
     );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);

@@ -13,7 +13,6 @@ import {
   RegistrationSchema,
   cloudflareDeployGrant,
   effectivePolicy,
-  isLeaseDynamicGrant,
   isRegistrationDocument,
   policyFileProblems,
   vercelEnvironmentKey,
@@ -46,9 +45,6 @@ export type PolicySnapshotEntry = {
 };
 
 function dynamicKey(entry: DynamicGrant): string {
-  if (isLeaseDynamicGrant(entry)) {
-    return `${entry.grant}:${entry.maxTtlSeconds}:${entry.defaultTtlSeconds}:${entry.maxActive}`;
-  }
   if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
     return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}`;
   }

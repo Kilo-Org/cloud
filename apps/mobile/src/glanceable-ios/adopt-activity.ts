@@ -1,6 +1,7 @@
 import * as SecureStore from '@/lib/auth/secure-store';
 import { hasStoredMobileGrant } from '@/lib/auth/uts-session';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { isProtectedDataAvailable } from '@/lib/protected-data';
 
 // The adoption hands an update token straight to the delivery, and it runs from
 // the root layout's import. The route group that would otherwise install the
@@ -65,9 +66,13 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
   if (grant === false) {
     return { kind: 'signedOut' };
   }
-  if (grant === undefined) {
+  if (grant === undefined && isProtectedDataAvailable()) {
     return { kind: 'unreadable' };
   }
+  // A locked device cannot read the WHEN_UNLOCKED grant record, so the grant
+  // read answers nothing while the lock-readable identity hints above did.
+  // A push-started card is adopted under those hints; registration itself
+  // still waits for a credential the unlock can supply.
   return { kind: 'account', ctx: { userId, organizationId } };
 }
 

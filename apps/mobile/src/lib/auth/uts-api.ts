@@ -34,14 +34,6 @@ export function kiloApiAccessToken(scope: string, epoch = currentAuthEpoch()): P
   return mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch);
 }
 
-/** A token for one `kilo-api` scope, bound to the organization whose route reads it. */
-export function kiloApiOrganizationAccessToken(
-  organizationId: string,
-  scope: string,
-  epoch = currentAuthEpoch()
-): Promise<string> {
-  return mobileAccessToken(scope, kiloApiOrigin(), epoch, organizationId);
-}
 
 /** The Kilo tools server's resource identifier in the selected environment. */
 function kiloMcpOrigin(): string {

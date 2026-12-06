@@ -54,7 +54,7 @@ vi.mock('@/lib/config', () => ({
 // origin are what both reads below put on the wire.
 vi.mock('@/lib/auth/uts-api', () => ({
   kiloApiAccessToken: () => Promise.resolve('token'),
-  kiloApiOrganizationAccessToken: () => Promise.resolve('token'),
+  kiloApiAccessToken: () => Promise.resolve('token'),
 }));
 vi.mock('@/lib/auth/uts-gateway', () => ({
   fetchPersonalGatewayModels: () => fetch('https://api.example.com/api/v1/models'),

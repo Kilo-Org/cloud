@@ -1515,7 +1515,7 @@ export const userRouter = createTRPCRouter({
         )
         .orderBy(desc(device_sessions.last_seen_at));
 
-      return rows.map(row => ({
+      const sessions = rows.map(row => ({
         id: DeviceSessionIdSchema.parse(row.id),
         ...classifyDeviceSessionClient(row.user_agent),
         // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
@@ -1524,6 +1524,27 @@ export const userRouter = createTRPCRouter({
         last_seen_at: new Date(row.last_seen_at).toISOString(),
         isCurrent: row.id === ctx.deviceSessionId,
       }));
+
+      // A UTS bearer names its grant, not a legacy device session: without a
+      // row for it the list would claim no current session (or none at all)
+      // for every UTS sign-in. The current grant is the one UTS session this
+      // request can prove; revoking it is the client's own sign-out, which
+      // retires the grant at the issuer.
+      if (
+        ctx.userBearerFamily === 'uts' &&
+        ctx.utsGrant !== undefined &&
+        !sessions.some(session => session.id === ctx.utsGrant?.sid)
+      ) {
+        const issuedAt = new Date(ctx.utsGrant.issuedAt * 1000).toISOString();
+        sessions.unshift({
+          id: DeviceSessionIdSchema.parse(ctx.utsGrant.sid),
+          ...classifyDeviceSessionClient(ctx.headersList?.get('user-agent') ?? null),
+          created_at: issuedAt,
+          last_seen_at: issuedAt,
+          isCurrent: true,
+        });
+      }
+      return sessions;
     }),
 
   revokeDeviceSessionById: baseProcedure

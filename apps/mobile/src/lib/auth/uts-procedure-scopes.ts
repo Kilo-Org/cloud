@@ -310,8 +310,9 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.usageStats': 'kilo-api:organizations.read',
   'organizations.withMembers': 'kilo-api:organizations.read',
   'platformIntegrations.listSetupStatus': 'kilo-api:organizations.read',
+  // kilo-api:organizations.create
+  'organizations.create': 'kilo-api:organizations.create',
   // kilo-api:organizations.write
-  'organizations.create': 'kilo-api:organizations.write',
   'organizations.groups.create': 'kilo-api:organizations.write',
   'organizations.groups.delete': 'kilo-api:organizations.write',
   'organizations.groups.updateDetails': 'kilo-api:organizations.write',

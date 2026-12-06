@@ -3056,7 +3056,10 @@ export const cliSessionsV2Router = createTRPCRouter({
       };
     }),
 
-  delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
+  delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
+    .input(DeleteSessionInputSchema)
+    .mutation(async ({ ctx, input }) => {
     const { session_id } = input;
     const session = await findSessionWithAccessCheck(session_id, ctx);
     let cleanup: 'complete' | 'pending' = 'complete';

@@ -6,42 +6,21 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
 import { kiloApiOrigin } from './uts-api';
-import {
-  MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES,
-  mobileUtsProcedureScopes,
-} from './uts-procedures';
+import { mobileUtsProcedureScopes } from './uts-procedures';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-
 const operationEpoch = z.number().int();
 const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
 
-/**
- * The organization the person selected, from the same secure store the organization provider
- * writes. `null` for Personal, a blank value, or a read the keychain could not answer: the request
- * then mints a personal token and the receiver answers its own refusal.
- */
-async function selectedOrganizationId(): Promise<string | null> {
-  try {
-    // Loaded lazily like `./uts-session` below: an ordinary personal request must not pull the
-    // native keychain graph into its module graph.
-    const { getItemAsync } = await import('./secure-store');
-    const value = await getItemAsync(ORGANIZATION_STORAGE_KEY);
-    return value === null || value === '' ? null : value;
-  } catch {
-    return null;
-  }
-}
+
 
 /**
- * The headers for one request's operations, all of one scope. A request made only of
- * organization-bound procedures mints a token bound to the selected organization: the receiver
- * refuses a personal token there and a bound token everywhere else. Any other request, a Personal
- * selection, and an unreadable store stay personal.
+ * The headers for one request's operations, all of one scope. The personal grant
+ * serves organization procedures too: the receiver admits it there and decides by
+ * membership, so no organization-bound token is minted from it.
  */
 async function requestHeaders(
   scope: string,
@@ -57,13 +36,7 @@ async function requestHeaders(
   }
   // Resolve the native credential store only when a UTS request is sent.
   const { mobileAccessToken } = await import('./uts-session');
-  const organizationId = opList.every(op => MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES.has(op.path))
-    ? await selectedOrganizationId()
-    : null;
-  const token =
-    organizationId === null
-      ? await mobileAccessToken(scope, kiloApiOrigin(), epoch)
-      : await mobileAccessToken(scope, kiloApiOrigin(), epoch, organizationId);
+  const token = await mobileAccessToken(scope, kiloApiOrigin(), epoch);
   if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
     throw new MobileUtsError('superseded');
   }

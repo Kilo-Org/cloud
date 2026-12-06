@@ -84,13 +84,12 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
   expect(deps.fetch).not.toHaveBeenCalled();
 });
 
-it('mints an organization-bound token for a batch of organization-bound procedures', async () => {
+it('mints a personal token for an organization procedure', async () => {
   const client = createTRPCClient<MobileRouter>({
     links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
   deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
-  deps.mobileAccessToken.mockResolvedValue('organization-credential');
-  deps.getStoredValue.mockResolvedValue('organization-1');
+  deps.mobileAccessToken.mockResolvedValue('personal-credential');
   const epoch = currentAuthEpoch();
 
   await client.organizations.cloudAgentNext.getSession.query(
@@ -98,16 +97,15 @@ it('mints an organization-bound token for a batch of organization-bound procedur
     { context: { mobileAuthEpoch: epoch } }
   );
 
-  expect(deps.getStoredValue).toHaveBeenCalledWith('selected-organization');
+  expect(deps.getStoredValue).not.toHaveBeenCalled();
   expect(deps.mobileAccessToken).toHaveBeenCalledWith(
     'kilo-api:cloud-agent.sessions.read',
     'http://localhost:3000',
-    epoch,
-    'organization-1'
+    epoch
   );
 });
 
-it('mints a personal token for a policy procedure outside the organization-bound set', async () => {
+it('mints a personal token for a policy procedure in an organization router', async () => {
   const client = createTRPCClient<MobileRouter>({
     links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });

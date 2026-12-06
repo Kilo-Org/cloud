@@ -40,15 +40,12 @@ export const LATENCY_INGEST_SCOPE = 'latency-ingest:telemetry.write';
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
 
 /**
- * A scope the sign-in does not ask the grant for even though the link routes it. The
- * pending-interactions read is gated by its own server switch and is not granted in every
- * deployment; asking for it in the baseline grant turns that missing grant into a failed sign-in
- * for every scope. The link mints it on its own exchange, so a deployment that grants it admits
- * the read and one that does not refuses only that call.
+ * Scopes the sign-in does not ask the grant for even though the link routes them.
+ * Empty today: the pending-interactions read is part of the baseline grant, so a
+ * refresh can mint it (the organization-bound form still needs its own
+ * organization grant; the personal form the grant holds serves the personal read).
  */
-const DEFERRED_SCOPES: ReadonlySet<string> = new Set([
-  'kilo-api:cloud-agent.pending-interactions.read',
-]);
+const DEFERRED_SCOPES: ReadonlySet<string> = new Set();
 
 /**
  * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside

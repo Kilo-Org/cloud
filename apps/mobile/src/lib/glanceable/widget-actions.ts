@@ -8,6 +8,7 @@ import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -212,7 +213,14 @@ async function readPendingInteractions(organizationId: string | null, cloudAgent
         })
       : await trpcClient.cloudAgentNext.getPendingInteractions.query({ cloudAgentSessionId });
   } catch (error) {
-    if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
+    // The organization read needs an organization-bound grant this personal
+    // grant cannot mint: the receiver refuses it before the procedure runs.
+    // That refusal, like a missing scope, is not an account problem — the
+    // press matches nothing and is stale.
+    if (
+      (error instanceof MobileUtsError && error.code === 'invalid_scope') ||
+      isUnauthorizedTrpcError(error)
+    ) {
       return null;
     }
     throw error;

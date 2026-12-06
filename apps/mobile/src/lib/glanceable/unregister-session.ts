@@ -154,10 +154,28 @@ export async function deleteActivityTokens(
   const results = await Promise.all(
     tokens.map(async token => {
       try {
-        const observed = observationsFor(token, sessionId);
-        const answer = await trpcClient.user.unregisterActivityToken.mutate(
-          observed.length === 0 ? { token, sessionId } : { registrations: observed }
-        );
+        let observed = observationsFor(token, sessionId);
+        if (observed.length === 0) {
+          // A restart empties the observation map, and a UTS delivery grant
+          // retires only the registration version it names: read the current
+          // versions for this token (and session, when one is named) first.
+          const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+            activityTokens: [token],
+          });
+          observed = activity
+            .filter(row => sessionId === undefined || row.sessionId === sessionId)
+            .map(row => ({ id: row.id, updatedAt: row.updatedAt }));
+          if (observed.length === 0) {
+            // The server holds no row for it: already retired.
+            for (const record of records) {
+              record.delete(token);
+            }
+            return true;
+          }
+        }
+        const answer = await trpcClient.user.unregisterActivityToken.mutate({
+          registrations: observed,
+        });
         /* A versioned delete answers `success: false` when the row moved since it was observed.
            The token and its observation stay, so the caller keeps it for the reconciliation retry
            that reads the current version. */

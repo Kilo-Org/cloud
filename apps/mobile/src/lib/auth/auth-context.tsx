@@ -31,6 +31,7 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
+import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/logout-cleanup';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
@@ -197,6 +198,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         restore.store.publishMobileGrant(session, restore.epoch);
       } else {
         clearSystemSearchIndexOnSignedOutLaunch();
+        // A legacy-only install that upgraded to this build starts signed
+        // out with its previous account's Expo push row still live. Tombstone
+        // it (and retire the legacy credential) so the next sign-in of that
+        // account unregisters the row instead of receiving its notifications
+        // on a signed-out device indefinitely.
+        void tombstoneLegacyUpgradePushRegistration(
+          readCachedUserId(queryClient) ?? null
+        ).catch(() => undefined);
       }
       setCurrentDeepLinkUserId(session?.subject.userId ?? null);
       setUtsUserId(session?.subject.userId);

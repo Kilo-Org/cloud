@@ -120,26 +120,19 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<v
   await deleteStoredValue(storeKey(), storageOptions());
 }
 
-async function refresh(input: {
-  key: string;
-  refreshToken: string;
-  scope: string;
-  organizationId: string | null;
-}) {
-  const { key, refreshToken, scope, organizationId } = input;
+async function refresh(input: { key: string; refreshToken: string; scope: string }) {
+  const { key, refreshToken, scope } = input;
   const params = tokenSelection([scope]);
-  // A target-bound organization procedure needs the `org` claim; every other scope is personal
-  // and must not carry one, because the receiver refuses a bound token on a personal route.
-  if (organizationId !== null) {
-    params.set('org', organizationId);
-  }
+  // The grant is personal: the issuer binds a token to an organization only for a
+  // grant issued for that organization, never from an `org` refresh parameter.
+  // Organization procedures admit the personal token and decide by membership.
   params.set('grant_type', UTS_GRANT_TYPES.refreshToken);
   params.set('refresh_token', refreshToken);
   const response = await requestUtsTokens(key, params);
   if (response.refresh_token !== undefined) {
     throw new MobileUtsError('invalid_response');
   }
-  return readScopedTokens(response, [scope], organizationId);
+  return readScopedTokens(response, [scope]);
 }
 
 /**
@@ -417,16 +410,14 @@ async function renewAccess(input: {
   owner: Active;
   scope: string;
   cacheKey: string;
-  organizationId: string | null;
 }): Promise<string> {
-  const { owner, scope, cacheKey, organizationId } = input;
+  const { owner, scope, cacheKey } = input;
   const { session, epoch } = owner;
   try {
     const { subject, tokens } = await refresh({
       key: session.key,
       refreshToken: session.refreshToken,
       scope,
-      organizationId,
     });
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
@@ -468,17 +459,11 @@ async function renewAccess(input: {
   }
 }
 
-/**
- * A token for one scope, or for one organization and one scope when the caller names an
- * organization: the receiver refuses a bound token on a personal route, so the two are cached and
- * renewed apart.
- */
-// oxlint-disable-next-line max-params -- the link passes scope, origin, epoch, and organization positionally
+/** A token for one scope from the personal grant. */
 export async function mobileAccessToken(
   scope: string,
   origin: string,
-  epoch: number,
-  organizationId: string | null = null
+  epoch: number
 ): Promise<string> {
   const { environment } = mobileUtsConfig();
   if (active === undefined && !isSignOutTeardownActive()) {
@@ -496,14 +481,14 @@ export async function mobileAccessToken(
   ) {
     throw new MobileUtsError('resource_not_available');
   }
-  const cacheKey = organizationId === null ? scope : `${scope}#org:${organizationId}`;
+  const cacheKey = scope;
   const cached = owner.session.tokens.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt - 30_000) {
     return cached.value;
   }
   let promise = owner.renewals.get(cacheKey);
   if (promise === undefined) {
-    promise = renewAccess({ owner, scope, cacheKey, organizationId });
+    promise = renewAccess({ owner, scope, cacheKey });
     owner.renewals.set(cacheKey, promise);
   }
   const token = await promise;

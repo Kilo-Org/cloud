@@ -114,32 +114,27 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
   });
 
-  it('mints an organization-bound token apart from the personal one', async () => {
+  it('mints a personal scoped token and never names an organization on refresh', async () => {
     const epoch = currentAuthEpoch();
-    const organizationId = '00000000-0000-4000-8000-000000000009';
     publishMobileGrant(newSession(), epoch);
-    deps.requestUtsTokens.mockResolvedValue(
-      issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', organizationId)
-    );
+    deps.requestUtsTokens.mockResolvedValue(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE));
     await expect(
-      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, organizationId)
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
     ).resolves.toBeTypeOf('string');
     expect(deps.requestUtsTokens).toHaveBeenLastCalledWith(
       key,
       new URLSearchParams({
         scope: CLOUD_AGENT_SESSIONS_READ_SCOPE,
         resource: 'urn:kilo:service:kilo-api',
-        org: organizationId,
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
       })
     );
-    // The personal mint of the same scope is a separate cache entry and renewal.
-    deps.requestUtsTokens.mockResolvedValue(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE));
+    // A second mint of the same scope serves the cached token.
     await expect(
       mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
     ).resolves.toBeTypeOf('string');
-    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
   });
 
   it('only renews the selected resource and shares concurrent renewals of that scope', async () => {

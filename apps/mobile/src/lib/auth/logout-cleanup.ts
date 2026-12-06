@@ -16,7 +16,7 @@ import {
 } from '@/lib/glanceable/unregister-session';
 import { readCachedUserId } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
-import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
+import { AUTH_TOKEN_KEY, LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
 import { retireDeviceRemoteState } from '@/lib/auth/device-retire';
 
@@ -290,6 +290,44 @@ async function chainLogoutCleanupRecords(
     // A corrupt payload has nothing recoverable, so this write repairs it.
     await writeLogoutCleanupRecords(mutate(read.status === 'records' ? read.records : []));
   });
+}
+
+/**
+ * Tombstone the push registration of a legacy-only install that upgraded to
+ * the UTS-only build and starts signed out. The previous account's Expo push
+ * row stays live on the server until an authenticated call retires it, and
+ * the legacy credential that could have made that call is gone from this
+ * build: the record makes the next sign-in of that account retire the row
+ * through the ordinary reconciliation, and expires with the other records.
+ * Returns true when a legacy credential was present (and is now retired
+ * locally), so the caller runs this exactly once per upgrade.
+ */
+export async function tombstoneLegacyUpgradePushRegistration(
+  userId: string | null
+): Promise<boolean> {
+  let legacyToken: string | null;
+  try {
+    legacyToken = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  } catch {
+    return false;
+  }
+  if (legacyToken === null || legacyToken === '') {
+    return false;
+  }
+  await chainLogoutCleanupRecords(records => [
+    ...records.filter(record => record.userId !== userId),
+    {
+      userId,
+      pushTokens: [],
+      pushLookupPending: true,
+      needsActivityUnregister: false,
+      activityTokens: [],
+      activityRegistrations: [],
+      failedAt: Date.now(),
+    },
+  ]);
+  await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY).catch(() => undefined);
+  return true;
 }
 
 /**

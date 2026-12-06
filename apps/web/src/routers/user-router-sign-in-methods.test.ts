@@ -196,7 +196,7 @@ async function allowNonSsoSignInMethods(organizationId: string) {
     .where(eq(organizations.id, organizationId));
 }
 
-async function addProvider(userId: string, provider: 'github' | 'google') {
+async function addProvider(userId: string, provider: 'github' | 'google' | 'openai') {
   await db.insert(user_auth_provider).values({
     kilo_user_id: userId,
     provider,

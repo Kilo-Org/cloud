@@ -890,8 +890,8 @@ async function signInMethodChangeBinding(
   }
   // A UTS session outlives a rollback that stops serving UTS. In that state the
   // NextAuth provider start refuses a live UTS authority, so refuse here before
-  // a code is created and the proof is lost. OpenAI connects use the scoped
-  // route and stay available.
+  // a code is created and the proof is lost. OpenAI links bypass scopedReauth in
+  // the rollback NextAuth handler and stay available.
   if (
     change === 'link' &&
     provider !== 'openai' &&

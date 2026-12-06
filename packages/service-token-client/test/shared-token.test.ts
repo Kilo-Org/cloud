@@ -617,6 +617,79 @@ describe('shared exchanged token (D10)', () => {
       expect(calls.attempts).toBe(2);
     });
 
+    it('ignores a delayed cache read of a refused token even after a replacement landed', async () => {
+      const { cache, held, gated } = heldCache();
+      const { calls, exchange } = fakeExchange({ budget: 100 });
+      const settings = { jitterMs: 1, claim: false };
+      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+      const instance = new SharedExchangedToken(cache, { settings });
+
+      // Hold one cache read before invalidation starts so it captures the old token late.
+      gated.token = true;
+      const slowRead = instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      await until(() => held.token.length === 1);
+      gated.token = false;
+
+      const first = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(first).toMatchObject({ status: 'ok', report: { source: 'cache' } });
+      const refused = first.status === 'ok' ? first.token : '';
+      expect(await instance.invalidate(refused)).toBe(true);
+      const fresh = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(fresh).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+      const replacement = fresh.status === 'ok' ? fresh.token : '';
+      expect(replacement).not.toBe(refused);
+
+      // Release the delayed cache read: it must not overwrite the replacement in memory.
+      held.token[0]?.();
+      const slowOutcome = await slowRead;
+      expect(slowOutcome.status).toBe('ok');
+      expect(slowOutcome.status === 'ok' && slowOutcome.token).not.toBe(refused);
+      const after = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(after).toMatchObject({ status: 'ok', report: { source: 'memory' } });
+      expect(after.status === 'ok' && after.token).not.toBe(refused);
+      expect(calls.attempts).toBeGreaterThanOrEqual(2);
+    });
+
+    it('bounds a stalled cache delete in invalidate() by deadlineMs', async () => {
+      const { cache, held, gated } = heldCache();
+      const { exchange } = fakeExchange({ budget: 100 });
+      const settings = { jitterMs: 1, claim: false, deadlineMs: 50 };
+      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+      const instance = new SharedExchangedToken(cache, { settings });
+      const cached = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      const token = cached.status === 'ok' ? cached.token : '';
+
+      gated.deleted = true;
+      expect(await instance.invalidate(token)).toBe(true);
+      expect(held.deleted).toHaveLength(1);
+      // Release after return so no promise leaks.
+      held.deleted[0]?.();
+    });
+
+    it('refuses an exchange that returns an already-refused token', async () => {
+      const cache = fakeCache(0);
+      const sameToken = unsignedJwt({
+        ...DEPLOYMENT,
+        jti: 'stuck-token',
+        exp: nowSeconds() + 7200,
+        aud: AUDIENCE,
+        act: ACT,
+      });
+      const stuckExchange: Exchange = async () => ({ kind: 'token', token: sameToken });
+      const settings = { jitterMs: 1, claim: false };
+      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, stuckExchange);
+      const instance = new SharedExchangedToken(cache, { settings });
+      const cached = await instance.get(BASE_TOKEN, AUDIENCE, stuckExchange);
+      expect(cached).toMatchObject({ status: 'ok', report: { source: 'cache' } });
+      expect(await instance.invalidate(sameToken)).toBe(true);
+
+      const retried = await instance.get(BASE_TOKEN, AUDIENCE, stuckExchange);
+      expect(retried).toMatchObject({
+        status: 'failed',
+        detail: 'the exchanged token was already refused by STS',
+      });
+    });
+
     it('keeps the replacement and answers false while a refusal marker lives', async () => {
       const cache = fakeCache(0);
       const { exchange } = fakeExchange({ budget: 100 });

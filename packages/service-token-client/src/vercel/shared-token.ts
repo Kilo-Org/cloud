@@ -501,25 +501,31 @@ export class SharedExchangedToken {
     const key = await cacheKey(settings.keyPrefix, deployment, audience);
     const claimKey = `${key}:claim`;
     const owner = crypto.randomUUID();
-    const readShared = async (): Promise<Entry | null> => {
+    const isRefusedValue = (token: string): boolean =>
+      this.refusedTokens.has(token) || token === this.dropped.get(key)?.token;
+    const readShared = async (): Promise<{ entry: Entry; version: number } | null> => {
       const version = this.keyVersion.get(key) ?? 0;
       const entry = asEntry(await read(key), deployment, audience);
       if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= nowSeconds()) return null;
-      if ((this.keyVersion.get(key) ?? 0) !== version) return null;
-      if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(key)?.token) {
-        return null;
-      }
-      return entry;
+      return { entry, version };
     };
 
     const remembered = this.memory.get(key);
     if (remembered !== undefined && remembered.untilMs > clock.now()) {
       return finish('memory', remembered);
     }
-    const keep = (source: TokenSource, entry: Entry): SharedTokenResult => {
-      const ttl = cacheTtlSeconds(entry.exp, nowSeconds());
-      if (ttl !== null) this.remember(key, entry, ttl, true);
-      return finish(source, entry);
+    // Check epoch and refused status synchronously with no await before returning the token.
+    const keep = (
+      source: TokenSource,
+      found: { entry: Entry; version: number } | null
+    ): SharedTokenResult | null => {
+      if (found === null) return null;
+      if ((this.keyVersion.get(key) ?? 0) !== found.version || isRefusedValue(found.entry.token)) {
+        return null;
+      }
+      const ttl = cacheTtlSeconds(found.entry.exp, nowSeconds());
+      if (ttl !== null) this.remember(key, found.entry, ttl, true);
+      return finish(source, found.entry);
     };
     // A token this request exchanged: checked like a cached one, then kept in memory and, unless
     // memory-only, in the cache.
@@ -528,7 +534,7 @@ export class SharedExchangedToken {
       if (exchanged === null) {
         return fail('the exchanged token is not one STS accepts for this deployment and audience');
       }
-      if (this.refusedTokens.has(exchanged.token)) {
+      if (isRefusedValue(exchanged.token)) {
         return fail('the exchanged token was already refused by STS');
       }
       const ttl = cacheTtlSeconds(exchanged.exp, nowSeconds());
@@ -550,8 +556,8 @@ export class SharedExchangedToken {
         return finish('memory', afterDrop);
       }
     }
-    let entry = memoryOnly ? null : await readShared();
-    if (entry !== null) return keep('cache', entry);
+    let kept = memoryOnly ? null : keep('cache', await readShared());
+    if (kept !== null) return kept;
     const baseExp = baseClaims.exp;
     if (typeof baseExp !== 'number') return fail('the base token has no exp');
     if (baseExp - MIN_REMAINING_SECONDS <= nowSeconds()) {
@@ -571,8 +577,8 @@ export class SharedExchangedToken {
       return await adopt(attempt.token);
     }
     await wait(Math.floor(clock.random() * settings.jitterMs));
-    entry = await readShared();
-    if (entry !== null) return keep('cache_after_jitter', entry);
+    kept = keep('cache_after_jitter', await readShared());
+    if (kept !== null) return kept;
 
     let nextExchangeAt = clock.now();
     let markerMissing = false;
@@ -615,8 +621,8 @@ export class SharedExchangedToken {
       }
       await wait(Math.floor(pollMs / 2 + clock.random() * (pollMs / 2)));
       pollMs = Math.min(pollMs * 2, settings.pollMaxMs);
-      entry = await readShared();
-      if (entry !== null) return keep('poll', entry);
+      kept = keep('poll', await readShared());
+      if (kept !== null) return kept;
     }
     return fail('no token before the deadline');
   }

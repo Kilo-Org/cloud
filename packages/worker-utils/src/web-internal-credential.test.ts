@@ -351,4 +351,50 @@ describe('webInternalCredential', () => {
 
     expect(credential).toEqual({ kind: 'unavailable', reason: 'secret_missing' });
   });
+
+  it('honors an aborted signal on the legacy secret read (pre-aborted, sync abort, and pending abort)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unread = vi.fn(async () => 'shared-secret');
+    expect(
+      await webInternalCredential(
+        { WEB_INTERNAL_AUTH: 'legacy' },
+        STS_WEB_SCIM_SYNC,
+        { header: 'x-internal-api-key', secret: unread },
+        undefined,
+        { signal: AbortSignal.abort() }
+      )
+    ).toEqual({ kind: 'unavailable', reason: 'secret_missing' });
+    expect(unread).not.toHaveBeenCalled();
+
+    const syncController = new AbortController();
+    const never = Promise.withResolvers<string>();
+    expect(
+      await webInternalCredential(
+        { WEB_INTERNAL_AUTH: 'legacy' },
+        STS_WEB_SCIM_SYNC,
+        {
+          header: 'x-internal-api-key',
+          secret: () => {
+            syncController.abort();
+            return never.promise;
+          },
+        },
+        undefined,
+        { signal: syncController.signal }
+      )
+    ).toEqual({ kind: 'unavailable', reason: 'secret_missing' });
+
+    const pendingController = new AbortController();
+    const pending = Promise.withResolvers<string>();
+    const reading = webInternalCredential(
+      { WEB_INTERNAL_AUTH: 'legacy' },
+      STS_WEB_SCIM_SYNC,
+      { header: 'x-internal-api-key', secret: () => pending.promise },
+      undefined,
+      { signal: pendingController.signal }
+    );
+    pendingController.abort();
+    expect(await reading).toEqual({ kind: 'unavailable', reason: 'secret_missing' });
+    pending.reject(new Error('late failure after abort'));
+  });
 });

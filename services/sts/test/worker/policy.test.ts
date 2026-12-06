@@ -76,9 +76,9 @@ const GATEWAY_STAGING_AUDIENCES = [
 ];
 
 /**
- * The four database URLs web and ai-gateway read from their own bundles in staging and production
- * (decision D67): the primary of packages/db/src/database-url.ts, then the read replicas of
- * packages/web-shared/src/lib/read-replicas.ts.
+ * The four database URLs of decision D67: the primary of packages/db/src/database-url.ts, then
+ * the read replicas of packages/web-shared/src/lib/read-replicas.ts. Production grants them to
+ * web and ai-gateway; web also grants them in staging, where both read environment values.
  */
 const DATABASE_URL_SECRETS = [
   'POSTGRES_URL',
@@ -87,7 +87,7 @@ const DATABASE_URL_SECRETS = [
   'POSTGRES_REPLICA_EU_URL_2',
 ];
 
-/** Secrets the web policy grants everywhere and the ai-gateway policy grants in staging alone. */
+/** The shared-key and database secrets the web policy grants in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_CUSTOM_STAGING_SECRETS = [
   ...APP_SECRETS,
@@ -1509,7 +1509,7 @@ secrets: [APP_TWO_SECRET]
       environments: ['staging', 'production'],
       audiences: GATEWAY_STAGING_AUDIENCES,
       scopes: GATEWAY_STAGING_SCOPES,
-      secrets: APP_SECRETS,
+      secrets: [],
       dynamic: [],
       environmentGrants: {},
     });
@@ -1603,7 +1603,7 @@ describe('dual-accept grants of the shipped policies', () => {
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
         audiences: production ? GATEWAY_PRODUCTION_AUDIENCES : GATEWAY_STAGING_AUDIENCES,
         scopes: production ? GATEWAY_PRODUCTION_SCOPES : GATEWAY_STAGING_SCOPES,
-        secrets: production ? GATEWAY_PRODUCTION_SECRETS : APP_SECRETS,
+        secrets: production ? GATEWAY_PRODUCTION_SECRETS : [],
       });
     }
   );
@@ -1645,23 +1645,34 @@ describe('dual-accept grants of the shipped policies', () => {
 });
 
 describe('database URL grants of the shipped policies (decision D67)', () => {
-  it.each(['staging', 'production'] as const)(
-    'grants exactly the four database URLs to web and ai-gateway and to no other policy in %s',
-    environment => {
-      for (const workload of ['web', 'ai-gateway']) {
-        expect(
-          policyFor(environment, workload)?.secrets.filter(name => name.startsWith('POSTGRES_'))
-        ).toEqual(DATABASE_URL_SECRETS);
-      }
+  it('grants the four database URLs to web alone in staging', () => {
+    expect(
+      policyFor('staging', 'web')?.secrets.filter(name => name.startsWith('POSTGRES_'))
+    ).toEqual(DATABASE_URL_SECRETS);
+    // The gateway enrolls bundle names only on its confirmed production target.
+    expect(policyFor('staging', 'ai-gateway')?.secrets).toEqual([]);
+    expect(
+      policyIndex
+        .forEnvironment('staging')
+        .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
+        .map(policy => policy.workload)
+    ).toEqual(['web']);
+  });
+
+  it('grants the four database URLs to web and ai-gateway in production', () => {
+    for (const workload of ['web', 'ai-gateway']) {
       expect(
-        policyIndex
-          .forEnvironment(environment)
-          .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
-          .map(policy => policy.workload)
-          .sort()
-      ).toEqual(['ai-gateway', 'web']);
+        policyFor('production', workload)?.secrets.filter(name => name.startsWith('POSTGRES_'))
+      ).toEqual(DATABASE_URL_SECRETS);
     }
-  );
+    expect(
+      policyIndex
+        .forEnvironment('production')
+        .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(['ai-gateway', 'web']);
+  });
 });
 
 const WORKFLOW_EXCHANGE_WORKERS = [

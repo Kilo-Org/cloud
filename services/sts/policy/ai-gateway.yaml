@@ -41,17 +41,15 @@ scopes:
 # signed benchmark cases. Those are production grants: both Workers serve production only.
 # It asks the Notifications Worker (production only) to push organization low-balance alerts
 # (notifications:low-balance.dispatch), a production grant; it holds no notifications:internal.call,
-# which names only the web app. INTERNAL_API_SECRET, the custom staging target only. No staging
-# STS reader is proven yet, so the staging deployment keeps its environment values; the grant
-# stays for the reader cutover. Production enrolls no such name
-# (GATEWAY_PRODUCTION_SECRET_NAMES); re-admitting the shared key there needs this grant restored
-# first, because production reads every enrolled name over STS.
-# The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
-# (packages/db/src/database-url.ts), and the three read replica URLs of
-# packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
-# connects with. A granted name that comes back `missing` is a configuration error for the
-# reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
-# primary.
+# which names only the web app. The custom staging target grants no secrets: the gateway reads
+# bundle names only in a confirmed Vercel production deployment
+# (packages/web-shared/src/lib/config.server.ts, gatewayUsesStsSecrets), so staging serves every
+# name from the project's environment values. Production reads the four database URLs (decision
+# D67) from the bundle: POSTGRES_URL, the primary (packages/db/src/database-url.ts), and the three
+# read replica URLs of packages/web-shared/src/lib/read-replicas.ts, which
+# packages/web-shared/src/lib/drizzle.ts connects with. A granted name that comes back `missing` is
+# a configuration error for the reader to report: a missing EU replica keeps today's behaviour and
+# never routes EU reads to the primary.
 environmentGrants:
   custom:env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV:
     audiences:
@@ -70,12 +68,7 @@ environmentGrants:
       - uts-feed:revocation.read
       - uts:pats.lookup
       - uts:bot-keys.lookup
-    secrets:
-      - INTERNAL_API_SECRET
-      - POSTGRES_URL
-      - POSTGRES_REPLICA_US_URL
-      - POSTGRES_REPLICA_EU_URL
-      - POSTGRES_REPLICA_EU_URL_2
+    secrets: []
   production:
     audiences:
       - byok-kms

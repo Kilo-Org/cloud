@@ -34,10 +34,11 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   cookie. The Jest setup applies the same value to this app's tests.
   `NEXTAUTH_SECRET` must stay granted in `services/sts/policy/ai-gateway.yaml` and enrolled in
   `packages/web-shared/src/lib/ai-gateway/production-secret-names.ts`: the exact production
-  target reads it from the STS bundle to verify HS256 bearer tokens, while the
-  `kilocode-ai-gateway` project's environment value serves every other target, because no
-  staging STS reader has been proven. It is no longer checked at boot, so a missing value shows
-  up as every bearer token being refused.
+  target reads it from the STS bundle to verify HS256 bearer tokens. The deployed staging and
+  preview targets keep the `kilocode-ai-gateway` project's environment value; local development
+  reads the web app's env files through `scripts/dev.sh`, which links `apps/web`'s `.env*` files
+  (repo-root fallback) and lets an exported variable win. It is no longer checked at boot, so a
+  missing value shows up as every bearer token being refused.
 - `next.config.mjs` also inlines `KILO_STS_WORKLOAD=ai-gateway`, the workload
   STS grants the secure-proxy forward scope and the web internal sender scopes
   to; a build without it sends nothing rather than ask for a token it cannot

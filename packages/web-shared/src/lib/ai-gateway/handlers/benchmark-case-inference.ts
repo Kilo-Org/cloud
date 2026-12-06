@@ -39,12 +39,15 @@ export function handleBenchmarkCaseInferenceMetadata(): Response {
   if (!mode?.sts || process.env.VERCEL_ENV !== 'production') {
     return new Response(null, { status: 404 });
   }
-  return Response.json({
-    resource,
-    authorization_servers: [issuer],
-    bearer_methods_supported: ['header'],
-    scopes_supported: [scope],
-  });
+  return Response.json(
+    {
+      resource,
+      authorization_servers: [issuer],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [scope],
+    },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
 }
 
 const API_PATH: Record<BenchmarkInferenceApi, string> = {

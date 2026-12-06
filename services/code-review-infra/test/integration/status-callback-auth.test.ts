@@ -22,7 +22,7 @@ function binding(answer: (request: MintRequest) => MintResult) {
       status: 'ok' as const,
       workload: 'kilo-code-review-worker',
       environment: 'production' as const,
-      etag: '"fixture"',
+      etag: '"0123456789abcdef"',
       stale: false,
       fetchedAt: '2026-11-27T00:00:00.000Z',
       secrets: { CODE_REVIEW_CALLBACK_TOKEN_SECRET: { value: SECRET, version: 1 } },

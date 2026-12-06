@@ -88,6 +88,9 @@ const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
   staging: 'https://staging-app.kilo.ai',
 };
 
+/** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
+const WEB_CANARY_PATH = '/api/internal/sts-canary';
+
 const LOOPBACK_WEB_HOSTS: Readonly<Record<string, true>> = {
   localhost: true,
   '127.0.0.1': true,
@@ -109,7 +112,7 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
     return null;
   }
   if (
-    url.pathname !== STS_CANARY_VERIFY_PATH ||
+    url.pathname !== WEB_CANARY_PATH ||
     url.search !== '' ||
     url.hash !== '' ||
     url.username !== '' ||
@@ -123,7 +126,7 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
     url.protocol === 'http:' &&
     url.port !== '' &&
     Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
-  return url.origin === canonical || loopback ? `${url.origin}${STS_CANARY_VERIFY_PATH}` : null;
+  return url.origin === canonical || loopback ? `${url.origin}${WEB_CANARY_PATH}` : null;
 }
 
 /** One client per isolate, keyed by the binding, so every run after the first reuses its token. */

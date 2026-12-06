@@ -14,8 +14,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
   // The erase route admits only STS, so a local test run targets the loopback Worker the
-  // development token goes to.
-  SESSION_SYNC_WORKER_URL: 'http://127.0.0.1:8820',
+  // development token goes to; a production test names the canonical origin it pins.
+  get SESSION_SYNC_WORKER_URL() {
+    return process.env.SESSION_SYNC_WORKER_URL_FOR_TEST ?? 'http://127.0.0.1:8820';
+  },
 }));
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
@@ -55,7 +57,9 @@ import { handleCliV2Sessions } from '@/lib/user/deletion-queue/handlers/cli-v2';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const INGEST_BASE = 'https://test-ingest.example.com/api/session/';
-const SYNC_BASE = 'http://127.0.0.1:8820/internal/users/';
+const SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
+const syncBase = () =>
+  `${process.env.SESSION_SYNC_WORKER_URL_FOR_TEST ?? 'http://127.0.0.1:8820'}/internal/users/`;
 const SYNC_ERASURE_PROGRESS = { provider_ref: 'session-sync:accepted' };
 const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
 const originalBoundedTokenFlag = process.env[boundedTokenFlag];
@@ -74,6 +78,8 @@ afterEach(() => {
 describe('handleCliV2Sessions', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
+    // Every run mints; a test asserting a refusal resets this itself.
+    jest.mocked(stsCallerToken).mockReset().mockResolvedValue('session-sync-token');
     mockDeletionFetch();
   });
 
@@ -95,13 +101,17 @@ describe('handleCliV2Sessions', () => {
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
         SESSION_INGEST_WORKER_URL_FOR_TEST: SESSION_INGEST_PRODUCTION_ORIGIN,
+        SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
       });
       const fixtureBearer = 'synthetic-workload-assertion';
       const mint = jest.mocked(stsCallerToken).mockReset();
       if (scenario === 'mint-failed') {
-        mint.mockRejectedValueOnce(new Error('FixtureMintFailure'));
-      } else if (scenario === 'authorized') {
-        mint.mockResolvedValueOnce(fixtureBearer);
+        // The erase call mints first; the leaf credential is the one that fails.
+        mint
+          .mockResolvedValueOnce('session-sync-token')
+          .mockRejectedValueOnce(new Error('FixtureMintFailure'));
+      } else {
+        mint.mockResolvedValue(fixtureBearer);
       }
       const user = await insertTestUser();
       const sessionId = newSessionId('scoped-delete');
@@ -127,7 +137,7 @@ describe('handleCliV2Sessions', () => {
       });
 
       const outcome = await handleCliV2Sessions({ request, step: runningStep(), context });
-      const syncUrl = `${SYNC_BASE}${encodeURIComponent(user.id)}/erase`;
+      const syncUrl = `${syncBase()}${encodeURIComponent(user.id)}/erase`;
       expect(fetchSpy).toHaveBeenCalledWith(syncUrl, expect.objectContaining({ method: 'POST' }));
       if (scenario === 'empty') {
         expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
@@ -180,6 +190,7 @@ describe('handleCliV2Sessions', () => {
         ...process.env,
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
+        SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
       };
       delete env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH;
       if (mode !== undefined) env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH = mode;
@@ -190,7 +201,7 @@ describe('handleCliV2Sessions', () => {
       await insertSession(user.id, sessionId);
       const fixtureBearer = `synthetic-workload-assertion-${mode ?? 'unset'}`;
       const mint = jest.mocked(stsCallerToken).mockReset();
-      mint.mockResolvedValueOnce(fixtureBearer);
+      mint.mockResolvedValue(fixtureBearer);
       mockDeletionFetch(async () => {
         await deleteSessionRow(user.id, sessionId);
         return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
@@ -220,6 +231,7 @@ describe('handleCliV2Sessions', () => {
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       SESSION_INGEST_WORKER_URL_FOR_TEST: 'https://untrusted-ingest.example.com',
+      SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
     });
     const user = await insertTestUser();
     const sessionId = newSessionId('untrusted-origin');
@@ -316,7 +328,7 @@ describe('handleCliV2Sessions', () => {
 
     expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
     expect(fetchSpy).toHaveBeenCalledWith(
-      `${SYNC_BASE}${encodeURIComponent(user.id)}/erase`,
+      `${syncBase()}${encodeURIComponent(user.id)}/erase`,
       expect.objectContaining({
         method: 'POST',
         headers: { Authorization: 'Bearer session-sync-token' },
@@ -843,8 +855,8 @@ describe('handleCliV2Sessions', () => {
       })
     ).resolves.toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
     expect(fetchSpy.mock.calls.map(([input, init]) => [String(input), init?.body])).toEqual([
-      [`${SYNC_BASE}${encodeURIComponent(user.id)}/erase`, undefined],
-      [`${SYNC_BASE}${encodeURIComponent(user.id)}/erase`, undefined],
+      [`${syncBase()}${encodeURIComponent(user.id)}/erase`, undefined],
+      [`${syncBase()}${encodeURIComponent(user.id)}/erase`, undefined],
     ]);
   });
 
@@ -999,7 +1011,7 @@ function mockIngestDelete(userId: string, onDelete?: () => void) {
 
 function mockDeletionFetch(ingest?: typeof fetch) {
   return jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    if (String(input).startsWith(SYNC_BASE)) return new Response(null, { status: 202 });
+    if (String(input).startsWith(syncBase())) return new Response(null, { status: 202 });
     if (!ingest) throw new Error(`unexpected fetch ${String(input)}`);
     return ingest(input, init);
   });

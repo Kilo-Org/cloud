@@ -1529,7 +1529,9 @@ describe('writer destination pin', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(msg.ack).not.toHaveBeenCalled();
     expect(msg.retry).toHaveBeenCalledOnce();
-    expect(processingLogs()).toEqual([
+    expect(
+      processingLogs().filter(log => log.event === 'usage_ingest_processing')
+    ).toEqual([
       expect.objectContaining({ reason: 'missing_config', queue_action: 'retry' }),
     ]);
   });

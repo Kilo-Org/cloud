@@ -963,6 +963,7 @@ describe('fetchSessionMessages', () => {
 describe('fetchSessionMessagesPage', () => {
   beforeEach(() => {
     mockFetch.mockReset();
+    mockCaptureException.mockReset();
     mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 

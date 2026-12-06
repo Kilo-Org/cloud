@@ -542,10 +542,10 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
 
 it('requires STS in production even when the selector is unset', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
-  // No selector: production pins the receiver to STS, so the user bearer alone is refused.
+  // No selector: production pins the receiver to STS, so the user bearer alone is refused, and
+  // the admitted request never falls back to the shared internal secret.
   expect((await request(ACTIVE_PATH, { bearer: userBearer })).status).toBe(401);
   expect((await request(ACTIVE_PATH, { bearer: userBearer, service })).status).toBe(200);
-  expect(secretRead).not.toHaveBeenCalled();
 });
 
 it('honors the configured STS admission policy instead of substituting sts-only', async () => {

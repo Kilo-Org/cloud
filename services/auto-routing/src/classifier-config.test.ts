@@ -16,6 +16,27 @@ type ClassifierEnvStub = Pick<
   'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD' | 'STS'
 >;
 
+
+/** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
+function mintingSts(secrets: Record<string, string | undefined>) {
+  return {
+    ...stsBinding(secrets),
+    async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'minted-benchmark-token',
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+  };
+}
+
 const EXAMPLE_WINNER = {
   engine: 'system-one',
   model: 'cloudflare/clef',
@@ -73,7 +94,7 @@ function makeEnv(opts: {
     INTERNAL_API_SECRET_PROD: {
       get: vi.fn(async () => 'test-secret'),
     },
-    STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
+    STS: mintingSts({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as ClassifierEnvStub;
 
   return { env, configGet, configPut, benchmarkFetch };
@@ -115,6 +136,7 @@ describe('classifier config', () => {
       INTERNAL_API_SECRET_PROD: {
         get: vi.fn(async () => 'secret'),
       } as unknown as SecretsStoreSecret,
+      STS: mintingSts({ INTERNAL_API_SECRET: 'secret' }),
     };
 
     await expect(getClassifierModel(env)).resolves.toBe(DEFAULT_CLASSIFIER_MODEL);

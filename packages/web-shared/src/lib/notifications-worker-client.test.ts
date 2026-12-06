@@ -1,4 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -558,6 +559,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   // The client resolves its switches at import time; load it after mocking config.
   function load(lowBalanceAuth: string | undefined, webAuth?: string, url = origin) {
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
       NOTIFICATIONS_WORKER_URL: url,
       NOTIFICATIONS_SENDER_AUTH: webAuth,
       NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: lowBalanceAuth,
@@ -568,15 +570,17 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   it('sends the registered gateway scope only for the low_balance body', async () => {
     const client = await load('sts', undefined, `${origin}/`);
     await client.dispatchLowBalancePush(lowBalanceInput);
-    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+    // The ai-gateway build cannot hold the web-only dispatch scope, so a spend_alert from it
+    // sends nothing.
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(false);
 
     expect(mint).toHaveBeenCalledTimes(1);
     expect(mint).toHaveBeenCalledWith('production', {
       audience: 'notifications',
       scope: 'notifications:low-balance.dispatch',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [[url, lowBalance], [, spendAlert]] = fetchMock.mock.calls;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [[url, lowBalance]] = fetchMock.mock.calls;
     expect(url).toBe(`${origin}/internal/v1/dispatch`);
     expect(JSON.parse(lowBalance.body as string)).toEqual({
       kind: 'low_balance',
@@ -585,13 +589,27 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(lowBalance.headers.Authorization).toBe('Bearer fixture-token');
     expect(lowBalance.headers['X-Internal-Secret']).toBeUndefined();
     expect(lowBalance.redirect).toBe('error');
+  });
+
+  it('sends a spend_alert from the web build under the internal-call scope', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts', `${origin}/`);
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, spendAlert] = fetchMock.mock.calls[0];
     expect(JSON.parse(spendAlert.body as string)).toEqual({
       kind: 'spend_alert',
       ...spendAlertInput,
     });
-    expect(spendAlert.headers['X-Internal-Secret']).toBe('internal-secret');
-    expect(spendAlert.headers.Authorization).toBeUndefined();
-    expect(spendAlert.redirect).toBeUndefined();
+    expect(spendAlert.headers.Authorization).toBe('Bearer fixture-token');
+    expect(spendAlert.headers['X-Internal-Secret']).toBeUndefined();
+    expect(spendAlert.redirect).toBe('error');
   });
 
   it.each([undefined, '', 'legacy', 'sts'])(

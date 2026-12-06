@@ -1057,7 +1057,8 @@ describe('case inference route drain under a real execution context', () => {
     if (!reader) throw new Error('no body');
     expect((await reader.read()).done).toBe(false);
     await reader.cancel();
-    expect(background).toHaveLength(1);
+    // The request drain and any STS token keep-alive both run under waitUntil.
+    expect(background.length).toBeGreaterThanOrEqual(1);
     await Promise.all(background);
     expect(finished).toBe(true);
     expect(pulled).toBeGreaterThan(3);

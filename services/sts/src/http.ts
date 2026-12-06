@@ -170,10 +170,13 @@ type BodyReadResult =
   | { status: 'too_large' }
   | { status: 'timed_out' };
 
+const BODY_TIMED_OUT = Symbol('body read timed out');
+
 /**
  * Reads a request body up to `limit` bytes and stops reading past it, so a chunked body with no
  * Content-Length cannot make the isolate buffer it. Bounded by `timeoutMs`: a body that has not
- * finished arriving by then is cancelled and reported as `timed_out`.
+ * finished arriving by then has its reader cancelled and is reported as `timed_out`. The deadline
+ * is raced against each `read()`, so a stream that never settles cannot hold the request open.
  */
 export async function readCappedText(
   request: Request,
@@ -182,36 +185,34 @@ export async function readCappedText(
 ): Promise<BodyReadResult> {
   const declared = Number(request.headers.get('content-length') ?? '0');
   if (declared > limit) {
-    await request.body?.cancel();
+    void request.body?.cancel().catch(() => undefined);
     return { status: 'too_large' };
   }
   if (request.body === null) return { status: 'ok', text: '' };
+  const reader = request.body.getReader();
   const decoder = new TextDecoder();
   let total = 0;
   let text = '';
-  let tooLarge = false;
-  // Aborting the pipe cancels the request body, so a stalled upload stops consuming the request.
-  const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), timeoutMs);
+  const deadline = Promise.withResolvers<typeof BODY_TIMED_OUT>();
+  const timer = setTimeout(() => {
+    deadline.resolve(BODY_TIMED_OUT);
+    // Abandon the upload; a cancel that never settles must not keep the route waiting.
+    void reader.cancel().catch(() => undefined);
+  }, timeoutMs);
   try {
-    await request.body.pipeTo(
-      new WritableStream<Uint8Array>({
-        write(chunk: unknown) {
-          if (!(chunk instanceof Uint8Array)) throw new TypeError('request body is not bytes');
-          total += chunk.byteLength;
-          if (total > limit) {
-            tooLarge = true;
-            throw new Error('request body above the limit');
-          }
-          text += decoder.decode(chunk, { stream: true });
-        },
-      }),
-      { signal: timeout.signal }
-    );
-  } catch (error) {
-    if (tooLarge) return { status: 'too_large' };
-    if (timeout.signal.aborted) return { status: 'timed_out' };
-    throw error;
+    for (;;) {
+      const next = await Promise.race([reader.read(), deadline.promise]);
+      if (next === BODY_TIMED_OUT) return { status: 'timed_out' };
+      if (next.done) break;
+      const chunk: unknown = next.value;
+      if (!(chunk instanceof Uint8Array)) throw new TypeError('request body is not bytes');
+      total += chunk.byteLength;
+      if (total > limit) {
+        void reader.cancel().catch(() => undefined);
+        return { status: 'too_large' };
+      }
+      text += decoder.decode(chunk, { stream: true });
+    }
   } finally {
     clearTimeout(timer);
   }

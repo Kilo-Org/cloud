@@ -249,14 +249,15 @@ describe('invalidateOrganizationSessionAccess, pinned sender', () => {
   });
 
   test('an error response names the status and the endpoint and cancels its unread body', async () => {
-    const capture = jest.requireMock<{ captureException: jest.Mock }>('@sentry/nextjs')
-      .captureException;
-    capture.mockClear();
     const response = new Response('cache unavailable', { status: 503 });
     const cancel = jest.spyOn(response.body as ReadableStream, 'cancel');
     mockFetch.mockResolvedValue(response);
     mockTokenGet.mockResolvedValue(TOKEN);
     const client = await loadClient({});
+    // Read after the reset: `loadClient` reloads the registry, so this is the instance the
+    // client itself imported.
+    const capture = jest.requireMock<{ captureException: jest.Mock }>('@sentry/nextjs')
+      .captureException;
 
     await expect(
       client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID)

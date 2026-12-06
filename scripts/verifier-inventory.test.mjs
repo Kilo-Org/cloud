@@ -298,10 +298,10 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'verify-library': 1 },
     pins: ["'@kilocode/verify'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
-    reason: `${sharedWeb}: verifies the scoped benchmark workload; the legacy HMAC is checked through the shared assignment verifier, not a local comparison`,
+  'packages/web-shared/src/lib/ai-gateway/handlers/production-sts-route.ts': {
+    reason: `${sharedWeb}: the extracted production-only STS route verifier shared by the Auto Routing and Benchmark gateway routes`,
     signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'"],
+    pins: ['export function productionStsRoute(', "'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {
     reason: sharedWeb,

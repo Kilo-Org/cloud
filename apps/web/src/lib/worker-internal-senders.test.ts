@@ -56,6 +56,7 @@ const ALWAYS_STS: Record<string, true> = {
 /** Edges that still keep a switch: Vercel production ignores theirs. */
 const PRODUCTION_PINNED: Record<string, true> = {
   WEBHOOK_AGENT_INGEST_SENDER_AUTH: true,
+  NOTIFICATIONS_SENDER_AUTH: true,
 };
 const URLS = {
   SECURITY_SYNC_WORKER_URL: 'https://security-sync.kilosessions.ai',
@@ -715,8 +716,11 @@ describe.each(EDGES.filter(edge => edge.variable === 'security sync sender'))(
 );
 
 describe.each(
-  EDGES.filter(edge =>
-    ['security auto-analysis sender', 'session sync user erase sender'].includes(edge.variable)
+  EDGES.filter(
+    edge =>
+      // `apps/web` installs one sender for both edges; its legacy arm is gone, so the
+      // shared origin checks run on the sts path only.
+      ['security auto-analysis sender', 'session sync user erase sender'].includes(edge.variable)
   )
 )('$name production origin', edge => {
   const variable =
@@ -772,18 +776,6 @@ describe.each(
     expect(init?.redirect).toBe('error');
   });
 
-  test('explicit legacy outside production still works at the configured origin', async () => {
-    setRuntime(STAGING);
-    mockFetch.mockImplementation(async () => edge.answer());
-    const call = await load(edge, 'legacy', SECRET, { [variable]: 'https://other.example.test' });
-    await call();
-
-    expect(mockMint).not.toHaveBeenCalled();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const [url, init] = mockFetch.mock.calls[0] ?? [];
-    expect(String(url)).toBe(edge.url.replace(origin, 'https://other.example.test'));
-    expect(new Headers(init?.headers).get(edge.legacyHeader)).toBe(SECRET);
-  });
 });
 
 describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_SENDER_AUTH'))(

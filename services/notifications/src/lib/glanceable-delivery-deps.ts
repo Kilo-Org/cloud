@@ -2,7 +2,8 @@ import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snap
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import {
   productionWebInternalAuth,
@@ -50,6 +51,16 @@ export function selectWidgetTargets<
     }
   }
   return [...newest.values()];
+}
+
+// The generated Env declares the SecretsBroker binding as a plain `Service` and does not know the
+// sender switch; declare both here, beside their only use, so the snapshot credential does not
+// depend on `bindings.d.ts` being part of the compilation.
+declare global {
+  interface Env {
+    GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
+    STS?: Service & BundleBinding & MintBinding;
+  }
 }
 
 /**

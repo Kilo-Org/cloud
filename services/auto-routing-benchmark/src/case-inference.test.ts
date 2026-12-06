@@ -240,7 +240,11 @@ describe('case inference handler', () => {
       }
     );
     expect(response.status).toBe(200);
-    expect(seen).toBe(controller.signal);
+    expect(seen).toBeDefined();
+    // `Request.signal` is the request's own follower of the caller's controller.
+    expect(seen?.aborted).toBe(false);
+    controller.abort();
+    expect(seen?.aborted).toBe(true);
   });
 
   it('reports a mint failure as infrastructure without making a gateway call or falling back', async () => {

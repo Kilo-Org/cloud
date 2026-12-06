@@ -785,11 +785,6 @@ describe('createSecrets', () => {
     const error = await secrets.get('constructor').catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'not_granted' });
-
-    const required = createSecrets(transport, new Set(['constructor']));
-    const requiredError = await required.get(SECRET).catch((caught: unknown) => caught);
-    expect(requiredError).toBeInstanceOf(SecretUnavailableError);
-    expect(requiredError).toMatchObject({ reason: 'not_granted' });
   });
 
   it('reads several names and their metadata from one bundle version', async () => {

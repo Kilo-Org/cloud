@@ -2,6 +2,7 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -225,10 +226,12 @@ describe('contracts', () => {
 
 describe('verifyServiceToken', () => {
   it('answers 503 when the key set is unavailable', async () => {
+    // A loopback issuer the file has not verified against yet, so this test builds its own
+    // verifier instead of reading the production key set another test already cached.
     stubKeySet(signer, { up: false });
     const verdict = await createServiceTokenVerifier()(
-      { STS_ENVIRONMENT: 'production' },
-      await bypassToken(),
+      { STS_ENVIRONMENT: 'staging', STS_ISSUER: LOCAL_STS_ISSUER },
+      await bypassToken({ iss: LOCAL_STS_ISSUER, env: 'staging' }),
       BALANCE_BYPASS,
       undefined
     );

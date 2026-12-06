@@ -15,7 +15,20 @@ const API_URL = 'https://app.kilo.ai';
 const ctx = { waitUntil: () => {} };
 
 function binding(answer: (request: MintRequest) => MintResult) {
-  return { mintTokens: vi.fn(async (request: MintRequest) => answer(request)) };
+  return {
+    mintTokens: vi.fn(async (request: MintRequest) => answer(request)),
+    // Production reads its secrets over the same binding; the proof secret comes from the bundle.
+    getBundle: vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'kilo-code-review-worker',
+      environment: 'production' as const,
+      etag: '"fixture"',
+      stale: false,
+      fetchedAt: '2026-11-27T00:00:00.000Z',
+      secrets: { CODE_REVIEW_CALLBACK_TOKEN_SECRET: { value: SECRET, version: 1 } },
+      missing: [],
+    })),
+  };
 }
 
 function issued(request: MintRequest): MintResult {

@@ -52,29 +52,32 @@ const executionCtx = {
 } as unknown as ExecutionContext;
 
 describe('forwardClientEval', () => {
-  it('passes the invocation context into the internal-authentication read', async () => {
+  it('mints the client-eval token instead of reading the shared secret', async () => {
     const { env, fetch } = benchmarkEnv();
     const res = await forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' }, executionCtx);
 
     expect(res.status).toBe(200);
-    expect(readSecret).toHaveBeenCalledWith(env, 'INTERNAL_API_SECRET', executionCtx);
+    expect(readSecret).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledWith(
       'https://auto-routing-benchmark/v1/eval/plan',
       expect.objectContaining({
         method: 'POST',
         headers: {
-          authorization: 'Bearer legacy-internal',
+          authorization: 'Bearer minted-token-1',
           'content-type': 'application/json',
         },
       })
     );
   });
 
-  it('reads with no context when the caller holds none', async () => {
-    const { env } = benchmarkEnv();
+  it('sends the same scoped token with no invocation context', async () => {
+    const { env, fetch } = benchmarkEnv();
     await forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
 
-    expect(readSecret).toHaveBeenCalledWith(env, 'INTERNAL_API_SECRET', undefined);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer minted-token-1'
+    );
   });
 });
 

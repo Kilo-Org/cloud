@@ -352,6 +352,8 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.delete-personal',
         'session-ingest:live.connect',
         'session-ingest:instances.read',
+        // Production requires STS without a selector, so the rename arm is ready and advertised.
+        'session-ingest:sessions.rename-notify',
       ].sort()
     );
     expect(reads()).toBe(0);

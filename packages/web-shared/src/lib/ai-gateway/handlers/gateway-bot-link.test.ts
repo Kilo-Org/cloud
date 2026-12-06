@@ -1,21 +1,31 @@
-import { afterEach, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, expect, it } from '@jest/globals';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
 
 let mockAppUrl = '';
+// Read at each call, so a production test presents the production issuer.
+let mockStsUrl: string = LOCAL_STS_ISSUER;
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   get APP_URL() {
     return mockAppUrl;
   },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  STS_URL: jest.requireActual('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
+  get STS_URL() {
+    return mockStsUrl;
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceTokenWithin: jest.fn(),
 }));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockStsUrl = LOCAL_STS_ISSUER;
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -81,6 +91,7 @@ it('uses a fresh Web validation decision and refuses an unavailable or ambiguous
 });
 
 it('never consults an override origin in production mode', async () => {
+  mockStsUrl = STS_ISSUERS.production;
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: 'production',

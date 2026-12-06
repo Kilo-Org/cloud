@@ -10,10 +10,7 @@ import {
   KILO_API_UTS_MIXED_SCOPES,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import {
-  KILO_API_UTS_PROCEDURE_SCOPES,
-  ORG_PENDING_INTERACTIONS_PROCEDURE,
-} from './kilo-api-uts-procedures';
+import { ORG_PENDING_INTERACTIONS_PROCEDURE } from './kilo-api-uts-procedures';
 
 const pendingPath = ORG_PENDING_INTERACTIONS_PROCEDURE;
 

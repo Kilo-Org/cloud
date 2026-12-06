@@ -153,12 +153,15 @@ describe('the UTS scope registry', () => {
         .map(([scope]) => scope)
     ).toEqual([
       KILO_API_PROFILE_READ_SCOPE,
-      'kilo-api:organizations.read',
+      'kilo-api:models.read',
       'kilo-api:model-preferences.read',
+      'kilo-api:organizations.read',
       'kilo-api:model-preferences.write',
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:cloud-agent.sessions.write',
+      'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
@@ -436,7 +439,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:notifications.read', false, false],
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
-    ['kilo-api:organizations.write', true, false],
+    ['kilo-api:organizations.write', true, true],
     ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],
@@ -453,7 +456,7 @@ describe('the UTS scope registry', () => {
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
             : scope === 'kilo-api:organizations.write'
-              ? ['kilo-cli', 'kilo-mobile', 'kilo-web']
+              ? ['kilo-cli', 'kilo-web', 'kilo-mobile']
               : scope === 'kilo-api:permission-policy.read'
                 ? ['kilo-cli']
                 : ['kilo-cli', 'kilo-web'],

@@ -663,7 +663,9 @@ async function run(admin: pg.Client) {
     subjectRevocations: subjectRows.rows[0].count,
   });
 
-  // 8. The per-handle limit.
+  // 8. The per-handle limit. Step 7 revoked every browser session of the account, so sign in
+  // again before reading a new one.
+  await emailSignIn(email);
   const limitedGrant = await webSessionOf(webAuthorization());
   const statuses: number[] = [];
   let limited: BffAnswer | null = null;

@@ -2,6 +2,9 @@ import { serveUtsFavicon } from './favicon';
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -156,6 +159,20 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   recordingMailer: null,
   metadataFetcher: (url, init) => fetch(url, init),
 };
+
+/**
+ * The personal Cloud Agent history hydrate scope is registered but issued only while
+ * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`: the paired Cloud Agent receiver accepts it once
+ * Track 5D-2 deploys its always-on `UTS_SESSION_HISTORY_HYDRATE_ACCEPT`. The overlay hides exactly
+ * that one scope from the existing authorize and token checks; every other entry answers as the
+ * deployed registry does.
+ */
+const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
+
+export function deployedScopeRegistry(env: Env): ScopeRegistry {
+  if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
+  return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
+}
 
 const delegationWindows = {
   issue: newExchangeWindows(),
@@ -363,7 +380,7 @@ export async function handleRequest(
   }
   const mint = options ?? {
     ...DEPLOYED,
-    scopes: utsScopeEntry,
+    scopes: deployedScopeRegistry(env),
     ...deployedStsCallers(config, ctx),
   };
   if (pathname === MANAGER_JWKS_PATH) {
@@ -390,7 +407,32 @@ export async function handleRequest(
   }
 
   const secrets = requestSecrets(env, config, ctx);
-  const oauth = oauthService(env, ctx, config, mint, secrets);
+  // The organization pending-interactions scopes stay unserved until `services/sts/policy/web.yaml`
+  // grants Web both the STS liveness lookup and the forward token, and both receivers are deployed.
+  const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const oauth = oauthService(
+    env,
+    ctx,
+    config,
+    {
+      ...mint,
+      scopes(scope) {
+        if (scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled) {
+          return null;
+        }
+        if (
+          (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+            scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+          !mcpOrgPendingEnabled
+        ) {
+          return null;
+        }
+        return mint.scopes(scope);
+      },
+    },
+    secrets
+  );
   const delegationOperation =
     pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
       ? 'renew'

@@ -400,6 +400,8 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
+      // Web still gates browserSessionSetup() on its own switch; UTS itself no longer reads it.
+      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_ACCOUNT_COPY: 'on',
       UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
       UTS_ACCOUNT_IMPORT_DRAIN: 'all',

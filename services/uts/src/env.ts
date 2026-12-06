@@ -167,6 +167,12 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
+  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
+  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
+  /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;

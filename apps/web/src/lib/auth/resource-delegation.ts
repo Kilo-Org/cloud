@@ -72,14 +72,16 @@ export type OrgResourceScope =
   | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
 
 /**
- * The attribution scopes join the route only where the environment registers the attribution
- * origin; staging never advertises them.
+ * The attribution scopes join the route only when its receiver accepts UTS tokens for them; the
+ * readiness switch is off by default, so staging never advertises them (it registers no origin).
  */
 export function orgResourceScopes(
+  runtime: Readonly<Record<string, string | undefined>> = process.env,
   environment: UtsEnvironment | null = browserSessionSetup(undefined, undefined, 'existing')
     ?.environment ?? null
 ): readonly OrgResourceScope[] {
   const attribution = bffAttributionResourceScopes(
+    runtime,
     environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null
   );
   return attribution.length === 0

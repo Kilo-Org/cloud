@@ -147,8 +147,7 @@ async function relayLag(store: IdentityStore): Promise<void> {
  * still leaves the kept-partition alerts and the runway check to run. Long transactions end first,
  * so the relay horizon and the partition checks do not wait behind them. Runtime delegation rows
  * are maintained only when `runtimeDelegations` is set, after their migration has been applied.
- * Bot runtime lease cleanup runs only when `botRuntimeDelegations` is set, while
- * `UTS_BOT_RUNTIME_DELEGATIONS=on`.
+ * Bot runtime lease cleanup runs when `botRuntimeDelegations` is set.
  */
 export async function runMaintenance(
   store: IdentityStore,

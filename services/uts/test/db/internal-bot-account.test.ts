@@ -50,7 +50,7 @@ const BOTS: ReadonlyArray<{
   })),
 ];
 
-async function ensure(bot: EnsurableInternalBot, mode = 'on') {
+async function ensure(bot: EnsurableInternalBot) {
   const pending: Promise<unknown>[] = [];
   const context = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
   const response = await handleInternalBotAccount(
@@ -58,7 +58,6 @@ async function ensure(bot: EnsurableInternalBot, mode = 'on') {
       method: 'POST',
       body: JSON.stringify({ bot }),
     }),
-    mode,
     async () => ({ status: 'verified', workload: 'web' }),
     key => ensureInternalBotAccount(db.url('uts_app_a'), context, 'development', key)
   );
@@ -99,7 +98,6 @@ describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
   it.each(BOTS)('creates $bot once as a direct member and retries safely', async bot => {
-    expect((await ensure(bot.bot, 'off')).status).toBe(404);
     expect(await memberships(bot.userId)).toEqual([]);
     expect(await auditTypes(bot.userId)).toEqual([]);
     const first = await ensure(bot.bot);

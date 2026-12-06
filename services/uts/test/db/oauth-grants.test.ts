@@ -817,7 +817,9 @@ describe('first-party refresh', () => {
       deviceCodeGrant: async () => ({ status: 'off' }),
       webClient: async () => null,
       exchange: null,
-      homeWidgetGrant: null,
+      homeWidgetGrant: async () => {
+        throw new Error('unexpected home-widget exchange');
+      },
       attestation: async () => ({ kind: 'unavailable' }),
     };
     const response = await handleToken(

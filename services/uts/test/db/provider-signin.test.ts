@@ -16,7 +16,7 @@ import {
   type StartFlowResult,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
-import type { NetworkContext } from '../../src/signin/store';
+import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
 import {
   TestDatabase,
   insertAccount,
@@ -490,6 +490,75 @@ describe('WorkOS SSO', () => {
     expect(started.result).toEqual({ outcome: 'started', workosConnectionId: flowConnection });
     return started.flow;
   }
+
+  it('requires the existing browser account, exact WorkOS method, target membership and activation for CLI SSO', async () => {
+    const accountId = await accountWithEmail(`cli-expected-${randomUUID()}@${domain}`);
+    const otherAccountId = await accountWithEmail(`cli-other-${randomUUID()}@${domain}`);
+    const browser = await browserSession(accountId);
+    const otherBrowser = await browserSession(otherAccountId);
+    const [subject, otherSubject] = [randomUUID(), randomUUID()];
+    await seedMethod(accountId, 'workos', subject, undefined, connection);
+    await seedMethod(otherAccountId, 'workos', otherSubject, undefined, connection);
+    const signIn = identityStoreSignIn(new IdentityStore(app));
+    expect(await signIn.cliOrgPreflight(sha256(browser.token), orgId)).toMatchObject({
+      kind: 'not_member',
+    });
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+       VALUES ($1, $2, 'member', 1), ($1, $3, 'member', 1)`,
+      [orgId, accountId, otherAccountId]
+    );
+    const result = await signIn.cliOrgPreflight(sha256(browser.token), orgId);
+    if (result.kind !== 'needs_sso') throw new Error(`expected SSO, got ${result.kind}`);
+    const cliOrgSso = {
+      sessionId: browser.id,
+      sessionTokenHash: sha256(browser.token),
+      orgId,
+      activation: result.activation,
+    };
+    for (const attempt of [
+      { profile: otherSubject, browserToken: browser.token, expected: 'link_required' },
+      { profile: subject, browserToken: otherBrowser.token, expected: 'sso_refused' },
+      { profile: subject, browserToken: browser.token, expected: 'signed_in' },
+    ]) {
+      const started = await startFlow('workos', { intent: { kind: 'sign_in', cliOrgSso } });
+      expect(started.result).toEqual({ outcome: 'started', workosConnectionId: connection });
+      const sessionToken = token();
+      const complete = await store.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(started.flow.state),
+        binderHash: sha256(started.flow.binder),
+        identity: {
+          subject: attempt.profile,
+          email: `verified@${domain}`,
+          emailProven: false,
+          workosConnectionId: connection,
+          workosOrganizationId: workosOrg,
+        },
+        cliOrgSso: { ...cliOrgSso, sessionTokenHash: sha256(attempt.browserToken) },
+        sessionTokenHash: sha256(sessionToken),
+        network,
+      });
+      expect(complete.outcome).toBe(attempt.expected);
+      if (attempt.expected === 'signed_in') {
+        expect(await signIn.cliOrgPreflight(sha256(sessionToken), orgId)).toMatchObject({
+          kind: 'eligible',
+          hasSelectedProof: true,
+          session: { accountId },
+        });
+      } else {
+        expect(await sessionRow(sessionToken)).toBeUndefined();
+      }
+    }
+    expect(
+      (
+        await startFlow('workos', {
+          intent: { kind: 'sign_in', cliOrgSso: { ...cliOrgSso, activation: randomUUID() } },
+        })
+      ).result
+    ).toEqual({ outcome: 'sso_changed' });
+  });
 
   it('starts only for a verified domain with one active connection', async () => {
     expect((await startFlow('workos', { ssoDomain: 'unverified.example.org' })).result).toEqual({

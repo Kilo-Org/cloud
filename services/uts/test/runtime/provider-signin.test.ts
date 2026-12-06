@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { sealedReturnPath } from '../../src/signin/device/continuation';
@@ -17,7 +17,8 @@ import { signInHandoff } from '../../src/signin/handoff';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
 import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
-import type { BrowserSession } from '../../src/signin/store';
+import type { BrowserSession, CliOrgPreflight } from '../../src/signin/store';
+import { SESSION_COOKIE } from '../../src/signin/session';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { ProviderFailure } from '../../src/signin/providers/exchange';
@@ -41,6 +42,158 @@ import { config, env } from './test-env';
 
 const ISSUER = config.endpoints.issuer;
 const HASH_KEY = 'A'.repeat(43);
+
+it('takes the same browser account through target WorkOS before binding CLI organization consent', async () => {
+  const orgId = crypto.randomUUID();
+  const activation = crypto.randomUUID();
+  const issuerAccount = 'oauth/expected-account';
+  const before: BrowserSession = {
+    sessionId: crypto.randomUUID(),
+    accountId: issuerAccount,
+    amr: ['passkey'],
+    authTime: new Date(),
+  };
+  const after: BrowserSession = { ...before, sessionId: crypto.randomUUID(), amr: ['sso'] };
+  const callback = 'http://127.0.0.1:4100/callback';
+  const query = new URLSearchParams({
+    client_id: 'kilo-cli',
+    org: orgId,
+    scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+    state: 'cli-state',
+  });
+  const original = `/authorize?${query.toString()}`;
+  const pending: PendingAuthorization = {
+    client: {
+      kind: 'first_party',
+      redirectKind: 'loopback',
+      clientClass: 'desktop',
+      clientId: 'kilo-cli',
+      name: 'Kilo CLI',
+    },
+    redirectUri: callback,
+    orgHint: orgId,
+    audiences: ['kilo-api'],
+    scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+  };
+  const oldCookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+  const request = (path: string, cookie: string, confirmation?: string, origin = ISSUER) =>
+    new Request(new URL(path, ISSUER), {
+      headers: { Cookie: cookie, Origin: origin, 'CF-Connecting-IP': '203.0.113.221' },
+      ...(confirmation === undefined ? {} : { method: 'POST', body: confirmation }),
+    });
+  const binding = async (response: Response) => {
+    const html = await response.text();
+    return /name="confirmation" value="([^"]+)"/.exec(html)?.[1] ?? '';
+  };
+  let preflight: CliOrgPreflight = { kind: 'needs_sso', activation, session: before };
+  const signIn = fakeSignIn({ cliOrgPreflight: async () => preflight });
+  const { methods, calls } = methodsWith({
+    startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_target' }),
+    readFlow: async () => ({
+      intent: 'sign_in',
+      returnTo: original,
+      connection: 'conn_target',
+      organization: 'org_target',
+      appOrganizationId: orgId,
+    }),
+    completeFlow: async () => ({
+      outcome: 'signed_in',
+      returnTo: original,
+      signedIn: {
+        accountId: issuerAccount,
+        sessionId: after.sessionId,
+        accountCreated: false,
+        methodLinked: false,
+      },
+    }),
+  });
+  const resolve = vi.fn();
+  const handoff = signInHandoff({ ...signIn.deps, methods: { ...methods, resolve } }, null);
+  const pre = await handoff(request(original, oldCookie), pending);
+  if (pre.status !== 'interaction') throw new Error('expected SSO card');
+  const html = await pre.response.clone().text();
+  expect(html).toContain('Continue with SSO');
+  expect(html).not.toContain('confirm-app-form');
+  expect(calls).toEqual([]);
+  const ssoBinding = new URLSearchParams({ confirmation: await binding(pre.response) }).toString();
+  await handoff(request(original, oldCookie, ssoBinding, 'https://other.example'), pending);
+  expect(calls).toEqual([]);
+  const start = await handoff(request(original, oldCookie, ssoBinding), pending);
+  if (start.status !== 'interaction') throw new Error('expected WorkOS continuation');
+  const workosHtml = await start.response.text();
+  const workosUrl = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(workosHtml)?.[1];
+  const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
+  expect(workos.searchParams.get('connection')).toBe('conn_target');
+  expect(calls[0]).toMatchObject({
+    method: 'startFlow',
+    input: {
+      intent: { cliOrgSso: { orgId, activation, sessionId: before.sessionId } },
+      ssoDomain: null,
+    },
+  });
+  const flowCookie = setCookies(start.response)[0].split(';')[0];
+  const finished = await finishFlow(
+    request('/signin/sso/callback', `${oldCookie}; ${flowCookie}`),
+    { ...methods, resolve },
+    'workos',
+    workos.searchParams.get('state'),
+    async () => ({
+      status: 'ok',
+      identity: {
+        subject: 'workos-subject',
+        workosConnectionId: 'conn_target',
+        workosOrganizationId: 'org_target',
+        email: 'work@example.org',
+        emailProven: false,
+      },
+    })
+  );
+  expect(finished.status).toBe(303);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(calls[1]).toMatchObject({
+    method: 'completeFlow',
+    input: { cliOrgSso: { orgId, activation, sessionId: before.sessionId } },
+  });
+  const resumed = finished.headers.get('Location') ?? '';
+  const newCookie = setCookies(finished)[0].split(';')[0];
+  preflight = { kind: 'eligible', hasSelectedProof: true, session: after };
+  const refused = { status: 'refused', error: 'access_denied' };
+  expect(await handoff(request(resumed, oldCookie), pending)).toEqual(refused);
+  expect(
+    await handoff(request(resumed.replace('cli-state', 'different-state'), newCookie), pending)
+  ).toEqual(refused);
+  const consent = await handoff(request(resumed, newCookie), pending);
+  if (consent.status !== 'interaction') throw new Error('expected bound consent');
+  expect(await consent.response.clone().text()).toContain('confirm-app-form');
+  const confirmation = await binding(consent.response);
+  const consentBody = new URLSearchParams({ confirmation }).toString();
+  expect(
+    await handoff(request(resumed, newCookie, `${consentBody}&decision=deny`), pending)
+  ).toEqual({ status: 'denied' });
+  expect(await handoff(request(resumed, newCookie, ssoBinding), pending)).toEqual(refused);
+  expect(await handoff(request(resumed, newCookie, consentBody), pending)).toMatchObject({
+    status: 'approved',
+    approval: { accountId: issuerAccount, browserSessionId: after.sessionId, orgId },
+  });
+  preflight = { kind: 'needs_sso', session: after, activation: crypto.randomUUID() };
+  expect(await handoff(request(resumed, newCookie, consentBody), pending)).toEqual(refused);
+
+  const cancelledUrl = `/signin/sso/callback?${new URLSearchParams({ error: 'access_denied', state: workos.searchParams.get('state') ?? '' }).toString()}`;
+  const cancelled = await handleSsoRequest(
+    request(cancelledUrl, `${oldCookie}; ${flowCookie}`),
+    '/signin/sso/callback',
+    methods
+  );
+  expect(cancelled?.status).toBe(303);
+  expect(setCookies(cancelled ?? Response.error())).not.toEqual(
+    expect.arrayContaining([expect.stringMatching(/^__Host-uts_session=/)])
+  );
+  const denial = cancelled?.headers.get('Location') ?? '';
+  expect(await handoff(request(denial, oldCookie), pending)).toEqual({ status: 'denied' });
+  expect(
+    await handoff(request(denial.replace('denied.', 'verified.'), oldCookie), pending)
+  ).toEqual(refused);
+});
 
 it('separates an unverified mailbox from unavailable sign-up and masks a collision', async () => {
   const destination = `/authorize?${new URLSearchParams({

@@ -285,6 +285,7 @@ async function syncOf(
       const parsed = MembershipSyncRequestSchema.safeParse(body);
       if (!parsed.success) return null;
       const request = parsed.data;
+      if (request.repair && (workload !== 'web' || request.role === null)) return null;
       const row = await deps.subjects(store =>
         store.syncMembership({
           ...caller,
@@ -294,6 +295,7 @@ async function syncOf(
           subject: request.subject,
           orgId: request.app_organization_id,
           role: request.role,
+          repair: request.repair,
         })
       );
       return { operationId: request.operation_id, row };

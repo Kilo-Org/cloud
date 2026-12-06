@@ -797,7 +797,7 @@ export function confirmAppPage(
   appName: string,
   redirectUri: string,
   scopes: readonly string[] = [],
-  selected?: { organizationId: string; binding: string }
+  selected?: { organizationId: string; binding: string; allowDenial?: boolean }
 ): Response {
   const access =
     scopes.length === 0
@@ -817,6 +817,7 @@ export function confirmAppPage(
 ${organization}${access}<form method="post" id="confirm-app-form">
 ${confirmationField(selected?.binding)}
 <button type="submit" id="confirm-app">Continue</button>
+${selected?.allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
   );
   response.headers.set(
@@ -824,6 +825,25 @@ ${confirmationField(selected?.binding)}
     contentSecurityPolicy(formActionFor(redirectUri), null)
   );
   return response;
+}
+
+export function cliOrgSsoPage(
+  organizationId: string,
+  binding: string,
+  redirectUri: string
+): Response {
+  return page(
+    'Organization sign-in required',
+    'cli-org-sso',
+    `<p>To continue with Kilo CLI for organization <code>${escapeHtml(organizationId)}</code>, sign in with that organization's single sign-on.</p>
+<form method="post">
+${confirmationField(binding)}
+<button type="submit">Continue with SSO</button>
+<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>
+    </form>`,
+    200,
+    formActionFor(redirectUri)
+  );
 }
 
 /**

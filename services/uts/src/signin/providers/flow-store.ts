@@ -11,6 +11,7 @@ import {
   ssoDomains,
 } from '../../db/schema';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
+import { selectedCliOrgAuthority } from '../../subjects/selected-sso';
 import {
   addSignInMethod,
   bytes,
@@ -215,7 +216,17 @@ async function stillConfirmed(
 
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; orgId: string; externalId: string } | undefined;
-  if (input.provider === 'workos') {
+  const cliOrgSso = input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined;
+  if (cliOrgSso !== undefined) {
+    if (input.provider !== 'workos') return { outcome: 'sso_changed' };
+    const source = await cliOrgSsoSource(tx, cliOrgSso);
+    if (!source) return { outcome: 'sso_changed' };
+    connection = {
+      id: source.authority.id,
+      orgId: cliOrgSso.orgId,
+      externalId: source.authority.connection,
+    };
+  } else if (input.provider === 'workos') {
     connection =
       input.ssoConnectionId === null
         ? await ssoConnectionOf(tx, input.ssoDomain)
@@ -261,6 +272,14 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
       ${sessionId}, ${gatePassId}, ${connection?.id ?? null}, ${input.returnTo}, now() + interval '10 minutes')
   `);
   return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
+}
+
+async function cliOrgSsoSource(tx: UtsDb, binding: NonNullable<CompleteFlowInput['cliOrgSso']>) {
+  const live = await liveBrowserSession(tx, binding.sessionTokenHash);
+  if (live?.id !== binding.sessionId) return;
+  const authority = await selectedCliOrgAuthority(tx, live.accountId, binding.orgId);
+  if (authority.kind !== 'required' || authority.activation !== binding.activation) return;
+  return { accountId: live.accountId, authority };
 }
 
 function liveFlow(state: Uint8Array, binder: Uint8Array, provider: CompleteFlowInput['provider']) {
@@ -331,6 +350,21 @@ export async function completeFlow(
   if (!flow) return { outcome: 'invalid_state' };
 
   const { returnTo } = flow;
+  let expectedAccount = input.expectedAccount;
+  if (input.cliOrgSso !== undefined) {
+    const source = await cliOrgSsoSource(tx, input.cliOrgSso);
+    if (
+      provider !== 'workos' ||
+      flow.intent !== 'sign_in' ||
+      !source ||
+      flow.connectionId !== source.authority.id ||
+      flow.activation !== source.authority.activation ||
+      identity.workosConnectionId !== source.authority.connection ||
+      identity.workosOrganizationId !== source.authority.organization
+    )
+      return { outcome: 'sso_refused', returnTo };
+    expectedAccount = source.accountId;
+  }
   let activation: string | null = null;
   if (provider === 'workos') {
     const s = ssoConnections;
@@ -353,7 +387,7 @@ export async function completeFlow(
         )
       );
     if (!connection) return { outcome: 'sso_refused', returnTo };
-    if (input.expectedAccount !== undefined && !connection.orgMatches)
+    if (expectedAccount !== undefined && !connection.orgMatches)
       return { outcome: 'sso_refused', returnTo };
     if (connection.orgMatches && connection.activation === flow.activation)
       activation = flow.activation;
@@ -435,7 +469,7 @@ export async function completeFlow(
       connectionId: flow.connectionId,
     },
     provider === 'workos' ? 'sso' : 'oauth',
-    input.expectedAccount
+    expectedAccount
   );
   if (result.outcome === 'signed_in' && provider === 'workos') {
     await tx

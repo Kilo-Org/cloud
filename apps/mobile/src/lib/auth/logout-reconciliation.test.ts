@@ -667,7 +667,8 @@ describe('attemptLogoutReconciliation', () => {
     const order: string[] = [];
     cleanupMock.readLogoutCleanupStore.mockImplementation(async () => {
       order.push('read-store');
-      return cleanupMock.defaultStoreRead();
+      const read = await cleanupMock.defaultStoreRead();
+      return read;
     });
     // The failed legacy unregister merges its record through the tombstone
     // chain, exactly as `chainLogoutCleanupRecords` does. If reconciliation

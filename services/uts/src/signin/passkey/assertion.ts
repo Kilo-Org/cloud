@@ -153,7 +153,9 @@ export async function signInWithPasskeyAssertion(
     proof = local;
   } else {
     if (resolve === undefined || local.outcome !== 'unknown_passkey') {
-      return { outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge' };
+      return {
+        outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
+      };
     }
     const source = await resolve({ ...exact, phase: 'verify' });
     if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
@@ -195,7 +197,9 @@ export async function signInWithPasskeyAssertion(
     }
   }
   if (local.outcome !== 'ok') {
-    return { outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge' };
+    return {
+      outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
+    };
   }
   const signedIn = await store.completeSignIn({
     challengeHash: challenge.hash,
@@ -208,7 +212,9 @@ export async function signInWithPasskeyAssertion(
     network,
   });
   if (signedIn.outcome !== 'signed_in') {
-    return { outcome: signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome };
+    return {
+      outcome: signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome,
+    };
   }
   return { outcome: 'signed_in', session: signedIn.session };
 }

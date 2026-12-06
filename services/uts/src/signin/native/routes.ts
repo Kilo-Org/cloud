@@ -18,7 +18,7 @@ import {
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { AttestationService } from '../../attest/gate';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
@@ -314,11 +314,15 @@ function scopeRefusal(
     return refusal('invalid_scope', 'a requested scope needs an organization');
   }
   let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > 8) return refusal('invalid_target', 'the request names too many audiences');
+  if (audiences.length > 8)
+    return refusal('invalid_target', 'the request names too many audiences');
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);
     if (named === null || targetMismatch(scopes, named)) {
-      return refusal('invalid_target', 'each resource must name a Kilo service that a scope belongs to');
+      return refusal(
+        'invalid_target',
+        'each resource must name a Kilo service that a scope belongs to'
+      );
     }
     audiences = named;
   }
@@ -397,10 +401,7 @@ async function settledCode(
       })
     );
     if (outcome.outcome === 'invalid_scope') {
-      return refusal(
-        'invalid_scope',
-        'a requested scope needs another role in the organization'
-      );
+      return refusal('invalid_scope', 'a requested scope needs another role in the organization');
     }
     if (outcome.outcome !== 'issued') {
       return refusal(
@@ -485,7 +486,10 @@ export async function handleNativeChallenge(
 async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   try {
     const started = await deps.signIn(store =>
-      passkeySignInOptions({ config: deps.config, signIn: deps.signIn, methods: deps.methods }, store)
+      passkeySignInOptions(
+        { config: deps.config, signIn: deps.signIn, methods: deps.methods },
+        store
+      )
     );
     if (started.outcome !== 'options') {
       return refusal('method_unavailable', 'a passkey sign-in cannot start here');
@@ -528,7 +532,12 @@ export async function handleNativeEmailStart(
   const network = requestNetwork(request);
   const limited = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');
   if (limited !== null) {
-    return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': String(limited) });
+    return refusal(
+      'rate_limited',
+      'too many sign-in emails',
+      {},
+      { 'Retry-After': String(limited) }
+    );
   }
   if (
     setting.delivery.kind === 'mailgun' &&
@@ -580,10 +589,7 @@ export async function handleNativeEmailStart(
     {
       sent: true,
       with_code: stored.withCode,
-      expires_in: Math.max(
-        1,
-        Math.ceil((stored.expiresAt.getTime() - Date.now()) / 1000)
-      ),
+      expires_in: Math.max(1, Math.ceil((stored.expiresAt.getTime() - Date.now()) / 1000)),
     },
     200
   );
@@ -605,7 +611,9 @@ export async function handleNativeToken(
     return await settledCode(deps, authorization, settled);
   } catch (error) {
     if (error instanceof ProviderError) {
-      return error.failure.kind === 'retryable' ? retryLater() : refusal('invalid_grant', error.failure.reason);
+      return error.failure.kind === 'retryable'
+        ? retryLater()
+        : refusal('invalid_grant', error.failure.reason);
     }
     return classifyFailure(error, 'native_sign_in') === 'retryable'
       ? retryLater()

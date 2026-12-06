@@ -49,9 +49,10 @@ function recorded<Input extends unknown[], Output>(
   };
 }
 
-function fakeProviderStore(
-  implementation: Partial<ProviderSignInStore> = {}
-): { store: SignInMethods['store']; calls: ProviderCall[] } {
+function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
+  store: SignInMethods['store'];
+  calls: ProviderCall[];
+} {
   const calls: ProviderCall[] = [];
   const store: ProviderSignInStore = {
     startFlow: recorded('startFlow', calls, implementation.startFlow),
@@ -63,17 +64,20 @@ function fakeProviderStore(
     startEmail: recorded('startEmail', calls, implementation.startEmail),
     verifyEmailCode: recorded('verifyEmailCode', calls, implementation.verifyEmailCode),
     completeEmailLink: recorded('completeEmailLink', calls, implementation.completeEmailLink),
-    finishResolvedEmail: recorded(
-      'finishResolvedEmail',
-      calls,
-      implementation.finishResolvedEmail
-    ),
+    finishResolvedEmail: recorded('finishResolvedEmail', calls, implementation.finishResolvedEmail),
     readEmailLink: recorded('readEmailLink', calls, implementation.readEmailLink),
   };
   return { store: work => work(store), calls };
 }
 
 const settings = readSignInConfig(signInInput({}), config);
+
+/** Email sign-in as a deployment wires it: on, with a hash key and a recording mailer. */
+const EMAIL_METHOD: SignInMethods['email'] = {
+  status: 'on',
+  hashKey: new Uint8Array(32),
+  delivery: { kind: 'recording', mailer: async () => 'sent' },
+};
 
 function nativeDeps(options: {
   grants?: ReturnType<typeof fakeGrants>;
@@ -114,7 +118,8 @@ async function call(deps: NativeSignInDeps, path: string, body: unknown, method 
   const response = await handleNativeSignInRequest(jsonRequest(path, body, method), path, deps);
   if (response === null) throw new Error(`no native handler for ${path}`);
   const value: unknown = await response.json();
-  if (typeof value !== 'object' || value === null) throw new Error('the answer is not a JSON object');
+  if (typeof value !== 'object' || value === null)
+    throw new Error('the answer is not a JSON object');
   return { status: response.status, body: value as JsonBody };
 }
 
@@ -178,9 +183,9 @@ describe('native sign-in challenge', () => {
       expires_in: UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
     });
     expect(result.body.nonce).toBe(
-      Buffer.from(await sha256(`${UTS_NATIVE_NONCE_LABEL}${text(result.body, 'challenge')}`)).toString(
-        'base64url'
-      )
+      Buffer.from(
+        await sha256(`${UTS_NATIVE_NONCE_LABEL}${text(result.body, 'challenge')}`)
+      ).toString('base64url')
     );
     expect(provider.calls[0]?.input[0]).toMatchObject({
       provider: 'google',
@@ -254,7 +259,7 @@ describe('native email sign-in', () => {
 describe('native sign-in token', () => {
   it('issues the authorization code the /token exchange needs', async () => {
     const provider = fakeProviderStore({
-      localSignInOwner: async () => undefined,
+      localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         email: EMAIL,
@@ -283,7 +288,7 @@ describe('native sign-in token', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: null }),
     });
     const result = await call(
-      nativeDeps({ grants, signIn, providerStore: provider.store }),
+      nativeDeps({ grants, signIn, providerStore: provider.store, email: EMAIL_METHOD }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
         ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),
@@ -305,17 +310,27 @@ describe('native sign-in token', () => {
       orgId: null,
       amr: ['email_code'],
     });
-    expect(
-      Buffer.from(
-        (issued?.input as { client: { dpopJkt: Uint8Array } }).client.dpopJkt
-      )
-    ).toEqual(Buffer.from(DPOP_JKT, 'base64url'));
+    if (issued === undefined) throw new Error('the token call issued no code');
+    const issuedInput = issued.input;
+    if (typeof issuedInput !== 'object' || issuedInput === null || !('client' in issuedInput)) {
+      throw new Error('the issued code names no client');
+    }
+    const issuedClient = issuedInput.client;
+    if (
+      typeof issuedClient !== 'object' ||
+      issuedClient === null ||
+      !('dpopJkt' in issuedClient) ||
+      !(issuedClient.dpopJkt instanceof Uint8Array)
+    ) {
+      throw new Error('the issued code names no DPoP key');
+    }
+    expect(Buffer.from(issuedClient.dpopJkt)).toEqual(Buffer.from(DPOP_JKT, 'base64url'));
   });
 
   it('binds an organization grant to the requested organization', async () => {
     const organizationId = crypto.randomUUID();
     const provider = fakeProviderStore({
-      localSignInOwner: async () => undefined,
+      localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         email: EMAIL,
@@ -332,9 +347,19 @@ describe('native sign-in token', () => {
         },
       }),
     });
-    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }) });
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const signIn = fakeSignIn({
+      readSession: async () => ({
+        sessionId: 'session-1',
+        accountId: 'account-1',
+        authTime: new Date('2026-01-01T00:00:00Z'),
+        amr: ['email_code'],
+      }),
+    });
     const result = await call(
-      nativeDeps({ grants, providerStore: provider.store }),
+      nativeDeps({ grants, signIn, providerStore: provider.store, email: EMAIL_METHOD }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
         ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),
@@ -342,9 +367,11 @@ describe('native sign-in token', () => {
       }
     );
     expect(result.status).toBe(200);
-    expect(grants.calls.find(call => call.method === 'issueCode')?.input as JsonBody).toMatchObject({
-      orgId: organizationId,
-    });
+    expect(grants.calls.find(call => call.method === 'issueCode')?.input as JsonBody).toMatchObject(
+      {
+        orgId: organizationId,
+      }
+    );
   });
 
   it('reports a wrong code without issuing anything', async () => {
@@ -357,7 +384,7 @@ describe('native sign-in token', () => {
     });
     const grants = fakeGrants();
     const result = await call(
-      nativeDeps({ grants, providerStore: provider.store }),
+      nativeDeps({ grants, providerStore: provider.store, email: EMAIL_METHOD }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
     );
@@ -378,7 +405,7 @@ describe('native sign-in token', () => {
       }),
     });
     const result = await call(
-      nativeDeps({ providerStore: provider.store }),
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
     );
@@ -404,7 +431,10 @@ describe('native sign-in token', () => {
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody(
         { method: 'email_otp', email: EMAIL, code: '123456' },
-        Array.from({ length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 }, () => 'kilo-api:profile.read')
+        Array.from(
+          { length: UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES + 1 },
+          () => 'kilo-api:profile.read'
+        )
       )
     );
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_request' } });
@@ -423,16 +453,12 @@ describe('native sign-in token', () => {
   });
 
   it('refuses an account-only scope bound to an organization', async () => {
-    const result = await call(
-      nativeDeps({}),
-      UTS_NATIVE_SIGNIN_TOKEN_PATH,
-      {
-        ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, [
-          'kilo-api:delivery.manage',
-        ]),
-        org: crypto.randomUUID(),
-      }
-    );
+    const result = await call(nativeDeps({}), UTS_NATIVE_SIGNIN_TOKEN_PATH, {
+      ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, [
+        'kilo-api:delivery.manage',
+      ]),
+      org: crypto.randomUUID(),
+    });
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_scope' } });
   });
 

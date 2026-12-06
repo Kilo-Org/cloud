@@ -74,6 +74,8 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    // The push framing test needs a real receiving server, which cannot run inside workerd.
+    globalSetup: ['./test/integration/helpers/upstream-echo-server.ts'],
     setupFiles: ['./test/integration/helpers/setup-runtime.ts'],
     include: ['test/integration/**/*.test.ts'],
     // Each test drives real Durable Objects through workerd, and the suite

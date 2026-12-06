@@ -22,6 +22,7 @@ import {
   containerOutboundBodyLimitResponse,
   countForwardedRequestBodyBytes,
   declaredRequestBodyBytes,
+  isManagedReceivePackPost,
 } from './container-outbound-body-limit.js';
 import {
   classifyDiagnosticError,
@@ -360,8 +361,9 @@ function isGitHubGraphqlPost(request: Request): boolean {
 
 /**
  * The container outbound handler caps one outbound request body (Cloudflare platform default,
- * 100 MiB) and the account can raise it. Only the containers path sets this; the Worker
- * classifies an observed 413 against it and never rejects a body itself.
+ * 100 MiB) and the account can raise it. Only the containers path sets this, and only a
+ * receive-pack POST is classified. The Worker names the observed 413 and never rejects a body
+ * itself.
  */
 export type ScmForwardingOptions = {
   containerOutboundRequestBodyLimitBytes?: number;
@@ -378,10 +380,19 @@ export async function forwardResolvedScmCapability(
   const headers = new Headers(request.headers);
   headers.set('Host', new URL(request.url).host);
   request = new Request(request, { headers });
-  const bodyLimitBytes = options?.containerOutboundRequestBodyLimitBytes;
+  const configuredBodyLimitBytes = options?.containerOutboundRequestBodyLimitBytes;
+  const bodyLimitBytes =
+    configuredBodyLimitBytes !== undefined && isManagedReceivePackPost(request)
+      ? configuredBodyLimitBytes
+      : undefined;
   const declaredBodyBytes = bodyLimitBytes === undefined ? null : declaredRequestBodyBytes(request);
+  // Workers derives the outgoing framing from the body source, so a pass-through stream would
+  // turn a fixed-length push into a chunked upload. Keep that request unchanged and count only
+  // an unknown-length body.
   const countedBody =
-    bodyLimitBytes === undefined ? undefined : countForwardedRequestBodyBytes(request);
+    bodyLimitBytes === undefined || declaredBodyBytes !== null
+      ? undefined
+      : countForwardedRequestBodyBytes(request);
   if (countedBody) request = countedBody.request;
   const label = PROVIDER_LABELS[capability.provider];
   const unavailable = () => new Response(`${label} authorization unavailable`, { status: 502 });

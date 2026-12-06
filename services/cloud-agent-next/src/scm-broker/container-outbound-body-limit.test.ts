@@ -5,6 +5,7 @@ import {
   containerOutboundBodyLimitResponse,
   countForwardedRequestBodyBytes,
   declaredRequestBodyBytes,
+  isManagedReceivePackPost,
 } from './container-outbound-body-limit.js';
 
 const LIMIT_BYTES = 104_857_600;
@@ -30,6 +31,33 @@ describe('container outbound request-body limit', () => {
     expect(
       declaredRequestBodyBytes(new Request('https://github.com/o/r.git/info/refs'))
     ).toBeNull();
+  });
+
+  it('selects only a receive-pack POST for the push classification', () => {
+    const post = (url: string) => new Request(url, { method: 'POST', body: 'synthetic' });
+    expect(isManagedReceivePackPost(post('https://github.com/o/r.git/git-receive-pack'))).toBe(
+      true
+    );
+    expect(isManagedReceivePackPost(post('https://gitlab.com/o/r.git/git-receive-pack'))).toBe(
+      true
+    );
+    expect(isManagedReceivePackPost(post('https://bitbucket.org/o/r.git/git-receive-pack'))).toBe(
+      true
+    );
+    expect(
+      isManagedReceivePackPost(new Request('https://github.com/o/r.git/git-receive-pack'))
+    ).toBe(false);
+    expect(
+      isManagedReceivePackPost(
+        new Request('https://github.com/o/r.git/info/refs?service=git-receive-pack')
+      )
+    ).toBe(false);
+    expect(isManagedReceivePackPost(post('https://github.com/o/r.git/git-upload-pack'))).toBe(
+      false
+    );
+    expect(
+      isManagedReceivePackPost(post('https://github.com/o/r.git/info/lfs/objects/batch'))
+    ).toBe(false);
   });
 
   it('counts the bytes handed to the upstream request without changing them', async () => {

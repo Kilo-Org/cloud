@@ -20,13 +20,19 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   O11Y_API_METRICS_SENDER_AUTH: 'sts',
   STS_URL: '',
 }));
-jest.mock('./api-metrics-sender', () => ({
-  ...(jest.requireActual('./api-metrics-sender') as Record<string, unknown>),
-  resolveApiMetricsSender: () => ({
-    kind: 'sts',
-    url: new URL('https://o11y.kiloapps.io/ingest/api-metrics'),
-    environment: 'production',
-  }),
+jest.mock('./api-metrics-sender', () => {
+  const actual = jest.requireActual<typeof import('./api-metrics-sender')>('./api-metrics-sender');
+  return {
+    ...actual,
+    resolveApiMetricsSender: (config: Parameters<typeof actual.resolveApiMetricsSender>[0]) =>
+      actual.resolveApiMetricsSender({
+        ...config,
+        runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      }),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+  stsIssuerOfDeployment: () => 'https://sts.kiloapps.io',
 }));
 // The sender reads only a held STS token; these tests exercise the metric body, not the mint.
 jest.mock('./api-metrics-sts', () => ({

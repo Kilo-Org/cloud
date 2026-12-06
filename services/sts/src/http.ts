@@ -112,6 +112,7 @@ function jsonResponse(body: unknown, status: number, cacheControl: string): Resp
 export function bundleResponse(result: BundleResult): Response {
   const status = bundleResultHttpStatus(result);
   const headers = new Headers({ 'cache-control': 'no-store' });
+  if (status === 401) headers.set('www-authenticate', 'Bearer');
   if (result.status === 'ok' || result.status === 'not_modified') {
     headers.set('etag', result.etag);
     headers.set(STS_STALE_HEADER, String(result.stale));
@@ -143,16 +144,20 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
 
 function bearerToken(request: Request): string {
   const authorization = request.headers.get('authorization');
-  return authorization?.startsWith('Bearer ') ? authorization.slice('Bearer '.length).trim() : '';
+  if (authorization === null) return '';
+  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
+  return match?.[1]?.trim() ?? '';
 }
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
 export function mintResponse(result: MintResult): Response {
+  const status = mintResultHttpStatus(result);
   const headers = new Headers({ 'cache-control': 'no-store', 'content-type': 'application/json' });
+  if (status === 401) headers.set('www-authenticate', 'Bearer');
   if (result.status === 'unavailable') {
     headers.set('retry-after', String(result.retryAfterSeconds));
   }
-  return new Response(JSON.stringify(result), { status: mintResultHttpStatus(result), headers });
+  return new Response(JSON.stringify(result), { status, headers });
 }
 
 /**
@@ -523,6 +528,7 @@ export function dbMigrationLeaseRevokeResponse(result: DbMigrationLeaseRevokeRes
 
 function noStoreJson(result: object, status: number): Response {
   const headers = new Headers({ 'cache-control': 'no-store', 'content-type': 'application/json' });
+  if (status === 401) headers.set('www-authenticate', 'Bearer');
   if ('retryAfterSeconds' in result) headers.set('retry-after', String(result.retryAfterSeconds));
   return new Response(JSON.stringify(result), { status, headers });
 }

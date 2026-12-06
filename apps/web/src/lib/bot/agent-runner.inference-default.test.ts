@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Message, Thread } from 'chat';
 import { z } from 'zod';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { lookupBotGrant } from '@/lib/bot-grants';
 import type * as AgentRunner from './agent-runner';
@@ -25,8 +25,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceToken: jest.fn(),
-  stsServiceTokenFrom: jest.fn(),
+  stsCallerToken: jest.fn(),
 }));
 jest.mock('@/lib/bot-grants', () => ({ lookupBotGrant: jest.fn() }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
@@ -205,8 +204,7 @@ it.each([
       { expiresIn: 3600 }
     );
     expect(lookupBotGrant).not.toHaveBeenCalled();
-    expect(stsServiceToken).not.toHaveBeenCalled();
-    expect(stsServiceTokenFrom).not.toHaveBeenCalled();
+    expect(stsCallerToken).not.toHaveBeenCalled();
     expect(sent.mock.calls.map(([input]) => new Request(input).url)).toEqual([
       `${mockAppUrl}/api/openrouter/chat/completions`,
     ]);

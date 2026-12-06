@@ -14,7 +14,7 @@ import {
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { lookupBotGrant } from '@/lib/bot-grants';
 import {
@@ -65,16 +65,10 @@ export async function botInferenceAuthorization(input: {
   }
   const environment = utsDeploymentEnvironment();
   if (environment === null || environment === 'staging') throw unavailable();
+  const stsEnvironment = environment;
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
-  const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
-  if (
-    localSts !== undefined &&
-    !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts)
-  ) {
-    throw unavailable();
-  }
   if (!providerAccountId) throw new BotInferenceReconnectRequired();
   const binding = { platform, integrationId, providerAccountId, subject, organizationId } as const;
   const target = `installation:${integrationId}`;
@@ -86,9 +80,7 @@ export async function botInferenceAuthorization(input: {
       const grantId = await untilAborted(lookupBotGrant(binding), signal, unavailable);
       if (!grantId) throw new BotInferenceReconnectRequired();
       const caller = await untilAborted(
-        localSts === undefined
-          ? stsServiceToken('production', exchangeRequest)
-          : stsServiceTokenFrom(localSts, exchangeRequest),
+        stsCallerToken(stsEnvironment, exchangeRequest),
         signal,
         unavailable
       );

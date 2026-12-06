@@ -44,8 +44,8 @@ The STS token must carry audience `session-ingest`, scope
 names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `cloud_agent_internal`,
 as before and as the other internal routes, with `auth` `sts` and `caller`, which for `sts` is the
-verified workload. A refusal logs `session_access_invalidate_sts_refused` with the status and
-rule. Neither carries a credential.
+verified workload. A refusal logs `internal_receiver_sts_refused` with the receiver, route label,
+status and rule. Neither carries a credential.
 
 ## Web active-sessions and rename notification credentials
 

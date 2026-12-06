@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -51,9 +50,6 @@ export function secretsSource(
   }
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * Reads one secret from the selected source and returns it as stored, empty included, so every
  * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
@@ -89,12 +85,7 @@ function readBundleSecret(
   name: SecurityAutoAnalysisSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
 /**

@@ -425,11 +425,12 @@ describe('export service and user credentials', () => {
         })
       );
       expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toMatchObject({
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({
         resource: `${origin}/internal/exports`,
         authorization_servers: [STS_ISSUERS.production],
-        bearer_methods_supported: ['header'],
       });
+      expect(body).not.toHaveProperty('bearer_methods_supported');
     }
   });
 

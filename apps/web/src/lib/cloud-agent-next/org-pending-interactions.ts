@@ -2,7 +2,6 @@ import 'server-only';
 import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import {
-  LOCAL_STS_ISSUER,
   STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
   STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
 } from '@kilocode/sts-contracts';
@@ -19,7 +18,7 @@ import {
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 export async function queryOrgPendingInteractions(
@@ -58,8 +57,7 @@ export async function queryOrgPendingInteractions(
       scope:
         | typeof STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT
         | typeof STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD
-    ) =>
-      local ? stsServiceTokenFrom(LOCAL_STS_ISSUER, scope) : stsServiceToken('production', scope);
+    ) => (local ? stsCallerToken('development', scope) : stsServiceToken('production', scope));
     const issuer = UTS_ENDPOINTS[environment].issuer;
     const path =
       grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE

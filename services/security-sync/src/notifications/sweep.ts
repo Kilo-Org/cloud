@@ -886,6 +886,7 @@ export async function dispatchNotification(
   try {
     const response = await fetch(`${backendUrl}/api/internal/security-agent/notifications`, {
       method: 'POST',
+      redirect: 'manual',
       signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
@@ -1216,7 +1217,8 @@ export async function runSecurityNotificationSweep(
           {
             header: 'X-Internal-Secret',
             secret: () => readInternalSecret(env),
-          }
+          },
+          `${backendUrl}/api/internal/security-agent/notifications`
         )
       : undefined;
     if (!backendUrl || credential?.kind !== 'ready') {

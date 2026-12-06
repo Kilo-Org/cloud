@@ -359,6 +359,16 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('accepts an explicit KILO_STS_WORKLOAD=web as the web build', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(jsonResponse(SUCCESS_BODY));
+
+    await expect(send(VALID_PARAMS)).resolves.toMatchObject({ ok: true });
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses STS in local development even against loopback', async () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;

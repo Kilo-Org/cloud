@@ -211,7 +211,15 @@ async function authenticateCaseInference(
   });
   const result = await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
   if (!result.ok) {
-    if (result.status >= 500) return unavailable();
+    if (result.status >= 500) {
+      // Keep the verifier's retry guidance: its 503 names the backoff the caller must honour.
+      const response = benchmarkRefusalResponse('admission_unavailable', true);
+      for (const name of ['retry-after', 'cache-control'] as const) {
+        const value = result.headers[name];
+        if (value !== undefined) response.headers.set(name, value);
+      }
+      return { ok: false, response };
+    }
     const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
     return refused(status, result.headers);
   }

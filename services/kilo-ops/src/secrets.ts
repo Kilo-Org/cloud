@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -54,9 +53,6 @@ export function secretsSource(
   return source;
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * Whether this deployment has a source for `name` at all: `secrets-store` needs the binding it
  * reads, while `sts` has one by definition and is checked on the read itself. A caller that offers
@@ -92,12 +88,7 @@ function readBundleSecret(
   if (binding === undefined) {
     throw new Error('the STS source is selected but the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
 async function readLegacySecret(env: KiloOpsSecretsEnv, name: KiloOpsSecretName): Promise<string> {
@@ -124,15 +115,9 @@ export async function readSecretState(
   ctx?: SecretsExecutionContext
 ): Promise<SecretRead> {
   try {
-    if (!secretConfigured(env, name)) {
-      // A deployment that never binds the source runs the feature off (dev), so it stays quiet. The
-      // same absence in production is a broken deploy, not a choice, and has no read to fail: say
-      // so, or it answers 503 with nothing in the logs.
-      if (env.ENVIRONMENT === 'production') {
-        console.error(`[readSecretState] ${name} has no source bound in this deployment`);
-      }
-      return { state: 'off' };
-    }
+    // `secretConfigured` is always true in production, so an absence here is a development
+    // deployment that never bound the source: the feature runs off, not broken.
+    if (!secretConfigured(env, name)) return { state: 'off' };
     return { state: 'value', value: await readKiloOpsSecret(env, name, ctx) };
   } catch (err) {
     console.error(

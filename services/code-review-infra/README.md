@@ -106,7 +106,7 @@ no staging deployment):
 names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `review`, as before,
 with `auth` `sts` and `caller`, which for `sts` is the verified workload; a refusal logs
-`code_review_backend_sts_refused` with the route name, status and rule. Neither carries a
+`internal_receiver_sts_refused` with the receiver, route name, status and rule. Neither carries a
 credential.
 
 ## Development

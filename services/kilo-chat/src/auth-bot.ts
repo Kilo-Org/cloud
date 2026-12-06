@@ -1,10 +1,10 @@
 import { createMiddleware } from 'hono/factory';
-import { extractBearerToken, getCachedSecret } from '@kilocode/worker-utils';
+import { extractBearerToken } from '@kilocode/worker-utils';
 import { logger } from './util/logger';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { deriveGatewayToken } from './lib/gateway-token';
 import { readKiloChatSecret } from './secrets';
-import { requestContext } from './util/request-context';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type { AuthContext } from './auth';
 import { sandboxIdSchema } from '@kilocode/kilo-chat';
 
@@ -31,13 +31,13 @@ export const botAuthMiddleware = createMiddleware<{
 
   let secret: string;
   try {
-    secret = await getCachedSecret(
-      { get: () => readKiloChatSecret(c.env, 'GATEWAY_TOKEN_SECRET', requestContext(c)) },
-      'GATEWAY_TOKEN_SECRET'
-    );
+    // The STS client holds the bundle for its short TTL, so a rotated or withdrawn secret
+    // reaches this check.
+    secret = await readKiloChatSecret(c.env, 'GATEWAY_TOKEN_SECRET', honoExecutionCtx(c));
   } catch {
     return c.json({ error: 'Configuration error' }, 503);
   }
+  if (secret === '') return c.json({ error: 'Configuration error' }, 503);
 
   const expected = await deriveGatewayToken(sandboxId, secret);
   if (!timingSafeEqual(token, expected)) {

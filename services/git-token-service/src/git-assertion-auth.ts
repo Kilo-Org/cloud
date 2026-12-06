@@ -61,6 +61,9 @@ export const gitServiceReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   routes: [...routes.values()],
+  // Production requires the STS service token without a selector: a stale legacy mode can never
+  // re-admit the shared secret there. The switch governs non-production deployments.
+  production: env => env.WORKER_ENV === 'production',
 });
 
 /** The web app is the one workload that mints from `git-forge` workflow grants. */
@@ -203,27 +206,13 @@ export function gitBrowserResourceMetadata(env: GitAssertionEnv): Response {
 const noStore = { 'Cache-Control': 'no-store' };
 const legacy = { kind: 'legacy' } as const;
 
-/**
- * Production requires the STS service token without a selector: `WORKER_ENV=production` ignores
- * `INTERNAL_CREDENTIAL_ACCEPT`, so a stale legacy mode can never re-admit the shared secret. The
- * switch governs non-production deployments. Mirrors `user-data-export`.
- */
-export function productionReceiverEnv(env: GitAssertionEnv): GitAssertionEnv {
-  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
-  const admitsLegacy =
-    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
-  return env.WORKER_ENV === 'production' && admitsLegacy
-    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
-    : env;
-}
-
 function refused(status: number, error: string): Admission {
   return { kind: 'refused', response: Response.json({ error }, { status, headers: noStore }) };
 }
 
 /** The STS-protected resource document of the receiver, under the production pin. */
 export function gitServiceResourceMetadata(env: GitAssertionEnv): Response | null {
-  return gitServiceReceiver.protectedResourceMetadata(productionReceiverEnv(env));
+  return gitServiceReceiver.protectedResourceMetadata(env);
 }
 
 let verifyingKeys: { source: string; keys: Promise<ReadonlyMap<string, CryptoKey>> } | undefined;
@@ -241,8 +230,9 @@ export async function admitGitAssertion(
   path: GitTokenRoute,
   ctx?: ExecutionContext
 ): Promise<Admission> {
-  const receiverEnv = productionReceiverEnv(env);
-  const acceptance = internalCredentialAcceptance(receiverEnv.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: env.WORKER_ENV === 'production',
+  });
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
   const serviceHeader = request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
   const utsRoute = UTS_ASSERTION_ROUTES[path];
@@ -256,7 +246,7 @@ export async function admitGitAssertion(
   try {
     refusal = await gitServiceReceiver.admit(
       request,
-      receiverEnv,
+      env,
       route,
       async () =>
         assertion === null

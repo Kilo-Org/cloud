@@ -1,6 +1,7 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   stsServiceToken,
   stsServiceTokenFrom,
@@ -22,7 +23,8 @@ export type ServiceSenderToken =
 
 /**
  * The token for one request: held, or one mint within the token client's attempt timeout. The
- * request waits for it rather than going out without a credential.
+ * request waits for it rather than going out without a credential. Development mints only from
+ * the loopback STS its own `STS_URL` names, never from production.
  */
 export async function serviceSenderToken(
   environment: ServiceSenderStsEnvironment,
@@ -32,11 +34,7 @@ export async function serviceSenderToken(
     if (environment === 'production') {
       return { kind: 'token', token: await stsServiceToken('production', request) };
     }
-    if (
-      process.env.NODE_ENV !== 'development' ||
-      process.env.VERCEL === '1' ||
-      process.env.STS_URL !== LOCAL_STS_ISSUER
-    ) {
+    if (STS_URL !== LOCAL_STS_ISSUER) {
       throw new Error('Local service tokens require the loopback STS issuer');
     }
     return { kind: 'token', token: await stsServiceTokenFrom(LOCAL_STS_ISSUER, request) };

@@ -1,9 +1,8 @@
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
+  workerSecretsFor,
   type BundleBinding,
   type SecretUnavailableReason,
-  type Secrets,
 } from '@kilocode/secrets-client';
 import type * as WorkerdModule from 'cloudflare:workers';
 import { resError } from '@kilocode/worker-utils';
@@ -54,9 +53,6 @@ const CLIENT_REASONS: Record<SecretUnavailableReason, SecretRefusal> = {
   unavailable: 'unavailable',
 };
 
-/** One client per binding keeps one bundle per isolate across requests and queue batches. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * The workerd built-in, loaded once on the first `sts` read and shared by concurrent reads. A
  * failed load clears it, so the next read loads again; the failure still reaches the caller.
@@ -98,11 +94,6 @@ async function readStsSecret(
 ): Promise<StsReadResult> {
   const binding = env.STS;
   if (binding === undefined) return { ok: false, reason: 'binding_missing' };
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
   try {
     // The fetch and queue handlers pass no execution context down, so the module-level
     // `waitUntil` hands a revalidation this read starts to the invocation doing the read. A static
@@ -113,7 +104,7 @@ async function readStsSecret(
       throw error;
     });
     const { waitUntil } = await workerdModule;
-    return { ok: true, value: await client.get(name, { waitUntil }) };
+    return { ok: true, value: await workerSecretsFor(binding).get(name, { waitUntil }) };
   } catch (error) {
     const reason =
       error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)

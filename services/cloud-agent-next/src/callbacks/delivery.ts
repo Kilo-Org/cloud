@@ -198,6 +198,9 @@ export async function deliverCallbackJob(
         ...(auth.deniedReason === undefined ? {} : { deniedReason: auth.deniedReason }),
       })
       .error('Callback delivery has no credential');
+    if (auth.terminal === true) {
+      return { type: 'failed', error: `callback credential unavailable: ${auth.reason}` };
+    }
     return classifyCallbackDelivery(
       { ok: false, error: `callback credential unavailable: ${auth.reason}` },
       payload,

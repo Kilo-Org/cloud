@@ -1,23 +1,21 @@
+import type { SecretUnavailableReason } from '@kilocode/secrets-client';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
-
-/** The secrets client's `SecretUnavailableError` reasons. */
-type ClientReason = 'missing' | 'not_granted' | 'denied' | 'unavailable';
 
 /**
  * Why a selected STS read of the internal API secret failed, and the only values its failure
  * signal emits: the secrets client's own reasons, `config` for a selector or deployment mismatch,
  * `load` for a transport module that did not load, and `transport` for anything else.
  */
-export type StsSecretReadFailureReason = ClientReason | 'config' | 'load' | 'transport';
+export type StsSecretReadFailureReason = SecretUnavailableReason | 'config' | 'load' | 'transport';
 
-const CLIENT_REASONS: Record<ClientReason, true> = {
+const CLIENT_REASONS: Record<SecretUnavailableReason, true> = {
   missing: true,
   not_granted: true,
   denied: true,
   unavailable: true,
 };
 
-function isClientReason(value: unknown): value is ClientReason {
+function isClientReason(value: unknown): value is SecretUnavailableReason {
   return typeof value === 'string' && Object.hasOwn(CLIENT_REASONS, value);
 }
 

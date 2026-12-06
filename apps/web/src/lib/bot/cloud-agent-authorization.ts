@@ -11,8 +11,7 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { lookupBotGrant, type BotPlatform } from '@/lib/bot-grants';
 import {
@@ -92,13 +91,6 @@ export async function botCloudAgentToken(input: {
   const resource = resourceOriginOf(environment, audience) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
-  const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
-  if (
-    localSts !== undefined &&
-    !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(localSts)
-  ) {
-    throw unavailable();
-  }
   if (!providerAccountId) throw new BotCloudAgentReconnectRequired();
   const scope = config[operation];
   const target = `installation:${integrationId}`;
@@ -111,9 +103,7 @@ export async function botCloudAgentToken(input: {
     );
     if (!grantId) throw new BotCloudAgentReconnectRequired();
     const caller = await untilAborted(
-      localSts === undefined
-        ? stsServiceToken('production', exchangeRequest)
-        : stsServiceTokenFrom(localSts, exchangeRequest),
+      stsCallerToken(environment, exchangeRequest),
       signal,
       unavailable
     );

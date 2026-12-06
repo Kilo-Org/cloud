@@ -1029,7 +1029,12 @@ export async function dispatchReadyNotifications(
     // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
     let credential: Awaited<ReturnType<typeof webInternalCredential>>;
     try {
-      credential = await webInternalCredential(authEnv, STS_WEB_USER_DATA_EXPORT_READY, legacy);
+      credential = await webInternalCredential(
+        authEnv,
+        STS_WEB_USER_DATA_EXPORT_READY,
+        legacy,
+        callbackUrl.href
+      );
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
       // unavailable path does and leave every item for the next run.

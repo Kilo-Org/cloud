@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -45,9 +44,6 @@ export function secretsSource(
   return undefined;
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * The fixed event the first non-empty value production serves in an isolate logs, once. The
  * queue delivery is the only reader, so the line marks a delivery whose key came from the bundle.
@@ -87,12 +83,7 @@ export async function readKiloclawInboundEmailSecret(
   if (binding === undefined) {
     throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(binding).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

@@ -45,25 +45,20 @@ const securityAnalysisResultApi = new Hono<{ Bindings: Env }>();
 
 function receiverEnv(env: Env) {
   return {
-    INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
     STS_RESOURCE_ORIGIN: SESSION_INGEST_PRODUCTION_ORIGIN,
   };
 }
 
 securityAnalysisResultApi.get(receiver.metadataPath, c => {
-  return receiver.protectedResourceMetadata(receiverEnv(c.env)) ?? c.notFound();
+  return receiver.stsProtectedResourceMetadata(receiverEnv(c.env)) ?? c.notFound();
 });
 
 securityAnalysisResultApi.post('/internal/security-analysis/result', async c => {
   const ctx = requestContext(c);
-  const refusal = await receiver.admit(
-    c.req.raw,
-    receiverEnv(c.env),
-    route,
-    async () => c.json({ error: 'Unauthorized' }, 401),
-    { waitUntil: promise => ctx?.waitUntil(promise) }
-  );
+  const refusal = await receiver.admitSts(c.req.raw, receiverEnv(c.env), route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
   if (refusal) return refusal;
 
   const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));

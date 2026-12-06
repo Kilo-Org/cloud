@@ -57,6 +57,7 @@ beforeEach(() => {
     },
   });
   mockSso.mockResolvedValue({ id: 'org_live', connectionIds: ['conn_live'] });
+  mockDelegation.mockResolvedValue(undefined);
   fetchSpy = jest
     .spyOn(globalThis, 'fetch')
     .mockResolvedValue(Response.json({ result: { data: {} } }));

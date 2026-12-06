@@ -5,6 +5,12 @@ import type {
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import {
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+  STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
+} from '@kilocode/sts-contracts';
+import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
+import {
   readStsToken,
   senderAuth,
   type StsTokenUnavailableReason,
@@ -22,28 +28,9 @@ import type { Env } from './types.js';
  * - `POST /api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh` refreshes the
  *   pull request summary of a hosted workspace.
  */
-export const WEB_BYOC_CREDENTIALS_READ = {
-  audience: 'web',
-  scope: 'web:byoc-credentials.read',
-} as const;
-export const WEB_BYOC_CREDENTIALS_WRITE = {
-  audience: 'web',
-  scope: 'web:byoc-credentials.write',
-} as const;
-export const WEB_HOSTED_WORKSPACE_PR_REFRESH = {
-  audience: 'web',
-  scope: 'web:hosted-workspace-pull-requests.refresh',
-} as const;
-
-/**
- * The web app's production origins: `app.kilo.ai` and the `api.kilo.ai` alias that
- * `KILOCODE_BACKEND_BASE_URL` names. This Worker binds only production STS, so its `web` tokens go
- * to these origins and nowhere else.
- */
-export const WEB_PRODUCTION_ORIGINS: readonly string[] = [
-  'https://app.kilo.ai',
-  'https://api.kilo.ai',
-];
+export const WEB_BYOC_CREDENTIALS_READ = STS_WEB_BYOC_CREDENTIALS_READ;
+export const WEB_BYOC_CREDENTIALS_WRITE = STS_WEB_BYOC_CREDENTIALS_WRITE;
+export const WEB_HOSTED_WORKSPACE_PR_REFRESH = STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH;
 
 export type WebInternalUnavailableReason =
   | 'invalid_auth'
@@ -59,19 +46,6 @@ export type WebInternalCredential =
       reason: WebInternalUnavailableReason;
       deniedReason?: ServiceTokenError['deniedReason'];
     };
-
-function isWebProductionUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return (
-      parsed.username === '' &&
-      parsed.password === '' &&
-      WEB_PRODUCTION_ORIGINS.includes(parsed.origin)
-    );
-  } catch {
-    return false;
-  }
-}
 
 /** The two senders whose switch production fixes; each is a Worker var in `Env`. */
 type WebSenderSwitch = 'BYOC_LOOKUP_SENDER_AUTH' | 'PR_REFRESH_SENDER_AUTH';
@@ -119,7 +93,7 @@ export async function webInternalCredential(input: {
       ? { kind: 'headers', headers: { 'x-internal-api-key': secret } }
       : { kind: 'unavailable', reason: 'internal_secret_missing' };
   }
-  if (!isWebProductionUrl(input.url)) return { kind: 'unavailable', reason: 'origin_mismatch' };
+  if (!isWebProductionOrigin(input.url)) return { kind: 'unavailable', reason: 'origin_mismatch' };
   const read = await readStsToken(input.sts, input.token, input.ctx);
   return read.kind === 'token'
     ? { kind: 'headers', headers: { authorization: `Bearer ${read.token}` } }
@@ -140,7 +114,7 @@ export async function prefetchWebInternalTokens(input: {
   ctx?: ServiceTokensExecutionContext;
 }): Promise<void> {
   if (senderAuth(input.auth) !== 'sts' || input.sts === undefined) return;
-  if (!isWebProductionUrl(input.url)) return;
+  if (!isWebProductionOrigin(input.url)) return;
   const { sts, ctx } = input;
   await Promise.all(input.tokens.map(token => readStsToken(sts, token, ctx)));
 }

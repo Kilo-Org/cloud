@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import { getBundleStub, getDenialStub, getRefresherStub } from '../../src/dos/stubs';
-import { bundleResponse, readCappedText } from '../../src/http';
+import {
+  bundleResponse,
+  dbMigrationLeaseResponse,
+  deployTokenResponse,
+  mintResponse,
+  readCappedText,
+} from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { installManager, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
@@ -48,8 +54,35 @@ describe('bundle HTTP route', () => {
   it('refuses a request without a bearer token', async () => {
     const response = await SELF.fetch(`${config.issuer}/v1/bundle`, { method: 'POST' });
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it.each(['bearer', 'BEARER'])('accepts the %s scheme case-insensitively', async scheme => {
+    const response = await SELF.fetch(`${config.issuer}/v1/bundle`, {
+      method: 'POST',
+      headers: {
+        authorization: `${scheme} ${unsignedToken({
+          iss: 'https://oidc.fly.io/acme',
+          aud: config.issuer,
+        })}`,
+      },
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'unknown_workload' });
+  });
+
+  it('answers each 401 OIDC result with a Bearer challenge', () => {
+    for (const response of [
+      bundleResponse({ status: 'denied', reason: 'identity_rejected' }),
+      mintResponse({ status: 'identity_rejected' }),
+      deployTokenResponse({ status: 'denied', reason: 'identity_rejected' }),
+      dbMigrationLeaseResponse({ status: 'denied', reason: 'identity_rejected' }),
+    ]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    }
   });
 
   it('refuses a token whose issuer no policy names', async () => {
@@ -286,6 +319,7 @@ describe('HTTP denials', () => {
       method: 'POST',
     });
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
     expect(warnings).toHaveBeenCalledWith(
       'sts: github app token request refused: no bearer token',
       { stage: 'authorization', outcome: 'missing', issuer: config.issuer }

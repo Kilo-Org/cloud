@@ -76,7 +76,7 @@ export const SignedInView = ({
   }, []);
 
   const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
-  const orgGrant = useOrgGrant(target, grant.subject, agentsOrgId);
+  const orgGrant = useOrgGrant(target, grant.subject, grant.grantId, agentsOrgId);
   const agentsCredential =
     agentsOrgId !== null && orgGrant.grant !== null
       ? utsCredential(target, grant, undefined, {

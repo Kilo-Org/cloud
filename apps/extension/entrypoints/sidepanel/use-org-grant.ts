@@ -32,9 +32,11 @@ const stateAfterSignIn = (status: UtsOrgSessionStatus): OrgGrantState => {
  * The selected organization's grant, checked when the selection or account changes. A grant the
  * issuer retires is pushed back to the authorization prompt through the store's change channel.
  */
+// eslint-disable-next-line max-params -- target, account, personal grant and organization are separate inputs
 export const useOrgGrant = (
   target: UtsTarget,
   accountId: string,
+  personalGrantId: string,
   organizationId: string | null
 ): OrgGrantHandle => {
   const [state, setState] = useState<OrgGrantState>(organizationId === null ? 'ready' : 'checking');
@@ -121,6 +123,7 @@ export const useOrgGrant = (
           target,
           browser.identity,
           accountId,
+          personalGrantId,
           organizationId,
           capture.signal
         );
@@ -137,7 +140,7 @@ export const useOrgGrant = (
         }
       }
     })();
-  }, [accountId, organizationId, target]);
+  }, [accountId, organizationId, personalGrantId, target]);
 
   return { grant, onAuthorize, state };
 };

@@ -748,3 +748,33 @@ export const holdConversationScrolledUp = (
       }),
     frames
   );
+/**
+ * A real-STS local stack does not auto-approve an extension authorization. Complete the web
+ * BFF's UTS sign-in first, so the issuer's browser session exists in this context before the
+ * panel's authorization window opens.
+ */
+export const establishLocalUtsSession = async (
+  context: BrowserContext,
+  webOrigin: string
+): Promise<void> => {
+  if (process.env['UTS_DEV_REAL_STS'] !== 'true') {
+    return;
+  }
+  const email = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
+  const page = await context.newPage();
+  await page.goto(
+    `${webOrigin}/users/sign_in?fakeUser=${encodeURIComponent(email)}&callbackPath=%2F`
+  );
+  await page.close();
+  await expect
+    .poll(
+      async () => {
+        const response = await context.request
+          .get(`${webOrigin}/api/auth/uts/session`)
+          .catch(() => null);
+        return response?.ok() === true ? response.text() : '';
+      },
+      { timeout: 30_000 }
+    )
+    .toContain('"status":"signed_in"');
+};

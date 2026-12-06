@@ -7,6 +7,7 @@ import { utsCredential } from '@/src/shared/account-credential';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import {
   ACCOUNT_OWNER_KEY,
+  ACCOUNT_STORES_LOCK,
   claimGrant,
   clearCleanupMarker,
   markCleanup,
@@ -69,7 +70,6 @@ function failureText(reason: string): string {
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 const TRANSIENT_RECHECK_MS = 30_000;
-const ACCOUNT_STORES_LOCK = 'kilo-account-stores';
 
 /* Sign-out is not an `operate` step: it runs through the barrier, never this request path. */
 async function operate(

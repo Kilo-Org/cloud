@@ -3,7 +3,11 @@ import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page, Request } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod';
-import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import {
+  establishLocalUtsSession,
+  launchExtensionContext,
+  startFixtureServer,
+} from './extension-context-fixture';
 import { expectSelectedModelId, selectModelById } from './model-picker-e2e-helpers';
 
 const localBackendUrl = process.env['LOCAL_BACKEND_ORIGIN'] ?? 'http://localhost:3000';
@@ -189,15 +193,7 @@ const signInToUts = async ({
   extensionId: string;
   sidePanel: Page;
 }): Promise<void> => {
-  if (process.env['UTS_DEV_REAL_STS'] === 'true') {
-    /* Real-STS stacks do not auto-approve: establish the local web session first. */
-    const authPage = await context.newPage();
-    // `goto` follows the fake-login redirect, so the session cookie is set before it resolves.
-    await authPage.goto(
-      `${localBackendUrl}/users/sign_in?fakeUser=${encodeURIComponent(localUserEmail)}&callbackPath=%2F`
-    );
-    await authPage.close();
-  }
+  await establishLocalUtsSession(context, localBackendUrl);
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await expect(async () => {
     await sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 });

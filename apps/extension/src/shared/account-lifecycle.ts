@@ -36,6 +36,7 @@ export type AccountState =
     };
 
 /** Extension-storage markers survive failures and restarts, so unkeyed stores stay hidden. */
+export const ACCOUNT_STORES_LOCK = 'kilo-account-stores';
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
 export const ACCOUNT_CLEANUP_KEY = 'local:kiloAccountCleanup';
 

@@ -18,6 +18,7 @@ import {
   writeOrgSession,
 } from './uts-org-session-store';
 import type { UtsAccount } from './uts-session';
+import { ACCOUNT_STORES_LOCK } from './account-lifecycle';
 import { readSession } from './uts-session-store';
 
 export type UtsOrgSessionStatus =
@@ -141,11 +142,12 @@ export function checkUtsOrgSession(
  * Cloud Agent scopes, so the resulting grant can act only in that organization. A grant that
  * cannot be persisted is compensated with a revoke, or kept for a retry.
  */
-// eslint-disable-next-line max-params -- target, browser identity, account, organization and abort signal are boundary inputs
+// eslint-disable-next-line max-params -- target, browser identity, account grant, organization and abort signal are boundary inputs
 export async function signInUtsOrg(
   target: UtsTarget,
   identity: Parameters<typeof authorize>[1],
   accountId: string,
+  personalGrantId: string,
   organizationId: string,
   signal: AbortSignal
 ): Promise<UtsOrgSessionStatus> {
@@ -181,55 +183,72 @@ export async function signInUtsOrg(
   }
   const { refreshToken } = minted;
 
-  return navigator.locks.request(utsOrgSessionStore(target.environment), { signal }, async () => {
-    const personal = await readSession(target.environment).catch(() => null);
-    if (personal?.kind !== 'active' || personal.account.subject !== accountId) {
-      /* The account changed while the authorization window was open: never persist it. */
+  return navigator.locks.request(ACCOUNT_STORES_LOCK, async () => {
+    if (signal.aborted) {
+      /* The window closed after the exchange: never drop the minted credential unredeemed. */
       await revokeGrant(target, refreshToken).catch(() => {});
       return { kind: 'signedOut', reason: 'expired' };
     }
-    try {
-      await writeOrgSession(
-        target.environment,
-        { accountId, organizationId },
-        {
-          account: { grantId: minted.account.grantId, subject: minted.account.subject },
-          keys,
-          kind: 'active',
-          organizationId,
-          refreshToken,
-        },
-        signal
-      );
-    } catch {
+    return navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
+      const personal = await readSession(target.environment).catch(() => null);
+      if (
+        personal?.kind !== 'active' ||
+        personal.account.grantId !== personalGrantId ||
+        personal.account.subject !== accountId
+      ) {
+        /* The account ended or changed while the authorization window was open. */
+        await revokeGrant(target, refreshToken).catch(() => {});
+        return { kind: 'signedOut', reason: 'expired' };
+      }
+      const existing = await readOrgSession(target.environment, accountId, organizationId);
+      if (existing !== undefined && existing.kind === 'active') {
+        /* Another exchange won while this window was open: keep the winner. */
+        await revokeGrant(target, refreshToken).catch(() => {});
+        return checkOrgGrant(target, accountId, organizationId, signal);
+      }
       try {
-        await revokeGrant(target, refreshToken);
-        await clearOrgGrant(target, accountId, organizationId);
+        await writeOrgSession(
+          target.environment,
+          { accountId, organizationId },
+          {
+            account: { grantId: minted.account.grantId, subject: minted.account.subject },
+            keys,
+            kind: 'active',
+            organizationId,
+            refreshToken,
+          },
+          signal
+        );
       } catch {
-        await writeOrgSession(target.environment, { accountId, organizationId }, {
-          accountId,
+        try {
+          await revokeGrant(target, refreshToken);
+          await clearOrgGrant(target, accountId, organizationId);
+        } catch {
+          await writeOrgSession(target.environment, { accountId, organizationId }, {
+            accountId,
+            grantId: minted.account.grantId,
+            kind: 'revoking',
+            organizationId,
+            refreshToken,
+          });
+        }
+        return { kind: 'signedOut' };
+      }
+      for (const [scope, token] of minted.tokens) {
+        orgTokens.set(cacheKey(target, accountId, organizationId, scope), {
+          expiresAt: token.expiresAt,
           grantId: minted.account.grantId,
-          kind: 'revoking',
-          organizationId,
-          refreshToken,
+          token: token.token,
         });
       }
-      return { kind: 'signedOut' };
-    }
-    for (const [scope, token] of minted.tokens) {
-      orgTokens.set(cacheKey(target, accountId, organizationId, scope), {
-        expiresAt: token.expiresAt,
+      return {
         grantId: minted.account.grantId,
-        token: token.token,
-      });
-    }
-    return {
-      grantId: minted.account.grantId,
-      kind: 'signedIn',
-      organizationId,
-      recheckAt: minted.account.expiresAt,
-      subject: minted.account.subject,
-    };
+        kind: 'signedIn',
+        organizationId,
+        recheckAt: minted.account.expiresAt,
+        subject: minted.account.subject,
+      };
+    });
   });
 }
 

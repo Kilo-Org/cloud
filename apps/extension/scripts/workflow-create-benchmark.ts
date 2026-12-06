@@ -586,7 +586,15 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
 };
 
 const readConversationStore = async (sidePanel: Page): Promise<unknown> => {
-  const owner = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
   const subject =
     isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
   const scoped =

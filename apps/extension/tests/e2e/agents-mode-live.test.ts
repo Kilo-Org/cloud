@@ -2,7 +2,11 @@
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import {
+  establishLocalUtsSession,
+  launchExtensionContext,
+  startFixtureServer,
+} from './extension-context-fixture';
 
 const runLive = process.env['EXTENSION_LOCAL_BACKEND_E2E'] === '1';
 test.skip(!runLive, 'local backend only');
@@ -22,12 +26,15 @@ interface SignedInSession {
  * the bearer the panel sends, which is the live credential the session list reads with.
  */
 const signInToUts = async ({
+  context,
   extensionId,
   sidePanel,
 }: {
+  context: BrowserContext;
   extensionId: string;
   sidePanel: Page;
 }): Promise<SignedInSession> => {
+  await establishLocalUtsSession(context, localBackendUrl);
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   const tokens: string[] = [];
 
@@ -506,7 +513,7 @@ test('live local backend: remote CLI agent covers start, reopen, queue, and stop
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    const session = await signInToUts({ extensionId, sidePanel });
+    const session = await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
 
     await sidePanel.getByRole('tab', { name: 'Agents' }).click();
@@ -563,7 +570,7 @@ test('live local backend: cloud agent covers start, reopen, queue, and stop', as
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInToUts({ extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
 
     await sidePanel.getByRole('tab', { name: 'Agents' }).click();

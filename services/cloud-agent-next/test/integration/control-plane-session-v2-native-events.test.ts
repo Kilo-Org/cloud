@@ -218,7 +218,7 @@ describe('native event delivery', () => {
     const { stub, sessionId, part, delta } = await fixture();
     const sandbox = sandboxes.getByName(`native-events-${crypto.randomUUID()}`);
     const calls: ControlPlaneEventsNotification[] = [];
-    const expiresAt = Date.now() + 60_000;
+    const delivery = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000 };
     await runInDurableObject(sandbox, async instance => {
       await instance.getAllocationState();
       const target = instance.env.SANDBOX_SESSION.getByName(sessionId);
@@ -233,13 +233,19 @@ describe('native event delivery', () => {
       } as never);
       await instance.notifySession(
         sessionId,
-        { kind: 'events', payload: { events: [delta('same'), delta('same'), delta(' suffix')] } },
-        expiresAt,
+        {
+          kind: 'events',
+          payload: {
+            events: [delta('same'), delta('same'), delta(' suffix')],
+            delivery,
+          },
+        },
+        delivery.expiresAt,
         new AbortController().signal
       );
     });
     expect(calls).toHaveLength(2);
-    expect(calls[0].delivery).toEqual({ id: expect.any(String), expiresAt });
+    expect(calls[0].delivery).toEqual(delivery);
     expect(calls[1].delivery).toEqual(calls[0].delivery);
     // A read writes the buffered text, so eviction keeps it.
     await stub.getSession();
@@ -258,6 +264,45 @@ describe('native event delivery', () => {
         time: { end: 10 },
       });
       expect(queries.getUpdateCursor()).toBe(5);
+    });
+  });
+
+  it('applies a transcript delta once when a grace retry follows a lost response', async () => {
+    const { stub, sessionId, delta } = await fixture();
+    const sandbox = sandboxes.getByName(`native-events-${crypto.randomUUID()}`);
+    const attempts: ControlPlaneEventsNotification[] = [];
+    let replayApplied = false;
+    await runInDurableObject(sandbox, async instance => {
+      await instance.getAllocationState();
+      const target = instance.env.SANDBOX_SESSION.getByName(sessionId);
+      vi.spyOn(instance, 'requireOwner').mockResolvedValue('native-events-user');
+      vi.spyOn(instance, 'sessionPeerFor').mockReturnValue({
+        async onEvents(notification: ControlPlaneEventsNotification) {
+          const attempt = attempts.push(notification);
+          // Apply the batch, then withhold the response past the attempt
+          // deadline: the dispatcher sees a timeout, and its grace retry must
+          // replay the same delivery identity past the receipt.
+          await target.onEvents(notification);
+          if (attempt === 1) await new Promise(resolve => setTimeout(resolve, 2_200));
+          else replayApplied = true;
+        },
+      } as never);
+      instance.notifications.enqueue(sessionId, {
+        kind: 'events',
+        payload: { events: [delta('once')] },
+      });
+    });
+
+    await vi.waitFor(() => expect(replayApplied).toBe(true), { timeout: 6_000 });
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    expect(attempts[1]?.delivery).toEqual(attempts[0]?.delivery);
+    await stub.getSession();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      const row = queries.findByEntityId('part/msg_text/prt_text');
+      expect(readNativeEventPayload(row?.payload ?? '')?.properties.part).toMatchObject({
+        text: 'once',
+      });
     });
   });
 

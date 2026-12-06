@@ -218,6 +218,35 @@ it('refuses a config superseded during the grant mint before preparing projects'
   expect(prepared).toBe(false);
 });
 
+it('stops preparing remaining projects when a newer save lands mid-loop', async () => {
+  const { owner, configId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 43] },
+    })
+    .where(eq(agent_configs.id, configId));
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  const preparedProjects: string[] = [];
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async (_integration, projectId) => {
+      preparedProjects.push(projectId);
+      await db
+        .update(agent_configs)
+        .set({ config_revision: 99 })
+        .where(eq(agent_configs.id, configId));
+      return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
+    },
+    undefined,
+    await expectedFor(configId)
+  );
+  expect(result).toBe('connection_changed');
+  expect(preparedProjects).toEqual(['42']);
+});
+
 it('does not bind over a concurrent non-selection save during preparation', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';

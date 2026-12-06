@@ -115,27 +115,6 @@ export async function enrollGitLabForgeGrant(
   });
   if (grant.kind !== 'created') return grant.kind;
 
-  if (expectedConfig) {
-    // The grant mint above is an external call; a save superseding this one may have landed
-    // meanwhile. Recheck the expected identity before preparing (rotating or provisioning)
-    // any provider credential for a config this write no longer owns.
-    const [liveConfig] = await db
-      .select({
-        id: agent_configs.id,
-        configRevision: agent_configs.config_revision,
-        updatedAt: agent_configs.updated_at,
-      })
-      .from(agent_configs)
-      .where(eq(agent_configs.id, expectedConfig.id))
-      .limit(1);
-    if (
-      !liveConfig ||
-      liveConfig.configRevision !== expectedConfig.configRevision ||
-      new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
-    )
-      return 'connection_changed';
-  }
-
   const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
   const prepared = new Map<
@@ -145,6 +124,27 @@ export async function enrollGitLabForgeGrant(
   // A grant that enrolment does not bind is left in place: a durable grant does not expire, and it
   // cannot release a credential because the release path requires the exact active binding.
   for (const projectId of projectIds) {
+    if (expectedConfig) {
+      // The grant mint and each preparation above are external calls; a save superseding this
+      // one may have landed meanwhile. Recheck the expected identity before preparing
+      // (rotating or provisioning) each provider credential for a config this write no
+      // longer owns, so a mid-loop supersession never prepares the remaining projects.
+      const [liveConfig] = await db
+        .select({
+          id: agent_configs.id,
+          configRevision: agent_configs.config_revision,
+          updatedAt: agent_configs.updated_at,
+        })
+        .from(agent_configs)
+        .where(eq(agent_configs.id, expectedConfig.id))
+        .limit(1);
+      if (
+        !liveConfig ||
+        liveConfig.configRevision !== expectedConfig.configRevision ||
+        new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
+      )
+        return 'connection_changed';
+    }
     const { token, credentialId, credentialVersion } = await prepareProject(
       snapshot.integration,
       projectId,

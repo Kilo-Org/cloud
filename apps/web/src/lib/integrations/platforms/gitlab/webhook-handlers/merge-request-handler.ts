@@ -213,6 +213,9 @@ export async function handleMergeRequestCodeReview(
     }
 
     let providerRepositoryId: string | undefined;
+    // Recover the credential first: a missing or broken stored project credential must still be
+    // usable once the caller's live grant covers this project. The checkout check below keeps its
+    // exactness because it runs on the credential this call just resolved.
     const boundAccessToken = binding
       ? await getValidGitLabProjectAccessToken(
           binding.integration,

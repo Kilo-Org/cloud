@@ -4,6 +4,8 @@ import {
   createTRPCRouter,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
+import { eq } from 'drizzle-orm';
+import { agent_configs } from '@kilocode/db/schema';
 import * as z from 'zod';
 import {
   organizationMemberProcedure,
@@ -1159,6 +1161,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.repositorySelectionMode !== undefined ||
           input.manuallyAddedRepositories !== undefined;
+        const previousConfigRow = await getAgentConfig(
+          input.organizationId,
+          'code_review',
+          platform
+        );
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
@@ -1199,10 +1206,25 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (isGitLab && patchesSelection) {
-          await enrollSelectedGitLabProjects(
-            { type: 'org', id: input.organizationId },
-            ctx.user.id
-          );
+          try {
+            await enrollSelectedGitLabProjects(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id
+            );
+          } catch (error) {
+            // Enrollment failed after the selection committed. Put the previous config and its
+            // revision back, so the stored selection never names projects a grant does not cover.
+            if (previousConfigRow) {
+              await db
+                .update(agent_configs)
+                .set({
+                  config: previousConfigRow.config,
+                  config_revision: previousConfigRow.config_revision,
+                })
+                .where(eq(agent_configs.id, previousConfigRow.id));
+            }
+            throw error;
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

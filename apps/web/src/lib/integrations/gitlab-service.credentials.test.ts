@@ -33,6 +33,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type * as GitLabService from './gitlab-service';
 import type * as GitLabProjectTokenHandles from './platforms/gitlab/project-token-handles';
+import type * as ForgeGrantModule from '@/lib/integrations/platforms/gitlab/forge-grant';
 import type { fetchGitLabCredential as FetchGitLabCredential } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { isPlatformIntegrationSuspended } from './core/health';
 
@@ -68,9 +69,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/credential-broker-client', () => 
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/forge-grant', () => ({
-  ...jest.requireActual<typeof import('@/lib/integrations/platforms/gitlab/forge-grant')>(
-    '@/lib/integrations/platforms/gitlab/forge-grant'
-  ),
+  ...jest.requireActual<typeof ForgeGrantModule>('@/lib/integrations/platforms/gitlab/forge-grant'),
   gitLabForgeBearer: jest.fn(async () => ({
     kind: 'token',
     token: 'grant-proof',

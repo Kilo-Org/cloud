@@ -862,6 +862,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               async tx => {
                 settlement = await writtenConfigRow.runDeferredSettlement(tx);
                 return settlement.outcome !== 'superseded';
+              },
+              {
+                id: writtenConfigRow.id,
+                configRevision: writtenConfigRow.config_revision,
+                updatedAt: writtenConfigRow.updated_at,
               }
             );
           } catch (error) {
@@ -1285,6 +1290,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 async tx => {
                   settlement = await writtenConfigRow.runDeferredSettlement(tx);
                   return settlement.outcome !== 'superseded';
+                },
+                {
+                  id: writtenConfigRow.id,
+                  configRevision: writtenConfigRow.config_revision,
+                  updatedAt: writtenConfigRow.updated_at,
                 }
               );
             } catch (error) {

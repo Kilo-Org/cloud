@@ -55,7 +55,13 @@ export async function enrollGitLabForgeGrant(
    * Return false to abort the binding write (`connection_changed`); a throw rolls the whole
    * transaction back.
    */
-  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>
+  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>,
+  /**
+   * The config row identity the caller's own write produced. When the live row no longer
+   * matches, a newer save superseded this one, so enrolment refuses (`connection_changed`)
+   * before minting a grant or preparing any project credential.
+   */
+  expectedConfig?: { id: string; configRevision: number; updatedAt: string }
 ): Promise<GitLabForgeGrantEnrollment> {
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
@@ -66,6 +72,7 @@ export async function enrollGitLabForgeGrant(
       config: agent_configs.config,
       configId: agent_configs.id,
       configRevision: agent_configs.config_revision,
+      configUpdatedAt: agent_configs.updated_at,
     })
     .from(platform_integrations)
     .innerJoin(
@@ -91,6 +98,13 @@ export async function enrollGitLabForgeGrant(
     .limit(2);
   if (!snapshot?.integration.platform_account_id) return 'not_eligible';
   if (ambiguous) return 'connection_changed';
+  if (
+    expectedConfig &&
+    (snapshot.configId !== expectedConfig.id ||
+      snapshot.configRevision !== expectedConfig.configRevision ||
+      new Date(snapshot.configUpdatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime())
+  )
+    return 'connection_changed';
   const selection = selectionSchema.safeParse(snapshot.config);
   if (!selection.success || selection.data.selected_repository_ids.length === 0)
     return 'not_eligible';
@@ -134,6 +148,11 @@ export async function enrollGitLabForgeGrant(
   const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
 
   const stored = await db.transaction(async tx => {
+    // Lock in the same order as the agent-config writers — advisory config lock before any
+    // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
+    );
     const [live] = await tx
       .select({ version: sql<string>`${platform_integrations}.xmin::text` })
       .from(platform_integrations)

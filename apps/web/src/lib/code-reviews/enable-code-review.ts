@@ -72,10 +72,19 @@ export async function setCodeReviewEnabled(params: {
             });
       };
       try {
-        await enrollSelectedGitLabProjects(params.owner, params.createdBy, async tx => {
-          settlement = await written.runDeferredSettlement(tx);
-          return settlement.outcome !== 'superseded';
-        });
+        await enrollSelectedGitLabProjects(
+          params.owner,
+          params.createdBy,
+          async tx => {
+            settlement = await written.runDeferredSettlement(tx);
+            return settlement.outcome !== 'superseded';
+          },
+          {
+            id: written.id,
+            configRevision: written.config_revision,
+            updatedAt: written.updated_at,
+          }
+        );
       } catch (error) {
         await settleAndThrow(error);
       }

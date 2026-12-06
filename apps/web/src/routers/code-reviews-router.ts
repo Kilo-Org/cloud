@@ -464,10 +464,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
                 });
           };
           try {
-            await enrollSelectedGitLabProjects(owner, ctx.user.id, async tx => {
-              settlement = await writtenConfigRow.runDeferredSettlement(tx);
-              return settlement.outcome !== 'superseded';
-            });
+            await enrollSelectedGitLabProjects(
+              owner,
+              ctx.user.id,
+              async tx => {
+                settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                return settlement.outcome !== 'superseded';
+              },
+              {
+                id: writtenConfigRow.id,
+                configRevision: writtenConfigRow.config_revision,
+                updatedAt: writtenConfigRow.updated_at,
+              }
+            );
           } catch (error) {
             await settleAndThrow(error);
           }
@@ -769,10 +778,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
             input.selectedRepositoryDelta !== undefined
           ) {
             try {
-              await enrollSelectedGitLabProjects(owner, ctx.user.id, async tx => {
-                settlement = await writtenConfigRow.runDeferredSettlement(tx);
-                return settlement.outcome !== 'superseded';
-              });
+              await enrollSelectedGitLabProjects(
+                owner,
+                ctx.user.id,
+                async tx => {
+                  settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                  return settlement.outcome !== 'superseded';
+                },
+                {
+                  id: writtenConfigRow.id,
+                  configRevision: writtenConfigRow.config_revision,
+                  updatedAt: writtenConfigRow.updated_at,
+                }
+              );
             } catch (error) {
               await settleAndThrow(error);
             }

@@ -162,6 +162,26 @@ it('rethrows the provisioning error without revoking the created grant', async (
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
+it('refuses a superseded config before minting a grant or preparing projects', async () => {
+  const { owner, configId } = await selectedProject();
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  let prepared = false;
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      prepared = true;
+      return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
+    },
+    undefined,
+    { id: configId, configRevision: 99, updatedAt: new Date().toISOString() }
+  );
+  expect(result).toBe('connection_changed');
+  expect(prepared).toBe(false);
+  expect(mockCreateGitForgeGrant).not.toHaveBeenCalled();
+});
+
 it('replaces the binding of a prior grant without revoking the displaced one', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
   const prior = randomUUID();

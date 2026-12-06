@@ -1044,14 +1044,16 @@ export async function getOrCreateProjectAccessToken(
 export async function enrollSelectedGitLabProjects(
   owner: AgentConfigOwner,
   userId: string,
-  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>
+  onCommitInTx?: (tx: DrizzleTransaction) => Promise<boolean>,
+  expectedConfig?: { id: string; configRevision: number; updatedAt: string }
 ) {
   const outcome = await enrollGitLabForgeGrant(
     owner,
     userId,
     (integration, projectId, actor) =>
       provisionGitLabProjectAccessToken(integration, projectId, actor, true),
-    onCommitInTx
+    onCommitInTx,
+    expectedConfig
   );
   if (outcome === 'denied') {
     throw new TRPCError({

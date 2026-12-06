@@ -15,7 +15,6 @@ import {
 import { IdentityStore } from '../../src/db/client';
 import { workflowGrants } from '../../src/db/schema';
 import {
-  type CreateWorkflowGrantResult,
   type WorkflowGrantStore,
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
@@ -111,21 +110,6 @@ async function created(
   return { result, session };
 }
 
-async function waitForBlocked(observer: pg.Client, blocker: pg.Client, count: number) {
-  const {
-    rows: [backend],
-  } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-  await vi.waitFor(async () => {
-    const {
-      rows: [result],
-    } = await observer.query<{ count: number }>(
-      `SELECT count(*)::integer AS count FROM pg_stat_activity
-       WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
-      [backend.pid]
-    );
-    expect(result.count).toBe(count);
-  });
-}
 
 it('uses an account index covering revoked rows for cascading deletion', async () => {
   const { rows } = await owner.query(

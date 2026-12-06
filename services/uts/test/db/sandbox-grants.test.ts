@@ -1,15 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
-import {
-  UTS_ENDPOINTS,
-  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
-  UTS_SANDBOX_GRANT_PATH,
-} from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
-import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
   type SandboxGrantInput,
   type SandboxGrantStore,
@@ -68,14 +62,6 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
   };
 }
 
-async function freshAccount(): Promise<string> {
-  const accountId = `user-${randomBytes(6).toString('hex')}`;
-  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
-    accountId,
-    `${accountId}@example.com`,
-  ]);
-  return accountId;
-}
 
 /** Lock requests of this database's backends that wait for another holder. */
 async function waitingLocks(): Promise<number> {

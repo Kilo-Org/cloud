@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
-import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import { IdentityStore } from '../../src/db/client';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import {
@@ -21,7 +21,6 @@ import {
   TestDatabase,
   insertAccount,
   insertGatePass,
-  renewWebReadiness,
   sqlStateOf,
 } from './harness';
 

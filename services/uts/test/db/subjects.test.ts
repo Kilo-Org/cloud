@@ -9,16 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { liveWebSession } from '../../src/bff/session-queries';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { decideDeviceCode } from '../../src/signin/device/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
-import { completeSignIn } from '../../src/signin/passkey/store';
 import { importAccountRows } from '../../src/subjects/account-import';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { identityStoreSsoAuthority } from '../../src/subjects/authority';
-import { type ImportRow, type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,

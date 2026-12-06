@@ -115,6 +115,27 @@ export async function enrollGitLabForgeGrant(
   });
   if (grant.kind !== 'created') return grant.kind;
 
+  if (expectedConfig) {
+    // The grant mint above is an external call; a save superseding this one may have landed
+    // meanwhile. Recheck the expected identity before preparing (rotating or provisioning)
+    // any provider credential for a config this write no longer owns.
+    const [liveConfig] = await db
+      .select({
+        id: agent_configs.id,
+        configRevision: agent_configs.config_revision,
+        updatedAt: agent_configs.updated_at,
+      })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, expectedConfig.id))
+      .limit(1);
+    if (
+      !liveConfig ||
+      liveConfig.configRevision !== expectedConfig.configRevision ||
+      new Date(liveConfig.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
+    )
+      return 'connection_changed';
+  }
+
   const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
   const prepared = new Map<
@@ -165,7 +186,7 @@ export async function enrollGitLabForgeGrant(
       .for('update');
     if (live?.version !== expectedConnectionVersion) return false;
     const [config] = await tx
-      .select({ id: agent_configs.id })
+      .select({ id: agent_configs.id, updatedAt: agent_configs.updated_at })
       .from(agent_configs)
       .where(
         and(
@@ -175,6 +196,13 @@ export async function enrollGitLabForgeGrant(
         )
       );
     if (!config) return false;
+    // A concurrent non-selection save keeps the revision but bumps `updated_at`; never bind
+    // over it when the caller fenced enrolment on the exact row its own write produced.
+    if (
+      expectedConfig &&
+      new Date(config.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
+    )
+      return false;
     const rows = await tx
       .select({
         id: platform_access_token_credentials.id,

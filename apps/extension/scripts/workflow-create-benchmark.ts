@@ -890,13 +890,10 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
  */
 /** Clears the stores one attempt owns, leaving the issuer-backed account session intact. */
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
-  await clearExtensionStorage(
-    sidePanel,
-    key =>
-      key === 'kiloWorkflowSettings' ||
-      key === 'kiloAgentWorkflows' ||
-      key.startsWith('kiloAgentConversations')
-  );
+  await clearExtensionStorage(sidePanel, {
+    keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
+    prefixes: ['kiloAgentConversations'],
+  });
 };
 
 const openAuthenticatedSidePanel = async (

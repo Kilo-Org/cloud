@@ -356,7 +356,7 @@ const issuedTokens = (
  */
 export const clearExtensionStorage = async (
   page: Page,
-  isStale: (key: string) => boolean
+  staleKeys: { keys: readonly string[]; prefixes: readonly string[] }
 ): Promise<void> => {
   await page.evaluate(
     stale =>
@@ -381,7 +381,9 @@ export const clearExtensionStorage = async (
           return;
         }
         storage.get(null, items => {
-          const keys = Object.keys(items).filter(key => stale(key));
+          const keys = Object.keys(items).filter(
+            key => stale.keys.includes(key) || stale.prefixes.some(prefix => key.startsWith(prefix))
+          );
           if (keys.length === 0) {
             resolve();
             return;
@@ -396,7 +398,7 @@ export const clearExtensionStorage = async (
           });
         });
       }),
-    isStale
+    staleKeys
   );
 };
 
@@ -852,7 +854,7 @@ export const confirmLocalUtsApp = async (context: BrowserContext): Promise<void>
 
 /** Opens the Settings dialog only after the signed-in panel has mounted. */
 export const openSettings = async (page: Page): Promise<void> => {
-  await expect(page.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel('Agents beta')).toBeVisible({ timeout: 15_000 });
   await page.getByLabel('Settings').click();
 };
 

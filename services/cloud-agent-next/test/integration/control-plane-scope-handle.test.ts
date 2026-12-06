@@ -573,7 +573,7 @@ it.each([
   { mode: 'per-session', status: 'unavailable' },
   { mode: 'per-session', status: 'denied' },
 ] as const)(
-  'reconciles ready $mode credentials on reconnect with issuer outcome $status',
+  'keeps ready $mode credentials on a plain reconnect with issuer outcome $status',
   async ({ mode, status }) => {
     const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
       1,
@@ -581,49 +581,26 @@ it.each([
     );
     const [member] = members;
     if (!member) throw new Error('Expected a scope member');
-    const original = jwt.decode(member.handle);
-    const originalUts = RuntimeHandleClaimsSchema.safeParse(original);
-    const ordinal =
-      originalUts.success && originalUts.data.fence.plane === 'control'
-        ? originalUts.data.fence.connectionOrdinal
-        : 0;
-    let activeWrapper = wrapper;
-    let activeHandle = member.handle;
+    const fault = status === null ? null : { status, attempts: 0 };
+    if (fault) issueFaults.set(member.sessionId, fault);
     const { credential, allocationId } = launchIdentity(provider);
+    let activeWrapper = wrapper;
     try {
-      for (let offset = 1; offset <= 2; offset += 1) {
-        const fault = status !== null && offset === 2 ? { status, attempts: 0 } : null;
-        if (fault) issueFaults.set(member.sessionId, fault);
-        activeWrapper.close();
-        activeWrapper = await FakeWrapper.connect({
-          sandboxId,
-          credential,
-          ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
-        });
-        expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
-          type: 'welcome',
-        });
-        if (fault?.status === 'denied') {
-          const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
-          expect(fault.attempts).toBe(1);
-          expect(frame).toBeNull();
-          continue;
-        }
-        const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
-        if (fault) expect(fault.attempts).toBe(2);
-        if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
-          throw new Error(`Expected credentials, got ${frame?.type}`);
-        }
-        const current = await sandbox.getAllocationState();
-        const previousExpiry =
-          original !== null && typeof original === 'object' ? original.exp : undefined;
-        expect(frame.proxy.handle).not.toBe(activeHandle);
-        expect(jwt.decode(frame.proxy.handle)).toMatchObject({
-          fence: { connectionId: current.connectionId, connectionOrdinal: ordinal + offset },
-          exp: previousExpiry,
-        });
-        activeHandle = frame.proxy.handle;
-      }
+      activeWrapper.close();
+      activeWrapper = await FakeWrapper.connect({
+        sandboxId,
+        credential,
+        ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
+      });
+      expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+        type: 'welcome',
+      });
+      // A plain socket reconnect of the same wrapper keeps the canonical grant: no UTS
+      // handle is minted and no `session.credentials` frame is pushed.
+      const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+      expect(frame).toBeNull();
+      expect(fault?.attempts ?? 0).toBe(0);
+      expect(await sandbox.getAllocationState()).toMatchObject({ kind: 'connected' });
     } finally {
       issueFaults.delete(member.sessionId);
       activeWrapper.close();

@@ -10,9 +10,10 @@
  *
  * Security contract:
  * - The panel signs in with UTS, so the run never writes a credential into the
- *   browser profile: the launched profile must carry an issuer-backed session,
- *   and a batch without one stops as an `auth` blocker. The throwaway
- *   profile is deleted and its absence verified after every attempt. When
+ *   browser profile: the launched profile must carry an issuer-backed session
+ *   (or `EXTENSION_BENCH_PROFILE_DIR` reuses one), and a batch without one
+ *   stops as an `auth` blocker. A throwaway profile is deleted and verified
+ *   gone; a reused profile is left in place. When
  *   cleanup cannot confirm the directory is gone, the blocker leads with the
  *   operator action and names the directory: blocker.json keeps the capped
  *   reason, stderr prints the full path.
@@ -61,6 +62,9 @@ import type {
   BenchToolResultEvent,
   BenchWorkflow,
 } from '../src/shared/agent-workflow-bench-scoring';
+
+const reusableProfileDir = process.env['EXTENSION_BENCH_PROFILE_DIR']?.trim();
+const preserveProfile = reusableProfileDir !== undefined && reusableProfileDir.length > 0;
 
 // ── Pinned scenario (never change it between compared batches) ──────────────
 
@@ -853,7 +857,7 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
 const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promise<void> => {
   try {
     await sidePanel
-      .getByLabel('Settings')
+      .getByLabel('Message agent')
       .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
   } catch {
     throw new BatchBlockerError(
@@ -1860,6 +1864,7 @@ export const cleanupAttempt = async (
   pendingCleanup: Promise<void> | undefined,
   initialContextCloseFailure: string | null,
   caps: {
+    readonly preserveProfile?: boolean;
     readonly settlementCapMs?: number;
     readonly removalCapMs?: number;
     // Injectable so the removal-failure branch is testable without depending
@@ -1884,6 +1889,16 @@ export const cleanupAttempt = async (
     if (!outcome.ok) {
       settlementFailure = outcome.detail;
     }
+  }
+
+  if (caps.preserveProfile === true) {
+    if (settlementFailure !== null) {
+      throw new CleanupBlockerError(`${cleanupOperatorAction}: ${settlementFailure}`, {
+        outcome: 'browser-unsettled',
+        profilePath: userDataDir,
+      });
+    }
+    return;
   }
 
   // Phase B: destroy the profile under a fresh deadline that never inherits
@@ -2094,7 +2109,10 @@ const runAttempt = async (input: {
   const followUp = isTaskScenario(scenario) ? null : resolveFollowUp(scenario, followUpDate);
   const attemptStartMs = Date.now();
   const startedAtIso = new Date(attemptStartMs).toISOString();
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-workflow-create-bench-'));
+  const userDataDir =
+    reusableProfileDir !== undefined && reusableProfileDir.length > 0
+      ? reusableProfileDir
+      : await mkdtemp(join(tmpdir(), 'kilo-workflow-create-bench-'));
   const collector = createEventCollector();
   const setupDone = { value: false };
   let context: BrowserContext | undefined;
@@ -2372,7 +2390,9 @@ const runAttempt = async (input: {
       clearTimeout(deadlineTimer);
     }
     try {
-      await cleanupAttempt(context, userDataDir, pendingCleanup, initialContextCloseFailure);
+      await cleanupAttempt(context, userDataDir, pendingCleanup, initialContextCloseFailure, {
+        preserveProfile,
+      });
     } catch (error) {
       if (error instanceof CleanupBlockerError) {
         throw error;

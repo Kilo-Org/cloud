@@ -32,6 +32,20 @@ const createLocalStorage = (
 };
 
 describe('account storage on sign-out', () => {
+  it('keeps quarantined legacy stores through a later cleanup', async () => {
+    const { local, storage } = createLocalStorage({
+      kiloAgentConversations: { conversations: [] },
+      'kiloQuarantined:user-1:kiloAgentConversations': { conversations: [{ title: 'old' }] },
+    });
+
+    await clearAccountStorage(storage, null);
+
+    expect(local.has('kiloAgentConversations')).toBe(false);
+    expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
+      conversations: [{ title: 'old' }],
+    });
+  });
+
   it('removes account data and keeps the local-agents switch and pairing', async () => {
     const endpoints = { endpoints: [{ hubId: 'hub', key: 'key', ws: 'ws://127.0.0.1:1' }] };
     const { local, storage } = createLocalStorage({

@@ -1,12 +1,21 @@
 import { browser } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
 import type { AccountGrant } from '@/src/shared/account-lifecycle';
-import { orgSessionChanges } from '@/src/shared/uts-org-session-store';
+import { onOrgSessionChange, orgSessionChanges } from '@/src/shared/uts-org-session-store';
 import { checkUtsOrgSession, signInUtsOrg } from '@/src/shared/uts-org-session';
 import type { UtsOrgSessionStatus } from '@/src/shared/uts-org-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
 
-export type OrgGrantState = 'authorizing' | 'checking' | 'failed' | 'missing' | 'ready';
+const orgChangeSchema = z.object({ organizationId: z.string() });
+
+export type OrgGrantState =
+  | 'authorizing'
+  | 'checking'
+  | 'failed'
+  | 'missing'
+  | 'ready'
+  | 'unsupported';
 
 interface OrgGrantHandle {
   readonly grant: AccountGrant | null;
@@ -20,6 +29,10 @@ const stateAfterSignIn = (status: UtsOrgSessionStatus): OrgGrantState => {
   }
   if (status.kind === 'unavailable') {
     return 'failed';
+  }
+  /* The issuer refuses an organization without an SSO-backed browser session. */
+  if (status.reason === 'denied') {
+    return 'unsupported';
   }
   return 'missing';
 };
@@ -75,15 +88,33 @@ export const useOrgGrant = (
       return;
     }
     const changes = orgSessionChanges(target.environment);
-    const onChange = (): void => {
+    const onChange = (change: { organizationId: string }): void => {
+      if (change.organizationId !== organizationId) {
+        return;
+      }
       setGrant(null);
       setState('missing');
     };
-    changes.addEventListener('message', onChange);
+    const local = onOrgSessionChange(target.environment, onChange);
+    const relay = (event: MessageEvent): void => {
+      const change = orgChangeSchema.safeParse(event.data);
+      if (change.success) {
+        onChange(change.data);
+      }
+    };
+    changes.addEventListener('message', relay);
     return () => {
-      changes.removeEventListener('message', onChange);
+      local();
+      changes.removeEventListener('message', relay);
     };
   }, [organizationId, target.environment]);
+
+  useEffect(
+    () => () => {
+      operation.current?.abort();
+    },
+    []
+  );
 
   const onAuthorize = useCallback(() => {
     if (organizationId === null) {

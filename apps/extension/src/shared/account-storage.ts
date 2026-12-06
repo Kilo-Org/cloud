@@ -42,6 +42,9 @@ export const RETIRED_AUTH_STORAGE_KEY: LocalStorageKey = 'local:kiloAuth';
  */
 export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccountFence';
 
+/** Quarantined legacy stores are recoverable data and survive every cleanup. */
+export const QUARANTINED_STORAGE_PREFIX = 'local:kiloQuarantined:';
+
 /*
  * Every `local:` key of the account being cleaned is removed: its scoped stores and the unkeyed
  * stores it migrated from. Other accounts' scoped stores stay.
@@ -54,6 +57,7 @@ export const clearAccountStorage = async (
     .map((key): LocalStorageKey => `local:${key}`)
     .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))
     .filter(key => !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key))
+    .filter(key => !key.startsWith(QUARANTINED_STORAGE_PREFIX))
     .filter(key => {
       const owner = scopedKeyAccount(key);
       return owner === null || (subject !== null && owner === subject);
@@ -106,7 +110,7 @@ export const quarantineAccountStorage = async (
     unowned.map(async key => {
       const base = key.slice('local:'.length);
       await storageArea.setItem(
-        `local:kiloQuarantined:${subject}:${base}` as LocalStorageKey,
+        `${QUARANTINED_STORAGE_PREFIX}${subject}:${base}` as LocalStorageKey,
         snapshot[base]
       );
     })

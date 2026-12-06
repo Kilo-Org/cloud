@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one module owns the organization grant's store/state machine */
 import type { UtsTarget } from './uts-target';
 import {
   authorize,
@@ -164,6 +165,11 @@ export function signInUtsOrg(
       if (refreshToken === undefined) {
         throw new UtsAuthError('issuer');
       }
+      if (minted.account.subject !== accountId) {
+        /* The issuer answered for another account: never persist that grant. */
+        await revokeGrant(target, refreshToken).catch(() => {});
+        throw new UtsAuthError('issuer');
+      }
       try {
         await writeOrgSession(
           target.environment,
@@ -291,7 +297,33 @@ export async function clearUtsOrgSessions(
   if (accountId === null) {
     return;
   }
-  const records = await listOrgSessions(target.environment, accountId);
-  await Promise.allSettled(records.map(record => revokeGrant(target, record.refreshToken)));
-  await clearOrgSessions(target.environment, accountId);
+  await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
+    const records = await listOrgSessions(target.environment, accountId);
+    const pending: string[] = [];
+    await Promise.all(
+      records.map(async record => {
+        try {
+          await revokeGrant(target, record.refreshToken);
+        } catch {
+          /* Keep the credential as a durable retry; the barrier resumes this sign-out. */
+          await writeOrgSession(
+            target.environment,
+            { accountId, organizationId: record.organizationId },
+            {
+              accountId,
+              grantId: record.kind === 'active' ? record.account.grantId : (record.grantId ?? null),
+              kind: 'revoking',
+              organizationId: record.organizationId,
+              refreshToken: record.refreshToken,
+            }
+          );
+          pending.push(record.organizationId);
+        }
+      })
+    );
+    if (pending.length > 0) {
+      throw new Error('organization revocation pending');
+    }
+    await clearOrgSessions(target.environment, accountId);
+  });
 }

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one module owns the organization grant's store/state machine */
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -44,7 +45,26 @@ export function orgRecordKey(accountId: string, organizationId: string): string 
   return `${accountId}:${organizationId}`;
 }
 
+export interface OrgSessionChange {
+  readonly accountId: string;
+  readonly organizationId: string;
+}
+
 const changes = new Map<UtsEnvironment, BroadcastChannel>();
+const localListeners = new Map<UtsEnvironment, Set<(change: OrgSessionChange) => void>>();
+
+/** Same-document listeners; a BroadcastChannel cannot notify the object that posted. */
+export function onOrgSessionChange(
+  environment: UtsEnvironment,
+  listener: (change: OrgSessionChange) => void
+): () => void {
+  const listeners = localListeners.get(environment) ?? new Set();
+  listeners.add(listener);
+  localListeners.set(environment, listeners);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 export function orgSessionChanges(environment: UtsEnvironment): BroadcastChannel {
   const existing = changes.get(environment);
@@ -56,9 +76,12 @@ export function orgSessionChanges(environment: UtsEnvironment): BroadcastChannel
   return channel;
 }
 
-function notify(environment: UtsEnvironment): void {
+function notify(environment: UtsEnvironment, change: OrgSessionChange): void {
+  for (const listener of localListeners.get(environment) ?? []) {
+    listener(change);
+  }
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin
-  orgSessionChanges(environment).postMessage('changed');
+  orgSessionChanges(environment).postMessage(change);
 }
 
 function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
@@ -181,7 +204,7 @@ export async function writeOrgSession(
   }
   /* A rotation is not a state change; only a cleared grant re-prompts the panel. */
   if (record === undefined) {
-    notify(environment);
+    notify(environment, identity);
   }
 }
 
@@ -257,6 +280,7 @@ export async function clearOrgSessions(
     );
     const { keys, values } = await promise;
     const removing: IDBValidKey[] = [];
+    const removed: OrgSessionChange[] = [];
     for (const [index, key] of keys.entries()) {
       const record = recordSchema.safeParse(values[index]);
       if (record.success) {
@@ -266,6 +290,10 @@ export async function clearOrgSessions(
             : record.data.accountId === accountId;
         if (owned) {
           removing.push(key);
+          removed.push({
+            accountId,
+            organizationId: record.data.organizationId,
+          });
         }
       }
     }
@@ -292,8 +320,10 @@ export async function clearOrgSessions(
       deleteTransaction.objectStore(objectStore).delete(key);
     }
     await deletion.promise;
+    for (const change of removed) {
+      notify(environment, change);
+    }
   } finally {
     database.close();
   }
-  notify(environment);
 }

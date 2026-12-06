@@ -302,16 +302,49 @@ const getExtensionStorage = (page: Page, keys: string[]): Promise<Record<string,
     return storage.get(storageKeys);
   }, keys);
 
-const getStoredConversationSnapshot = async (page: Page): Promise<string> => {
-  const storage = await getExtensionStorage(page, [
-    'kiloAgentConversations',
-    'kiloAgentConversations:user-1',
-  ]);
+/* The signed-in subject comes from the live issuer, so read every scoped conversation key. */
+const getStoredConversationSnapshot = (page: Page): Promise<string> =>
+  page.evaluate(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const chromeApi = (
+          globalThis as typeof globalThis & {
+            chrome?: {
+              runtime?: { lastError?: { message?: string } };
+              storage?: {
+                local?: {
+                  get: (
+                    keys: string[] | null,
+                    callback: (items: Record<string, unknown>) => void
+                  ) => void;
+                };
+              };
+            };
+          }
+        ).chrome;
+        const runtime = chromeApi?.runtime;
+        const storage = chromeApi?.storage?.local;
 
-  return JSON.stringify(
-    storage['kiloAgentConversations'] ?? storage['kiloAgentConversations:user-1'] ?? null
+        if (runtime === undefined || storage === undefined) {
+          reject(new Error('Extension storage is unavailable.'));
+          return;
+        }
+
+        storage.get(null, items => {
+          const message = runtime.lastError?.message;
+          if (message !== undefined && message !== '') {
+            reject(new Error(message));
+            return;
+          }
+          const conversations = Object.entries(items).filter(
+            ([key]) => key === 'kiloAgentConversations' || key.startsWith('kiloAgentConversations:')
+          );
+          resolve(
+            JSON.stringify(conversations.length === 0 ? null : Object.fromEntries(conversations))
+          );
+        });
+      })
   );
-};
 
 const waitForStoredConversationSnapshot = async (
   page: Page,

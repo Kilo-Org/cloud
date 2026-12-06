@@ -87,6 +87,50 @@ describe('gitOperationError provenance', () => {
     expect(error.gitFailure).toContain('route=unknown');
   });
 
+  it('classifies the exact smart-HTTP IP allow-list refusal before the generic 403', () => {
+    const error = gitOperationError(
+      gitResult(
+        'remote: The repository owner has an IP allow list enabled, and 203.0.113.7 is not permitted to access this repository.\n' +
+          "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 403"
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('git_ip_allow_list_blocked');
+    expect(error.gitFailure).toBe(
+      'matcher=git_ip_allow_list_blocked http=none operation=clone route=managed'
+    );
+  });
+
+  it('classifies the IP allow-list refusal when git prints no address', () => {
+    const error = gitOperationError(
+      gitResult(
+        'ERROR: The repository owner has an IP allow list enabled, and is not permitted to access this repository.\n' +
+          'fatal: Could not read from remote repository.'
+      ),
+      'clone',
+      undefined,
+      'direct'
+    );
+
+    expect(error.subtype).toBe('git_ip_allow_list_blocked');
+  });
+
+  it('does not classify a generic 403 as the IP allow-list refusal', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 403"
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+  });
+
   it('emits an allowlisted, bounded summary with no raw output, URL, path or token', () => {
     const token = 'ghs_supersecrettokenvalue';
     const url = 'https://github.com/acme/private-repo.git';

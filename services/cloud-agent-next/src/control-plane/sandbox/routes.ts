@@ -367,6 +367,9 @@ export async function failRoute(
     subtype,
     ...(diagnostic === undefined ? {} : pickGrantDiagnosticFields(diagnostic)),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(spec.sessionId, attemptId, reason, stage);
+  }
   await ctx.notify(spec.sessionId, {
     state: 'failed',
     attemptId,
@@ -779,6 +782,22 @@ export async function notifyPreparingRoutes(
   }
 }
 
+const GIT_IP_ALLOW_LIST_BLOCKED_EVENT = 'git_ip_allow_list_blocked';
+
+/** One countable event when a clone is refused by the organization's GitHub IP allow list. */
+function logGitHubIpAllowListBlocked(
+  sessionId: string,
+  attemptId: string,
+  reason: ControlPlaneFailureReason,
+  stage: string
+): void {
+  logControlDiagnostic(
+    GIT_IP_ALLOW_LIST_BLOCKED_EVENT,
+    { sessionId, attemptId, reason, stage, subtype: 'git_ip_allow_list_blocked' },
+    'warn'
+  );
+}
+
 export async function onRouteReady(
   ctx: RouteContext,
   sessionId: string,
@@ -811,6 +830,9 @@ export async function onRouteFailed(
     stage: 'wrapper_reported',
     subtype,
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');
+  }
   await ctx.notify(sessionId, {
     state: 'failed',
     attemptId: route.attemptId,

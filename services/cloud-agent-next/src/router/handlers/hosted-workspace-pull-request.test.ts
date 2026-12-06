@@ -1,5 +1,5 @@
 import type { CloudAgentWorkspaceSummary } from '@kilocode/session-ingest-contracts';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { TRPCContext } from '../../types.js';
 import type * as GitHubEgressModule from '../../scm-broker/github-egress.js';
 
@@ -21,6 +21,7 @@ vi.mock('../../scm-broker/github-egress.js', async importOriginal => ({
 }));
 
 import { router } from '../auth.js';
+import { GitHubEgressStsBindingMissingError } from '../../scm-broker/github-egress.js';
 import {
   getHostedWorkspacePullRequest,
   getHostedWorkspacePullRequestFile,
@@ -585,6 +586,19 @@ describe('getHostedWorkspacePullRequestFile', () => {
 describe('hosted workspace pull request egress route', () => {
   const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
   const enrolledWorkspace = workspace({ organizationId: ORGANIZATION });
+  let logSpy: MockInstance<typeof console.log>;
+
+  beforeEach(() => {
+    logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+  });
+
+  function refusals(): Record<string, unknown>[] {
+    return logSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+  }
 
   function installationAuth(ownedByOrganizationId: string | null | undefined) {
     return {
@@ -630,6 +644,7 @@ describe('hosted workspace pull request egress route', () => {
     expect(egressFetch).toHaveBeenCalledTimes(3);
     expect(egressFetch.mock.calls[0]?.[0]).toEqual(expect.stringContaining('/pulls/145'));
     expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([]);
   });
 
   it('keeps an unenrolled organization on the direct transport', async () => {
@@ -652,6 +667,7 @@ describe('hosted workspace pull request egress route', () => {
     expect(egressMocks.create).not.toHaveBeenCalled();
     expect(egressFetch).not.toHaveBeenCalled();
     expect(directFetch).toHaveBeenCalledTimes(3);
+    expect(refusals()).toEqual([]);
   });
 
   it('refuses a personal installation for an enrolled organization', async () => {
@@ -673,6 +689,13 @@ describe('hosted workspace pull request egress route', () => {
     expect(egressFetch).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
     expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_installation_owner_mismatch',
+        caller: 'cloud-agent-next',
+      },
+    ]);
   });
 
   it('refuses an enrolled organization when the installation owner is missing', async () => {
@@ -692,6 +715,13 @@ describe('hosted workspace pull request egress route', () => {
     expect(egressMocks.create).not.toHaveBeenCalled();
     expect(egressFetch).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_installation_owner_mismatch',
+        caller: 'cloud-agent-next',
+      },
+    ]);
   });
 
   it('refuses an enrolled organization when only a user credential exists', async () => {
@@ -721,6 +751,14 @@ describe('hosted workspace pull request egress route', () => {
     expect(directFetch).not.toHaveBeenCalled();
     expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
     expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_installation_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'no_installation_found',
+      },
+    ]);
   });
 
   it('refuses an enrolled organization when the egress cannot start', async () => {
@@ -739,5 +777,48 @@ describe('hosted workspace pull request egress route', () => {
       { status: 'unavailable', reason: 'github_unavailable' }
     );
     expect(directFetch).not.toHaveBeenCalled();
+    // The egress client already logs an invalid configuration; the handler does not repeat it.
+    expect(refusals()).toEqual([]);
+  });
+
+  it('logs one refusal when the STS binding is missing', async () => {
+    egressMocks.create.mockImplementation(() => {
+      throw new GitHubEgressStsBindingMissingError();
+    });
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressOrganizationIds: ORGANIZATION,
+      auth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_sts_binding_missing',
+        caller: 'cloud-agent-next',
+      },
+    ]);
+  });
+
+  it('does not repeat a lookup refusal the token-service client already logged', async () => {
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressOrganizationIds: ORGANIZATION,
+      auth: { success: false, error: { reason: 'rpc_error', message: '' } },
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(refusals()).toEqual([]);
   });
 });

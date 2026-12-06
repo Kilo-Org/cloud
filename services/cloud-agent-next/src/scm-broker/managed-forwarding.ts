@@ -15,6 +15,7 @@ import {
 } from '../github-rate-limit-diagnostics.js';
 import type { GitTokenService } from '../types.js';
 import type { ResolvedScmCapability } from './authorization.js';
+import { GITHUB_EGRESS_CALLER } from './github-egress.js';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
   classifyDiagnosticError,
@@ -329,6 +330,38 @@ function isGitHubContainerGitRequest(request: Request): boolean {
 }
 
 /**
+ * GitHub archive reads answer with a codeload redirect. The shared egress does not return
+ * `Location`, so the caller cannot follow it; the request is refused locally instead.
+ */
+function isGitHubArchiveRequest(request: Request): boolean {
+  const url = new URL(request.url);
+  return (
+    url.hostname === 'api.github.com' &&
+    /^\/repos\/[^/]+\/[^/]+\/(?:tarball|zipball)(?:\/|$)/i.test(url.pathname)
+  );
+}
+
+const GITHUB_ARCHIVE_REDIRECT_UNSUPPORTED = 'egress_archive_redirect_unsupported';
+
+function logGitHubArchiveRedirectRefused(request: Request): void {
+  console.log(
+    JSON.stringify({
+      event: 'github_egress_denied',
+      code: GITHUB_ARCHIVE_REDIRECT_UNSUPPORTED,
+      caller: GITHUB_EGRESS_CALLER,
+      host: 'api.github.com',
+      method: request.method,
+    })
+  );
+}
+
+function archiveRedirectUnsupported(): Response {
+  return new Response('GitHub archive downloads are unavailable for this organization', {
+    status: 502,
+  });
+}
+
+/**
  * The caller must admit the provider identity and resolve any alias before calling this entry.
  * `githubEgress` builds the shared-route `fetch`; when the redeem result selects that route and no
  * builder is available, or building fails, the request fails closed instead of using global
@@ -386,6 +419,10 @@ export async function forwardResolvedScmCapability(
   let upstream: GitHubUpstreamFetch | undefined;
   const egress = redeemed.github?.egress;
   if (capability.provider === 'github' && egress?.route === 'shared') {
+    if (isGitHubArchiveRequest(request)) {
+      logGitHubArchiveRedirectRefused(request);
+      return archiveRedirectUnsupported();
+    }
     if (!isGitHubContainerGitRequest(request)) {
       if (githubEgress === undefined) {
         logDiagnostic(

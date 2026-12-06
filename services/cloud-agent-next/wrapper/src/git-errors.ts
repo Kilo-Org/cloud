@@ -11,8 +11,16 @@ const GIT_ERROR_OUTPUT_MAX_BYTES = 4_096;
 // cannot silently desynchronise the other.
 const GIT_HTTP_429_PATTERN = /(?:error|http|status(?:\s+code)?)\s*:?\s*429\b/i;
 
+// GitHub's smart-HTTP refusal for an organization IP allow list, as git prints it:
+// `remote: The repository owner has an IP allow list enabled, and <address> is not permitted to
+// access this repository.` The match is the whole phrase, never a bare 403.
+const GIT_IP_ALLOW_LIST_PATTERN =
+  /repository owner has an ip allow list enabled, and .*is not permitted to access this repository/i;
+
 const GIT_FAILURE_PATTERNS = [
   { subtype: 'sandbox_storage_full', pattern: /no space left on device|disk quota exceeded/i },
+  // Before the generic 403 pattern: the allow-list refusal also contains "403".
+  { subtype: 'git_ip_allow_list_blocked', pattern: GIT_IP_ALLOW_LIST_PATTERN },
   {
     subtype: 'git_authentication_failed',
     pattern: /authentication failed|could not read username|http 401|http 403/i,

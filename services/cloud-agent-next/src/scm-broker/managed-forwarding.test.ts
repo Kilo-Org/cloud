@@ -346,6 +346,72 @@ describe('GitHub egress route', () => {
     expect(directFetch).not.toHaveBeenCalled();
   });
 
+  it('refuses a shared-route GitHub archive read without following the redirect or going direct', async () => {
+    const directFetch = vi.fn();
+    vi.stubGlobal('fetch', directFetch);
+    const egressFetch = vi.fn();
+    const githubEgress = vi.fn(() => egressFetch);
+    const redeem = vi.fn().mockResolvedValue(sharedRedemption);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    try {
+      const response = await forwardResolvedScmCapability(
+        githubRequest('https://api.github.com/repos/acme/repo/tarball/main'),
+        { redeemGitHubSessionCapability: redeem },
+        capability,
+        'trusted-container',
+        githubEgress
+      );
+
+      expect(response.status).toBe(502);
+      await expect(response.text()).resolves.toBe(
+        'GitHub archive downloads are unavailable for this organization'
+      );
+      expect(githubEgress).not.toHaveBeenCalled();
+      expect(egressFetch).not.toHaveBeenCalled();
+      expect(directFetch).not.toHaveBeenCalled();
+      expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+        event: 'github_egress_denied',
+        code: 'egress_archive_redirect_unsupported',
+        caller: 'cloud-agent-next',
+        host: 'api.github.com',
+        method: 'GET',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('passes a direct-route GitHub archive redirect through unchanged', async () => {
+    const directFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://codeload.github.com/acme/repo/tar.gz/main' },
+        })
+    );
+    vi.stubGlobal('fetch', directFetch);
+    const githubEgress = vi.fn(() => {
+      throw new Error('unexpected egress route');
+    });
+    const redeem = vi.fn().mockResolvedValue(directRedemption);
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/tarball/main'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe(
+      'https://codeload.github.com/acme/repo/tar.gz/main'
+    );
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+
   it('refuses a redemption without installation proof and sends no direct request', async () => {
     const directFetch = vi.fn();
     vi.stubGlobal('fetch', directFetch);

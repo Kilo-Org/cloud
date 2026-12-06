@@ -43,9 +43,20 @@ function canMint(binding: Partial<MintBinding> | undefined): binding is MintBind
   return typeof binding?.mintTokens === 'function';
 }
 
+/**
+ * The STS service binding is required to mint the egress service token. Typed so a caller can
+ * log its own countable refusal without changing the fail-closed behavior.
+ */
+export class GitHubEgressStsBindingMissingError extends Error {
+  constructor() {
+    super('The STS service binding is missing');
+    this.name = 'GitHubEgressStsBindingMissingError';
+  }
+}
+
 function serviceTokensFor(env: GitHubEgressBindings, options: GitHubEgressOptions): ServiceTokens {
   if (options.serviceTokens !== undefined) return options.serviceTokens;
-  if (!canMint(env.STS)) throw new Error('The STS service binding is missing');
+  if (!canMint(env.STS)) throw new GitHubEgressStsBindingMissingError();
   const existing = serviceTokensByBinding.get(env.STS);
   if (existing !== undefined) return existing;
   const created = createWorkerServiceTokens(env.STS);

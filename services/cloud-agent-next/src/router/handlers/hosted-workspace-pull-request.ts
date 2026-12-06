@@ -10,7 +10,11 @@ import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { resolveCloudAgentGitHubAuthForRepo } from '../../services/git-token-service-client.js';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
-import { createGitHubEgressFetchForOrganization } from '../../scm-broker/github-egress.js';
+import {
+  createGitHubEgressFetchForOrganization,
+  GITHUB_EGRESS_CALLER,
+  GitHubEgressStsBindingMissingError,
+} from '../../scm-broker/github-egress.js';
 import {
   getHostedWorkspacePullRequestFileInput,
   getHostedWorkspacePullRequestFileOutput,
@@ -373,6 +377,31 @@ async function findCachedWorkspacePullRequest(
   return isWorkspacePullRequestRow(row) ? row : null;
 }
 
+const HOSTED_PULL_REQUEST_EGRESS_REFUSED_EVENT = 'hosted_workspace_pull_request_egress_refused';
+
+type HostedPullRequestEgressRefusalCode =
+  | 'egress_installation_owner_mismatch'
+  | 'egress_installation_lookup_failed'
+  | 'egress_sts_binding_missing';
+
+/**
+ * One countable refusal for an enrolled workspace read. A lower layer that already logged the same
+ * failure (an RPC error or an invalid egress configuration) is not logged again.
+ */
+function logHostedPullRequestEgressRefusal(
+  code: HostedPullRequestEgressRefusalCode,
+  reason?: string
+): void {
+  console.log(
+    JSON.stringify({
+      event: HOSTED_PULL_REQUEST_EGRESS_REFUSED_EVENT,
+      code,
+      caller: GITHUB_EGRESS_CALLER,
+      ...(reason === undefined ? {} : { reason }),
+    })
+  );
+}
+
 async function resolveInstallationCredential(
   ctx: Pick<TRPCContext, 'env' | 'executionCtx'>,
   workspace: CloudAgentWorkspaceSummary,
@@ -400,6 +429,7 @@ async function resolveInstallationCredential(
     // organization. Anything else is missing provenance; an enrolled organization must not fall
     // back to a direct call.
     if (installation.value.source !== 'installation') {
+      logHostedPullRequestEgressRefusal('egress_installation_owner_mismatch');
       return { kind: 'unavailable', reason: 'installation_unavailable' };
     }
     if (organizationRoute === 'shared') {
@@ -410,6 +440,7 @@ async function resolveInstallationCredential(
         workspace.organizationId === null ||
         installation.value.ownedByOrganizationId !== workspace.organizationId
       ) {
+        logHostedPullRequestEgressRefusal('egress_installation_owner_mismatch');
         return { kind: 'unavailable', reason: 'installation_unavailable' };
       }
       try {
@@ -420,7 +451,11 @@ async function resolveInstallationCredential(
             ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
           }),
         };
-      } catch {
+      } catch (error) {
+        // A missing STS binding has no lower-layer line; the egress client logs an invalid origin.
+        if (error instanceof GitHubEgressStsBindingMissingError) {
+          logHostedPullRequestEgressRefusal('egress_sts_binding_missing');
+        }
         // The egress configuration is unusable; the read fails instead of using the direct path.
         return { kind: 'unavailable', reason: 'github_unavailable' };
       }
@@ -434,6 +469,13 @@ async function resolveInstallationCredential(
   // An enrolled organization stops at the installation failure: a user-capable lookup cannot prove
   // an organization-owned installation, so its credential would not be usable.
   if (organizationRoute === 'shared') {
+    // The RPC failure path already logs its own diagnostic in the token-service client.
+    if (installation.error.reason !== 'rpc_error') {
+      logHostedPullRequestEgressRefusal(
+        'egress_installation_lookup_failed',
+        installation.error.reason
+      );
+    }
     return { kind: 'unavailable', reason: 'installation_unavailable' };
   }
   const userCapable = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {

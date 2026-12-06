@@ -123,41 +123,68 @@ export const createNewConversation = async (sidePanel: Page): Promise<void> => {
 
 export const delayConversationStoreHydration = async (sidePanel: Page): Promise<void> => {
   await sidePanel.addInitScript(() => {
+    // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
+    type StorageArea = { get: (...args: unknown[]) => unknown };
     const pageGlobal = globalThis as typeof globalThis & {
       __resolveKiloConversationStoreHydration?: () => void;
-      browser?: {
-        storage?: {
-          local?: {
-            get: (keys: unknown) => Promise<unknown>;
-          };
-        };
-      };
+      browser?: { storage?: { local?: StorageArea } };
+      chrome?: { storage?: { local?: StorageArea } };
     };
-    const storageLocal = pageGlobal.browser?.storage?.local;
-
-    if (storageLocal === undefined) {
-      return;
-    }
-
-    const originalGet = storageLocal.get.bind(storageLocal);
+    const patched = new WeakSet<StorageArea>();
     let matches = 0;
-
-    storageLocal.get = async keys => {
-      if (JSON.stringify(keys).includes('kiloAgentConversations')) {
-        matches += 1;
-        // The first matching read belongs to account admission, which must finish before the
-        // Conversation store's own hydration; hold that second read.
-        if (matches === 2) {
-          const { promise, resolve } = Promise.withResolvers<void>();
-
-          pageGlobal.__resolveKiloConversationStoreHydration = resolve;
-          await promise;
-        }
+    const patch = (area: StorageArea | undefined): boolean => {
+      if (area === undefined || patched.has(area)) {
+        return area !== undefined;
       }
-
-      return originalGet(keys);
+      patched.add(area);
+      const originalGet = area.get.bind(area);
+      area.get = async (...args: unknown[]) => {
+        const keys =
+          typeof args[0] === 'object' && args[0] !== null ? JSON.stringify(args[0]) : args[0];
+        if (typeof keys === 'string' && keys.includes('kiloAgentConversations')) {
+          matches += 1;
+          // Admission snapshots storage with a no-key get, so the first keyed read is hydration.
+          if (matches === 1) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            pageGlobal.__resolveKiloConversationStoreHydration = resolve;
+            await promise;
+          }
+        }
+        return originalGet(...args);
+      };
+      return true;
     };
+    // No `browser` global exists when init scripts run, so patch chrome.storage synchronously.
+    // The WXT browser polyfill wraps chrome.storage, and the poll patches it too once it appears.
+    patch(pageGlobal.chrome?.storage?.local);
+    const timer = setInterval(() => {
+      patch(pageGlobal.chrome?.storage?.local);
+      if (patch(pageGlobal.browser?.storage?.local)) {
+        clearInterval(timer);
+      }
+    }, 1);
+    setTimeout(() => {
+      clearInterval(timer);
+    }, 30_000);
   });
+};
+
+/** Poll until the init script's hold is actually blocking the scoped store read. */
+export const waitForConversationStoreHydrationHold = async (sidePanel: Page): Promise<void> => {
+  await expect
+    .poll(
+      () =>
+        sidePanel.evaluate(
+          () =>
+            typeof (
+              globalThis as typeof globalThis & {
+                __resolveKiloConversationStoreHydration?: () => void;
+              }
+            ).__resolveKiloConversationStoreHydration === 'function'
+        ),
+      { timeout: 30_000 }
+    )
+    .toBe(true);
 };
 
 export const releaseConversationStoreHydration = (sidePanel: Page): Promise<void> =>

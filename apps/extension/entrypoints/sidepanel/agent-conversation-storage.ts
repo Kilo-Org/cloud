@@ -292,7 +292,11 @@ export const useStoredAgentConversations = (
     normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
   );
   const [isLoaded, setIsLoaded] = useState(false);
-  const { data: loadedStore, isError, isSuccess } = useQuery({
+  const {
+    data: loadedStore,
+    isError,
+    isSuccess,
+  } = useQuery({
     gcTime: 0,
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,

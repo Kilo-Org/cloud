@@ -1,4 +1,4 @@
-/* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test */
+/* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
@@ -17,9 +17,12 @@ import {
 } from './extension-context-fixture';
 import {
   createNewConversation,
+  delayConversationStoreHydration,
   getSelectedTargetTabLabel,
   getTargetTabOptionCount,
+  releaseConversationStoreHydrationUntilReady,
   requireTwoOptionLabels,
+  waitForConversationStoreHydrationHold,
 } from './tab-selection-e2e-helpers';
 
 test('fresh conversation shows the empty-state hint without a CTA button', async () => {
@@ -145,13 +148,23 @@ test('stored conversations hydrate into the panel', async () => {
         openConversationIds: ['conversation-1'],
       },
     });
+    await delayConversationStoreHydration(sidePanel);
     await sidePanel.reload();
 
-    // The account-scoped store hydrates the seed and renders it with its controls enabled.
-    await expect(
-      sidePanel.getByText('Persisted conversation after hydration')
-    ).toBeVisible({ timeout: 30_000 });
+    // While the scoped store read is held, the seed is not rendered and controls stay disabled.
+    await waitForConversationStoreHydrationHold(sidePanel);
+    await expect(sidePanel.getByText('Persisted conversation after hydration')).toHaveCount(0);
+    await expect(sidePanel.getByLabel('New conversation')).toBeDisabled();
+    await expect(sidePanel.getByLabel('Message agent')).toBeDisabled();
+    await expect(sidePanel.getByLabel('Target tab')).toBeDisabled();
+
+    // After release, the account-scoped store hydrates the seed with its controls enabled.
+    await releaseConversationStoreHydrationUntilReady(sidePanel);
+    await expect(sidePanel.getByText('Persisted conversation after hydration')).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(sidePanel.getByLabel('New conversation')).toBeEnabled();
+    await expect(sidePanel.getByLabel('Message agent')).toBeEnabled();
     await waitForStoredConversationText(sidePanel, 'Persisted conversation after hydration');
   } finally {
     await context.close();
@@ -268,7 +281,6 @@ test('only the message pane scrolls virtualized overflowing conversation content
         type: 'message',
       })),
     });
-    await sidePanel.reload();
 
     await expect(sidePanel.getByText('Overflow content 79')).toBeVisible();
     await expect(sidePanel.getByLabel('Agent conversation')).toBeVisible();

@@ -80,23 +80,7 @@ export const KILO_WEB_CLIENT_MAX_KEYS = 2;
 /** A client assertion lives at most this long (`exp - iat`). */
 export const KILO_WEB_ASSERTION_MAX_LIFETIME_SECONDS = 300;
 
-/** The `typ` header of the legacy bridge's subject token. */
-export const KILO_LEGACY_SESSION_TOKEN_TYP = 'kilo-legacy-session+jwt';
-/** The legacy bridge's subject token lives at most this long (`exp - iat`). */
-export const KILO_LEGACY_SESSION_MAX_LIFETIME_SECONDS = 60;
-/**
- * A legacy bridge key id: the prefix and the RFC 7638 SHA-256 thumbprint of the public key. The
- * bridge's subject token is signed under a key of its own (`KILO_WEB_BRIDGE_JWKS`), never under a
- * client assertion key, so the key that authenticates the BFF on every call cannot also vouch for
- * a legacy session of any user, and removing the bridge key turns the bridge off.
- */
-export const KILO_BRIDGE_KID_PREFIX = 'kilo-bridge-';
-/** RFC 8693 section 3: the `subject_token_type` of the legacy bridge (a JWT). */
-export const UTS_JWT_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:jwt';
-/** RFC 8693 section 3: the `issued_token_type` of the legacy bridge (an access token). */
-export const UTS_ACCESS_TOKEN_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
-
-/** The sign-in method of a session the legacy bridge created; never a fresh sign-in. */
+/** The sign-in method of a session the removed legacy bridge created; never a fresh sign-in. */
 export const LEGACY_SESSION_AMR = 'legacy_session';
 
 const INTERACTIVE_BROWSER_AMR = {
@@ -138,23 +122,6 @@ export const KiloWebClientJwksSchema = z
   );
 export type KiloWebClientJwks = z.infer<typeof KiloWebClientJwksSchema>;
 
-/** The value of the UTS var `KILO_WEB_BRIDGE_JWKS`: one or two bridge public keys, distinct kids. */
-export const KiloBridgeJwksSchema = z
-  .strictObject({
-    keys: z
-      .array(
-        KiloWebPublicJwkSchema.extend({
-          kid: z.string().regex(/^kilo-bridge-[A-Za-z0-9_-]{43}$/),
-        })
-      )
-      .min(1)
-      .max(KILO_WEB_CLIENT_MAX_KEYS),
-  })
-  .refine(
-    jwks => new Set(jwks.keys.map(key => key.kid)).size === jwks.keys.length,
-    'each kid appears once'
-  );
-
 /** The opaque browser-session handle: 32 bytes in base64url. */
 export const SessionHandleSchema = Base64urlKey;
 
@@ -162,11 +129,11 @@ const EpochSeconds = z.number().int().positive();
 const LowercaseUuid = z.uuid().regex(/^[0-9a-f-]{36}$/);
 
 /**
- * The session fields of a code exchange, a legacy bridge exchange and a `read`. `subject` is the
- * account id and every access token's `sub`. `auth_time` is the last sign-in or step-up;
- * `issued_at` is when the current handle was issued (a sign-in, a step-up or a bridge) and never
- * moves on `read` or `token`. `sso_connection` and `sso_organization` are the WorkOS ids of a
- * verified SSO profile, present only when `amr` includes `sso`.
+ * The session fields of a code exchange and a `read`. `subject` is the account id and every access
+ * token's `sub`. `auth_time` is the last sign-in or step-up; `issued_at` is when the current
+ * handle was issued (a sign-in or a step-up) and never moves on `read` or `token`.
+ * `sso_connection` and `sso_organization` are the WorkOS ids of a verified SSO profile, present
+ * only when `amr` includes `sso`.
  */
 const SessionShape = {
   session_id: LowercaseUuid,
@@ -208,21 +175,6 @@ export const BrowserSessionGrantSchema = z
   })
   .refine(ssoOnlyWithSso, SSO_RULE);
 export type BrowserSessionGrant = z.infer<typeof BrowserSessionGrantSchema>;
-
-/** The legacy bridge's answer (RFC 8693 section 2.2.1): the grant plus `issued_token_type`. */
-export const LegacyBridgeGrantSchema = z
-  .strictObject({
-    access_token: z.string().min(1),
-    issued_token_type: z.literal(UTS_ACCESS_TOKEN_TOKEN_TYPE),
-    token_type: z.literal('Bearer'),
-    expires_in: z.number().int().positive(),
-    scope: UtsScopeSchema,
-    issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
-    session_handle: SessionHandleSchema,
-    ...SessionShape,
-  })
-  .refine(ssoOnlyWithSso, SSO_RULE);
-export type LegacyBridgeGrant = z.infer<typeof LegacyBridgeGrantSchema>;
 
 /** `read` (200): only a live session; any other handle answers 401 `invalid_session`. */
 export const BrowserSessionReadSchema = z

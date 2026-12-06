@@ -219,13 +219,6 @@ export async function handleTokenExchange(
   if (environmentRules.length === 0) {
     return invalidClient('the STS token does not allow this exchange');
   }
-  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
-  if (
-    exchange.runtime === undefined &&
-    environmentRules.every(rule => rule.source === 'access_token' && rule.renewable)
-  ) {
-    return oauthError('unsupported_grant_type', 400);
-  }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 

@@ -105,6 +105,51 @@ export function resolveGitHubCapabilityEgressRoute(
 }
 
 /**
+ * A shared egress acts as the enrolled organization, so it may only carry an installation that the
+ * broker proved belongs to that organization. `denied` means the claim-derived shared route had no
+ * such proof; the caller must fail instead of sending the request direct.
+ */
+export type GitHubCapabilityEgressDecision = GitHubEgressResolution | { readonly route: 'denied' };
+
+/** The stable event for a redeem refused without proof that the installation belongs to the org. */
+export const GITHUB_EGRESS_INSTALLATION_DENIED_EVENT = 'github_egress_installation_denied';
+
+/**
+ * The route one capability redeem may use. The installation owner comes from the broker-verified
+ * lookup, never from the request. A personal installation proves no organization ownership, so an
+ * enrolled organization whose shared route lacks the proof is denied instead of sent direct.
+ */
+export function decideGitHubCapabilityEgressRoute(
+  provenance: GitHubCapabilityEgressProvenance & {
+    /** The organization that owns the authorized installation; null when a user owns it. */
+    installationOwnerOrganizationId: string | null;
+  },
+  organizationIds: string | null | undefined
+): GitHubCapabilityEgressDecision {
+  const route = resolveGitHubCapabilityEgressRoute(provenance, organizationIds);
+  if (route.route === 'direct') return route;
+  if (
+    provenance.source === 'installation' &&
+    provenance.organizationId !== undefined &&
+    provenance.installationOwnerOrganizationId === provenance.organizationId
+  ) {
+    return route;
+  }
+  return { route: 'denied' };
+}
+
+/** Record one refused redeem without the installation, organization, token or request. */
+export function logGitHubEgressInstallationDenied(): void {
+  console.log(
+    JSON.stringify({
+      event: GITHUB_EGRESS_INSTALLATION_DENIED_EVENT,
+      caller: GITHUB_EGRESS_CALLER,
+      code: 'egress_installation_not_owned',
+    })
+  );
+}
+
+/**
  * Builds the egress route resolver for this isolate. The mapping is read through the shared
  * installation resolver, so the enrollment decision and its cache have one owner. With no
  * allowlist every installation stays direct and neither the database nor STS is touched.

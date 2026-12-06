@@ -2,6 +2,8 @@ import { parseGitHubCapabilityRequest, decodePathnameIteratively } from './githu
 import { redeemLegacyGitHubCapability } from './github-legacy-authorization.js';
 import {
   createGitHubEgressRoutes,
+  decideGitHubCapabilityEgressRoute,
+  logGitHubEgressInstallationDenied,
   resolveGitHubCapabilityEgressRoute,
   type GitHubEgressRoutes,
 } from './github-egress.js';
@@ -208,6 +210,11 @@ export type GetCloudAgentAuthForRepoSuccess = {
   accountLogin: string;
   appType: GitHubAppType;
   source: 'user' | 'installation';
+  /**
+   * The Kilo organization that owns the authorized installation; null when the installation is
+   * personal. A shared egress needs this value to equal the organization the call acts for.
+   */
+  ownedByOrganizationId: string | null;
   gitAuthor: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
   fallbackReason?: ManagedGitHubFallbackReason;
@@ -292,7 +299,8 @@ export type RedeemGitHubSessionCapabilityFailureReason =
   | 'repository_permissions_unavailable'
   | 'integration_mismatch'
   | 'identity_mismatch'
-  | 'provided_token_not_supported';
+  | 'provided_token_not_supported'
+  | 'installation_unavailable';
 export type RedeemGitHubSessionCapabilityResult =
   | RedeemGitHubSessionCapabilitySuccess
   | { success: false; reason: RedeemGitHubSessionCapabilityFailureReason };
@@ -936,6 +944,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         accountLogin: installation.accountLogin,
         appType: installation.githubAppType,
         source: 'installation',
+        // The repository-ID lookup proves the integration belongs to this owner.
+        ownedByOrganizationId: params.orgId ?? null,
         gitAuthor: this.getInstallationAuthor(installation.githubAppType),
       };
     } catch (error) {
@@ -997,6 +1007,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           accountLogin: installation.accountLogin,
           appType: installation.githubAppType,
           source: 'installation',
+          ownedByOrganizationId: installation.ownedByOrganizationId,
           gitAuthor: installationAuthor,
           ...(fallbackReason !== undefined ? { fallbackReason } : {}),
         };
@@ -1039,6 +1050,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       accountLogin: installation.accountLogin,
       appType: installation.githubAppType,
       source: 'user',
+      ownedByOrganizationId: installation.ownedByOrganizationId,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: installationAuthor,
     };
@@ -1148,6 +1160,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         accountLogin: auth.accountLogin,
         appType: auth.appType,
         source: auth.source,
+        ownedByOrganizationId: auth.ownedByOrganizationId,
         gitAuthor: auth.gitAuthor,
         ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
         ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
@@ -1200,11 +1213,24 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               : this.githubUserAuthorizationService.selectUserAuthorization(params),
           matchesIdentity: (identity, auth) => this.matchesSessionIdentity(identity, auth),
           formatAuthorization: (url, token) => this.formatUpstreamAuthorization(url, token),
-          egressFor: source =>
+          // Anonymous Git requests authorized no installation and keep their claim-derived route.
+          egressForAnonymous: () =>
             resolveGitHubCapabilityEgressRoute(
-              { source, organizationId: claims.orgId },
+              { source: claims.source, organizationId: claims.orgId },
               this.env.GITHUB_EGRESS_ORG_IDS
             ),
+          egressForAuthorization: auth => {
+            const egress = decideGitHubCapabilityEgressRoute(
+              {
+                source: auth.source,
+                organizationId: claims.orgId,
+                installationOwnerOrganizationId: auth.ownedByOrganizationId,
+              },
+              this.env.GITHUB_EGRESS_ORG_IDS
+            );
+            if (egress.route === 'denied') logGitHubEgressInstallationDenied();
+            return egress;
+          },
         });
       }
 
@@ -1283,16 +1309,25 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           reason: error instanceof GitHubTaskResourceError ? error.reason : 'source_unavailable',
         };
       }
+      const egress = decideGitHubCapabilityEgressRoute(
+        {
+          source: auth.source,
+          organizationId: claims.orgId,
+          installationOwnerOrganizationId: auth.ownedByOrganizationId,
+        },
+        this.env.GITHUB_EGRESS_ORG_IDS
+      );
+      if (egress.route === 'denied') {
+        logGitHubEgressInstallationDenied();
+        return { success: false, reason: 'installation_unavailable' };
+      }
       return {
         success: true,
         authorization,
         installationId: auth.installationId,
         source: auth.source,
         appType: auth.appType,
-        egress: resolveGitHubCapabilityEgressRoute(
-          { source: auth.source, organizationId: claims.orgId },
-          this.env.GITHUB_EGRESS_ORG_IDS
-        ),
+        egress,
       };
     });
   }
@@ -1343,6 +1378,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       accountLogin: installation.accountLogin,
       appType: installation.githubAppType,
       source: 'user',
+      ownedByOrganizationId: installation.ownedByOrganizationId,
       credentialSource: selection.credentialSource,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: this.getInstallationAuthor(installation.githubAppType),

@@ -403,7 +403,13 @@ async function resolveInstallationCredential(
       return { kind: 'unavailable', reason: 'installation_unavailable' };
     }
     if (organizationRoute === 'shared') {
-      if (workspace.organizationId === null) {
+      // The broker reports the organization that owns the resolved installation. A personal
+      // installation, or an older broker without the proof, is refused instead of being routed as
+      // the enrolled organization.
+      if (
+        workspace.organizationId === null ||
+        installation.value.ownedByOrganizationId !== workspace.organizationId
+      ) {
         return { kind: 'unavailable', reason: 'installation_unavailable' };
       }
       try {
@@ -425,17 +431,17 @@ async function resolveInstallationCredential(
       githubFetch: fetch,
     };
   }
+  // An enrolled organization stops at the installation failure: a user-capable lookup cannot prove
+  // an organization-owned installation, so its credential would not be usable.
+  if (organizationRoute === 'shared') {
+    return { kind: 'unavailable', reason: 'installation_unavailable' };
+  }
   const userCapable = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
     ...params,
     allowUserAuthorization: true,
   });
   if (userCapable.success && userCapable.value.source === 'user') {
-    // A user credential has no organization installation provenance, and GitHub App IP
-    // inheritance does not cover user tokens. An enrolled organization is refused, not routed
-    // direct.
-    return organizationRoute === 'shared'
-      ? { kind: 'unavailable', reason: 'installation_unavailable' }
-      : { kind: 'credential_required' };
+    return { kind: 'credential_required' };
   }
   return { kind: 'unavailable', reason: 'installation_unavailable' };
 }

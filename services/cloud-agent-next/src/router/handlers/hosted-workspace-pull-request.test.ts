@@ -144,6 +144,7 @@ function fixture(
             appType: 'standard',
             accountLogin: 'bot',
             source: 'installation',
+            ownedByOrganizationId: null,
           },
         })
   );
@@ -585,6 +586,20 @@ describe('hosted workspace pull request egress route', () => {
   const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
   const enrolledWorkspace = workspace({ organizationId: ORGANIZATION });
 
+  function installationAuth(ownedByOrganizationId: string | null | undefined) {
+    return {
+      success: true,
+      value: {
+        githubToken: 'installation-token',
+        installationId: '1',
+        appType: 'standard',
+        accountLogin: 'bot',
+        source: 'installation',
+        ...(ownedByOrganizationId === undefined ? {} : { ownedByOrganizationId }),
+      },
+    };
+  }
+
   function egressFetchChain() {
     return vi
       .fn()
@@ -601,6 +616,7 @@ describe('hosted workspace pull request egress route', () => {
       rows: [cachedRow],
       workspace: enrolledWorkspace,
       egressOrganizationIds: ORGANIZATION,
+      auth: installationAuth(ORGANIZATION),
     });
 
     const result = await test.caller.getHostedWorkspacePullRequest({ workspaceId });
@@ -624,7 +640,11 @@ describe('hosted workspace pull request egress route', () => {
       jsonResponse(filesPayload),
       jsonResponse(livePullRequest())
     );
-    const test = fixture({ rows: [cachedRow], workspace: enrolledWorkspace });
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      auth: installationAuth(ORGANIZATION),
+    });
 
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'linked' }
@@ -632,6 +652,46 @@ describe('hosted workspace pull request egress route', () => {
     expect(egressMocks.create).not.toHaveBeenCalled();
     expect(egressFetch).not.toHaveBeenCalled();
     expect(directFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('refuses a personal installation for an enrolled organization', async () => {
+    const egressFetch = vi.fn();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressOrganizationIds: ORGANIZATION,
+      auth: installationAuth(null),
+      userAuth: installationAuth(ORGANIZATION),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an enrolled organization when the installation owner is missing', async () => {
+    const egressFetch = vi.fn();
+    egressMocks.create.mockReturnValue(egressFetch);
+    const directFetch = fetchMock();
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressOrganizationIds: ORGANIZATION,
+      auth: installationAuth(undefined),
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'installation_unavailable' }
+    );
+    expect(egressMocks.create).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
   });
 
   it('refuses an enrolled organization when only a user credential exists', async () => {
@@ -648,6 +708,7 @@ describe('hosted workspace pull request egress route', () => {
           appType: 'standard',
           accountLogin: 'user',
           source: 'user',
+          ownedByOrganizationId: ORGANIZATION,
         },
       },
     });
@@ -658,6 +719,8 @@ describe('hosted workspace pull request egress route', () => {
     );
     expect(egressMocks.create).not.toHaveBeenCalled();
     expect(directFetch).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
   });
 
   it('refuses an enrolled organization when the egress cannot start', async () => {
@@ -669,6 +732,7 @@ describe('hosted workspace pull request egress route', () => {
       rows: [cachedRow],
       workspace: enrolledWorkspace,
       egressOrganizationIds: ORGANIZATION,
+      auth: installationAuth(ORGANIZATION),
     });
 
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(

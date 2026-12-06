@@ -813,6 +813,7 @@ describe('resolveCloudAgentGitHubAuthForRepo', () => {
       accountLogin: 'acme',
       appType: 'standard',
       source: 'installation',
+      ownedByOrganizationId: '00000000-0000-4000-8000-000000000001',
       gitAuthor: { name: 'kiloconnect[bot]', email: 'bot@example.com' },
       fallbackReason: 'credential_unreadable',
     });
@@ -836,6 +837,7 @@ describe('resolveCloudAgentGitHubAuthForRepo', () => {
         accountLogin: 'acme',
         appType: 'standard',
         source: 'installation',
+        ownedByOrganizationId: '00000000-0000-4000-8000-000000000001',
         gitAuthor: { name: 'kiloconnect[bot]', email: 'bot@example.com' },
         fallbackReason: 'credential_unreadable',
       },
@@ -915,7 +917,10 @@ describe('resolveCloudAgentGitHubAuthForRepo', () => {
         expectedIntegrationId,
         allowUserAuthorization: false,
       })
-    ).resolves.toMatchObject({ success: true, value: { source: 'installation' } });
+    ).resolves.toMatchObject({
+      success: true,
+      value: { source: 'installation', ownedByOrganizationId: null },
+    });
     expect(getTokenForRepo).toHaveBeenCalledWith({
       githubRepo: 'acme/repo',
       userId: 'user_1',

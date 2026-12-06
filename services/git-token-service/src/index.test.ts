@@ -1535,6 +1535,7 @@ describe.each([
       githubAppType: 'standard',
       repoName: 'repo',
       permissions: { contents: 'write', pull_requests: 'write' },
+      ownedByOrganizationId: null,
     };
     serviceMocks.findInstallationId.mockReset().mockResolvedValue(installation);
     serviceMocks.findManagedInstallationForRepo.mockReset().mockResolvedValue(installation);
@@ -1704,6 +1705,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       githubAppType: 'standard',
       repoName: 'repo',
       permissions: { contents: 'write', pull_requests: 'write' },
+      ownedByOrganizationId: null,
     });
     serviceMocks.getTokenForRepo.mockResolvedValue('installation-token');
     serviceMocks.selectUserAuthorization.mockReset().mockResolvedValue({
@@ -2882,8 +2884,21 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       });
     }
 
+    function installationOwnedBy(ownedByOrganizationId: string | null) {
+      serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+        success: true,
+        installationId: '123',
+        accountLogin: 'acme',
+        githubAppType: 'standard',
+        repoName: 'repo',
+        permissions: { contents: 'write', pull_requests: 'write' },
+        ownedByOrganizationId,
+      });
+    }
+
     it('carries the shared route with the enrolled organization', async () => {
       const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      installationOwnedBy(ORGANIZATION);
       const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
 
       await expect(redeem(service, issued.capability)).resolves.toMatchObject({
@@ -2895,6 +2910,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
 
     it('keeps an unenrolled organization direct', async () => {
       const service = createService({ GITHUB_EGRESS_ORG_IDS: OTHER_ORGANIZATION });
+      installationOwnedBy(ORGANIZATION);
       const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
 
       await expect(redeem(service, issued.capability)).resolves.toMatchObject({
@@ -2905,6 +2921,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
 
     it('never selects the shared route for a capability without an organization', async () => {
       const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      installationOwnedBy(null);
       const issued = await issue(service, { taskScope });
 
       await expect(redeem(service, issued.capability)).resolves.toMatchObject({
@@ -2931,6 +2948,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
 
     it('carries the shared route through a legacy bound capability', async () => {
       const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      installationOwnedBy(ORGANIZATION);
       const issued = await issue(service, { orgId: ORGANIZATION });
 
       await expect(
@@ -2944,6 +2962,68 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         success: true,
         source: 'installation',
         egress: { route: 'shared', organizationId: ORGANIZATION },
+      });
+    });
+
+    it('refuses a personal installation for an enrolled organization without a direct route', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      installationOwnedBy(null);
+      const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(redeem(service, issued.capability)).resolves.toEqual({
+        success: false,
+        reason: 'installation_unavailable',
+      });
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'github_egress_installation_denied',
+          caller: 'git-token-service',
+          code: 'egress_installation_not_owned',
+        })
+      );
+      expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+    });
+
+    it('refuses a personal installation through a legacy bound capability', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      installationOwnedBy(null);
+      const issued = await issue(service, { orgId: ORGANIZATION });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(
+        service.redeemGitHubSessionCapability({
+          capability: issued.capability,
+          outboundContainerId,
+          requestMethod: 'GET',
+          requestUrl: 'https://github.com/acme/repo.git/info/refs?service=git-upload-pack',
+        })
+      ).resolves.toEqual({ success: false, reason: 'installation_unavailable' });
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'github_egress_installation_denied',
+          caller: 'git-token-service',
+          code: 'egress_installation_not_owned',
+        })
+      );
+      expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+    });
+
+    it('refuses a missing installation owner for an enrolled organization', async () => {
+      const service = createService({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION });
+      serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+        success: true,
+        installationId: '123',
+        accountLogin: 'acme',
+        githubAppType: 'standard',
+        repoName: 'repo',
+        permissions: { contents: 'write', pull_requests: 'write' },
+      });
+      const issued = await issue(service, { orgId: ORGANIZATION, taskScope });
+
+      await expect(redeem(service, issued.capability)).resolves.toEqual({
+        success: false,
+        reason: 'installation_unavailable',
       });
     });
 

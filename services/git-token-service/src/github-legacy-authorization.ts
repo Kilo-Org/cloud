@@ -14,6 +14,7 @@ import { validateLegacyGitHubRequest } from './github-legacy-policy.js';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import type { GitHubEgressResolution } from '@kilocode/worker-utils/github-egress-route';
+import type { GitHubCapabilityEgressDecision } from './github-egress.js';
 
 const GITHUB_REPOSITORY_METADATA_MAX_BYTES = 64 * 1024;
 const GITHUB_REPOSITORY_METADATA_TIMEOUT_MS = 10_000;
@@ -77,8 +78,13 @@ type LegacyAuthorizationDeps = {
     auth: GetCloudAgentAuthForRepoSuccess
   ) => boolean;
   formatAuthorization: (url: string, token: string) => string;
-  /** The egress route for the credential source this redeem ends with. */
-  egressFor: (source: 'user' | 'installation') => GitHubEgressResolution;
+  /** The route for a request that authorized no credential, such as an anonymous Git clone. */
+  egressForAnonymous: () => GitHubEgressResolution;
+  /** The route for the credential this redeem authorized; `denied` means the proof is missing. */
+  egressForAuthorization: (auth: {
+    source: 'user' | 'installation';
+    ownedByOrganizationId: string | null;
+  }) => GitHubCapabilityEgressDecision;
 };
 
 /** Retains the authorization policy of existing container-bound workspaces. */
@@ -105,7 +111,7 @@ export async function redeemLegacyGitHubCapability(
       installationId: claims.identity.installationId,
       source: claims.source,
       appType: claims.identity.appType,
-      egress: deps.egressFor(claims.source),
+      egress: deps.egressForAnonymous(),
     };
   }
 
@@ -165,12 +171,17 @@ export async function redeemLegacyGitHubCapability(
     );
     if (repositoryFailure !== null) return { success: false, reason: repositoryFailure };
   }
+  const egress = deps.egressForAuthorization({
+    source,
+    ownedByOrganizationId: auth.ownedByOrganizationId,
+  });
+  if (egress.route === 'denied') return { success: false, reason: 'installation_unavailable' };
   return {
     success: true,
     authorization: deps.formatAuthorization(params.requestUrl, token),
     installationId: auth.installationId,
     source,
     appType: auth.appType,
-    egress: deps.egressFor(source),
+    egress,
   };
 }

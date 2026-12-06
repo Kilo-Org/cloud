@@ -345,4 +345,28 @@ describe('GitHub egress route', () => {
     expect(githubEgress).toHaveBeenCalledExactlyOnceWith(ORGANIZATION);
     expect(directFetch).not.toHaveBeenCalled();
   });
+
+  it('refuses a redemption without installation proof and sends no direct request', async () => {
+    const directFetch = vi.fn();
+    vi.stubGlobal('fetch', directFetch);
+    const egressFetch = vi.fn();
+    const githubEgress = vi.fn(() => egressFetch);
+    const redeem = vi.fn().mockResolvedValue({
+      success: false,
+      reason: 'installation_unavailable',
+    });
+
+    const response = await forwardResolvedScmCapability(
+      githubRequest('https://api.github.com/repos/acme/repo/pulls/42'),
+      { redeemGitHubSessionCapability: redeem },
+      capability,
+      'trusted-container',
+      githubEgress
+    );
+
+    expect(response.status).toBe(502);
+    expect(githubEgress).not.toHaveBeenCalled();
+    expect(egressFetch).not.toHaveBeenCalled();
+    expect(directFetch).not.toHaveBeenCalled();
+  });
 });

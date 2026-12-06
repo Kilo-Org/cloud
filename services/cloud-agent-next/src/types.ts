@@ -234,6 +234,8 @@ type GetCloudAgentAuthForRepoResult =
       accountLogin: string;
       appType: 'standard' | 'lite';
       source: 'user' | 'installation';
+      /** The owner organization of the resolved installation; absent on an older broker. */
+      ownedByOrganizationId?: string | null;
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
       fallbackReason?: ManagedGitHubFallbackReason;
@@ -295,7 +297,8 @@ type RedeemGitHubSessionCapabilityResult =
         | 'source_unavailable'
         | 'repository_permissions_unavailable'
         | 'identity_mismatch'
-        | 'integration_mismatch';
+        | 'integration_mismatch'
+        | 'installation_unavailable';
     };
 
 export type GetGitLabTokenFailureReason =

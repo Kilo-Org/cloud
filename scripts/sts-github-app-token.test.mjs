@@ -176,7 +176,10 @@ test('retries STS 503 with capped retryAfterSeconds and Retry-After header', () 
 
 test('retries a pre-operation 408 and succeeds on the next attempt', () => {
   const result = run({
-    sts: [{ status: 408, body: { error: 'request_timeout' } }, { status: 200, body: okAnswer() }],
+    sts: [
+      { status: 408, body: { error: 'request_timeout' } },
+      { status: 200, body: okAnswer() },
+    ],
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(result.sleeps, ['5']);

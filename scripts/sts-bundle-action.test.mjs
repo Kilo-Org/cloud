@@ -175,7 +175,10 @@ test('retries a 503 after its retryAfterSeconds and a transport error after 5 s'
 
 test('retries a pre-operation 408 and succeeds on the next attempt', () => {
   const result = run({
-    sts: [{ status: 408, body: { error: 'request_timeout' } }, { status: 200, body: bundle() }],
+    sts: [
+      { status: 408, body: { error: 'request_timeout' } },
+      { status: 200, body: bundle() },
+    ],
   });
   assert.equal(result.status, 0, result.stdout);
   assert.deepEqual(result.sleeps, ['5']);

@@ -128,9 +128,7 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
   it.each([undefined, 'legacy'])(
     'uses the binding in production under receiver switch %j',
     async CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS => {
-      const bindingFetch = vi.fn(
-        async (_request: Request) => new Response(null, { status: 202 })
-      );
+      const bindingFetch = vi.fn(async (_request: Request) => new Response(null, { status: 202 }));
       const fetch = vi.fn();
       vi.stubGlobal('fetch', fetch);
       await expect(

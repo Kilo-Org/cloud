@@ -1201,15 +1201,34 @@ describe('CloudAgentNextClient prepareSession model validation', () => {
       } satisfies PrepareSessionInput;
       const mutate = jest.fn();
       mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+      const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
+      let lines: string[] = [];
 
-      await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toEqual(
-        expect.objectContaining({
-          code: 'BAD_REQUEST',
-          message: 'That model is not valid. Choose a model from the list.',
-        })
-      );
+      try {
+        await expect(new CloudAgentNextClient('auth-token').prepareSession(input)).rejects.toEqual(
+          expect.objectContaining({
+            code: 'BAD_REQUEST',
+            httpStatus: 400,
+            message: 'That model is not valid. Choose a model from the list.',
+          })
+        );
+      } finally {
+        lines = consoleLog.mock.calls.map(([line]) => String(line));
+        consoleLog.mockRestore();
+      }
+
       expect(mutate).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
+      const refusalLine = lines.find(line => line.includes('cloud_agent_prepare_refused'));
+      expect(refusalLine).toBeDefined();
+      expect(JSON.parse(refusalLine ?? '{}')).toEqual({
+        type: 'cloud_agent_prepare_refused',
+        endpoint: 'prepareSession',
+        reason: 'invalid_model_id',
+      });
+      if (model.length > 0) {
+        expect(refusalLine).not.toContain(model);
+      }
     }
   );
 

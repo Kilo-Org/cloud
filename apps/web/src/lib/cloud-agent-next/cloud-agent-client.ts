@@ -651,13 +651,31 @@ function isNetworkSecretStoreRejection(err: unknown): boolean {
  * resolved from a stale or free-text source. Refuse it here with a sentence the
  * user can act on, instead of forwarding it to the worker for a raw schema
  * error.
+ *
+ * The definite status is what `releaseRefusedSend` reads to return the
+ * attachment rows this dispatch linked: the worker's own 400 carried
+ * `data.httpStatus`, and this local refusal must answer the same way.
  */
 const INVALID_MODEL_MESSAGE = 'That model is not valid. Choose a model from the list.';
 
-function assertModelId(model: string): void {
-  if (!isValidModelId(model)) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: INVALID_MODEL_MESSAGE });
+export class InvalidModelIdError extends TRPCError {
+  readonly httpStatus = 400;
+
+  constructor() {
+    super({ code: 'BAD_REQUEST', message: INVALID_MODEL_MESSAGE });
   }
+}
+
+function assertModelId(model: string): void {
+  if (isValidModelId(model)) return;
+  console.log(
+    JSON.stringify({
+      type: 'cloud_agent_prepare_refused',
+      endpoint: 'prepareSession',
+      reason: 'invalid_model_id',
+    })
+  );
+  throw new InvalidModelIdError();
 }
 
 /**

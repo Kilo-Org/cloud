@@ -1,6 +1,5 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { signStreamTicket, type StreamTicketPayload } from '@/lib/cloud-agent/stream-ticket';
 import { discordStreamReference } from '@kilocode/uts-contracts';
 import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
@@ -130,8 +129,6 @@ export type RunSessionInput = {
   client: CloudAgentNextClient;
   /** Fields forwarded to prepareSession. */
   prepareInput: PrepareSessionInput;
-  /** Payload fields for signing the WebSocket stream ticket. */
-  ticketPayload: Pick<StreamTicketPayload, 'userId' | 'organizationId'>;
   /** Stream timeout in ms (default: 15 minutes). */
   streamTimeoutMs?: number;
   /** Optional log prefix for console messages (e.g. '[SlackBot]'). */
@@ -162,13 +159,7 @@ export type RunSessionResult = {
  * Run a cloud-agent-next session to completion, returning the final text result.
  */
 export async function runSessionToCompletion(input: RunSessionInput): Promise<RunSessionResult> {
-  const {
-    client,
-    prepareInput,
-    ticketPayload,
-    logPrefix = '[CloudAgentNext]',
-    onSessionReady,
-  } = input;
+  const { client, prepareInput, logPrefix = '[CloudAgentNext]', onSessionReady } = input;
   const streamTimeoutMs = input.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
 
   const log = createBoundedStatusLog();
@@ -178,19 +169,6 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   let hasError = false;
   let errorMessage: string | undefined;
   let hasSeenBusy = false;
-
-  const mode = process.env.DISCORD_RUN_STREAM_TICKET_ISSUER;
-  if (
-    mode !== undefined &&
-    (mode !== 'uts' || process.env.DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER !== 'uts')
-  ) {
-    return {
-      response: 'Discord session stream authorization is unavailable.',
-      hasError: true,
-      statusMessages: [],
-    };
-  }
-  const useDiscordRunStream = mode === 'uts';
 
   try {
     const prepared = await client.prepareSession(prepareInput);
@@ -222,20 +200,18 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   }
 
   let streamUrl: string;
-  let streamReference: string | undefined;
+  let streamReference: string;
   try {
     const initiated = await client.initiateFromPreparedSession({
       cloudAgentSessionId: sessionId,
-      ...(useDiscordRunStream ? { discordRunStream: true } : {}),
+      discordRunStream: true,
     });
     streamUrl = initiated.streamUrl;
-    if (useDiscordRunStream) {
-      const parsed = discordStreamReference.safeParse({
-        reference: initiated.discordRunStreamReference,
-      });
-      if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
-      streamReference = parsed.data.reference;
-    }
+    const parsed = discordStreamReference.safeParse({
+      reference: initiated.discordRunStreamReference,
+    });
+    if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
+    streamReference = parsed.data.reference;
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {
       console.error(`${logPrefix} Insufficient credits: session not started`);
@@ -281,21 +257,11 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     };
   }
 
-  const ticketFields: StreamTicketPayload = {
-    userId: ticketPayload.userId,
-    kiloSessionId,
-    cloudAgentSessionId: sessionId,
-    organizationId: ticketPayload.organizationId,
-  };
-  const issueTicket = async () =>
-    streamReference === undefined
-      ? (await signStreamTicket(ticketFields)).ticket
-      : issueDiscordRunStreamTicket(streamReference);
+  const issueTicket = async () => issueDiscordRunStreamTicket(streamReference);
   let ticket: string;
   try {
     ticket = await issueTicketWithRetry(issueTicket);
   } catch (error) {
-    if (!useDiscordRunStream) throw error;
     console.error(`${logPrefix} Discord stream ticket issuance failed:`, error);
     return {
       response: `Live updates are unavailable for this run. Cloud Agent session ${sessionId} continues without them.`,

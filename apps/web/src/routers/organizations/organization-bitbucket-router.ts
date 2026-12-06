@@ -15,7 +15,6 @@ import {
 import {
   BitbucketWorkspaceGrantRetirementError,
   createGitForgeGrant,
-  gitForgeIssuer,
   retireBitbucketWorkspaceAccessTokenGrant,
 } from '@/lib/integrations/platforms/git-forge-grants';
 import {
@@ -180,6 +179,38 @@ function rethrowBitbucketMutationError(error: unknown): never {
   throw error;
 }
 
+/**
+ * The consent hooks a workspace-access-token connect or replace runs with: one fresh
+ * `git-forge` grant for the organization, and its retirement.
+ */
+function bitbucketWorkspaceGrantHooks(
+  ctx: { user: { id: string }; headersList?: Headers },
+  organizationId: string
+) {
+  return {
+    createWorkflowGrant: async (targetOrganizationId: string) => {
+      if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
+      const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
+        scopes: ['git-token-service:bitbucket.workspace-access-token'],
+        org: targetOrganizationId,
+      });
+      if (grant.kind === 'created') return grant.grantId;
+      if (grant.kind === 'denied') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sign in again to connect Bitbucket.',
+        });
+      }
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
+      });
+    },
+    retireWorkflowGrant: (grantId: string) =>
+      retireBitbucketWorkspaceAccessTokenGrant(grantId, organizationId),
+  };
+}
+
 export const organizationBitbucketRouter = createTRPCRouter({
   getStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
@@ -213,30 +244,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
-          ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
-            ? {}
-            : {
-                createWorkflowGrant: async organizationId => {
-                  if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
-                  const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
-                    scopes: ['git-token-service:bitbucket.workspace-access-token'],
-                    org: organizationId,
-                  });
-                  if (grant.kind === 'created') return grant.grantId;
-                  if (grant.kind === 'denied') {
-                    throw new TRPCError({
-                      code: 'FORBIDDEN',
-                      message: 'Sign in again to connect Bitbucket.',
-                    });
-                  }
-                  throw new TRPCError({
-                    code: 'SERVICE_UNAVAILABLE',
-                    message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
-                  });
-                },
-                retireWorkflowGrant: (grantId: string) =>
-                  retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
-              }),
+          ...bitbucketWorkspaceGrantHooks(ctx, input.organizationId),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -253,6 +261,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           actorUserId: ctx.user.id,
           integrationId: input.integrationId,
           accessToken: input.accessToken,
+          ...bitbucketWorkspaceGrantHooks(ctx, input.organizationId),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -362,12 +371,8 @@ export const organizationBitbucketRouter = createTRPCRouter({
                   integrationId: input.integrationId,
                   workspace: integration.workspace,
                 }),
-              ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
-                ? {}
-                : {
-                    retireWorkflowGrant: (grantId: string) =>
-                      retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
-                  }),
+              retireWorkflowGrant: (grantId: string) =>
+                retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
             });
           } catch (error) {
             rethrowBitbucketMutationError(error);

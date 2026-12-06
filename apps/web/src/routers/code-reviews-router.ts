@@ -1,6 +1,7 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
+import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
 import {
   getGitHubConnectionStatusForOwner,
@@ -23,6 +24,7 @@ import {
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
@@ -413,10 +415,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
         // Save the agent config
-        await upsertAgentConfigForOwner({
+        const writtenConfigRow = await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
             : undefined,
@@ -442,7 +445,65 @@ export const personalReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: true,
           createdBy: ctx.user.id,
         });
-        if (platform === PLATFORM.GITLAB) await enrollSelectedGitLabProjects(owner, ctx.user.id);
+        if (platform === PLATFORM.GITLAB) {
+          // Run the reviewer work-grant settlement inside enrolment's final fenced
+          // transaction, so the `runtime_state` swap and outbox retirements commit
+          // atomically with the forge binding; publish the retirements only after that
+          // commit. When enrolment never reaches its binding write, settle standalone
+          // instead. Any failure before the atomic commit leaves the previous config,
+          // binding and grants in step: roll this write back under its fence and fail
+          // retryably — a repeat save of a half-settled selection would short-circuit
+          // consent and never recompute it.
+          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+          const settleAndThrow = async (error: unknown): Promise<never> => {
+            await settleFailedCodeReviewWrite({
+              owner,
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          };
+          try {
+            await enrollSelectedGitLabProjects(
+              owner,
+              ctx.user.id,
+              async tx => {
+                settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                return settlement.outcome !== 'superseded';
+              },
+              {
+                id: writtenConfigRow.id,
+                configRevision: writtenConfigRow.config_revision,
+                updatedAt: writtenConfigRow.updated_at,
+              }
+            );
+          } catch (error) {
+            await settleAndThrow(error);
+          }
+          if (settlement.outcome === 'none') {
+            try {
+              settlement = await writtenConfigRow.runDeferredSettlement();
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'superseded') {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Code review settings were changed by a newer save. Reload and try again.',
+            });
+          }
+          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+        }
 
         // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
@@ -660,10 +721,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.selectedRepositoryDelta !== undefined ||
           input.manuallyAddedRepositories !== undefined;
 
-        await upsertAgentConfigForOwner({
+        const writtenConfigRow = await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
             : undefined,
@@ -694,11 +756,70 @@ export const personalReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: true,
           createdBy: ctx.user.id,
         });
-        if (
-          isGitLab &&
-          (input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined)
-        ) {
-          await enrollSelectedGitLabProjects(owner, ctx.user.id);
+        if (isGitLab) {
+          // Run the reviewer work-grant settlement inside enrolment's final fenced
+          // transaction, so the `runtime_state` swap and outbox retirements commit
+          // atomically with the forge binding; publish the retirements only after that
+          // commit. When enrolment never runs or never reaches its binding write, settle
+          // standalone instead. Any failure before the atomic commit leaves the previous
+          // config, binding and grants in step: roll this write back under its fence and
+          // fail retryably — a repeat save of a half-settled selection would
+          // short-circuit consent and never recompute it.
+          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+          const settleAndThrow = async (error: unknown): Promise<never> => {
+            await settleFailedCodeReviewWrite({
+              owner,
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          };
+          if (
+            input.selectedRepositoryIds !== undefined ||
+            input.selectedRepositoryDelta !== undefined ||
+            input.manuallyAddedRepositories !== undefined
+          ) {
+            try {
+              await enrollSelectedGitLabProjects(
+                owner,
+                ctx.user.id,
+                async tx => {
+                  settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                  return settlement.outcome !== 'superseded';
+                },
+                {
+                  id: writtenConfigRow.id,
+                  configRevision: writtenConfigRow.config_revision,
+                  updatedAt: writtenConfigRow.updated_at,
+                }
+              );
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'none') {
+            try {
+              settlement = await writtenConfigRow.runDeferredSettlement();
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'superseded') {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Code review settings were changed by a newer save. Reload and try again.',
+            });
+          }
+          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

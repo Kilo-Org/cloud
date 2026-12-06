@@ -227,25 +227,6 @@ describe('active-sessions-router', () => {
   });
 
   describe('web ticket minting', () => {
-    it('mints a one-use ticket and returns { token, expiresAt }', async () => {
-      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
-        new Response(JSON.stringify({ ticket: 'ticket-abc', expiresAt: 1_700_000_060 }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
-
-      const caller = await createCallerForUser(regularUser.id);
-      const result = await caller.activeSessions.getToken();
-
-      expect(result).toEqual({ token: 'ticket-abc', expiresAt: 1_700_000_060 });
-
-      const [calledUrl, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
-      expect(calledUrl).toBe('http://localhost:8821/api/user/web-ticket');
-      expect(init.method).toBe('POST');
-      expect((init.headers as Record<string, string>).Authorization).toContain('Bearer ');
-    });
-
     it('mints the same ticket through the createWebTicket mutation', async () => {
       jest.spyOn(global, 'fetch').mockResolvedValue(
         new Response(JSON.stringify({ ticket: 'ticket-abc', expiresAt: 1_700_000_060 }), {
@@ -996,14 +977,13 @@ describe('active-sessions-router', () => {
       mockWorkerUrl = 'http://localhost:8821';
     });
 
-    it('refuses an explicit tenant selection when the scoped roster is off', async () => {
-      process.env.SESSION_INGEST_LIVE_ROSTER = 'off';
+    it('refuses the scoped roster without a UTS browser session', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch');
-      const caller = await utsCaller();
+      const caller = await createCallerForUser(regularUser.id);
 
-      await expect(caller.activeSessions.list({ organizationId: null })).rejects.toMatchObject({
-        code: 'PRECONDITION_FAILED',
-      });
+      await expect(
+        caller.activeSessions.scopedRoster({ organizationId: null })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
@@ -1063,82 +1043,79 @@ describe('active-sessions-router', () => {
       ]);
     });
 
-    it('keeps the HS256 token for a UTS browser session while the switch is off', async () => {
-      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
-        new Response(JSON.stringify({ instances: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+    it('mints the instance roster from the UTS browser session', async () => {
+      const minted = await instancesToken({ scope: 'session-ingest:instances.read' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ instances: [] }));
 
       const caller = await utsCaller();
       await caller.activeSessions.listInstances();
 
-      expect(mockMintAccountToken).not.toHaveBeenCalled();
-      const token = authorizationToken(fetchSpy);
-      expect(
-        jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] })
-      ).toBeTruthy();
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:instances.read' },
+        expect.any(AbortSignal)
+      );
+      expect(authorizationToken(fetchSpy)).toBe(minted);
     });
 
-    it.each(['createWebTicket', 'getToken'] as const)(
-      'binds %s to the current browser grant',
-      async procedure => {
-        process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
-        const minted = await instancesToken({ scope: 'session-ingest:live.connect' });
-        const expiresAt = nowSeconds() + 45;
-        mockMintAccountToken.mockResolvedValue({
-          kind: 'ok',
-          value: { token: minted, sessionDeadline: nowSeconds() + 600 },
-        });
-        const fetchSpy = jest
-          .spyOn(global, 'fetch')
-          .mockResolvedValue(
-            Response.json({ ticket: 'test-ticket', expiresAt, scope: 'account', sid: utsSessionId })
-          );
-        const caller = await utsCaller();
-
-        await expect(caller.activeSessions[procedure]()).resolves.toEqual({
-          token: 'test-ticket',
-          expiresAt,
-          scope: 'account',
-          sid: utsSessionId,
-        });
-        expect(mockMintAccountToken).toHaveBeenCalledWith(
-          HANDLE,
-          { scope: 'session-ingest:live.connect' },
-          expect.any(AbortSignal)
+    it('binds createWebTicket to the current browser grant', async () => {
+      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
+      const minted = await instancesToken({ scope: 'session-ingest:live.connect' });
+      const expiresAt = nowSeconds() + 45;
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(
+          Response.json({ ticket: 'test-ticket', expiresAt, scope: 'account', sid: utsSessionId })
         );
-        expect(authorizationToken(fetchSpy)).toBe(minted);
-        expect(fetchSpy).toHaveBeenCalledWith(
-          'http://localhost:8821/api/user/web-ticket',
-          expect.objectContaining({ method: 'POST', redirect: 'error' })
+      const caller = await utsCaller();
+
+      await expect(caller.activeSessions.createWebTicket()).resolves.toEqual({
+        token: 'test-ticket',
+        expiresAt,
+        scope: 'account',
+        sid: utsSessionId,
+      });
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:live.connect' },
+        expect.any(AbortSignal)
+      );
+      expect(authorizationToken(fetchSpy)).toBe(minted);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://localhost:8821/api/user/web-ticket',
+        expect.objectContaining({ method: 'POST', redirect: 'error' })
+      );
+    });
+
+    it('keeps createWebTicket available to the compatibility cohort after browser activation', async () => {
+      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(
+          Response.json({ ticket: 'compat-ticket', expiresAt: nowSeconds() + 45 })
         );
-      }
-    );
+      const caller = await createCallerForUser(regularUser.id);
 
-    it.each(['createWebTicket', 'getToken'] as const)(
-      'keeps %s available to the compatibility cohort after browser activation',
-      async procedure => {
-        process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
-        const fetchSpy = jest
-          .spyOn(global, 'fetch')
-          .mockResolvedValue(
-            Response.json({ ticket: 'compat-ticket', expiresAt: nowSeconds() + 45 })
-          );
-        const caller = await createCallerForUser(regularUser.id);
-
-        await expect(caller.activeSessions[procedure]()).resolves.toMatchObject({
-          token: 'compat-ticket',
-        });
-        expect(mockMintAccountToken).not.toHaveBeenCalled();
-        expect(
-          jwt.verify(authorizationToken(fetchSpy), getEnvVariable('NEXTAUTH_SECRET'), {
-            algorithms: ['HS256'],
-          })
-        ).toBeTruthy();
-      }
-    );
+      await expect(caller.activeSessions.createWebTicket()).resolves.toMatchObject({
+        token: 'compat-ticket',
+      });
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
+      expect(
+        jwt.verify(authorizationToken(fetchSpy), getEnvVariable('NEXTAUTH_SECRET'), {
+          algorithms: ['HS256'],
+        })
+      ).toBeTruthy();
+    });
 
     it('refuses a ticket from a different grant without retrying with a legacy credential', async () => {
       process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
@@ -1163,19 +1140,16 @@ describe('active-sessions-router', () => {
       expect(authorizationToken(fetchSpy)).toBe(minted);
     });
 
-    it.each(['createWebTicket', 'getToken'] as const)(
-      'does not fall back through %s when the browser grant expired',
-      async procedure => {
-        process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
-        mockMintAccountToken.mockResolvedValue({ kind: 'invalid_session' });
-        const fetchSpy = jest.spyOn(global, 'fetch');
-        const caller = await utsCaller();
-        await expect(caller.activeSessions[procedure]()).rejects.toMatchObject({
-          code: 'UNAUTHORIZED',
-        });
-        expect(fetchSpy).not.toHaveBeenCalled();
-      }
-    );
+    it('does not fall back through createWebTicket when the browser grant expired', async () => {
+      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({ kind: 'invalid_session' });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.createWebTicket()).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
 
     it('mints one account-wide instances.read bearer and sends it to the worker', async () => {
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';

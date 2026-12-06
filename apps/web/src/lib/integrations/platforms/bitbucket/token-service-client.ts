@@ -8,7 +8,6 @@ import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.serve
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 import { mintGitForgeToken } from '../git-forge-grants';
 import {
-  bitbucketCodeReviewIssuer,
   liveBitbucketCodeReviewGrant,
   type BitbucketCodeReviewWorkspaceIdentity,
 } from './code-review-grant';
@@ -72,9 +71,9 @@ async function fetchBitbucketRepositoriesOutcome(
   const refusedWith = (
     status: 'not_connected' | 'invalid_request'
   ): BitbucketRepositoryListOutcome => ({ result: { status }, refusal: true });
-  // Only a request that arrived through a UTS browser session switches. The background cache
-  // prime has no browser context, so it keeps the current sender until its own grant is decided.
-  const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
+  // Only a request that arrived through a UTS browser session mints from its grant. The
+  // background cache prime has no browser context, so it keeps the service sender.
+  const utsArm = mint !== undefined;
   if (!GIT_TOKEN_SERVICE_API_URL) return utsArm ? refusedWith('not_connected') : unavailable;
 
   let utsBearer: string | undefined;
@@ -358,27 +357,23 @@ async function callBitbucketCodeReviewTokenService<Result>(
     return TEMPORARILY_UNAVAILABLE;
   }
 
-  const uts = bitbucketCodeReviewIssuer() === 'uts';
-  let utsBearer: string | undefined;
-  if (uts) {
-    let grant;
-    try {
-      grant = await liveBitbucketCodeReviewGrant(options);
-    } catch {
-      return TEMPORARILY_UNAVAILABLE;
-    }
-    if (!grant) return AUTHORIZATION_REQUIRED;
-    const minted = await mintGitForgeToken({
-      grantId: grant.grantId,
-      scope: options.scope,
-      userId: options.actorUserId,
-      org: options.organizationId,
-      destination: GIT_TOKEN_SERVICE_API_URL,
-    });
-    if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
-    if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
-    utsBearer = minted.token;
+  let grant;
+  try {
+    grant = await liveBitbucketCodeReviewGrant(options);
+  } catch {
+    return TEMPORARILY_UNAVAILABLE;
   }
+  if (!grant) return AUTHORIZATION_REQUIRED;
+  const minted = await mintGitForgeToken({
+    grantId: grant.grantId,
+    scope: options.scope,
+    userId: options.actorUserId,
+    org: options.organizationId,
+    destination: GIT_TOKEN_SERVICE_API_URL,
+  });
+  if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
+  if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
+  const utsBearer: string = minted.token;
 
   let response: Response;
   try {
@@ -403,7 +398,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
   } catch {
     return TEMPORARILY_UNAVAILABLE;
   }
-  if (uts && (response.status === 401 || response.status === 403)) return AUTHORIZATION_REQUIRED;
+  if (response.status === 401 || response.status === 403) return AUTHORIZATION_REQUIRED;
   if (!response.ok || response.redirected) return TEMPORARILY_UNAVAILABLE;
 
   try {

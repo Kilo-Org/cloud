@@ -10,17 +10,6 @@
     ],
     "searchBlob": "activeSessions.createWebTicket Create a one-time web ticket that lets the current user watch or attach to a live active session from the browser. Use it before opening a session stream in the web UI. activesessions createwebticket"
   },
-  "activeSessions.getToken": {
-    "path": "activeSessions.getToken",
-    "kind": "query",
-    "summary": "Get a short-lived authentication ticket/token for the current user to use with the web session.",
-    "inputSchema": {},
-    "tags": [
-      "activesessions",
-      "gettoken"
-    ],
-    "searchBlob": "activeSessions.getToken Get a short-lived authentication ticket/token for the current user to use with the web session. activesessions gettoken"
-  },
   "activeSessions.interruptScopedSession": {
     "path": "activeSessions.interruptScopedSession",
     "kind": "mutation",

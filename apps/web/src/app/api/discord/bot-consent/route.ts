@@ -1,4 +1,4 @@
-import { botGrantEnrollmentEnabled, enrollBotGrant } from '@/lib/bot-grants';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import {
   DISCORD_BOT_CONSENT_PATH,
   readDiscordBotConsent,
@@ -15,7 +15,6 @@ const headers = {
 const expired = 'Return to Discord and mention Kilo to request a fresh link.';
 
 export async function GET(request: Request) {
-  if (!botGrantEnrollmentEnabled()) return new Response(null, { status: 404, headers });
   const token = new URL(request.url).searchParams.get('state');
   const state = await readDiscordBotConsent(token);
   if (!state || token === null) return new Response(expired, { status: 400, headers });
@@ -42,7 +41,6 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!botGrantEnrollmentEnabled()) return new Response(null, { status: 404, headers });
   if (request.headers.get('origin') !== new URL(APP_URL).origin)
     return new Response(null, { status: 403, headers });
   const form = await request.formData().catch(() => null);

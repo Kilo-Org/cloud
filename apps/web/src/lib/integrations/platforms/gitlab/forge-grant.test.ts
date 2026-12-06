@@ -22,7 +22,6 @@ let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: jest.fn(),
   mintGitForgeToken: jest.fn(),
-  gitForgeIssuer: (variable: string) => process.env[variable] ?? 'legacy',
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
 
@@ -115,7 +114,7 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
     if (projectId !== '42') throw new Error('provisioned an unselected project');
-    return syntheticToken;
+    return { token: syntheticToken, credentialId, credentialVersion: 3 };
   });
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
@@ -129,8 +128,69 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   );
 });
 
-it('returns connection_changed without revoking the created grant when the connection changes', async () => {
-  const { owner, integrationId } = await selectedProject();
+it('binds manually added repositories alongside the selected ones', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const [credential43] = await db
+    .insert(platform_access_token_credentials)
+    .values({
+      platform_integration_id: integrationId,
+      provider_credential_type: 'project_access_token',
+      provider_resource_id: '43',
+      provider_base_url: providerBase,
+      token_encrypted: 'synthetic-envelope-fixture',
+      credential_version: 4,
+      provider_metadata: {
+        providerCredentialId: '5',
+        authorizedAccountId: '98',
+        expiresOn: '2031-01-01',
+      },
+    })
+    .returning({ id: platform_access_token_credentials.id });
+  await db
+    .update(agent_configs)
+    .set({
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [42],
+        manually_added_repositories: [{ id: 43 }],
+      },
+    })
+    .where(eq(agent_configs.id, configId));
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
+    if (projectId !== '42' && projectId !== '43')
+      throw new Error('provisioned an unselected project');
+    return {
+      token: syntheticToken,
+      credentialId: projectId === '43' ? credential43.id : credentialId,
+      credentialVersion: projectId === '43' ? 4 : 3,
+    };
+  });
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(result).toBe('enrolled');
+  expect(row.metadata).toHaveProperty('uts_forge_grant', {
+    ...binding(owner.id, configId, credentialId, grantId),
+    projects: {
+      '42': {
+        credential_id: credentialId,
+        credential_version: 3,
+        token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+      },
+      '43': {
+        credential_id: credential43.id,
+        credential_version: 4,
+        token_digest: createHash('sha256').update(syntheticToken).digest('hex'),
+      },
+    },
+  });
+});
+
+it('treats a connection write during preparation as its own and binds the grant', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async integration => {
@@ -138,15 +198,17 @@ it('returns connection_changed without revoking the created grant when the conne
       .update(platform_integrations)
       .set({ metadata: integration.metadata, updated_at: integration.updated_at })
       .where(eq(platform_integrations.id, integrationId));
-    return syntheticToken;
+    return { token: syntheticToken, credentialId, credentialVersion: 3 };
   });
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
-  expect(result).toBe('connection_changed');
+  // Enrollment's own credential sync advances the row, so the fence compares against the version
+  // that sync produced instead of the stale pre-enrollment snapshot.
+  expect(result).toBe('enrolled');
   expect(fetchSpy).not.toHaveBeenCalled();
-  expect(row.metadata).not.toHaveProperty('uts_forge_grant');
+  expect(row.metadata).toHaveProperty('uts_forge_grant');
 });
 
 it('rethrows the provisioning error without revoking the created grant', async () => {
@@ -159,6 +221,124 @@ it('rethrows the provisioning error without revoking the created grant', async (
     })
   ).rejects.toThrow('provider refused the project token');
   expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('refuses a superseded config before minting a grant or preparing projects', async () => {
+  const { owner, configId } = await selectedProject();
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  let prepared = false;
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      prepared = true;
+      return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
+    },
+    undefined,
+    { id: configId, configRevision: 99, updatedAt: new Date().toISOString() }
+  );
+  expect(result).toBe('connection_changed');
+  expect(prepared).toBe(false);
+  expect(mockCreateGitForgeGrant).not.toHaveBeenCalled();
+});
+
+async function expectedFor(configId: string) {
+  const [row] = await db
+    .select({
+      config_revision: agent_configs.config_revision,
+      updated_at: agent_configs.updated_at,
+    })
+    .from(agent_configs)
+    .where(eq(agent_configs.id, configId));
+  return { id: configId, configRevision: row.config_revision, updatedAt: row.updated_at };
+}
+
+it('refuses a config superseded during the grant mint before preparing projects', async () => {
+  const { owner, configId } = await selectedProject();
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockImplementation(async () => {
+    await db
+      .update(agent_configs)
+      .set({ config_revision: 99 })
+      .where(eq(agent_configs.id, configId));
+    return { kind: 'created', grantId };
+  });
+  let prepared = false;
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      prepared = true;
+      return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
+    },
+    undefined,
+    await expectedFor(configId)
+  );
+  expect(result).toBe('connection_changed');
+  expect(prepared).toBe(false);
+});
+
+it('stops preparing remaining projects when a newer save lands mid-loop', async () => {
+  const { owner, configId } = await selectedProject();
+  await db
+    .update(agent_configs)
+    .set({
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42, 43] },
+    })
+    .where(eq(agent_configs.id, configId));
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  const preparedProjects: string[] = [];
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async (_integration, projectId) => {
+      preparedProjects.push(projectId);
+      await db
+        .update(agent_configs)
+        .set({ config_revision: 99 })
+        .where(eq(agent_configs.id, configId));
+      return { token: syntheticToken, credentialId: randomUUID(), credentialVersion: 3 };
+    },
+    undefined,
+    await expectedFor(configId)
+  );
+  expect(result).toBe('connection_changed');
+  expect(preparedProjects).toEqual(['42']);
+});
+
+it('does not bind over a concurrent non-selection save during preparation', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A settings-only save lands during preparation: same selection and revision,
+      // newer `updated_at`.
+      await db
+        .update(agent_configs)
+        .set({
+          config: {
+            repository_selection_mode: 'selected',
+            selected_repository_ids: [42],
+            focus_areas: ['security'],
+          },
+        })
+        .where(eq(agent_configs.id, configId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    await expectedFor(configId)
+  );
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(result).toBe('connection_changed');
+  expect(row.metadata).not.toHaveProperty('uts_forge_grant');
 });
 
 it('replaces the binding of a prior grant without revoking the displaced one', async () => {
@@ -179,7 +359,11 @@ it('replaces the binding of a prior grant without revoking the displaced one', a
     created = randomUUID();
     return { kind: 'created', grantId: created };
   });
-  const result = await enrollGitLabForgeGrant(owner, owner.id, async () => syntheticToken);
+  const result = await enrollGitLabForgeGrant(owner, owner.id, async () => ({
+    token: syntheticToken,
+    credentialId,
+    credentialVersion: 3,
+  }));
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
     .from(platform_integrations)
@@ -194,20 +378,23 @@ it('replaces the binding of a prior grant without revoking the displaced one', a
 });
 
 it('releases the newer selection’s credential when a settings-only write preserves it', async () => {
-  const { owner, integrationId } = await selectedProject();
-  await db.insert(platform_access_token_credentials).values({
-    platform_integration_id: integrationId,
-    provider_credential_type: 'project_access_token',
-    provider_resource_id: '43',
-    provider_base_url: providerBase,
-    token_encrypted: 'synthetic-envelope-fixture',
-    credential_version: 4,
-    provider_metadata: {
-      providerCredentialId: '5',
-      authorizedAccountId: '98',
-      expiresOn: '2031-01-01',
-    },
-  });
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const [credential43] = await db
+    .insert(platform_access_token_credentials)
+    .values({
+      platform_integration_id: integrationId,
+      provider_credential_type: 'project_access_token',
+      provider_resource_id: '43',
+      provider_base_url: providerBase,
+      token_encrypted: 'synthetic-envelope-fixture',
+      credential_version: 4,
+      provider_metadata: {
+        providerCredentialId: '5',
+        authorizedAccountId: '98',
+        expiresOn: '2031-01-01',
+      },
+    })
+    .returning({ id: platform_access_token_credentials.id });
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-forge-token' });
@@ -223,9 +410,13 @@ it('releases the newer selection’s credential when a settings-only write prese
 
   // The selection patch writes [42, 43] and enrolls the binding at the revision it wrote.
   await save({ repository_selection_mode: 'selected', selected_repository_ids: [42, 43] });
-  await expect(enrollGitLabForgeGrant(owner, owner.id, async () => syntheticToken)).resolves.toBe(
-    'enrolled'
-  );
+  await expect(
+    enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => ({
+      token: syntheticToken,
+      credentialId: projectId === '43' ? credential43.id : credentialId,
+      credentialVersion: projectId === '43' ? 4 : 3,
+    }))
+  ).resolves.toBe('enrolled');
   const [enrolled] = await db
     .select({ revision: agent_configs.config_revision })
     .from(agent_configs)

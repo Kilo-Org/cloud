@@ -34,28 +34,11 @@ import { webStsDeployment } from '@/lib/internal-api-auth';
  * The `git-forge` durable workflow grants (UTS `workflow-grants.ts`): the authority behind the web
  * app's calls to the git token service for a user's forge connection.
  *
- * Each forge row has its own issuer selector, so enabling one row never switches another:
- *
- * * unset or `legacy`: today's caller credential; no grant is created, read or minted.
- * * `enroll`: the forge's connect flow creates a grant from the user's live UTS browser session
- *   and binds it to the connection; calls still use today's credential.
- * * `uts`: enrolment continues, and the call mints a 5-minute token from the bound grant and sends
- *   it as the user assertion beside the web app's STS workload token. A refused or unavailable
- *   mint is the call's answer; there is no fallback to the legacy credential.
- *
- * Any other value is a configuration error and selects `legacy`.
+ * The forge's connect flow creates a grant from the user's live UTS browser session and binds it
+ * to the connection; every call then mints a 5-minute token from that grant and sends it as the
+ * user assertion beside the web app's STS workload token. A refused or unavailable mint is the
+ * call's answer; there is no fallback to the legacy credential.
  */
-export type GitForgeIssuer = 'legacy' | 'enroll' | 'uts';
-
-export function gitForgeIssuer(variable: string): GitForgeIssuer {
-  const value = process.env[variable];
-  if (value === 'enroll' || value === 'uts') return value;
-  if (value !== undefined && value !== '' && value !== 'legacy') {
-    console.error(JSON.stringify({ event: 'git_forge_issuer.misconfigured', variable }));
-  }
-  return 'legacy';
-}
-
 /** The workload that mints from `git-forge` grants: the web app itself. */
 const FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
 

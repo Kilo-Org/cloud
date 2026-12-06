@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { CloudAgentEvent } from './event-types';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 
@@ -29,7 +30,10 @@ jest.mock('./discord-run-stream', () => {
       this.retryable = retryable;
     }
   }
-  return { DiscordRunStreamError, issueDiscordRunStreamTicket: jest.fn() };
+  return {
+    DiscordRunStreamError,
+    issueDiscordRunStreamTicket: jest.fn(async () => 'discord-run-ticket'),
+  };
 });
 
 jest.mock('./websocket-manager', () => ({
@@ -109,7 +113,6 @@ describe('runSessionToCompletion', () => {
       await runSessionToCompletion({
         client,
         prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' },
-        ticketPayload: { userId: 'fixture-owner' },
       });
       expect(prepare).toHaveBeenCalledTimes(1);
       expect(initiate).toHaveBeenCalledWith({
@@ -128,7 +131,6 @@ describe('runSessionToCompletion', () => {
       const refused = await runSessionToCompletion({
         client,
         prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' },
-        ticketPayload: { userId: 'fixture-owner' },
       });
       expect(refused).toMatchObject({ hasError: true, sessionId: 'agent-discord' });
       expect(refused.response).toContain('agent-discord');
@@ -179,7 +181,6 @@ describe('runSessionToCompletion', () => {
       await runSessionToCompletion({
         client,
         prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' },
-        ticketPayload: { userId: 'fixture-owner' },
       });
       expect(issue.mock.calls).toEqual([[reference], [reference]]);
       expect(socket.mock.calls[0]?.[0]).toMatchObject({
@@ -221,7 +222,6 @@ describe('runSessionToCompletion', () => {
       const result = await runSessionToCompletion({
         client,
         prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' },
-        ticketPayload: { userId: 'fixture-owner' },
       });
       expect(result).toMatchObject({ hasError: true, sessionId: 'agent-refused' });
       expect(result.response).toContain('agent-refused');
@@ -254,13 +254,13 @@ describe('runSessionToCompletion', () => {
       }),
       initiateFromPreparedSession: jest.fn().mockResolvedValue({
         streamUrl: '/sessions/user/agent-headless-failed/stream',
+        discordRunStreamReference: randomUUID(),
       }),
     } as unknown as CloudAgentNextClient;
 
     const result = await runSessionToCompletion({
       client,
       prepareInput: {} as never,
-      ticketPayload: { userId: 'user-headless' },
       streamTimeoutMs: 60_000,
     });
 
@@ -282,7 +282,6 @@ describe('runSessionToCompletion', () => {
     const result = await runSessionToCompletion({
       client,
       prepareInput: {} as never,
-      ticketPayload: { userId: 'user-credits' },
       streamTimeoutMs: 60_000,
     });
 
@@ -308,7 +307,6 @@ describe('runSessionToCompletion', () => {
     const result = await runSessionToCompletion({
       client,
       prepareInput: {} as never,
-      ticketPayload: { userId: 'user-credits' },
       streamTimeoutMs: 60_000,
     });
 
@@ -355,13 +353,13 @@ describe('runSessionToCompletion', () => {
       }),
       initiateFromPreparedSession: jest.fn().mockResolvedValue({
         streamUrl: '/sessions/user/agent-long-stream/stream',
+        discordRunStreamReference: randomUUID(),
       }),
     } as unknown as CloudAgentNextClient;
 
     const result = await runSessionToCompletion({
       client,
       prepareInput: {} as never,
-      ticketPayload: { userId: 'user-long-stream' },
       streamTimeoutMs: 60_000,
     });
 

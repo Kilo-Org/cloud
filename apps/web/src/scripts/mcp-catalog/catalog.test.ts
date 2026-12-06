@@ -147,7 +147,8 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('githubApps.provideUserToken')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
-      expect(isDenylistedPath('activeSessions.getToken')).toBe(false);
+      expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
+      expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);

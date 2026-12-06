@@ -40,7 +40,6 @@ import { userRouter } from '@/routers/user-router';
  *   provider detail pages' installation reads and connection actions. The
  *   organization-only GitHub procedures are absent because the shell suppresses
  *   the components that call them.
- * - `appShell.mintHandoff`: the bridge the app uses to open a shell page.
  *
  * Adding a procedure here widens that credential, so a page that needs a new
  * one must add it deliberately, with the same auth middleware it already uses.

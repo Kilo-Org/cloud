@@ -594,10 +594,7 @@ describe('/api/trpc managed personal history', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  test.each([
-    ['uts', 403, 'FORBIDDEN'],
-    ['legacy', 503, 'SERVICE_UNAVAILABLE'],
-  ] as const)(
+  test.each([['uts', 403, 'FORBIDDEN']] as const)(
     'refuses non-owner runtime reads with the %s selector before forwarding',
     async (mode, status, code) => {
       process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = mode;

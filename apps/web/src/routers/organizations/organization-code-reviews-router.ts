@@ -5,6 +5,7 @@ import {
   createTRPCRouter,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
+import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
 import {
   organizationMemberProcedure,
@@ -47,6 +48,7 @@ import {
   type CodeReviewCouncilConfig,
 } from '@kilocode/db/schema-types';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import {
@@ -80,7 +82,6 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
 import {
-  bitbucketCodeReviewIssuer,
   enrollBitbucketCodeReviewGrant,
   revokeBitbucketCodeReviewGrants,
 } from '@/lib/integrations/platforms/bitbucket/code-review-grant';
@@ -386,7 +387,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
   workspace: BitbucketCodeReviewWebhookWorkspace;
   grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
 }): Promise<void> {
-  if (bitbucketCodeReviewIssuer() !== 'legacy') {
+  {
     const enrollment = await enrollBitbucketCodeReviewGrant({
       headers: input.grant.headers ?? new Headers(),
       userId: input.grant.userId,
@@ -803,10 +804,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        await upsertAgentConfig({
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(
                 ctx,
@@ -841,10 +843,63 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          await enrollSelectedGitLabProjects(
-            { type: 'org', id: input.organizationId },
-            ctx.user.id
-          );
+          // Run the reviewer work-grant settlement inside enrolment's final fenced
+          // transaction, so the `runtime_state` swap and outbox retirements commit
+          // atomically with the forge binding; the previous reviewer grants stay active
+          // until the staged retirements publish after that commit. When enrolment never
+          // reaches its binding write (not eligible), settle standalone instead. Any
+          // failure before the atomic commit leaves the previous config, binding and
+          // grants in step: roll this write back and fail retryably — a repeat save of a
+          // half-settled selection would short-circuit consent and never recompute it.
+          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+          const settleAndThrow = async (error: unknown): Promise<never> => {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          };
+          try {
+            await enrollSelectedGitLabProjects(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id,
+              async tx => {
+                settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                return settlement.outcome !== 'superseded';
+              },
+              {
+                id: writtenConfigRow.id,
+                configRevision: writtenConfigRow.config_revision,
+                updatedAt: writtenConfigRow.updated_at,
+              }
+            );
+          } catch (error) {
+            await settleAndThrow(error);
+          }
+          if (settlement.outcome === 'none') {
+            try {
+              settlement = await writtenConfigRow.runDeferredSettlement();
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'superseded') {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Code review settings were changed by a newer save. Reload and try again.',
+            });
+          }
+          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -1175,10 +1230,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           patchesSelection ||
           input.repositorySelectionMode !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        await upsertAgentConfig({
+        const writtenConfigRow = await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(
                 ctx,
@@ -1214,11 +1270,66 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });
-        if (isGitLab && patchesSelection) {
-          await enrollSelectedGitLabProjects(
-            { type: 'org', id: input.organizationId },
-            ctx.user.id
-          );
+        if (isGitLab) {
+          // Run the reviewer work-grant settlement inside enrolment's final fenced
+          // transaction, so the `runtime_state` swap and outbox retirements commit
+          // atomically with the forge binding; publish the retirements only after that
+          // commit. When enrolment never runs or never reaches its binding write, settle
+          // standalone instead. Any failure before the atomic commit leaves the previous
+          // config, binding and grants in step: roll this write back under its fence and
+          // fail retryably — a repeat save of a half-settled selection would
+          // short-circuit consent and never recompute it.
+          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+          const settleAndThrow = async (error: unknown): Promise<never> => {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          };
+          if (patchesSelection || input.manuallyAddedRepositories !== undefined) {
+            try {
+              await enrollSelectedGitLabProjects(
+                { type: 'org', id: input.organizationId },
+                ctx.user.id,
+                async tx => {
+                  settlement = await writtenConfigRow.runDeferredSettlement(tx);
+                  return settlement.outcome !== 'superseded';
+                },
+                {
+                  id: writtenConfigRow.id,
+                  configRevision: writtenConfigRow.config_revision,
+                  updatedAt: writtenConfigRow.updated_at,
+                }
+              );
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'none') {
+            try {
+              settlement = await writtenConfigRow.runDeferredSettlement();
+            } catch (error) {
+              await settleAndThrow(error);
+            }
+          }
+          if (settlement.outcome === 'superseded') {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Code review settings were changed by a newer save. Reload and try again.',
+            });
+          }
+          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
@@ -1498,9 +1609,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           } else if (existingConfig) {
             await setAgentEnabled(input.organizationId, 'code_review', platform, false);
-            if (bitbucketCodeReviewIssuer() !== 'legacy') {
-              await revokeBitbucketCodeReviewGrants(input.organizationId);
-            }
+            await revokeBitbucketCodeReviewGrants(input.organizationId);
           } else {
             didChange = false;
           }

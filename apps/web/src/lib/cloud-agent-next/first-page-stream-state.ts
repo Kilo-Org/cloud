@@ -1,7 +1,6 @@
 import 'server-only';
 import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
-import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
@@ -37,23 +36,13 @@ export async function readFirstPageStreamState(
     return { watermarkEventId: null, preparationAttempts: [] };
   }
 
-  // A verified native UTS request decides by family before any selector: its own selector off
-  // or a missing bearer is refused, never handed to the legacy control-token mint.
+  // A verified native UTS request reads over its own forwarded bearer, never the legacy
+  // control-token mint.
   if (ctx.userBearerFamily === 'uts') {
-    if (process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER !== 'uts') {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Cloud Agent stream state is unavailable',
-      });
-    }
     return readNativeUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }
 
-  if (
-    process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER === 'uts' &&
-    organizationId === null &&
-    ctx.scopedUtsBrowserSession === true
-  ) {
+  if (organizationId === null && ctx.scopedUtsBrowserSession === true) {
     return readUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }
 

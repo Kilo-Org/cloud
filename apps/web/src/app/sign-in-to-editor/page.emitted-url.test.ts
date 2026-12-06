@@ -1,7 +1,6 @@
 import React from 'react';
 
 const mockGetUserForCredentialIssuance = jest.fn();
-const mockGenerateApiToken = jest.fn();
 const mockRedirect = jest.fn();
 const mockManualSetupSteps = jest.fn(() => null);
 const mockOpenIdeAutomatically = jest.fn(() => null);
@@ -11,10 +10,6 @@ const mockOpenCodeEditor = jest.fn(() => null);
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuanceOrRedirect: mockGetUserForCredentialIssuance,
-}));
-jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: mockGenerateApiToken,
-  TOKEN_EXPIRY: { thirtyDays: 2_592_000 },
 }));
 jest.mock('next/navigation', () => ({ redirect: mockRedirect }));
 jest.mock('next/headers', () => ({ cookies: jest.fn() }));
@@ -47,13 +42,7 @@ function findElementProps(
 describe('RedirectPage emitted URLs', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGenerateApiToken.mockResolvedValue('minted-token');
     mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
-    process.env.EDITOR_DEEPLINK_TOKEN_ISSUER = 'uts';
-  });
-
-  afterEach(() => {
-    delete process.env.EDITOR_DEEPLINK_TOKEN_ISSUER;
   });
 
   it('emits the real editor URL with the enrollment marker and the profile path', async () => {
@@ -63,7 +52,6 @@ describe('RedirectPage emitted URLs', () => {
       searchParams: Promise.resolve({ source: 'vscode', path: 'profile' }),
     });
 
-    expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(findElementProps(page, mockOpenIdeAutomatically)).toMatchObject({
       url: 'vscode://kilocode.kilo-code/kilocode/profile?handoff=ide-enrollment',
     });
@@ -89,23 +77,8 @@ describe('RedirectPage emitted URLs', () => {
       searchParams: Promise.resolve({ source: 'vscode', path: 'settings' }),
     });
 
-    expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(findElementProps(page, mockOpenIdeAutomatically)).toMatchObject({
       url: 'vscode://kilocode.kilo-code/kilocode?handoff=ide-enrollment',
-    });
-  });
-
-  it('keeps the legacy token URL when the flag is unset', async () => {
-    delete process.env.EDITOR_DEEPLINK_TOKEN_ISSUER;
-    const { default: RedirectPage } = await import('./page');
-
-    const page = await RedirectPage({
-      searchParams: Promise.resolve({ source: 'vscode', path: 'profile' }),
-    });
-
-    expect(mockGenerateApiToken).toHaveBeenCalledTimes(1);
-    expect(findElementProps(page, mockOpenIdeAutomatically)).toMatchObject({
-      url: 'vscode://kilocode.kilo-code/kilocode/profile?token=minted-token',
     });
   });
 
@@ -114,7 +87,6 @@ describe('RedirectPage emitted URLs', () => {
 
     const page = await RedirectPage({ searchParams: Promise.resolve({ source: 'idea' }) });
 
-    expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(findElementProps(page, mockOpenCodeEditor)).toBeNull();
     expect(findElementProps(page, mockOpenIdeAutomatically)).toBeNull();
     expect(findElementProps(page, mockManualSetupSteps)).toMatchObject({

@@ -33,7 +33,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: (...args: unknown[]) => mockCreateGrant(...args),
   endBitbucketCodeReviewWorkflowGrant: (...args: unknown[]) => mockEndGrant(...args),
-  gitForgeIssuer: () => 'uts',
   mintGitForgeToken: (...args: unknown[]) => mockMint(...args),
 }));
 

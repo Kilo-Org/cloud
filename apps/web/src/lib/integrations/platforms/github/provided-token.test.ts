@@ -28,7 +28,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockEncryptionConfigured ? Buffer.from(mockKeys.publicKey).toString('base64') : '';
   },
 }));
-jest.mock('./user-token-client', () => ({ evictGitHubUserAccessTokenCache: jest.fn() }));
 
 const createdUsers: string[] = [];
 async function insertTestUser() {

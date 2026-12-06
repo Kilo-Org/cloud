@@ -6,6 +6,7 @@ const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
+const mockEnrollBitbucketCodeReviewGrant = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
 const mockFetchBitbucketPullRequest = jest.fn();
@@ -36,6 +37,18 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
+
+jest.mock('@/lib/integrations/platforms/bitbucket/code-review-grant', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/bitbucket/code-review-grant'
+  );
+  return {
+    ...actual,
+    enrollBitbucketCodeReviewGrant: (...args: unknown[]) =>
+      mockEnrollBitbucketCodeReviewGrant(...args),
+    revokeBitbucketCodeReviewGrants: jest.fn(async () => undefined),
+  };
+});
 
 jest.mock('@/lib/integrations/platforms/bitbucket/code-review-webhooks', () => {
   class BitbucketCodeReviewWebhookConfigurationError extends Error {
@@ -230,6 +243,8 @@ beforeEach(() => {
   });
   mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort.mockResolvedValue(undefined);
   mockEnsureBotUserForOrg.mockResolvedValue({ id: 'code-review-bot' });
+  // UTS-only: the Bitbucket enable path always enrols the caller's git-forge grant.
+  mockEnrollBitbucketCodeReviewGrant.mockResolvedValue('enrolled');
 });
 
 async function insertGitHubIntegration(userId: string, githubAppType: 'standard' | 'lite') {

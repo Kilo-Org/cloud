@@ -389,9 +389,10 @@ it.each([undefined, '', 'Basic synthetic', 'Bearer '])(
         body: '{}',
       })
     );
+    // A cookie without a bearer reaches the browser arm; it has no live browser session here, so
+    // it is refused before any mint.
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(getUserFromAuth).not.toHaveBeenCalled();
     expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
   }
 );

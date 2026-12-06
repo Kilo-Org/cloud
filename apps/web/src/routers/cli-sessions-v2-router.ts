@@ -1756,7 +1756,6 @@ export const cliSessionsV2Router = createTRPCRouter({
       const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
       try {
         if (
-          process.env.CLOUD_AGENT_SOLE_WORKTREE_DELETE_TOKEN_ISSUER === 'uts' &&
           ctx.scopedUtsBrowserSession === true &&
           organizationId === null &&
           onlyIfSoleSessionId !== undefined
@@ -3062,9 +3061,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     let cleanup: 'complete' | 'pending' = 'complete';
     let scopedManagedCloudId: string | undefined;
 
-    const scopedHostedDelete =
-      process.env.CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER === 'uts' &&
-      ctx.scopedUtsBrowserSession === true;
+    const scopedHostedDelete = ctx.scopedUtsBrowserSession === true;
     const hostedOperationKey =
       scopedHostedDelete || !session
         ? hostedWorkspaceSessionDeleteOperationKey(session_id)
@@ -3178,7 +3175,6 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
       }
     } else if (
-      process.env.CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER === 'uts' &&
       ctx.scopedUtsBrowserSession === true &&
       session?.organization_id === null &&
       session.cloud_agent_session_id &&

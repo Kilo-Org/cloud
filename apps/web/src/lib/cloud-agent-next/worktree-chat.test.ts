@@ -476,22 +476,6 @@ describe('createWorktreeChat UTS browser admission', () => {
     expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('cloud-agent-token', undefined);
   });
 
-  it('keeps the previous issuer while the switch is unset', async () => {
-    delete process.env.WORKTREE_CHAT_TOKEN_ISSUER;
-
-    await expect(
-      createWorktreeChat({
-        user,
-        browser,
-        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
-        operationKey: UUID,
-      })
-    ).resolves.toEqual(result);
-
-    expect(mockMintWorkspaceBrowserAdmission).not.toHaveBeenCalled();
-    expect(mockCreateControlTokenForRequest).toHaveBeenCalled();
-  });
-
   it('never falls back to the legacy mint when the browser admission is refused', async () => {
     process.env.WORKTREE_CHAT_TOKEN_ISSUER = 'uts';
     const stale = Object.assign(new Error('Browser session is no longer current'), {

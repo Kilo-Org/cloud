@@ -38,14 +38,12 @@ type CreateWorktreeChatOptions = {
 };
 
 /**
- * `WORKTREE_CHAT_TOKEN_ISSUER=uts` selects the UTS arm for a request the auth layer already
- * verified as a current browser session. Every other caller keeps the previous issuer, so the
- * cohort rollout never drops a legacy browser; a selected request never falls back.
+ * `uts` selects the UTS arm for a request the auth layer already verified as a current browser
+ * session. Every other caller keeps the previous issuer, so the cohort rollout never drops a
+ * legacy browser; a selected request never falls back.
  */
 function usesUtsWorktreeChat(browser: WorktreeChatBrowser | undefined): boolean {
-  return (
-    process.env.WORKTREE_CHAT_TOKEN_ISSUER === 'uts' && browser?.scopedUtsBrowserSession === true
-  );
+  return browser?.scopedUtsBrowserSession === true;
 }
 
 const WORKTREE_TRPC_CODES = new Set<TRPC_ERROR_CODE_KEY>([

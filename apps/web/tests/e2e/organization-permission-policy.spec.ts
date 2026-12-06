@@ -1,5 +1,10 @@
 import { expect, test } from '@chromatic-com/playwright';
 import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
+import { createDrizzleClient } from '@kilocode/db/client';
+import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { and, eq } from 'drizzle-orm';
+import jwt from 'jsonwebtoken';
 import type { PermissionPolicyExecutionOs } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -215,6 +220,57 @@ type MemberPolicyClient = {
   ) => Promise<Response>;
 };
 
+/**
+ * The legacy organization bearer the permission-policy receiver admits, signed here because the
+ * Web app's organization-user-token route now mints UTS scopes instead.
+ */
+async function legacyOrganizationBearer(email: string, organizationId: string): Promise<string> {
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) throw new Error('NEXTAUTH_SECRET is required to sign an e2e organization bearer');
+  const connectionString = process.env.POSTGRES_URL;
+  if (!connectionString)
+    throw new Error('POSTGRES_URL is required to sign an e2e organization bearer');
+  const { db, pool } = createDrizzleClient({
+    connectionString,
+    poolConfig: { max: 1 },
+  });
+  let user: { id: string; pepper: string | null; role: string } | undefined;
+  try {
+    const rows = await db
+      .select({
+        id: kilocode_users.id,
+        pepper: kilocode_users.api_token_pepper,
+        role: organization_memberships.role,
+      })
+      .from(kilocode_users)
+      .innerJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.kilo_user_id, kilocode_users.id),
+          eq(organization_memberships.organization_id, organizationId)
+        )
+      )
+      .where(eq(kilocode_users.google_user_email, email))
+      .limit(1);
+    user = rows[0];
+  } finally {
+    await pool.end();
+  }
+  if (!user) throw new Error(`No organization member found for ${email}`);
+  return jwt.sign(
+    {
+      kiloUserId: user.id,
+      apiTokenPepper: user.pepper,
+      env: 'development',
+      version: KILO_TOKEN_VERSION,
+      organizationId,
+      organizationRole: user.role,
+    },
+    secret,
+    { algorithm: 'HS256', expiresIn: 900 }
+  );
+}
+
 async function createMemberPolicyClient(params: {
   browser: Browser;
   baseURL: string | undefined;
@@ -230,18 +286,9 @@ async function createMemberPolicyClient(params: {
   await expect(contextPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
 
   const organizationApi = new URL(`/api/organizations/${params.organization.id}/`, baseURL);
-  const tokenUrl = new URL('user-tokens', organizationApi);
-  const cookies = await context.cookies(tokenUrl.href);
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
-  // Keep the short-lived bearer out of Playwright's HTTP traces.
-  const credential = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
-  expect(credential.status).toBe(200);
-  const { token } = z.object({ token: z.string().min(1) }).parse(await credential.json());
+  // The Web app no longer mints a legacy organization bearer, and the permission-policy
+  // receiver still admits one, so this fixture signs that exact token locally.
+  const token = await legacyOrganizationBearer(params.email, params.organization.id);
 
   function getPolicy(
     os?: PermissionPolicyExecutionOs,

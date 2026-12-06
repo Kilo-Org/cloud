@@ -4,12 +4,7 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { bitbucket_code_review_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import {
-  createGitForgeGrant,
-  endBitbucketCodeReviewWorkflowGrant,
-  gitForgeIssuer,
-  type GitForgeIssuer,
-} from '../git-forge-grants';
+import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 
 /** The Bitbucket workspace a code-review grant or token-service call is bound to. */
 export type BitbucketCodeReviewWorkspaceIdentity = {
@@ -17,16 +12,6 @@ export type BitbucketCodeReviewWorkspaceIdentity = {
   workspaceUuid: string;
   workspaceSlug: string;
 };
-
-/**
- * The Bitbucket Code Reviewer's issuer selector (`gitForgeIssuer` modes). `enroll`: enabling Code
- * Reviewer gives and stores the organization's grant, and disabling or disconnecting ends it, while
- * the operations keep the legacy token. `uts`: the same, and every operation mints its own scope
- * from that grant. Unset or `legacy`: no grant is created, read or ended.
- */
-export function bitbucketCodeReviewIssuer(): GitForgeIssuer {
-  return gitForgeIssuer('BITBUCKET_CODE_REVIEW_TOKEN_ISSUER');
-}
 
 /** The live grant stored for exactly this organization, integration and workspace, or null. */
 export async function liveBitbucketCodeReviewGrant(input: {

@@ -8,6 +8,7 @@ import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
+  localGitAssertionJwks,
   localGitEnvelopeVars,
   localIdentityFiles,
   localSharedAppSecret,
@@ -82,7 +83,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'git-token-service': {
     caller: 'git-token-service-dev',
     profile: 'dev',
-    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
+    vars: {
+      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
+      // Every broker route admits the Web-signed legacy assertion beside the STS proof locally.
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',
@@ -255,7 +260,12 @@ export function renderLocalWorker(
     vars.UTS_EXTENSION_REDIRECT_URIS =
       'https://chbobgncobkleiackfdkdpdkeokdmbie.chromiumapp.org/kilo-account';
   }
-  if (service === 'git-token-service') Object.assign(vars, localGitEnvelopeVars(false));
+  if (service === 'git-token-service') {
+    Object.assign(vars, localGitEnvelopeVars(false));
+    // The receiver verifies Web's legacy assertion with this deployment's JWKS; locally the key
+    // pair is generated, so the checked-in production public key cannot be used.
+    vars.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = localGitAssertionJwks();
+  }
   if (!isAuthWorker) {
     vars.WORKER_ENV = 'development';
     vars.STS_ENVIRONMENT = 'staging';

@@ -1,6 +1,5 @@
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 
-const mockIssuer = jest.fn<'legacy' | 'enroll' | 'uts', []>();
 const mockLiveGrant = jest.fn();
 const mockMint = jest.fn();
 const mockAuth = jest.fn();
@@ -10,7 +9,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test',
 }));
 jest.mock('./code-review-grant', () => ({
-  bitbucketCodeReviewIssuer: () => mockIssuer(),
   liveBitbucketCodeReviewGrant: (...args: unknown[]) => mockLiveGrant(...args),
 }));
 jest.mock('../git-forge-grants', () => ({
@@ -95,23 +93,7 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-it.each(['legacy', 'enroll'] as const)(
-  'keeps the legacy actor and token, and reads no grant, under the %s issuer',
-  async issuer => {
-    mockIssuer.mockReturnValue(issuer);
-    for (const operation of operations) {
-      await operation.call();
-    }
-    expect(mockLiveGrant).not.toHaveBeenCalled();
-    expect(mockMint).not.toHaveBeenCalled();
-    expect(
-      mockAuth.mock.calls.map(([path, actor, org, , bearer]) => [path, actor, org, bearer])
-    ).toEqual(operations.map(operation => [operation.path, bot, organizationId, undefined]));
-  }
-);
-
 it('mints each operation its own scope from the grant, once per call, as the Code Reviewer bot', async () => {
-  mockIssuer.mockReturnValue('uts');
   for (const operation of operations) {
     await operation.call();
     await operation.call();
@@ -142,7 +124,6 @@ it('mints each operation its own scope from the grant, once per call, as the Cod
 it.each(operations)(
   'refuses $path without a live grant before any mint or request',
   async operation => {
-    mockIssuer.mockReturnValue('uts');
     mockLiveGrant.mockResolvedValue(null);
     await expect(operation.call()).resolves.toEqual({
       success: false,
@@ -157,7 +138,6 @@ it.each([
   ['refused', 'authorization_required'],
   ['unavailable', 'temporarily_unavailable'],
 ] as const)('answers a %s mint with %s and sends nothing', async (kind, reason) => {
-  mockIssuer.mockReturnValue('uts');
   mockMint.mockResolvedValue({ kind });
   for (const operation of operations) {
     await expect(operation.call()).resolves.toEqual({ success: false, reason });
@@ -167,29 +147,20 @@ it.each([
 });
 
 it.each([401, 403])(
-  'treats a %i from the service as final under uts and as unavailable under legacy',
+  'treats a %i from the service as a final authorization requirement',
   async status => {
     fetchSpy.mockImplementation(async () => Response.json({ error: 'grant_inactive' }, { status }));
-    mockIssuer.mockReturnValue('uts');
     for (const operation of operations) {
       await expect(operation.call()).resolves.toEqual({
         success: false,
         reason: 'authorization_required',
       });
     }
-    mockIssuer.mockReturnValue('legacy');
-    for (const operation of operations) {
-      await expect(operation.call()).resolves.toEqual({
-        success: false,
-        reason: 'temporarily_unavailable',
-      });
-    }
-    expect(fetchSpy).toHaveBeenCalledTimes(operations.length * 2);
+    expect(fetchSpy).toHaveBeenCalledTimes(operations.length);
   }
 );
 
 it('answers temporarily_unavailable when the grant read fails, with no mint', async () => {
-  mockIssuer.mockReturnValue('uts');
   mockLiveGrant.mockRejectedValue(new Error('database unavailable'));
   for (const operation of operations) {
     await expect(operation.call()).resolves.toEqual({

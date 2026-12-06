@@ -1,6 +1,7 @@
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { MergeRequestPayload } from '../webhook-schemas';
 import { GITLAB_ACTION, PLATFORM } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -44,10 +45,8 @@ import {
 } from '@/lib/integrations/db/platform-integrations';
 import {
   getOrCreateProjectAccessToken,
-  getValidGitLabToken,
   getValidGitLabProjectAccessToken,
 } from '@/lib/integrations/gitlab-service';
-import { gitLabCredentialIssuer } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
@@ -112,6 +111,89 @@ async function verifyProjectWebhookCheckout(
     detail.web_url === canonicalUrl &&
     mr.url === canonicalUrl
   );
+}
+
+export /**
+ * A durable, cross-instance claim for one project's recovery. The holder writes a unique owner
+ * token with `SET NX PX`, retries within a bounded budget, and releases with an atomic
+ * compare-and-delete so a stale holder can never delete a newer claim. A copy that cannot claim
+ * never runs recovery; it answers a retryable refusal instead.
+ */
+const GITLAB_RECOVERY_CLAIM_MS = 60_000;
+const GITLAB_RECOVERY_RENEW_MS = 20_000;
+const GITLAB_RECOVERY_ACQUIRE_ATTEMPTS = 20;
+const GITLAB_RECOVERY_ACQUIRE_DELAY_MS = 250;
+const RENEW_CLAIM_SCRIPT =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end';
+const RELEASE_CLAIM_SCRIPT =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** A duplicate delivery that could not claim the recovery; the provider is asked to retry. */
+class GitLabRecoveryBusyError extends Error {
+  override name = 'GitLabRecoveryBusyError';
+}
+
+async function withGitLabProjectRecoveryLock<T>(
+  integrationId: string,
+  projectId: string,
+  recover: (assertLeaseOwned: () => void) => Promise<T>
+): Promise<T> {
+  const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
+  const owner = crypto.randomUUID();
+  let redis;
+  try {
+    redis = await getRedisClient();
+  } catch {
+    // No Redis configured: only a single-instance test or development run may proceed, because
+    // there is no other instance to fence against. Production refuses.
+    if (process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development') {
+      return recover(() => undefined);
+    }
+    throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
+  }
+  let acquired = false;
+  for (let attempt = 0; attempt < GITLAB_RECOVERY_ACQUIRE_ATTEMPTS && !acquired; attempt += 1) {
+    try {
+      acquired = (await redis.set(key, owner, { nx: true, px: GITLAB_RECOVERY_CLAIM_MS })) !== null;
+    } catch {
+      throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
+    }
+    if (!acquired) await delay(GITLAB_RECOVERY_ACQUIRE_DELAY_MS);
+  }
+  if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
+  // Renew the lease while the recovery is live, so provider work can never outlive its claim.
+  let leaseLost = false;
+  const heartbeat = setInterval(() => {
+    void redis
+      .eval(RENEW_CLAIM_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
+      .then(renewed => {
+        // A zero answer means another holder owns the key: this recovery no longer holds it.
+        if (renewed === 0) leaseLost = true;
+      })
+      .catch(() => {
+        leaseLost = true;
+      });
+  }, GITLAB_RECOVERY_RENEW_MS);
+  // The heartbeat keeps the claim alive for as long as the provider work runs; cleanup runs once
+  // the recovery itself settles, so the claim is never released under live work.
+  const assertLeaseOwned = () => {
+    if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
+  };
+  try {
+    assertLeaseOwned();
+    const result = await recover(assertLeaseOwned);
+    if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
+    return result;
+  } finally {
+    clearInterval(heartbeat);
+    try {
+      await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
+    } catch {
+      // The claim expires on its own.
+    }
+  }
 }
 
 export async function handleMergeRequestCodeReview(
@@ -215,16 +297,34 @@ export async function handleMergeRequestCodeReview(
     }
 
     let providerRepositoryId: string | undefined;
-    const usesWorkflowGrant = gitLabCredentialIssuer() === 'uts';
-    const boundAccessToken = binding
-      ? usesWorkflowGrant
-        ? await getValidGitLabProjectAccessToken(
-            binding.integration,
-            binding.projectId,
-            credentialActor
-          )
-        : await getValidGitLabToken(binding.integration, credentialActor)
-      : undefined;
+    // Recovery runs first: a stored credential that is missing or broken is re-provisioned under
+    // the caller's live grant. Recovery is serialized per project, so two concurrent copies of one
+    // webhook cannot each mint a provider token. The checkout check below still runs on the
+    // credential this call resolved.
+    let boundAccessToken: string | undefined;
+    if (binding) {
+      try {
+        boundAccessToken = await withGitLabProjectRecoveryLock(
+          binding.integration.id,
+          String(binding.projectId),
+          assertLeaseOwned =>
+            getOrCreateProjectAccessToken(
+              binding.integration,
+              binding.projectId,
+              credentialActor,
+              assertLeaseOwned
+            )
+        );
+      } catch (error) {
+        if (error instanceof GitLabRecoveryBusyError) {
+          return NextResponse.json(
+            { error: 'recovery_in_progress', message: error.message },
+            { status: 503, headers: { 'Retry-After': '2' } }
+          );
+        }
+        throw error;
+      }
+    }
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {
         return NextResponse.json(
@@ -283,10 +383,12 @@ export async function handleMergeRequestCodeReview(
         action: mr.action,
         check: async () => {
           if (!fullIntegration) return false;
-          if (usesWorkflowGrant && mr.source_project_id !== project.id) return false;
-          const accessToken = usesWorkflowGrant
-            ? await getValidGitLabProjectAccessToken(fullIntegration, project.id, credentialActor)
-            : await getValidGitLabToken(fullIntegration, credentialActor);
+          if (mr.source_project_id !== project.id) return false;
+          const accessToken = await getValidGitLabProjectAccessToken(
+            fullIntegration,
+            project.id,
+            credentialActor
+          );
           return isMergeCommit(accessToken, mr.source_project_id, headSha, instanceUrl);
         },
       }))

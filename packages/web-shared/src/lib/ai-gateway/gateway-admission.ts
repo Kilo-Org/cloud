@@ -370,7 +370,7 @@ export function paidUsageRejection(params: {
       balance: account.balance,
       organizationId,
       balanceLimitedByUserAllowance: account.balanceLimitedByUserAllowance,
-      organizationBot: organizationBot === true,
+      ...(organizationBot === true && { organizationBot: true }),
     });
 }
 

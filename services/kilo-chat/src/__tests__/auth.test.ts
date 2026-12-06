@@ -3,7 +3,6 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signKiloToken } from '@kilocode/worker-utils';
-import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { getWorkerDb } from '@kilocode/db/client';
 import { createPatString } from '@kilocode/verify';
 import { LOCAL_STS_ISSUER, ServiceTokenClaimsSchema } from '@kilocode/sts-contracts';
@@ -191,21 +190,26 @@ describe('authMiddleware', () => {
   });
 
   it('answers 503 to retry when STS cannot serve the signer', async () => {
-    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
-    const unavailable = {
-      ...defaultEnv,
-      STS: {
-        getBundle: async () => {
-          throw new SecretUnavailableError('unavailable');
+    vi.useFakeTimers();
+    try {
+      const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+      const unavailable = {
+        ...defaultEnv,
+        STS: {
+          getBundle: async () => ({ status: 'unavailable' as const, retryAfterSeconds: 5 }),
         },
-      },
-    };
-    const { response, downstreamCalls } = await request(token, unavailable);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('retry-after')).toBe('5');
-    expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
-    expect(downstreamCalls()).toBe(0);
+      };
+      const pending = request(token, unavailable);
+      await vi.advanceTimersByTimeAsync(25_500);
+      const { response, downstreamCalls } = await pending;
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
+      expect(downstreamCalls()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers 401 when the signer is missing rather than waiting for it', async () => {
@@ -213,9 +217,16 @@ describe('authMiddleware', () => {
     const missing = {
       ...defaultEnv,
       STS: {
-        getBundle: async () => {
-          throw new SecretUnavailableError('missing', { secretName: 'NEXTAUTH_SECRET' });
-        },
+        getBundle: async () => ({
+          status: 'ok' as const,
+          workload: 'kilo-chat',
+          environment: 'production' as const,
+          etag: '"missing"',
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: {},
+          missing: ['NEXTAUTH_SECRET'],
+        }),
       },
     };
     const { response, downstreamCalls } = await request(token, missing);

@@ -191,6 +191,17 @@ export function isUtsRuntimeHandle(value: string): boolean {
 }
 
 /**
+ * The grant a backing-token lookup may use. A draining Worker-signed handle carries no UTS
+ * grant, so it keeps its legacy session token even while the session selects UTS for new handles.
+ */
+export function backingTokenGrantScope(
+  admittedIssuer: 'legacy' | 'uts' | undefined,
+  grantScope: string | null
+): string | null {
+  return admittedIssuer === 'legacy' ? null : grantScope;
+}
+
+/**
  * A UTS handle verifies at UTS; a Worker-signed handle verifies with this Worker's key. Both stay
  * valid until their own expiry, so a wrapper draining through the issuer flip can finish on the
  * handle it already holds. The owning session still checks the handle's grant fence before use.

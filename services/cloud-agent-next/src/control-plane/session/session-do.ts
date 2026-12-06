@@ -118,6 +118,7 @@ import {
   type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
 import {
+  backingTokenGrantScope,
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyGrantSchema,
 } from '../../runtime-credential-proxy.js';
@@ -2535,13 +2536,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  private async readRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null> {
+  private async readRuntimeToken(
+    destination?: RuntimeTokenDestination,
+    admittedIssuer?: 'legacy' | 'uts'
+  ): Promise<string | null> {
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
     const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
       () => null
     );
     if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
-    return await this.getStoredRuntimeToken(secret, target);
+    return await this.getStoredRuntimeToken(secret, target, undefined, admittedIssuer);
   }
 
   private async getStoredRuntimeToken(
@@ -2552,8 +2556,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ) {
     // A draining Worker-signed handle has no UTS grant; serve its legacy backing token even
     // while the session has selected UTS for new handles.
-    const grantScope =
-      admittedIssuer === 'legacy' ? null : await this.sandboxGrantScope(destination);
+    const grantScope = backingTokenGrantScope(
+      admittedIssuer,
+      await this.sandboxGrantScope(destination)
+    );
     if (grantScope !== null) {
       // A selected destination is served only from the grant: no backing token, no fallback.
       const [authorization, proxyGrant] = await Promise.all([
@@ -2648,12 +2654,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     kiloSessionId: string;
     /** The service that receives the token. Only an earlier Worker version omits it. */
     destination?: RuntimeTokenDestination;
+    /** How the scope member verified the presented handle. Only an earlier Worker version omits it. */
+    issuer?: 'legacy' | 'uts';
   }): Promise<ScopeBackingAnswer> {
     await this.initialized;
     if (!this.runtimeProxyScopeMatches(input)) return null;
     let token: string | null;
     try {
-      token = await this.readRuntimeToken(input.destination);
+      token = await this.readRuntimeToken(input.destination, input.issuer);
     } catch (error) {
       // Revoked/expired is a known denial for this member; anything else is a
       // real failure the Sandbox DO treats as `unavailable`.

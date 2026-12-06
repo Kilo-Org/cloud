@@ -79,8 +79,11 @@ void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', (
     path.join(repoRoot, 'services/cloud-agent-next/.dev.vars.example'),
     'utf8'
   );
-  assert.match(example, /^RUNTIME_HANDLE_ISSUER=uts$/m);
-  assert.match(example, /^SANDBOX_GRANT_ISSUER=uts$/m);
+  assert.doesNotMatch(
+    example,
+    /^(?:RUNTIME_HANDLE_ISSUER|SANDBOX_GRANT_ISSUER)=/m,
+    'the UTS path stays opt-in until an STS binding and a C5 Gateway receiver exist'
+  );
 });
 
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {

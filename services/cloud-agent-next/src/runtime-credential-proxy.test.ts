@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
+  backingTokenGrantScope,
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
@@ -31,6 +32,19 @@ const targets = {
   providerBaseUrl: 'https://provider.example.test/api/openrouter',
   sessionIngestBaseUrl: 'https://ingest.example.test',
 };
+
+describe('backingTokenGrantScope', () => {
+  it('keeps a draining Worker-signed handle off the UTS grant', () => {
+    expect(backingTokenGrantScope('legacy', 'kilo-gateway:inference')).toBeNull();
+  });
+
+  it('keeps the grant for UTS handles and for callers without an admitted issuer', () => {
+    expect(backingTokenGrantScope('uts', 'kilo-gateway:inference')).toBe('kilo-gateway:inference');
+    expect(backingTokenGrantScope(undefined, 'kilo-gateway:inference')).toBe(
+      'kilo-gateway:inference'
+    );
+  });
+});
 
 describe('runtime credential proxy', () => {
   it('issues a bounded strict handle for an active runtime proxy grant', async () => {

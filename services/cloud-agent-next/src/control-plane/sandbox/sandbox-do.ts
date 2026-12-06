@@ -228,6 +228,7 @@ import {
   type CredentialContainmentRequirements,
 } from '../../sandbox-control/credential-containment.js';
 import {
+  isUtsRuntimeHandle,
   runtimeProxyHandleGrantId,
   sameRuntimeProxyControlBinding,
   runtimeProxyClaimsMatchFence,
@@ -3108,6 +3109,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     const claims = await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx);
     if (!claims) return { type: 'denied' };
+    const admittedIssuer = isUtsRuntimeHandle(input.handle) ? 'uts' : 'legacy';
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());
@@ -3144,6 +3146,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             sandboxId: this.sandboxId,
             ...expectedScopeForCandidate(candidate.member, grant),
             ...(input.destination === undefined ? {} : { destination: input.destination }),
+            issuer: admittedIssuer,
           }),
           this.scopeBackingTokenMs(),
           'Scope backing token timed out'

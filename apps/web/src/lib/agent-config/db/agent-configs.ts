@@ -337,6 +337,7 @@ export async function upsertAgentConfigForOwner(
     created_by: data.createdBy,
   };
 
+  let deferredSettlement: (() => Promise<void>) | undefined;
   const written = await db.transaction(async tx => {
     const ownerKey = `agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`;
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerKey}, 0))`);
@@ -379,21 +380,38 @@ export async function upsertAgentConfigForOwner(
     if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
       return { retirements: [], row: { ...row, inserted }, predecessor };
     }
+    // A deferred write must not swap `runtime_state` or insert outbox retirements before the
+    // caller's grant enrolment succeeds, so the whole settlement is captured and held.
+    if (data.deferRetirements) {
+      const heldRow = row;
+      const heldApply = apply;
+      const heldPrevious = previous;
+      deferredSettlement = async () => {
+        const retirements = await db.transaction(async heldTx =>
+          completeReviewConfigWrite(heldTx, heldRow, heldApply, heldPrevious)
+        );
+        await publishWorkGrantRetirements(retirements);
+      };
+      return { retirements: undefined, row: { ...row, inserted }, predecessor };
+    }
     return {
       retirements: await completeReviewConfigWrite(tx, row, apply, previous),
       row: { ...row, inserted },
       predecessor,
     };
   });
-  if (!data.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+  if (written.retirements !== undefined) await publishWorkGrantRetirements(written.retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
   return {
     ...written.row,
     predecessor: written.predecessor,
-    /** Publish retirements held by `deferRetirements`, after the caller's enrolment succeeds. */
+    /**
+     * Run the held settlement — `runtime_state` swap, outbox insertion and publication — after the
+     * caller's grant enrolment succeeds.
+     */
     publishDeferredRetirements: async () => {
-      if (data.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+      await deferredSettlement?.();
     },
   };
 }
@@ -490,6 +508,7 @@ export async function setAgentEnabledForOwner(
   workGrantConsent?: ReviewWorkGrantConsent,
   options: { deferRetirements?: boolean } = {}
 ) {
+  let deferredSettlement: (() => Promise<void>) | undefined;
   const written = await db.transaction(async tx => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${platform}:${agentType}`}, 0))`
@@ -519,14 +538,25 @@ export async function setAgentEnabledForOwner(
       })
       .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
       .returning();
+    if (options.deferRetirements) {
+      const heldRow = row;
+      const heldApply = apply;
+      deferredSettlement = async () => {
+        const retirements = await db.transaction(async heldTx =>
+          completeReviewConfigWrite(heldTx, heldRow, heldApply)
+        );
+        await publishWorkGrantRetirements(retirements);
+      };
+      return { retirements: undefined, row, predecessor };
+    }
     return { retirements: await completeReviewConfigWrite(tx, row, apply), row, predecessor };
   });
-  if (!options.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+  if (written.retirements !== undefined) await publishWorkGrantRetirements(written.retirements);
   return {
     ...written.row,
     predecessor: written.predecessor,
     publishDeferredRetirements: async () => {
-      if (options.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+      await deferredSettlement?.();
     },
   };
 }

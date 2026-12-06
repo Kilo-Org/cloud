@@ -162,15 +162,25 @@ async function withGitLabProjectRecoveryLock<T>(
   }
   if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
   // Renew the lease while the recovery is live, so provider work can never outlive its claim.
+  let leaseLost = false;
   const heartbeat = setInterval(() => {
     void redis
       .eval(RENEW_CLAIM_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
-      .catch(() => undefined);
+      .then(renewed => {
+        // A zero answer means another holder owns the key: this recovery no longer holds it.
+        if (renewed === 0) leaseLost = true;
+      })
+      .catch(() => {
+        leaseLost = true;
+      });
   }, GITLAB_RECOVERY_RENEW_MS);
   // The heartbeat keeps the claim alive for as long as the provider work runs; cleanup runs once
   // the recovery itself settles, so the claim is never released under live work.
   try {
-    return await recover();
+    if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
+    const result = await recover();
+    if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
+    return result;
   } finally {
     clearInterval(heartbeat);
     try {

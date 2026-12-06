@@ -9,6 +9,10 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import type { BenchmarkLaneFailureClass } from './profile-failure';
+import {
+  livePendingRecoveryCondition,
+  settledPendingRecoveryCutoffIso,
+} from './settled-pending-recovery';
 
 export type PaidExecutionKey = {
   runId: string;
@@ -1017,6 +1021,24 @@ export const SETTLED_INCOMPLETE_LANE_FAILURE_SQL = `
       SELECT 1 FROM scheduler_chunks AS failed_chunk
       WHERE failed_chunk.run_id = ?1 AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
     )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM benchmark_case_runs AS live_case
+      JOIN pending_decider_outputs AS pending
+        ON pending.run_id = live_case.executor_run_id
+        AND pending.model = live_case.model
+        AND pending.variant = live_case.variant
+        AND pending.rep = live_case.rep
+        AND pending.case_id = live_case.case_id
+      WHERE live_case.executor_run_id = ?1
+        AND live_case.status = 'running'
+        AND live_case.result_usable = 0
+        AND live_case.executor_token IS NOT NULL
+        AND live_case.model = json_extract(lane.value, '$.model')
+        AND live_case.variant = json_extract(lane.value, '$.variant')
+        AND live_case.rep = CAST(json_extract(lane.value, '$.rep') AS INTEGER)
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'live_case', pendingAlias: 'pending', engineParam: '?4', cutoffParam: '?5', nowParam: '?6' })}
+    )
     AND EXISTS (
       SELECT 1
       FROM benchmark_runs AS r
@@ -1089,8 +1111,11 @@ export function recordSettledIncompleteLanesStatement(
     runId: string;
     lanes: readonly { model: string; variant: string; rep: number }[];
     failedAtIso: string;
+    currentEngineIdentity: string;
+    now?: number;
   }
 ): D1PreparedStatement {
+  const now = input.now ?? Date.now();
   return db
     .prepare(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)
     .bind(
@@ -1098,7 +1123,10 @@ export function recordSettledIncompleteLanesStatement(
       input.failedAtIso,
       JSON.stringify(
         input.lanes.map(lane => ({ model: lane.model, variant: lane.variant, rep: lane.rep }))
-      )
+      ),
+      input.currentEngineIdentity,
+      settledPendingRecoveryCutoffIso(now),
+      now
     );
 }
 

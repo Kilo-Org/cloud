@@ -8,7 +8,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { LIST_PENDING_OUTPUT_RECOVERIES_SQL, NEEDS_PENDING_OUTPUT_RECOVERY_SQL } from './db';
+import {
+  CLAIM_DECIDER_GRADING_SQL,
+  LIST_PENDING_OUTPUT_RECOVERIES_SQL,
+  NEEDS_PENDING_OUTPUT_RECOVERY_SQL,
+  claimDeciderGrading,
+  listPendingOutputRecoveries,
+} from './db';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   CLOSE_DISCARDED_CASE_RUN_SQL,
@@ -460,20 +466,45 @@ function insertPendingOutput(input: {
   model: string;
   caseId: string;
   payload: Record<string, unknown>;
+  gradingToken?: string | null;
+  gradingLeaseUntil?: number;
 }): void {
   sqlite
     .prepare(
       `INSERT INTO pending_decider_outputs (
-        run_id, model, variant, case_id, rep, payload, prompt_revision
-      ) VALUES (?, ?, '', ?, 0, ?, ?)`
+        run_id, model, variant, case_id, rep, payload, prompt_revision,
+        grading_token, grading_lease_until
+      ) VALUES (?, ?, '', ?, 0, ?, ?, ?, ?)`
     )
     .run(
       input.runId,
       input.model,
       input.caseId,
       JSON.stringify(input.payload),
-      ACTIVE_MEASUREMENT_REVISION
+      ACTIVE_MEASUREMENT_REVISION,
+      input.gradingToken ?? null,
+      input.gradingLeaseUntil ?? 0
     );
+}
+
+function gradeablePendingPayload(text: string): Record<string, unknown> {
+  return {
+    result: {
+      text,
+      exitCode: 0,
+      latencyMs: 1,
+      costUsd: 0,
+      inputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      eventCount: 0,
+      lastEventTypes: [],
+      timedOut: false,
+      stderrTail: '',
+    },
+    retried: false,
+  };
 }
 
 function pendingRows(runId: string): unknown[] {
@@ -970,16 +1001,27 @@ describe('settled scheduler lanes missing case results (production migrations)',
         slots: 1,
       },
     ]);
-    // Recovery was queued for the exact slot.
-    expect(sent).toContainEqual(
-      expect.objectContaining({
-        runId,
-        kind: 'decider',
-        model: 'vendor/recoverable',
-        caseIds: [benchCase.id],
-        recoverOutput: true,
-      })
+    // Finalization never fans out an unbounded recovery send: the bounded, lease-aware
+    // sweep owns dispatch, and it may pick the slot only while no grader holds a lease.
+    expect(sent.filter(msg => (msg as { recoverOutput?: boolean }).recoverOutput === true)).toEqual(
+      []
     );
+    expect(await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10)).toContainEqual(
+      {
+        run_id: runId,
+        model: 'vendor/recoverable',
+        variant: '',
+        rep: 0,
+        case_id: benchCase.id,
+      }
+    );
+    sqlite
+      .prepare('UPDATE pending_decider_outputs SET grading_lease_until = ? WHERE run_id = ?')
+      .run(Date.now() + 60_000, runId);
+    expect(await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10)).toEqual([]);
+    sqlite
+      .prepare('UPDATE pending_decider_outputs SET grading_lease_until = 0 WHERE run_id = ?')
+      .run(runId);
 
     await processJob(env, {
       runId,
@@ -1003,6 +1045,169 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(profile('vendor/recoverable')).toMatchObject({ status: 'ready', run_id: runId });
     expect(attempts(runId)).toEqual([{ model: 'vendor/recoverable', outcome: 'progress' }]);
     expect(laneFailures(runId)).toEqual([]);
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('never records a lane death when a callback lands between the snapshot and the write', async () => {
+    const benchCase = exactBenchCase();
+    const runId = insertRun({ models: ['vendor/late-callback'] });
+    insertChunk(runId, 'vendor/late-callback', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/late-callback', 1, [benchCase.id], 'completed');
+    insertCaseResult(runId, 'vendor/late-callback', 'case-a');
+    insertCaseRun({
+      model: 'vendor/late-callback',
+      caseId: benchCase.id,
+      generation: 1,
+      executorRunId: runId,
+      executorToken: 'tok-late',
+    });
+    insertPayer({ model: 'vendor/late-callback', caseId: benchCase.id, generation: 1 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/late-callback', caseId: benchCase.id, generation: 1 });
+    // The container's durable write lands after the initial reads and before the
+    // synthetic-insert transaction commits.
+    env = {
+      ...env,
+      BENCH_DB: hookBeforeBatchContaining(env.BENCH_DB, SETTLED_INCOMPLETE_LANE_FAILURE_SQL, () => {
+        insertPendingOutput({
+          runId,
+          model: 'vendor/late-callback',
+          caseId: benchCase.id,
+          payload: gradeablePendingPayload(benchCase.check.value),
+        });
+      }),
+    };
+
+    await dispatchScheduler(env);
+
+    // The insert refused the lane, and the transaction's own read saw the live output.
+    expect(laneFailures(runId)).toEqual([]);
+    expect(profile('vendor/late-callback')).toMatchObject({ status: 'running', run_id: runId });
+    expect(attempts(runId)).toEqual([]);
+    expect(runStatus(runId)).toBe('running');
+
+    // Recovery grades the durable output, and the next pass readies the profile.
+    await processJob(env, {
+      runId,
+      kind: 'decider',
+      model: 'vendor/late-callback',
+      rep: 0,
+      caseIds: [benchCase.id],
+      recoverOutput: true,
+    });
+    await dispatchScheduler(env);
+    expect(profile('vendor/late-callback')).toMatchObject({ status: 'ready', run_id: runId });
+    expect(attempts(runId)).toEqual([{ model: 'vendor/late-callback', outcome: 'progress' }]);
+    expect(laneFailures(runId)).toEqual([]);
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('keeps an expired generation open while its grading lease is live', async () => {
+    const benchCase = exactBenchCase();
+    const runId = insertRun({ models: ['vendor/leased'] });
+    insertChunk(runId, 'vendor/leased', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/leased', 1, [benchCase.id], 'completed');
+    insertCaseResult(runId, 'vendor/leased', 'case-a');
+    const expiredIso = new Date(
+      Date.now() - SETTLED_PENDING_RECOVERY_WINDOW_MS - 60_000
+    ).toISOString();
+    insertCaseRun({
+      model: 'vendor/leased',
+      caseId: benchCase.id,
+      generation: 2,
+      executorRunId: runId,
+      executorToken: 'tok-leased',
+      startedAtIso: expiredIso,
+      updatedAtIso: expiredIso,
+    });
+    insertPendingOutput({
+      runId,
+      model: 'vendor/leased',
+      caseId: benchCase.id,
+      payload: gradeablePendingPayload(benchCase.check.value),
+      gradingToken: 'active-grader',
+      gradingLeaseUntil: Date.now() + 60_000,
+    });
+    insertPayer({ model: 'vendor/leased', caseId: benchCase.id, generation: 2 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/leased', caseId: benchCase.id, generation: 2 });
+
+    await dispatchScheduler(env);
+
+    // A grader is actively working this slot: never close the generation under its lease.
+    expect(caseRun('vendor/leased', benchCase.id)).toMatchObject({
+      status: 'running',
+      executor_token: 'tok-leased',
+      result_usable: 0,
+    });
+    expect(
+      sqlite.prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/leased'`).get()
+    ).toEqual({ status: 'eligible' });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/leased'`)
+        .get()
+    ).toEqual({ status: 'queued' });
+    expect(laneFailures(runId)).toEqual([]);
+    expect(runStatus(runId)).toBe('running');
+  });
+
+  it('refuses a fresh lease and recovery past the window, then closes and completes', async () => {
+    const benchCase = exactBenchCase();
+    const runId = insertRun({ models: ['vendor/expired-lease'] });
+    insertChunk(runId, 'vendor/expired-lease', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/expired-lease', 1, [benchCase.id], 'completed');
+    insertCaseResult(runId, 'vendor/expired-lease', 'case-a');
+    const expiredIso = new Date(
+      Date.now() - SETTLED_PENDING_RECOVERY_WINDOW_MS - 60_000
+    ).toISOString();
+    insertCaseRun({
+      model: 'vendor/expired-lease',
+      caseId: benchCase.id,
+      generation: 2,
+      executorRunId: runId,
+      executorToken: 'tok-expired-lease',
+      startedAtIso: expiredIso,
+      updatedAtIso: expiredIso,
+    });
+    insertPendingOutput({
+      runId,
+      model: 'vendor/expired-lease',
+      caseId: benchCase.id,
+      payload: gradeablePendingPayload(benchCase.check.value),
+    });
+    insertPayer({ model: 'vendor/expired-lease', caseId: benchCase.id, generation: 2 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/expired-lease', caseId: benchCase.id, generation: 2 });
+
+    const key = {
+      run_id: runId,
+      model: 'vendor/expired-lease',
+      variant: '',
+      case_id: benchCase.id,
+      rep: 0,
+    };
+    expect(await claimDeciderGrading(env.BENCH_DB, key, 'new-token', Date.now())).toBe(false);
+    expect(await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10)).toEqual([]);
+
+    await dispatchScheduler(env);
+
+    expect(caseRun('vendor/expired-lease', benchCase.id)).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/expired-lease'`)
+        .get()
+    ).toEqual({ status: 'closed' });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/expired-lease'`
+        )
+        .get()
+    ).toEqual({ status: 'failed' });
     expect(runStatus(runId)).toBe('completed');
   });
 
@@ -1505,9 +1710,12 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(detail).not.toMatch(/SCAN (scheduler_chunks|chunk|c)\b/);
     expect(detail).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
     expect(detail).not.toMatch(/SCAN (case_results|cr)\b/);
-    expect(detail).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+    expect(detail).not.toMatch(/SCAN (benchmark_case_runs|case_run|live_case)\b/);
+    expect(detail).not.toMatch(/SCAN (pending_decider_outputs|pending)\b/);
     expect(detail).not.toMatch(/SCAN (benchmark_runs|r)\b/);
     expect(detail).toMatch(/SEARCH (?:benchmark_runs|scheduler_runs)/);
+    expect(detail).toMatch(/SEARCH live_case USING/);
+    expect(detail).toMatch(/SEARCH pending USING/);
     // The shared predicate still probes lane deaths by full primary key.
     expect(detail).toMatch(
       /SEARCH failure USING (?:COVERING )?(?:PRIMARY KEY|INDEX sqlite_autoindex_run_lane_failures_1)/
@@ -1516,6 +1724,16 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(detail).toMatch(/SEARCH c USING/);
     expect(detail).toMatch(/SEARCH cr USING/);
     expect(detail).toMatch(/SEARCH case_run USING/);
+  });
+
+  it('plans the grading claim with the expired-generation guard on indexes only', () => {
+    const claim = plan(CLAIM_DECIDER_GRADING_SQL);
+    expect(claim).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+    expect(claim).not.toMatch(/SCAN (benchmark_runs|run)\b/);
+    expect(claim).not.toMatch(/SCAN (case_results)\b/);
+    expect(claim).not.toMatch(/SCAN (pending_decider_outputs)\b/);
+    expect(claim).toMatch(/SEARCH case_run USING/);
+    expect(claim).toMatch(/SEARCH run USING/);
   });
 
   it('plans the unrecorded-death probe and all three close statements on indexes only', () => {
@@ -1619,6 +1837,8 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(list).not.toMatch(/SCAN (scheduler_chunks|chunk|failed_chunk)\b/);
     expect(list).not.toMatch(/SCAN (run_lane_failures|f)\b/);
     expect(list).not.toMatch(/SCAN (case_results|r)\b/);
+    expect(list).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
     expect(list).toMatch(/SEARCH run USING/);
+    expect(list).toMatch(/SEARCH case_run USING/);
   });
 });

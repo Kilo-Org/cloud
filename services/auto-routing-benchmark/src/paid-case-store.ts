@@ -41,13 +41,16 @@ import {
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
   SCHEDULER_UNSETTLED_CHUNK_PREDICATE,
 } from './scheduler';
+import {
+  livePendingRecoveryCondition,
+  recoverablePendingOutputPayloadSql,
+  settledPendingRecoveryCutoffIso,
+} from './settled-pending-recovery';
 
-/**
- * How long a settled run's durable pending output may take to grade before its generation is
- * treated as orphaned (matches the stale-run window). Recovery never waits on an output that
- * has been unchallenged for longer than this.
- */
-export const SETTLED_PENDING_RECOVERY_WINDOW_MS = 6 * 60 * 60 * 1000;
+export {
+  recoverablePendingOutputPayloadSql,
+  SETTLED_PENDING_RECOVERY_WINDOW_MS,
+} from './settled-pending-recovery';
 
 export type PaidCreditOwner = {
   ownerType: 'user' | 'organization';
@@ -2289,21 +2292,6 @@ export function settledMissingSettlementId(runId: string): string {
 }
 
 /**
- * The one "live recoverable pending output keeps a generation open" condition: the current
- * engine, inside the recovery window, and a gradeable payload. Callers nest it inside an
- * EXISTS / NOT EXISTS on `pending_decider_outputs AS pending`.
- */
-function livePendingRecoveryPredicate(
-  caseRunAlias: string,
-  engineParam: string,
-  cutoffParam: string
-): string {
-  return `AND ${caseRunAlias}.engine_identity = ${engineParam}
-        AND COALESCE(${caseRunAlias}.started_at, ${caseRunAlias}.updated_at) > ${cutoffParam}
-        AND ${recoverablePendingOutputPayloadSql('pending')}`;
-}
-
-/**
  * A case generation this run still owns as `running` without a result for the slot: a
  * settled run leaves these behind when a chunk completed after a billed provider stop.
  * Read from the executor index, so only this run's claims are visited. A generation whose
@@ -2342,7 +2330,7 @@ export const LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL = `
         AND pending.variant = case_run.variant
         AND pending.rep = case_run.rep
         AND pending.case_id = case_run.case_id
-        ${livePendingRecoveryPredicate('case_run', '?2', '?3')})
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'case_run', pendingAlias: 'pending', engineParam: '?2', cutoffParam: '?3', nowParam: '?4' })})
 `;
 
 export async function readOrphanedRunningCaseGenerations(
@@ -2353,11 +2341,7 @@ export async function readOrphanedRunningCaseGenerations(
 ): Promise<OrphanedRunningCaseGenerationRow[]> {
   const rows = await db
     .prepare(LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL)
-    .bind(
-      runId,
-      currentEngineIdentity,
-      new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString()
-    )
+    .bind(runId, currentEngineIdentity, settledPendingRecoveryCutoffIso(now), now)
     .all<OrphanedRunningCaseGenerationRow>();
   return rows.results;
 }
@@ -2417,7 +2401,7 @@ export const CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL = `
           AND pending.variant = case_run.variant
           AND pending.rep = case_run.rep
           AND pending.case_id = case_run.case_id
-          ${livePendingRecoveryPredicate('case_run', '?6', '?7')})
+          AND ${livePendingRecoveryCondition({ caseRunAlias: 'case_run', pendingAlias: 'pending', engineParam: '?6', cutoffParam: '?7', nowParam: '?8' })})
   )
     AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
     AND NOT EXISTS (
@@ -2504,7 +2488,7 @@ export function closeOrphanedSettledCaseRunStatements(
 ): D1PreparedStatement[] {
   const now = input.now ?? Date.now();
   const at = iso(now);
-  const cutoffIso = new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString();
+  const cutoffIso = settledPendingRecoveryCutoffIso(now);
   const targets = JSON.stringify(
     input.targets.map(target => ({
       engineIdentity: target.engineIdentity,
@@ -2526,7 +2510,8 @@ export function closeOrphanedSettledCaseRunStatements(
         targets,
         input.reason,
         input.currentEngineIdentity,
-        cutoffIso
+        cutoffIso,
+        now
       ),
     db
       .prepare(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)
@@ -2564,7 +2549,7 @@ export const LIST_LIVE_PENDING_RECOVERY_FOR_RUN_SQL = `
         AND pending.variant = case_run.variant
         AND pending.rep = case_run.rep
         AND pending.case_id = case_run.case_id
-        ${livePendingRecoveryPredicate('case_run', '?2', '?3')}
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'case_run', pendingAlias: 'pending', engineParam: '?2', cutoffParam: '?3', nowParam: '?4' })}
     )
 `;
 
@@ -2583,11 +2568,7 @@ export async function listLivePendingRecoveryForRun(
 ): Promise<LivePendingRecoveryRow[]> {
   const rows = await db
     .prepare(LIST_LIVE_PENDING_RECOVERY_FOR_RUN_SQL)
-    .bind(
-      runId,
-      currentEngineIdentity,
-      new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString()
-    )
+    .bind(runId, currentEngineIdentity, settledPendingRecoveryCutoffIso(now), now)
     .all<LivePendingRecoveryRow>();
   return rows.results;
 }
@@ -3147,20 +3128,6 @@ export function syncPaidRequestCaseDisplayStatements(
       )
       .bind(PAID_CASE_UNUSABLE_REASON, at, input.requestId),
   ];
-}
-
-/**
- * The payload condition under which recovery can ever grade a pending decider output. A
- * result naming an exact unavailable model is skipped without being deleted (only a
- * catalog-load failure stays recoverable), so counting it as live work would defer a paid
- * close forever. One definition, shared by the recovery scan and the terminal paid close.
- */
-export function recoverablePendingOutputPayloadSql(alias: string): string {
-  return `(
-    json_extract(${alias}.payload, '$.result.unavailableModelId') IS NULL
-    OR lower(json_extract(${alias}.payload, '$.result.stderrTail'))
-      LIKE '%failed to load%model catalog%'
-  )`;
 }
 
 /**

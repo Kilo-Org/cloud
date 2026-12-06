@@ -37,6 +37,7 @@ import {
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
+import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
 import {
   benchmarkConfig,
   benchmarkProfiles,
@@ -2224,6 +2225,34 @@ export async function savePendingDeciderOutput(
   return inserted.meta.changes > 0;
 }
 
+/**
+ * Claim the one grading lease for a durable pending output. An expired still-running
+ * generation stops getting fresh leases: its wait is bounded by the recovery window plus one
+ * active lease, and the settled-run sweep closes it instead of grading forever. Legacy rows,
+ * open generations inside the window, and already-closed generations still grade normally.
+ */
+export const CLAIM_DECIDER_GRADING_SQL = `
+  UPDATE pending_decider_outputs SET grading_token = ?6, grading_lease_until = ?7
+  WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+    AND grading_lease_until <= ?8
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results
+      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      JOIN benchmark_runs AS run ON run.id = ?1
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = ?2
+        AND case_run.variant = ?3
+        AND case_run.rep = ?5
+        AND case_run.case_id = ?4
+        AND case_run.executor_run_id = ?1
+        AND case_run.status = 'running'
+        AND case_run.result_usable = 0
+        AND COALESCE(case_run.started_at, case_run.updated_at) <= ?9
+    )
+`;
 export async function claimDeciderGrading(
   db: D1Database,
   key: PendingDeciderOutputKey,
@@ -2231,16 +2260,18 @@ export async function claimDeciderGrading(
   now: number
 ): Promise<boolean> {
   const result = await db
-    .prepare(`
-      UPDATE pending_decider_outputs SET grading_token = ?6, grading_lease_until = ?7
-      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-        AND grading_lease_until <= ?8
-        AND NOT EXISTS (
-          SELECT 1 FROM case_results
-          WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-        )
-    `)
-    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token, now + 5 * 60_000, now)
+    .prepare(CLAIM_DECIDER_GRADING_SQL)
+    .bind(
+      key.run_id,
+      key.model,
+      key.variant,
+      key.case_id,
+      key.rep,
+      token,
+      now + 5 * 60_000,
+      now,
+      settledPendingRecoveryCutoffIso(now)
+    )
     .run();
   return result.meta.changes > 0;
 }
@@ -2311,8 +2342,21 @@ export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
         AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
     )
     AND ${recoverablePendingOutputPayloadSql('p')}
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      JOIN benchmark_runs AS run ON run.id = p.run_id
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = p.model
+        AND case_run.variant = p.variant
+        AND case_run.rep = p.rep
+        AND case_run.case_id = p.case_id
+        AND case_run.executor_run_id = p.run_id
+        AND case_run.status = 'running'
+        AND case_run.result_usable = 0
+        AND COALESCE(case_run.started_at, case_run.updated_at) <= ?4
+    )
   ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
-  LIMIT ?4
+  LIMIT ?5
 `;
 
 export async function listPendingOutputRecoveries(
@@ -2323,7 +2367,7 @@ export async function listPendingOutputRecoveries(
 ): Promise<PendingDeciderOutputKey[]> {
   const rows = await db
     .prepare(LIST_PENDING_OUTPUT_RECOVERIES_SQL)
-    .bind(router, engineIdentity, Date.now(), limit)
+    .bind(router, engineIdentity, Date.now(), settledPendingRecoveryCutoffIso(Date.now()), limit)
     .all<PendingDeciderOutputKey>();
   return rows.results;
 }

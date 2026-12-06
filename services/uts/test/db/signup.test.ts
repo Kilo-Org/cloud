@@ -1,14 +1,23 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { UTS_EMAIL_CODE_PATH, UTS_EMAIL_LINK_PATH, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import type { UtsConfig } from '../../src/env';
+import type { EmailSignIn } from '../../src/signin/email/delivery';
+import type { SignInEmail } from '../../src/signin/email/mailer';
+import { handleEmailRequest } from '../../src/signin/email/routes';
+import { type SignInMethods } from '../../src/signin/flows';
+import { readSignInConfig } from '../../src/signin/providers/config';
 import type { NetworkContext } from '../../src/signin/store';
 import {
   type CompleteSignUpInput,
   type ProviderSignInStore,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
+import { handleSignUpRequest } from '../../src/signin/signup/routes';
 import { completeSignUp } from '../../src/signin/signup/store';
+import { signInInput } from '../secrets-support';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 /**
@@ -327,5 +336,195 @@ describe('pending sign-ups', () => {
         app.query(`DELETE FROM uts.sign_in_pending_signups WHERE id = $1`, [id])
       )
     ).toBe('23514');
+  });
+});
+
+const ISSUER = UTS_ENDPOINTS.development.issuer;
+const FORM = { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER };
+const ROUTE_CONFIG: UtsConfig = {
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'eu',
+  relyingParty: { rpId: 'localhost', origins: [ISSUER] },
+  extensionReleaseClient: false,
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
+};
+
+/** The cookies a response sets, as `name=value` pairs, without attributes. */
+function cookiePairs(response: Response): string[] {
+  return (response.headers.get('Set-Cookie') ?? '')
+    .split(/,\s*(?=__Host-)/)
+    .map(value => value.split(';')[0] ?? '');
+}
+
+/** The pending id and the binder a redemption's redirect and `Set-Cookie` carry. */
+function signUpBinder(response: Response): { id: string; cookie: string } {
+  const id = new URL(response.headers.get('Location') ?? '', ISSUER).searchParams.get('id') ?? '';
+  const cookie = cookiePairs(response).find(value => value.startsWith('__Host-uts_signup_'));
+  if (id === '' || cookie === undefined) throw new Error('the redemption set no binder');
+  return { id, cookie };
+}
+
+/**
+ * The real routes against the real Postgres store: the start stores the code and link, the
+ * redemption issues the create card's row and binder, and the card's own completion signs the
+ * proved mailbox in. The only stand-in is the create, which imports the Web account the real
+ * redemption would find mirrored.
+ */
+describe('email sign-up routes over the real store', () => {
+  function routes() {
+    const mail: SignInEmail[] = [];
+    let created: string | undefined;
+    const email: EmailSignIn = {
+      status: 'on',
+      hashKey: new Uint8Array(32).fill(3),
+      delivery: {
+        kind: 'recording',
+        mailer: async message => {
+          mail.push(message);
+          return 'sent';
+        },
+      },
+    };
+    const methods: SignInMethods = {
+      config: ROUTE_CONFIG,
+      settings: readSignInConfig(signInInput({}), ROUTE_CONFIG),
+      store: work => work(identityStoreProviderSignIn(new IdentityStore(app))),
+      email,
+      resolve: async () => ({ outcome: 'missing' as const }),
+      create: async input => {
+        if (input.provider !== 'email') return { outcome: 'invalid_email' as const };
+        created = await accountWithMethod('email', input.email, input.email);
+        return { outcome: 'ready' as const, accountId: created };
+      },
+    };
+    return { methods, mail, account: () => created };
+  }
+
+  async function start(methods: SignInMethods, mail: SignInEmail[], email: string) {
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/start`, {
+        method: 'POST',
+        headers: FORM,
+        body: new URLSearchParams({
+          email,
+          return_to: '/authorize?client_id=kilo-web',
+        }).toString(),
+      }),
+      '/signin/email/start',
+      methods
+    );
+    if (response === null) throw new Error('the start route refused the request');
+    expect(response.status).toBe(200);
+    const message = mail.at(-1);
+    if (message === undefined) throw new Error('the start sent no mail');
+    return {
+      message,
+      cookie: cookiePairs(response).find(value => value.startsWith('__Host-uts_email_')),
+    };
+  }
+
+  async function confirm(methods: SignInMethods, id: string, cookie: string) {
+    const card = new Request(`${ISSUER}/signin/create?id=${id}`, { headers: { Cookie: cookie } });
+    const shown = await handleSignUpRequest(card, '/signin/create', methods);
+    if (shown === null) throw new Error('the card route refused the request');
+    expect(shown.status).toBe(200);
+    const html = await shown.text();
+    expect(html).toContain('<h1 id="page-title">Create your Kilo account</h1>');
+    expect(html).not.toContain('cf-turnstile');
+    const posted = await handleSignUpRequest(
+      new Request(`${ISSUER}/signin/create`, {
+        method: 'POST',
+        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51', Cookie: cookie },
+        body: new URLSearchParams({ id }).toString(),
+      }),
+      '/signin/create',
+      methods
+    );
+    if (posted === null) throw new Error('the card route refused the request');
+    expect(posted.status).toBe(303);
+    expect(cookiePairs(posted).some(value => value.startsWith('__Host-uts_session='))).toBe(true);
+  }
+
+  async function sessions(accountId: string): Promise<{ amr: string[] }[]> {
+    const { rows } = await owner.query<{ amr: string[] }>(
+      'SELECT amr::text[] AS amr FROM uts.browser_sessions WHERE account_id = $1',
+      [accountId]
+    );
+    return rows;
+  }
+
+  it('redeems the real email code, signs the card in and refuses the spent code', async () => {
+    const { methods, mail, account } = routes();
+    const email = address();
+    const started = await start(methods, mail, email);
+    if (started.message.code === null) throw new Error('the start sent no code');
+    const redeemed = await handleEmailRequest(
+      new Request(`${ISSUER}${UTS_EMAIL_CODE_PATH}`, {
+        method: 'POST',
+        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51' },
+        body: new URLSearchParams({ email, code: started.message.code }).toString(),
+      }),
+      UTS_EMAIL_CODE_PATH,
+      methods
+    );
+    if (redeemed === null) throw new Error('the code route refused the request');
+    expect(redeemed.status).toBe(303);
+    const { id, cookie } = signUpBinder(redeemed);
+    await confirm(methods, id, cookie);
+    const accountId = account();
+    if (accountId === undefined) throw new Error('the card created no account');
+    expect(await sessions(accountId)).toEqual([{ amr: ['email_code'] }]);
+    const replay = await handleEmailRequest(
+      new Request(`${ISSUER}${UTS_EMAIL_CODE_PATH}`, {
+        method: 'POST',
+        headers: FORM,
+        body: new URLSearchParams({ email, code: started.message.code }).toString(),
+      }),
+      UTS_EMAIL_CODE_PATH,
+      methods
+    );
+    expect(replay?.status).toBe(400);
+    expect(await replay?.text()).toContain('No code is waiting for this address.');
+  });
+
+  it('redeems the real email link, signs the card in and refuses the spent link', async () => {
+    const { methods, mail, account } = routes();
+    const email = address();
+    const started = await start(methods, mail, email);
+    const token = started.message.link.split('#t=')[1];
+    if (token === undefined) throw new Error('the start sent no link token');
+    const redeemed = await handleEmailRequest(
+      new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
+        method: 'POST',
+        headers: { ...FORM, 'CF-Connecting-IP': '203.0.113.51' },
+        body: new URLSearchParams({
+          step: 'confirm',
+          token,
+          other_browser: 'confirmed',
+        }).toString(),
+      }),
+      UTS_EMAIL_LINK_PATH,
+      methods
+    );
+    if (redeemed === null) throw new Error('the link route refused the request');
+    expect(redeemed.status).toBe(303);
+    const { id, cookie } = signUpBinder(redeemed);
+    await confirm(methods, id, cookie);
+    const accountId = account();
+    if (accountId === undefined) throw new Error('the card created no account');
+    expect(await sessions(accountId)).toEqual([{ amr: ['email_link'] }]);
+    const replay = await handleEmailRequest(
+      new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
+        method: 'POST',
+        headers: FORM,
+        body: new URLSearchParams({ step: 'confirm', token }).toString(),
+      }),
+      UTS_EMAIL_LINK_PATH,
+      methods
+    );
+    expect(replay?.status).toBe(400);
+    expect(await replay?.text()).toContain('This sign-in link expired or was already used.');
   });
 });

@@ -1,7 +1,4 @@
-import { UTS_EMAIL_CODE_PATH, UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { handleEmailRequest } from '../../src/signin/email/routes';
-import type { EmailSignIn } from '../../src/signin/email/delivery';
 import { sealedReturnPath } from '../../src/signin/device/continuation';
 import type { PendingSignUp, ProviderSignInStore } from '../../src/signin/providers/store';
 import { type SignInMethods, finishFlow, flowCookieName } from '../../src/signin/flows';
@@ -10,7 +7,7 @@ import { signUpCookieName } from '../../src/signin/signup/cookie';
 import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import { signInInput } from '../secrets-support';
-import { sha256, randomCredential } from '../../src/token/credentials';
+import { sha256 } from '../../src/token/credentials';
 import { ORIGIN } from './signin-support';
 import { storeFailure } from './oauth-support';
 import { config } from './test-env';
@@ -523,146 +520,6 @@ describe('offering the card from a finished sign-in', () => {
 const NO_MAIL = readSignInConfig(signInInput({ ...MAIL, UTS_MAILGUN_DOMAIN: undefined }), config);
 const NO_PROVIDERS = readSignInConfig(signInInput({}), config);
 const HASH_KEY = new Uint8Array(32).fill(7);
-const EMAIL_ON: EmailSignIn = {
-  status: 'on',
-  hashKey: HASH_KEY,
-  delivery: {
-    kind: 'mailgun',
-    siteKey: '0x4AAAAAAA-test_key',
-    recipients: { kind: 'any' },
-    turnstile: async () => 'passed',
-    mailer: async () => 'sent',
-  },
-};
-
-const STATE_EMAIL = 'pending-card@example.test';
-
-type EmailRow = PendingSignUp & { cookieHash: Uint8Array; consumed: boolean };
-
-function sameHash(left: Uint8Array, right: Uint8Array): boolean {
-  return left.length === right.length && left.every((byte, index) => byte === right[index]);
-}
-
-/**
- * A stateful email + pending-sign-up store: a redemption issues the real id and binder, the card
- * reads them back, and one completion mints a session for the row's method. A replayed code or
- * link finds nothing left to consume.
- */
-function statefulSignUp() {
-  const rows = new Map<string, EmailRow>();
-  const sessions: { accountId: string; amr: string[] }[] = [];
-  let codes = 1;
-  let links = 1;
-  const unexpected = async (): Promise<never> => {
-    throw new Error('unexpected store call');
-  };
-  const store: ProviderSignInStore = {
-    startFlow: unexpected,
-    ssoDispatchOf: unexpected,
-    ssoConnectionCard: unexpected,
-    readFlow: unexpected,
-    completeFlow: unexpected,
-    localSignInOwner: async () => undefined,
-    startEmail: unexpected,
-    verifyEmailCode: async () => {
-      if (codes === 0) return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null };
-      codes -= 1;
-      return { outcome: 'redeemed_email', returnTo: webReturnTo(), email: STATE_EMAIL };
-    },
-    completeEmailLink: async () => {
-      if (links === 0) return { outcome: 'invalid_link' };
-      links -= 1;
-      return { outcome: 'redeemed_email', returnTo: webReturnTo(), email: STATE_EMAIL };
-    },
-    readEmailLink: unexpected,
-    finishResolvedEmail: unexpected,
-    beginSignUp: async input => {
-      const id = crypto.randomUUID();
-      const secret = randomCredential();
-      rows.set(id, {
-        id,
-        admissionId: crypto.randomUUID(),
-        provider: input.provider,
-        subject: input.subject,
-        email: input.email,
-        emailProven: input.emailProven,
-        method: input.method,
-        turnstilePassed: input.turnstilePassed,
-        clientId: input.clientId,
-        hostedDomain: input.hostedDomain,
-        name: input.name,
-        imageUrl: input.imageUrl,
-        returnTo: input.returnTo,
-        cookieHash: await sha256(secret),
-        consumed: false,
-      });
-      return { id, secret };
-    },
-    readSignUp: async (id, cookieHash) => {
-      const row = rows.get(id);
-      if (row === undefined || row.consumed || !sameHash(row.cookieHash, cookieHash)) return null;
-      const { cookieHash: _cookieHash, consumed: _consumed, ...pending } = row;
-      return pending;
-    },
-    completeSignUp: async input => {
-      const row = rows.get(input.id);
-      if (row === undefined || row.consumed || !sameHash(row.cookieHash, input.cookieHash)) {
-        return { outcome: 'expired' };
-      }
-      row.consumed = true;
-      sessions.push({ accountId: input.expectedAccount, amr: [row.method] });
-      return {
-        outcome: 'signed_in',
-        signedIn: {
-          sessionId: crypto.randomUUID(),
-          accountId: input.expectedAccount,
-          accountCreated: true,
-          methodLinked: false,
-        },
-        returnTo: row.returnTo,
-        provider: 'email',
-        method: row.method,
-      };
-    },
-  };
-  const methods: SignInMethods = {
-    config,
-    settings: SETTINGS,
-    store: work => work(store),
-    email: EMAIL_ON,
-    resolve: async () => ({ outcome: 'missing' as const }),
-    create: async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }),
-  };
-  return { methods, sessions };
-}
-
-function codeRequest(code: string): Request {
-  return new Request(`${ISSUER}${UTS_EMAIL_CODE_PATH}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
-    body: new URLSearchParams({ email: STATE_EMAIL, code }).toString(),
-  });
-}
-
-function linkRequest(token: string): Request {
-  return new Request(`${ISSUER}${UTS_EMAIL_LINK_PATH}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ISSUER },
-    body: new URLSearchParams({ step: 'confirm', token }).toString(),
-  });
-}
-
-/** The pending id and the `name=value` binder a redemption's redirect and `Set-Cookie` carry. */
-function binderOf(response: Response): { id: string; cookie: string } {
-  const id = new URL(response.headers.get('Location') ?? '', ISSUER).searchParams.get('id') ?? '';
-  const cookie = (response.headers.get('Set-Cookie') ?? '')
-    .split(/,\s*(?=__Host-)/)
-    .map(value => value.split(';')[0] ?? '')
-    .find(value => value.startsWith('__Host-uts_signup_'));
-  if (id === '' || cookie === undefined) throw new Error('the redemption set no binder');
-  return { id, cookie };
-}
-
 describe('create card follow-ups', () => {
   it('never offers an enabled OAuth card without its check', async () => {
     const row = pending();
@@ -746,9 +603,10 @@ describe('create card follow-ups', () => {
     expect(response?.status).toBe(409);
     const html = await response?.text();
     expect(html).toContain(
-      'Creating your account requires verifying this email with one of the account&#39;s sign-in methods'
+      'Creating your account requires additional verification that is not available here'
     );
     expect(html).toContain('This sign-up cannot continue.');
+    expect(html).not.toContain('sign-in methods');
     expect(html).not.toContain('already in use');
     expect(html).not.toContain('already exists');
   });
@@ -849,51 +707,5 @@ describe('create card follow-ups', () => {
     expect(response?.status).toBe(503);
     expect(calls.some(call => call.method === 'completeSignUp')).toBe(false);
     expect(await response?.text()).toContain(`href="/signin/create?id=${row.id}"`);
-  });
-
-  it('hands a redeemed email code to the real card id and binder, then signs it in once', async () => {
-    const { methods, sessions } = statefulSignUp();
-    const redeemed = await handleEmailRequest(codeRequest('123456'), UTS_EMAIL_CODE_PATH, methods);
-    if (redeemed === null) throw new Error('the code route refused the request');
-    expect(redeemed.status).toBe(303);
-    const { id, cookie } = binderOf(redeemed);
-    const shown = await handleSignUpRequest(
-      cardRequest(`/signin/create?id=${id}`, cookie),
-      '/signin/create',
-      methods
-    );
-    if (shown === null) throw new Error('the card route refused the request');
-    expect(shown.status).toBe(200);
-    expect(await shown.text()).toContain('<h1 id="page-title">Create your Kilo account</h1>');
-    const card = await handleSignUpRequest(postRequest({ id }, cookie), '/signin/create', methods);
-    expect(card?.status).toBe(303);
-    expect(card?.headers.get('Set-Cookie')).toContain('__Host-uts_session=');
-    expect(sessions).toEqual([{ accountId: 'web-account-1', amr: ['email_code'] }]);
-    const again = await handleEmailRequest(codeRequest('123456'), UTS_EMAIL_CODE_PATH, methods);
-    expect(again?.status).toBe(400);
-    expect(await again?.text()).toContain('No code is waiting for this address.');
-  });
-
-  it('hands a redeemed email link to the real card id and binder, then refuses the spent link', async () => {
-    const { methods, sessions } = statefulSignUp();
-    const redeemed = await handleEmailRequest(linkRequest(SECRET), UTS_EMAIL_LINK_PATH, methods);
-    if (redeemed === null) throw new Error('the link route refused the request');
-    expect(redeemed.status).toBe(303);
-    const { id, cookie } = binderOf(redeemed);
-    const shown = await handleSignUpRequest(
-      cardRequest(`/signin/create?id=${id}`, cookie),
-      '/signin/create',
-      methods
-    );
-    if (shown === null) throw new Error('the card route refused the request');
-    expect(shown.status).toBe(200);
-    expect(await shown.text()).toContain('<h1 id="page-title">Create your Kilo account</h1>');
-    const card = await handleSignUpRequest(postRequest({ id }, cookie), '/signin/create', methods);
-    expect(card?.status).toBe(303);
-    expect(card?.headers.get('Set-Cookie')).toContain('__Host-uts_session=');
-    expect(sessions).toEqual([{ accountId: 'web-account-1', amr: ['email_link'] }]);
-    const again = await handleEmailRequest(linkRequest(SECRET), UTS_EMAIL_LINK_PATH, methods);
-    expect(again?.status).toBe(400);
-    expect(await again?.text()).toContain('This sign-in link expired or was already used.');
   });
 });

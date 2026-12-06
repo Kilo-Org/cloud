@@ -401,13 +401,13 @@ export function signUpStepUpPage(view: {
 
 /**
  * The step-up answer when none of the account's sign-in methods can be used here: creating the
- * account cannot continue, and the address is not the reason. It never claims the email is
- * already in use, only the verification this sign-up needs.
+ * account cannot continue. It never presumes an existing account, only the verification this
+ * sign-up needs.
  */
 export function signUpStepUpUnavailablePage(): Response {
   return messagePage(
     'Create your Kilo account',
-    "Creating your account requires verifying this email with one of the account's sign-in methods, and none can be used here. This sign-up cannot continue. Start again from the app, or sign in with a method the account has set up.",
+    'Creating your account requires additional verification that is not available here. This sign-up cannot continue. Start again from the app.',
     409,
     null
   );

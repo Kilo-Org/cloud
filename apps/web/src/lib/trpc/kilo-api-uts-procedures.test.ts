@@ -496,7 +496,20 @@ describe('policy table against the router', () => {
   test('every procedure the mobile app calls declares a UTS scope', () => {
     const ratchet: string[] = JSON.parse(
       readFileSync(
-        join(__dirname, '..', '..', '..', '..', '..', 'apps', 'mobile', 'src', 'lib', 'auth', 'uts-procedure-gaps.json'),
+        join(
+          __dirname,
+          '..',
+          '..',
+          '..',
+          '..',
+          '..',
+          'apps',
+          'mobile',
+          'src',
+          'lib',
+          'auth',
+          'uts-procedure-gaps.json'
+        ),
         'utf8'
       )
     );

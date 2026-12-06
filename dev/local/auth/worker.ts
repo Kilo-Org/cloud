@@ -83,7 +83,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'git-token-service': {
     caller: 'git-token-service-dev',
     profile: 'dev',
-    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
+    vars: {
+      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
+      // Every broker route admits the Web-signed legacy assertion beside the STS proof locally.
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',

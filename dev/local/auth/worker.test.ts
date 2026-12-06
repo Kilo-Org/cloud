@@ -106,19 +106,8 @@ void test('local Session Ingest receives the shared NextAuth secret its verifier
 
 void test('local Git token service keeps both assertion arms on every broker route', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
+  // The unified internal-credential acceptance governs every broker route: locally the
+  // Web-signed legacy assertion and the STS proof are both admitted.
   assert.equal(config.vars?.INTERNAL_CREDENTIAL_ACCEPT, 'legacy-and-sts');
-  for (const acceptVar of [
-    'USER_BEARER_ACCEPT',
-    'GITHUB_USER_TOKEN_BEARER_ACCEPT',
-    'GITLAB_CREDENTIALS_BEARER_ACCEPT',
-    'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT',
-    'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
-  ]) {
-    assert.equal(
-      config.vars?.[acceptVar],
-      'legacy-and-uts',
-      `${acceptVar} must admit the Web-signed assertion beside the UTS proof`
-    );
-  }
   assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');
 });

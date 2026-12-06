@@ -29,6 +29,7 @@ import {
   cliOrgGrantAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
+  orgSsoRequired,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
@@ -37,14 +38,6 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { consumeProof, roleAllowsScopes, selectTokenScopes } from './refresh-queries';
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
-
-async function orgSsoRequired(tx: UtsDb, orgId: string): Promise<boolean> {
-  const [policy] = await tx
-    .select({ enforcement: orgSsoPolicies.enforcement })
-    .from(orgSsoPolicies)
-    .where(eq(orgSsoPolicies.orgId, orgId));
-  return policy?.enforcement === 'required';
-}
 
 async function authority(
   tx: UtsDb,
@@ -289,15 +282,24 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         }
       } else if (
         source.orgId === null ||
-        ((await orgSsoRequired(tx, source.orgId)) &&
-          !(await selectedOrgSsoIsCurrent(
-            tx,
-            source.accountId,
-            source.orgId,
-            source.selectedSsoConnection,
-            source.selectedSsoOrganization,
-            source.selectedSsoActivation
-          )))
+        (clientId === 'kilo-extension'
+          ? (await orgSsoRequired(tx, source.orgId)) &&
+            !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            ))
+          : !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            )))
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }

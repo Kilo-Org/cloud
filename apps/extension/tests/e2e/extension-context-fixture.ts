@@ -762,12 +762,13 @@ export const establishLocalUtsSession = async (
   await page.goto(
     `${webOrigin}/users/sign_in?fakeUser=${encodeURIComponent(email)}&callbackPath=%2F`
   );
+  /* Drive the BFF's issuer sign-in; it ends with the UTS session cookie. */
+  await page.goto(`${webOrigin}/api/auth/uts/start?callbackPath=%2F`);
   await page.close();
-  /* The issuer's own browser session, not the web cookie, is what authorize() reads. */
   await expect
     .poll(
       async () => {
-        const cookies = await context.cookies(webOrigin);
+        const cookies = await context.cookies();
         return cookies.some(
           cookie => cookie.name === '__Host-uts_session' && cookie.value.length > 0
         );

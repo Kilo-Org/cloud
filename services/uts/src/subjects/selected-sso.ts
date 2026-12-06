@@ -135,6 +135,14 @@ export async function cliOrgGrantAuthorityIsCurrent(
   );
 }
 
+export async function orgSsoRequired(tx: UtsDb, orgId: string): Promise<boolean> {
+  const [policy] = await tx
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(orgSsoPolicies)
+    .where(eq(orgSsoPolicies.orgId, orgId));
+  return policy?.enforcement === 'required';
+}
+
 export async function selectedOrgSsoIsCurrent(
   tx: UtsDb,
   subject: string | null,

@@ -196,10 +196,17 @@ export async function signInUtsOrg(
       organizationId,
       scopes: EXTENSION_ORG_AGENT_SCOPES,
     });
-    if (minted.refreshToken === undefined || minted.account.subject !== accountId) {
-      if (minted.refreshToken !== undefined) {
-        await revokeGrant(target, minted.refreshToken).catch(() => {});
-      }
+    if (minted.refreshToken === undefined) {
+      throw new UtsAuthError('issuer');
+    }
+    if (minted.account.subject !== accountId) {
+      /* Retire it under the subject the issuer actually named; never install it. */
+      await retireMintedGrant(
+        target,
+        { accountId: minted.account.subject, organizationId },
+        minted.refreshToken,
+        minted.account.grantId
+      );
       throw new UtsAuthError('issuer');
     }
   } catch (error) {
@@ -383,7 +390,7 @@ export async function clearUtsOrgSessions(
           await revokeGrant(target, record.refreshToken);
         } catch {
           /* Keep the credential as a durable retry; the barrier resumes this sign-out. */
-          await writeOrgSession(
+          await writeRetiringOrgSession(
             target.environment,
             { accountId, organizationId: record.organizationId },
             {

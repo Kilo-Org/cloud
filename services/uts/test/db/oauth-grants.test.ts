@@ -3,6 +3,7 @@ import { AuditEventSchema, OCSF_CLASS } from '@kilocode/sts-contracts';
 import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
   TokenResponseSchema,
   UTS_ENDPOINTS,
   utsScopeEntry,
@@ -229,6 +230,66 @@ function refreshThirdParty(clientId: string, presented: string, next = token()) 
 }
 
 describe('authorization codes', () => {
+  it('issues, exchanges and refreshes an open-organization extension grant without SSO', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const jkt = randomBytes(32);
+    const redirectUri = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
+    const code = token();
+    const verifier = token();
+    const challenge = sha256(verifier).toString('base64url');
+
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'first_party', clientId: 'kilo-extension', dpopJkt: jkt },
+        accountId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-api'],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+        orgId,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['passkey'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgRole: 'member' });
+
+    const refreshToken = `kilo_rt_${token()}`;
+    const grantId = randomUUID();
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId: 'kilo-extension',
+        redirectUri,
+        codeChallenge: challenge,
+        binding: { kind: 'first_party', proof: proofOf(jkt), clientClass: 'desktop', device },
+        grantId,
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        grantId,
+        clientId: 'kilo-extension',
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+  });
+
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {
     const accountId = await insertAccount(owner);
     const fixture = await issueFirstPartyCode(accountId);

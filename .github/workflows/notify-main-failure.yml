@@ -33,7 +33,7 @@ jobs:
     steps:
       - name: Build Slack payload
         id: payload
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const run = context.payload.workflow_run;
@@ -66,7 +66,7 @@ jobs:
             core.setOutput('payload', JSON.stringify(payload));
 
       - name: Notify Slack
-        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}
           webhook-type: incoming-webhook

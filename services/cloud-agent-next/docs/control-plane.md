@@ -1176,13 +1176,15 @@ the route-level branch and base fields for the single root at `directory`.
 The wrapper owns the step timeouts and retries. Clone, checkout, restore and stamp run once for
 each root, in order. The clone and restore bounds are totals for the whole preparation, not for each
 root, so a slow second repository still fails with its own subtype before the Sandbox DO's route
-attempt deadline:
+attempt deadline. A fresh synthetic review checkout (a provider review ref materialized after a
+blobless clone) has its own 11-minute clone/checkout budget and a 10-minute wall-clock bound for the
+checkout inside it; a snapshot restore keeps the ordinary bounds.
 
 | Step | Bound | Retry |
 |---|---|---|
-| Clone or fetch | 6 min total for all roots | Network errors: 3 attempts with backoff |
+| Clone or fetch | 6 min total for all roots; 11 min when a fresh synthetic review checkout is part of the preparation | Network errors: 3 attempts with backoff |
 | Use a prepared repository (`restore`) | 2 min total for all roots | Network errors: 3 attempts; failures preserve the workspace and fail preparation |
-| Checkout, branch restore | In the clone budget | No |
+| Checkout, branch restore | In the clone budget; a fresh synthetic review checkout has a 10 min wall-clock bound of its own | No |
 | Setup commands | Current per-command limits; once, at the route directory, after every root is in place | No; a failure fails preparation |
 | Kilo runtime start | 2 min | 1 retry |
 | Kilo session: use the one Kilo has on disk; if missing (new sandbox), restore from the snapshot; else create | 2 min | 1 retry |

@@ -69,6 +69,21 @@ describe('control-plane preparation attempt budget', () => {
     expect(scaled.sandbox.routePreparationMs).toBeGreaterThanOrEqual(
       scaled.wrapper.cloneMs + scaled.wrapper.restoreMs
     );
+    expect(scaled.wrapper.reviewCheckoutMs).toBe(CONTROL_PLANE_TIMERS.wrapper.reviewCheckoutMs);
+    expect(scaled.wrapper.reviewCloneMs).toBe(CONTROL_PLANE_TIMERS.wrapper.reviewCloneMs);
+  });
+
+  it('gives a synthetic review checkout its own bounds inside the attempt deadline', () => {
+    const { sandbox, wrapper } = CONTROL_PLANE_TIMERS;
+
+    expect(wrapper.reviewCheckoutMs).toBe(600_000);
+    expect(wrapper.reviewCloneMs).toBe(660_000);
+    // The checkout keeps a wall-clock bound above the ordinary clone budget.
+    expect(wrapper.reviewCheckoutMs).toBeGreaterThan(wrapper.cloneMs);
+    // A stuck checkout reports its own subtype before the review budget expires.
+    expect(wrapper.reviewCheckoutMs).toBeLessThan(wrapper.reviewCloneMs);
+    // The route attempt deadline stays the hard cap on the whole preparation.
+    expect(wrapper.reviewCloneMs).toBeLessThan(sandbox.routePreparationMs);
   });
 });
 

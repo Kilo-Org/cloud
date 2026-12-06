@@ -22,6 +22,12 @@ export type GitReviewRefOptions = {
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
   redact?: (text: string) => string;
+  /**
+   * Wall-clock bound for the checkout; defaults to the long git command bound.
+   * The control plane passes its review checkout bound, which is larger because
+   * the checkout materializes a very large working tree.
+   */
+  checkoutHardTimeoutMs?: number;
   /** Diagnostic route class only; never the URL, host or token. */
   route?: GitRouteClass;
 };
@@ -71,20 +77,21 @@ function longGitOptions(
  * downloads the missing blobs through a promisor fetch that prints transfer
  * progress only when attached to a terminal, so under the wrapper's pipe the
  * command stays silent for the whole download: silence is not a health signal
- * here. Only the wall-clock bound applies. It stays below the shared
- * clone/checkout budget, so a stuck checkout reports its own subtype unless
- * earlier clone or fetch work has already used enough of that budget for it to
- * expire first.
+ * here. Only the caller's wall-clock bound applies. The control plane keeps
+ * that bound below its review clone/checkout budget, so a stuck checkout
+ * reports its own subtype unless earlier clone or fetch work has already used
+ * enough of that budget for it to expire first.
  */
 function reviewCheckoutOptions(
   workspacePath: string,
   signal: AbortSignal | undefined,
   onProgress: ((message: string) => void) | undefined,
-  prefix: string
+  prefix: string,
+  hardTimeoutMs: number
 ): ProcessOptions {
   return {
     cwd: workspacePath,
-    hardTimeoutMs: LONG_GIT_COMMAND_HARD_TIMEOUT_MS,
+    hardTimeoutMs,
     ...(signal ? { signal } : {}),
     onOutput: gitProgressReporter(onProgress, prefix),
   };
@@ -127,7 +134,8 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       options.workspacePath,
       options.signal,
       options.onProgress,
-      'Checking out review branch...'
+      'Checking out review branch...',
+      options.checkoutHardTimeoutMs ?? LONG_GIT_COMMAND_HARD_TIMEOUT_MS
     )
   );
   if (checkoutResult.exitCode !== 0) {

@@ -276,10 +276,13 @@ describe('renewal', () => {
 
   it('extends the backoff with a late Retry-After from the attempt that timed out', async () => {
     const late = Promise.withResolvers<MintResult>();
-    const { transport } = scripted(() => late.promise, () => ({
-      status: 'unavailable',
-      retryAfterSeconds: 1,
-    }));
+    const { transport } = scripted(
+      () => late.promise,
+      () => ({
+        status: 'unavailable',
+        retryAfterSeconds: 1,
+      })
+    );
     const tokens = client(transport);
 
     expect((await settleError(tokens.get(WEB), ATTEMPT_TIMEOUT_MS + 100)).reason).toBe(

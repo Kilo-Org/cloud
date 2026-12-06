@@ -394,8 +394,7 @@ describe('decideBalanceBypass', () => {
 
 describe('service token refusal headers', () => {
   it('carries the challenge, retry hint and no-store directive through an error cause', () => {
-    const challenge =
-      'Bearer error="insufficient_scope", scope="cloud-agent-next:session:prepare"';
+    const challenge = 'Bearer error="insufficient_scope", scope="cloud-agent-next:session:prepare"';
     const response = new Response(null, {
       status: 403,
       headers: {

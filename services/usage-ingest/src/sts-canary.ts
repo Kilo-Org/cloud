@@ -102,8 +102,7 @@ function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<fals
       instance: createVerifier({
         audience: USAGE_INGEST_CANARY_TOKEN.audience,
         environment,
-        resourceMetadataUrl:
-          `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${RESOURCE_METADATA_PATH}`,
+        resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${RESOURCE_METADATA_PATH}`,
         sts: { issuer: stsUrl, jwks: httpJwksSource(stsUrl) },
       }),
     };

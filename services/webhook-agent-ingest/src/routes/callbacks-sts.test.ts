@@ -202,24 +202,27 @@ describe('execution callback credential accept mode', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'legacy-only', 'legacy-and-sts', 'legacy-and-binding', 'binding-only'] as const)(
-    'pins production to STS when the switch is %j',
-    async mode => {
-      const h = await harness({
-        ...STS_VARS,
-        ENVIRONMENT: 'production',
-        ...(mode === undefined ? {} : { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode }),
-      });
-      expect((await post(h.env, { callbackToken: await legacyToken() })).status).toBe(401);
-      expect(h.secretGet).not.toHaveBeenCalled();
-      const response = await post(h.env, {
-        bearer: await stsToken(),
-        capability: h.capability,
-      });
-      expect(response.status).toBe(200);
-      expect(h.updateRequest).toHaveBeenCalledOnce();
-    }
-  );
+  it.each([
+    undefined,
+    'legacy-only',
+    'legacy-and-sts',
+    'legacy-and-binding',
+    'binding-only',
+  ] as const)('pins production to STS when the switch is %j', async mode => {
+    const h = await harness({
+      ...STS_VARS,
+      ENVIRONMENT: 'production',
+      ...(mode === undefined ? {} : { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode }),
+    });
+    expect((await post(h.env, { callbackToken: await legacyToken() })).status).toBe(401);
+    expect(h.secretGet).not.toHaveBeenCalled();
+    const response = await post(h.env, {
+      bearer: await stsToken(),
+      capability: h.capability,
+    });
+    expect(response.status).toBe(200);
+    expect(h.updateRequest).toHaveBeenCalledOnce();
+  });
 
   it('refuses a valid STS token and capability under legacy-only', async () => {
     const h = await harness({ ...STS_VARS });

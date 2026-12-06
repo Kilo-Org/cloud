@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import {
-  LOCAL_STS_ISSUER,
-  STS_ISSUERS,
-  STS_O11Y_API_METRICS_WRITE,
-} from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
 
 // `stsServiceTokenIfHeldFrom` over the real `createHttpServiceTokens` client: only the network
 // (the STS mint call) and the Vercel identity are faked. A held token must come back as a token,

@@ -236,9 +236,7 @@ export async function protectedResourceMetadata(
   return Response.json(
     {
       ...document,
-      scopes_supported: scopesSupported.filter(
-        scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope
-      ),
+      scopes_supported: scopesSupported.filter(scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope),
     },
     { headers: response.headers }
   );

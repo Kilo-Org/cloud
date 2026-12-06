@@ -57,6 +57,7 @@ import {
   observeKiloReviewNotes,
   updateKiloReviewNote,
   setCommitStatus,
+  GitLabCommitStatusPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCommitStatusState } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
@@ -2327,17 +2328,34 @@ export async function POST(
           effectiveGateResult
         );
       } catch (gateCheckError) {
-        logExceptInTest('[code-review-status] Failed to update PR gate check:', gateCheckError);
         const isTerminal = status === 'completed' || status === 'failed' || status === 'cancelled';
-        if (isTerminal) {
-          captureException(gateCheckError, {
-            tags: { source: 'code-review-status-gate-check' },
-            extra: {
+        if (gateCheckError instanceof GitLabCommitStatusPermissionError) {
+          // A project that protects the commit's ref above the bot's role refuses every
+          // status with 403. The review still completes, so count the condition as a
+          // stable outcome for completed reviews instead of reporting an unexpected error.
+          if (isTerminal) {
+            logExceptInTest('[code-review-status] code_review_gitlab_status_forbidden', {
+              event: 'code_review_gitlab_status_forbidden',
               reviewId,
               status,
-              checkRunId: String(review.check_run_id ?? ''),
-            },
-          });
+              projectId: review.platform_project_id,
+              sha: review.head_sha.substring(0, 8),
+              requestPath: gateCheckError.requestPath,
+              reason: gateCheckError.reason,
+            });
+          }
+        } else {
+          logExceptInTest('[code-review-status] Failed to update PR gate check:', gateCheckError);
+          if (isTerminal) {
+            captureException(gateCheckError, {
+              tags: { source: 'code-review-status-gate-check' },
+              extra: {
+                reviewId,
+                status,
+                checkRunId: String(review.check_run_id ?? ''),
+              },
+            });
+          }
         }
       }
     }

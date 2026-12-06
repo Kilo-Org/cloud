@@ -618,17 +618,33 @@ describe('shared exchanged token (D10)', () => {
     });
 
     it('ignores a delayed cache read of a refused token even after a replacement landed', async () => {
-      const { cache, held, gated } = heldCache();
+      const inner = fakeCache(0);
+      const delayed = Promise.withResolvers<void>();
+      let captureNext = false;
+      let captured = false;
+      const cache: SharedCache = {
+        async get(key) {
+          const value = await inner.get(key);
+          if (captureNext && !key.endsWith(':refused') && !key.endsWith(':claim')) {
+            captureNext = false;
+            captured = true;
+            await delayed.promise;
+          }
+          return value;
+        },
+        set: async (key, value, options) => await inner.set(key, value, options),
+        delete: async key => await inner.delete(key),
+      };
       const { calls, exchange } = fakeExchange({ budget: 100 });
       const settings = { jitterMs: 1, claim: false };
       await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
       const instance = new SharedExchangedToken(cache, { settings });
 
-      // Hold one cache read before invalidation starts so it captures the old token late.
-      gated.token = true;
+      // Capture the old token from cache BEFORE invalidation, then hold its delivery until after
+      // the replacement lands so the stale value genuinely arrives late.
+      captureNext = true;
       const slowRead = instance.get(BASE_TOKEN, AUDIENCE, exchange);
-      await until(() => held.token.length === 1);
-      gated.token = false;
+      await until(() => captured);
 
       const first = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
       expect(first).toMatchObject({ status: 'ok', report: { source: 'cache' } });
@@ -639,15 +655,16 @@ describe('shared exchanged token (D10)', () => {
       const replacement = fresh.status === 'ok' ? fresh.token : '';
       expect(replacement).not.toBe(refused);
 
-      // Release the delayed cache read: it must not overwrite the replacement in memory.
-      held.token[0]?.();
+      // Release the delayed stale read: keep() must reject it (never returning source: 'cache' or
+      // overwriting the replacement in memory).
+      delayed.resolve();
       const slowOutcome = await slowRead;
-      expect(slowOutcome.status).toBe('ok');
-      expect(slowOutcome.status === 'ok' && slowOutcome.token).not.toBe(refused);
+      expect(slowOutcome).toMatchObject({ status: 'ok', report: { source: 'cache_after_jitter' } });
+      expect(slowOutcome.status === 'ok' && slowOutcome.token).toBe(replacement);
       const after = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
       expect(after).toMatchObject({ status: 'ok', report: { source: 'memory' } });
-      expect(after.status === 'ok' && after.token).not.toBe(refused);
-      expect(calls.attempts).toBeGreaterThanOrEqual(2);
+      expect(after.status === 'ok' && after.token).toBe(replacement);
+      expect(calls.attempts).toBe(2);
     });
 
     it('bounds a stalled cache delete in invalidate() by deadlineMs', async () => {

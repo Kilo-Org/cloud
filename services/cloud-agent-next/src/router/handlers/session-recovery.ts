@@ -43,6 +43,7 @@ export function createSessionRecoveryHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
             validatedSessionAccess: ctx.validatedSessionAccess,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
           try {
@@ -77,6 +78,7 @@ export function createSessionRecoveryHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
             validatedSessionAccess: ctx.validatedSessionAccess,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
           try {

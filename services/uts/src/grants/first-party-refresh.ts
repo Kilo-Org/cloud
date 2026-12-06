@@ -27,7 +27,10 @@ import type {
   IntrospectResult,
 } from './store';
 
-const pendingInteractions = sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`;
+const pendingInteractions = and(
+  isNotNull(refreshGrants.orgId),
+  sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`
+);
 const cliOrgPermissionPolicy = and(
   eq(refreshGrants.clientId, KILO_CLI_CLIENT_ID),
   isNotNull(refreshGrants.orgId),

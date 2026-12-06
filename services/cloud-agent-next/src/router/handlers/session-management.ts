@@ -747,6 +747,7 @@ export function createSessionManagementHandlers() {
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: sessionId,
+          expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
         });
 
         try {

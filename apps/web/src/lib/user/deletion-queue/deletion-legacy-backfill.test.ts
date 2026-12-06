@@ -320,14 +320,16 @@ describe('historical GDPR user-ID backfill', () => {
           expect(init?.body).toBeUndefined();
           return new Response(null, { status: 202 });
         }
-        if (url === `http://127.0.0.1:8821/api/session/${sessionId}`) {
-          expect(method).toBe('DELETE');
+        if (url === 'http://127.0.0.1:8821/internal/account-erasure/delete-leaf') {
+          expect(method).toBe('POST');
+          const body = JSON.parse(String(init?.body)) as { sessionId: string };
+          expect(body.sessionId).toBe(sessionId);
           await db
             .delete(cli_sessions_v2)
             .where(
               and(
                 eq(cli_sessions_v2.kilo_user_id, user.id),
-                eq(cli_sessions_v2.session_id, sessionId)
+                eq(cli_sessions_v2.session_id, body.sessionId)
               )
             );
           return new Response(null, { status: 204 });
@@ -477,7 +479,7 @@ describe('historical GDPR user-ID backfill', () => {
       expect(sendAccountDeletionCompletedEmail).not.toHaveBeenCalled();
       expect(jest.mocked(fetch).mock.calls.map(([input]) => String(input))).toEqual([
         `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`,
-        `http://127.0.0.1:8821/api/session/${sessionId}`,
+        'http://127.0.0.1:8821/internal/account-erasure/delete-leaf',
         posthogLookupUrl,
         ...(posthogMatch === 'matched'
           ? [

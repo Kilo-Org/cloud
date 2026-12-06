@@ -86,7 +86,7 @@ describe('submitManualAnalysisStart', () => {
         redirect: 'error',
         headers: {
           'content-type': 'application/json',
-          authorization: 'Bearer test-sts-token',
+          Authorization: 'Bearer test-sts-token',
         },
         body: JSON.stringify({
           schemaVersion: 1,

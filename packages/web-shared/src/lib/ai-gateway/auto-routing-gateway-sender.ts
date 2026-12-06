@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   AUTO_ROUTING_BENCHMARK_WORKER_URL,
   AUTO_ROUTING_DECIDE_SENDER_AUTH,
@@ -31,10 +32,10 @@ import {
  *   the deployment's Vercel identity, and only to the receiver's own origin; the secret is never
  *   read, and a missing token never falls back to it. Both Workers serve production only, so Vercel
  *   production mints from production STS and a process outside Vercel (local development) from
- *   staging STS against the local Worker on loopback; the staging custom environment and
- *   previews send nothing. STS grants these scopes to the `ai-gateway` workload, so a build without
- *   `KILO_STS_WORKLOAD=ai-gateway` (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing
- *   rather than ask for a token it cannot hold.
+ *   `LOCAL_STS_ISSUER`, the issuer the local Worker on loopback verifies; the staging custom
+ *   environment and previews send nothing. STS grants these scopes to the `ai-gateway` workload,
+ *   so a build without `KILO_STS_WORKLOAD=ai-gateway` (inlined by
+ *   `apps/ai-gateway/next.config.mjs`) sends nothing rather than ask for a token it cannot hold.
  * Any other value sends nothing. Every other route keeps the secret: the gateway has no edge there.
  * Vercel production pins both switches to `sts` (`config.server.ts`), whatever the value says.
  *
@@ -66,7 +67,13 @@ export type GatewaySenderFailure =
 /** One switch, resolved once when the sender is built. */
 type GatewayEdge =
   | { kind: 'legacy' }
-  | { kind: 'sts'; environment: AutoRoutingReceiverEnvironment }
+  | {
+      kind: 'sts';
+      /** The receiver origin set: production, or the local Worker on loopback. */
+      environment: AutoRoutingReceiverEnvironment;
+      /** The STS issuer this deployment mints from. */
+      issuer: string;
+    }
   | { kind: 'refused'; reason: GatewaySenderFailure };
 
 function resolveEdge(auth: string | undefined, url: string, runtime: VercelRuntime): GatewayEdge {
@@ -77,11 +84,12 @@ function resolveEdge(auth: string | undefined, url: string, runtime: VercelRunti
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') {
     return { kind: 'refused', reason: 'not_ai_gateway' };
   }
-  // Local development reads staging STS, against the local Worker on loopback.
-  return {
-    kind: 'sts',
-    environment: sender.environment === 'production' ? 'production' : 'staging',
-  };
+  if (sender.environment === 'production') {
+    return { kind: 'sts', environment: 'production', issuer: STS_ISSUERS.production };
+  }
+  // Local development sends to the local Worker on loopback, and that Worker verifies only the
+  // loopback issuer `sts-local` serves, never the hosted staging STS.
+  return { kind: 'sts', environment: 'staging', issuer: LOCAL_STS_ISSUER };
 }
 
 /** Reported once per switch and reason per process: decide and the table reads are hot paths. */
@@ -141,7 +149,7 @@ export function createGatewayAutoRoutingSender(
     // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the STS
     // contracts or the Vercel OIDC exchange on the decide and routing-table paths.
     const { autoRoutingSenderToken } = await import('./auto-routing-sender-sts');
-    const read = await autoRoutingSenderToken(edge.environment, route, signal);
+    const read = await autoRoutingSenderToken(edge.issuer, route, signal);
     switch (read.kind) {
       case 'token':
         return { kind: 'sts', authorization: `Bearer ${read.token}` };

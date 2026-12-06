@@ -247,7 +247,12 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
       cache: null,
       contentType: 'application/json',
     });
-    expect((await send(vars, { body: OTHER_KIND_BODY, credentials })).status).toBe(403);
+    const otherKind = await send(vars, { body: OTHER_KIND_BODY, credentials });
+    expect(otherKind.status).toBe(403);
+    expect(otherKind.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${LOW_BALANCE_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+    );
+    expect(otherKind.headers.get('cache-control')).toBe('no-store');
     expect({
       dispatches: dispatchCore.mock.calls.length,
       counterReads: readCounter.mock.calls.length,

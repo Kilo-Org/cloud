@@ -1,5 +1,6 @@
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FIRST_LOAD_DEADLINE_MS } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 import { createHttpSecrets, type IdentityTokenSource } from '../src/http';
 
@@ -224,6 +225,41 @@ describe('createHttpSecrets', () => {
     expect(error).toMatchObject({ reason: 'denied', retryable: false });
     expect(invalidate).toHaveBeenCalledWith('identity-token');
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws a retryable timeout instead of a denial when a confirmed retry passes the deadline', async () => {
+    const invalidate = vi.fn(async () => {
+      // The source dropped the token, but only as the attempt's deadline passed.
+      vi.setSystemTime(NOW + FIRST_LOAD_DEADLINE_MS);
+      return true;
+    });
+    const getIdentityToken = Object.assign(() => 'identity-token', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      json({ status: 'denied', reason: 'identity_rejected' }, 401)
+    );
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    // The failure wakes the cold read by itself; no timer needs to fire past the deadline.
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the second refused identity to the source before keeping the denial', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      json({ status: 'denied', reason: 'identity_rejected' }, 401)
+    );
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'denied', retryable: false });
+    expect(invalidate.mock.calls).toEqual([['identity-1'], ['identity-2']]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it('maps 403 to a non-retryable failure', async () => {

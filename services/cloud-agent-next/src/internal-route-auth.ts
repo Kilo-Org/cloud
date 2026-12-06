@@ -22,6 +22,7 @@ import {
   BALANCE_BYPASS,
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
+  ORG_PENDING_INTERACTIONS_FORWARD,
   checkInternalApiKey,
   logMisconfigured,
   logStsRefusal,
@@ -224,6 +225,9 @@ export function internalResourceMetadata(env: Env): Response | null {
   ) {
     for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);
     scopes.add(BALANCE_BYPASS.scope);
+  }
+  if (env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
+    scopes.add(ORG_PENDING_INTERACTIONS_FORWARD.scope);
   }
   if (scopes.size === 0) return null;
   const config = stsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);

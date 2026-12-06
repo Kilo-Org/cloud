@@ -151,7 +151,8 @@ function workerCallerToken(
     try {
       const token = await workerServiceTokensFor(binding).get(
         { audience: 'uts', scope },
-        waitUntil === undefined ? undefined : { waitUntil }
+        waitUntil === undefined ? undefined : { waitUntil },
+        { signal }
       );
       signal.throwIfAborted();
       return { status: 'ok', token };

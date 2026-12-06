@@ -216,7 +216,11 @@ export async function callbackAuth(
     }
     return hasLegacyToken
       ? { kind: 'headers', headers: stored, legacyWebhook: true }
-      : { kind: 'unavailable', reason: 'webhook_callback_capability_unavailable' };
+      : {
+          kind: 'unavailable',
+          reason: 'webhook_callback_capability_unavailable',
+          terminal: true,
+        };
   }
   const mode =
     webhookAuth ??

@@ -485,6 +485,34 @@ describe('code review worker client, sts', () => {
     }
   });
 
+  test('keeps the deadline through the response body, and cancels it on timeout', async () => {
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
+    jest.useFakeTimers();
+    try {
+      const cancel = jest.fn().mockResolvedValue(undefined);
+      mockFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: { cancel },
+        // The headers arrived in time; the body never finishes.
+        json: () => Promise.withResolvers<unknown>().promise,
+      } as unknown as Response);
+
+      const outcome = ACTIONS.statusRead.call(client).catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(10_000);
+      const error = await outcome;
+
+      expect(error).toMatchObject({
+        message: 'Request timeout after 10000ms',
+        code: 'CODE_REVIEW_WORKER_TIMEOUT',
+      });
+      expect(client.isCodeReviewWorkerTimeout(error)).toBe(true);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('a connection refusal is not reported as a timeout', async () => {
     const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8789'), {

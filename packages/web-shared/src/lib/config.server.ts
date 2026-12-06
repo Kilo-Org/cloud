@@ -415,7 +415,11 @@ export const SECURITY_AUTO_ANALYSIS_SENDER_AUTH = getEnvVariable(
 export const MODEL_EVAL_INGEST_SENDER_AUTH = getEnvVariable('MODEL_EVAL_INGEST_SENDER_AUTH');
 export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
 export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
-export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
+// The web app's edge to the notifications Worker, live on STS in Vercel production. A stale or
+// missing switch cannot return that deployment to the shared secret.
+export const NOTIFICATIONS_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('NOTIFICATIONS_SENDER_AUTH')
+);
 // The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
 // registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
 // NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build. Vercel

@@ -8,6 +8,7 @@ import { extractBearerToken } from '@kilocode/worker-utils';
 import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { logger } from './util/logger';
 import { readKiloChatSecret } from './secrets';
 
@@ -18,6 +19,9 @@ export type AuthContext = {
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
+
+/** Seconds a client waits before it retries while STS cannot serve the signer. */
+const SIGNER_RETRY_AFTER_SECONDS = 5;
 
 /**
  * The UTS contract of the public user routes (`/v1/*`). The chat client sends one token for every
@@ -77,11 +81,25 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
       return c.json({ error: 'Unauthorized' }, 401);
     }
 
+    // The STS client holds the bundle for its short TTL, so a rotated or withdrawn signer
+    // reaches this check; a verifier-side per-isolate cache would pin the first value.
+    let secret: string;
     try {
-      // The STS client holds the bundle for its short TTL, so a rotated or withdrawn signer
-      // reaches this check; a verifier-side per-isolate cache would pin the first value.
-      const secret = await readKiloChatSecret(c.env, 'NEXTAUTH_SECRET', ctx);
-      if (secret === '') return c.json({ error: 'Unauthorized' }, 401);
+      secret = await readKiloChatSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    } catch (error) {
+      // A bundle STS did not serve is an outage to retry, not an invalid bearer. Missing,
+      // ungranted and denied values stay 401: waiting cannot fix them.
+      if (error instanceof SecretUnavailableError && error.retryable) {
+        logger.warn('signer temporarily unavailable', { reason: error.reason });
+        return c.json({ error: 'Signer is temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+          'retry-after': String(SIGNER_RETRY_AFTER_SECONDS),
+        });
+      }
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    if (secret === '') return c.json({ error: 'Unauthorized' }, 401);
+    try {
       const auth = await verifyKiloBearerAgainstCurrentPepper({
         token,
         nextAuthSecret: secret,

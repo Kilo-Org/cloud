@@ -96,15 +96,16 @@ export async function writeGraderUsage(
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
+  const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
   // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
   // `web:usage.benchmark-grader.record` STS token.
   const credential = await resolveWebInternalCredential(
     productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
     STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
-    () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)
+    () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
+    url
   );
   if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
-  const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
   return recordLlmUsage(
     usage,
     credential.kind === 'sts'

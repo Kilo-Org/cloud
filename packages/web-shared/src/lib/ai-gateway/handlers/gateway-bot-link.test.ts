@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from '@jest/globals';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
 
 let mockAppUrl = '';
@@ -14,7 +14,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   STS_URL: jest.requireActual('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceTokenFrom: jest.fn(),
+  stsServiceTokenWithin: jest.fn(),
 }));
 
 afterEach(() => {
@@ -28,7 +28,7 @@ it('uses a fresh Web validation decision and refuses an unavailable or ambiguous
     VERCEL_TARGET_ENV: undefined,
   });
   const fixtureToken = 'validator-test-token';
-  jest.mocked(stsServiceTokenFrom).mockResolvedValue(fixtureToken);
+  jest.mocked(stsServiceTokenWithin).mockResolvedValue(fixtureToken);
   const link: GatewayBotLink = {
     subject: 'linked-account',
     purpose: 'github-bot',
@@ -68,6 +68,11 @@ it('uses a fresh Web validation decision and refuses an unavailable or ambiguous
     outcome = { status: 503, body: { valid: true } };
     expect(await validateGatewayBotLink(link)).toBeNull();
     expect(requests).toEqual([link, link, link, link]);
+    expect(jest.mocked(stsServiceTokenWithin)).toHaveBeenCalledWith(
+      'http://localhost:8825',
+      { audience: 'web', scope: 'web:bot-link.validate' },
+      { timeoutMs: 2_000 }
+    );
   } finally {
     const closed = once(server, 'close');
     server.close();
@@ -82,7 +87,7 @@ it('never consults an override origin in production mode', async () => {
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
   });
-  jest.mocked(stsServiceTokenFrom).mockResolvedValue('validator-test-token');
+  jest.mocked(stsServiceTokenWithin).mockResolvedValue('validator-test-token');
   const fetched: string[] = [];
   const fetchMock = jest.fn(async (url: string | URL) => {
     fetched.push(String(url));

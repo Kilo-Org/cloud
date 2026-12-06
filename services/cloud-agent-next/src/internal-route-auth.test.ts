@@ -20,7 +20,10 @@ import {
   type TestSigner,
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
-import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+} from './internal-service-auth.js';
 import type { Env } from './types.js';
 
 const SECRET = 'test-internal-secret';
@@ -55,6 +58,7 @@ type TestEnv = {
   INTERNAL_API_SECRET?: string;
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
+  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS?: Env['STS'];
 };
@@ -198,6 +202,17 @@ describe('requireInternalApi in production', () => {
       scopes_supported: expect.arrayContaining(
         Object.values(INTERNAL_ROUTES).map(route => route.scope)
       ),
+    });
+  });
+
+  it('advertises the org pending-interactions forward scope when its read mode is enabled', async () => {
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, {
+      ...PRODUCTION,
+      UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([ORG_PENDING_INTERACTIONS_FORWARD.scope]),
     });
   });
 });

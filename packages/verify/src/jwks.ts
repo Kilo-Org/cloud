@@ -250,7 +250,12 @@ function jittered(ms: number): number {
 export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetCache {
   let set: KeySet | null = null;
   let refresh: Refresh = { state: 'idle' };
-  let unknownKidRefreshAt: number | null = null;
+  /**
+   * The last unknown-kid refresh: at most one per interval, and `confirmed` once a key-set read
+   * lands after it. Until then the key is not absent, only unreadable: a failed refresh must
+   * answer retryable failure, never a refused token.
+   */
+  let unknownKid: { attemptedAt: number; confirmed: boolean } | null = null;
   /** Numbers fetches and installs in the order they start. */
   let nextLoadId = 1;
 
@@ -327,6 +332,8 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       fail(done, now);
       return;
     }
+    // A successful key-set read after the unknown kid confirms the held set lacks it.
+    if (unknownKid !== null) unknownKid = { ...unknownKid, confirmed: true };
     if (refresh.state !== 'idle' && refresh.attempt.id === done.id) refresh = { state: 'idle' };
   }
 
@@ -426,7 +433,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       if (now >= set.refreshAt && attempt === null && !waiting) start(scope, now);
       if (held !== undefined) return held;
 
-      // Unknown kid on a fresh set: one refresh, at most once per interval.
+      // Unknown kid on a fresh set: one refresh, at most once per interval. The key is absent
+      // (401) only after a successful key-set read since the unknown kid; a failed refresh
+      // keeps answering the retryable failure through its cooldown instead.
       if (attempt !== null) {
         refreshFor ??= attempt.id;
         await sleep(scope, attempt.startedAt + JWKS_FETCH_TIMEOUT_MS);
@@ -437,14 +446,11 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           ? unavailable(now)
           : { status: 'unknown_kid' };
       }
-      if (
-        unknownKidRefreshAt !== null &&
-        now - unknownKidRefreshAt < UNKNOWN_KID_REFRESH_INTERVAL_MS
-      ) {
-        return { status: 'unknown_kid' };
+      if (unknownKid !== null && now - unknownKid.attemptedAt < UNKNOWN_KID_REFRESH_INTERVAL_MS) {
+        return unknownKid.confirmed ? { status: 'unknown_kid' } : unavailable(now);
       }
       if (waiting) return unavailable(now);
-      unknownKidRefreshAt = now;
+      unknownKid = { attemptedAt: now, confirmed: false };
       refreshFor = start(scope, now).id;
     }
   }
@@ -467,8 +473,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     cold: () => set === null,
     install(keys, keyAges, fetchedAt, now) {
       const loaded = load(keys, keyAges, fetchedAt, nextLoadId++);
-      if (hold(loaded, now) && refresh.state === 'failed' && fresh(loaded, now)) {
-        refresh = { state: 'idle' };
+      if (hold(loaded, now) && fresh(loaded, now)) {
+        if (unknownKid !== null) unknownKid = { ...unknownKid, confirmed: true };
+        if (refresh.state === 'failed') refresh = { state: 'idle' };
       }
     },
     prefetch(scope) {

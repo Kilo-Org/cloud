@@ -246,6 +246,37 @@ export function createServiceTokenVerifier() {
 export const verifyServiceToken = createServiceTokenVerifier();
 
 /**
+ * The refusal headers that must reach the HTTP answer even when the refusal is thrown out of a
+ * tRPC procedure. The challenge, retry hint and no-store directive are facts about the credential,
+ * not about the procedure envelope.
+ */
+export function serviceTokenRefusalCause(response: Response): {
+  kind: 'service_token_refused';
+  headers: Record<string, string>;
+} {
+  const headers: Record<string, string> = {};
+  for (const name of ['www-authenticate', 'retry-after', 'cache-control']) {
+    const value = response.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  return { kind: 'service_token_refused', headers };
+}
+
+/** Reads the headers `serviceTokenRefusalCause` put on a thrown error's cause. */
+export function serviceTokenRefusalHeaders(cause: unknown): Record<string, string> | null {
+  if (typeof cause !== 'object' || cause === null) return null;
+  if (!('kind' in cause) || cause.kind !== 'service_token_refused') return null;
+  if (!('headers' in cause)) return null;
+  const headers: unknown = cause.headers;
+  if (typeof headers !== 'object' || headers === null) return null;
+  const found: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (typeof value === 'string') found[name] = value;
+  }
+  return found;
+}
+
+/**
  * How a requested balance bypass (`x-skip-balance-check: true`) was decided:
  * - `legacy`: the pre-phase-4 shared-secret comparison decided it, unchanged;
  * - `sts`: a valid `balance.bypass` token in its own header admitted it;

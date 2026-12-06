@@ -77,7 +77,8 @@ const identitiesSchema = z.strictObject({
 
 function localCaller(request: Request, env: LocalEnv): string | null {
   const credentials = identitiesSchema.parse(JSON.parse(env.LOCAL_STS_IDENTITIES));
-  const match = /^Bearer (web|ai-gateway|dev-stack|cloud-agent-next)\.([A-Za-z0-9_-]{43})$/.exec(
+  // The scheme is case-insensitive (RFC 9110); the caller name and key stay case-sensitive.
+  const match = /^bearer\s+(web|ai-gateway|dev-stack|cloud-agent-next)\.([A-Za-z0-9_-]{43})$/i.exec(
     request.headers.get('authorization') ?? ''
   );
   if (!match) return null;
@@ -104,7 +105,12 @@ export default {
       return new Response(null, { status: 404 });
     }
     const caller = localCaller(request, env);
-    if (caller === null) return new Response(null, { status: 401 });
+    if (caller === null) {
+      // The same refusal the hosted broker answers, so a client sees one 401 shape from either.
+      return url.pathname === STS_TOKEN_HTTP_PATH
+        ? mintResponse({ status: 'identity_rejected' })
+        : bundleResponse({ status: 'denied', reason: 'identity_rejected' });
+    }
     const config = readConfig(env);
     const raw = await readCappedText(request, 8192);
     if (raw === null) return new Response(null, { status: 413 });

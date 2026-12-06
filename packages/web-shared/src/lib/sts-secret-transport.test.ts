@@ -155,6 +155,67 @@ describe('createStsSecretReader', () => {
     };
   }
 
+  const production = {
+    runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+    stsUrl: STS_ISSUERS.production,
+  };
+
+  function bundleValues(etag: string, values: Record<string, string>) {
+    return { etag, fetchedAt: new Date().toISOString(), stale: false, values };
+  }
+
+  it('validates the required names and serves the requested value from one getMany read', async () => {
+    const secrets: Secrets = {
+      // A background refresh could serve this later bundle; the read below must not use it for a
+      // name the same `getMany` already delivered.
+      get: jest.fn(async () => 'from-a-later-bundle'),
+      getMany: jest.fn(async () =>
+        bundleValues('"etag-a"', { REQUIRED_NAME: 'required', INTERNAL_API_SECRET: DELIVERED })
+      ),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+
+    expect(secrets.getMany).toHaveBeenCalledWith(['REQUIRED_NAME', 'INTERNAL_API_SECRET'], {
+      waitUntil: expect.any(Function),
+    });
+    expect(secrets.get).not.toHaveBeenCalled();
+    expect(secrets.snapshot).not.toHaveBeenCalled();
+  });
+
+  it('refuses an incomplete snapshot as missing even when a rotation completes the name', async () => {
+    const secrets: Secrets = {
+      // The second call sees the rotated name. The snapshot validated now is still incomplete,
+      // so it must not become the checked version.
+      get: jest.fn(async () => 'rotated-required'),
+      getMany: jest.fn(async () => bundleValues('"etag-b"', { INTERNAL_API_SECRET: DELIVERED })),
+      snapshot: jest.fn(),
+    };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+
+    await expect(read('INTERNAL_API_SECRET')).rejects.toMatchObject({ reason: 'missing' });
+    await expect(read('INTERNAL_API_SECRET')).rejects.toMatchObject({ reason: 'missing' });
+
+    expect(secrets.get).toHaveBeenCalledWith('REQUIRED_NAME', {
+      waitUntil: expect.any(Function),
+    });
+    // The etag of the refused bundle was not cached, so the next read validates it again.
+    expect(secrets.getMany).toHaveBeenCalledTimes(2);
+  });
+
   it('drops the cause of an invalid STS response before rethrowing', async () => {
     const marker = 'synthetic-credential-marker';
     const secrets = fakeSecrets();

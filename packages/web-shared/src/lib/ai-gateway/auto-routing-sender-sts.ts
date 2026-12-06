@@ -1,5 +1,4 @@
 import 'server-only';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
 import {
   stsServiceTokenWithin,
   stsTokenFailure,
@@ -26,12 +25,12 @@ export type AutoRoutingTokenRead =
  * `waitUntil`, so a frozen instance still finishes the mint and a later request reads its token.
  */
 export async function autoRoutingSenderToken(
-  environment: StsEnvironment,
+  issuer: string,
   route: AutoRoutingSenderRoute,
   signal?: AbortSignal
 ): Promise<AutoRoutingTokenRead> {
   try {
-    const token = await stsServiceTokenWithin(environment, AUTO_ROUTING_SENDER_SCOPES[route], {
+    const token = await stsServiceTokenWithin(issuer, AUTO_ROUTING_SENDER_SCOPES[route], {
       signal,
     });
     return { kind: 'token', token };

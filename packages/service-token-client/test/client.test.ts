@@ -159,8 +159,10 @@ describe('first use', () => {
 
     controller.abort();
     expect(await read).toMatchObject({ reason: 'unavailable' });
-    expect(added).toHaveBeenCalledTimes(1);
-    expect(removed).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    // The read's own listener and the waiting timer's each left when it returned.
+    expect(added.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(removed.mock.calls.length).toBe(added.mock.calls.length);
     // The pending attempt was handed over at launch; aborting must not hand it over again.
     expect(waitUntil).toHaveBeenCalledTimes(1);
 
@@ -248,6 +250,58 @@ describe('renewal', () => {
     expect(await settle(renewal)).toBe('web:sts.canary#2');
     expect(transport).toHaveBeenCalledTimes(2);
     expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
+  });
+
+  it('aborting a blocking renewal wait rejects without waiting for the renewal', async () => {
+    const hanging: Answer = () => Promise.withResolvers<MintResult>().promise;
+    const { transport } = scripted(issueAll(), hanging);
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    await vi.advanceTimersByTimeAsync(241_000);
+    const controller = new AbortController();
+    const read = tokens.get(WEB, undefined, { signal: controller.signal }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    // The read serves #1 and blocks on the renewal it started; it has no lifetime extension.
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    controller.abort();
+    // Without the abort it would wait out the renewal's 10 s attempt timeout and keep-alive.
+    expect(await read).toMatchObject({ reason: 'unavailable' });
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#1');
+  });
+
+  it('extends the backoff with a late Retry-After from the attempt that timed out', async () => {
+    const late = Promise.withResolvers<MintResult>();
+    const { transport } = scripted(() => late.promise, () => ({
+      status: 'unavailable',
+      retryAfterSeconds: 1,
+    }));
+    const tokens = client(transport);
+
+    expect((await settleError(tokens.get(WEB), ATTEMPT_TIMEOUT_MS + 100)).reason).toBe(
+      'unavailable'
+    );
+    // Past the timed-out attempt's own backoff (2 s, less up to 25 % jitter).
+    await vi.advanceTimersByTimeAsync(3_000);
+    late.resolve({ status: 'unavailable', retryAfterSeconds: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The late answer pushes the next attempt out instead of starting one now.
+    const waiting = await settleError(tokens.get(WEB), 100);
+    expect(waiting.reason).toBe('unavailable');
+    expect(waiting.retryAfterSeconds).toBeGreaterThanOrEqual(29);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const failed = await settleError(tokens.get(WEB));
+    expect(failed.reason).toBe('unavailable');
+    // Not a second failure: the next backoff is the second failure's 4 s, not the third's 8 s.
+    expect(failed.retryAfterSeconds).toBeLessThanOrEqual(4);
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('fails instead of serving a token that a slow renewal let expire', async () => {

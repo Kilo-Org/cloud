@@ -6,7 +6,7 @@ import {
   type ServiceTokenRequest,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { deploymentStsIdentity } from './sts-deployment-identity';
 
@@ -58,11 +58,13 @@ export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest
   return clientFor(issuer).get(request, lifetime);
 }
 
-/** The loopback STS a local run names in `STS_URL`; `null` when it names none or another issuer. */
-const LOOPBACK_STS_ISSUER = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
-
+/**
+ * The loopback STS a local run names in `STS_URL`; `null` when it names another issuer. Only
+ * `LOCAL_STS_ISSUER` is served by `sts-local` and verified by the local receivers' identity
+ * (`sts-local-identity.ts`), so no other loopback port is a usable issuer.
+ */
 export function localStsIssuer(): string | null {
-  return LOOPBACK_STS_ISSUER.test(STS_URL) ? STS_URL : null;
+  return STS_URL === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
 }
 
 /** A `development` STS read without the loopback issuer its receiver verifies: never production. */

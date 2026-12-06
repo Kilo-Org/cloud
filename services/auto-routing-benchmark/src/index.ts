@@ -153,7 +153,7 @@ registerCaseInferenceRoutes(app);
 // The RFC 9728 document the STS challenge names, public while an STS receiver is configured.
 // Otherwise the request continues to the guard below, exactly as before this route existed.
 app.use(RESOURCE_METADATA_PATH, async (c, next) => {
-  const metadata = c.req.method === 'GET' ? protectedResourceMetadata(c.env) : null;
+  const metadata = c.req.method === 'GET' ? await protectedResourceMetadata(c.env) : null;
   if (metadata !== null) return metadata;
   await next();
 });

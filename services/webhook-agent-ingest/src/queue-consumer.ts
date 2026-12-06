@@ -39,6 +39,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   CloudAgentCredentialRefusedError,
+  CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
 import { executionCallbackAcceptance } from './util/callback-sts';
@@ -807,8 +808,12 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         attempt: message.attempts,
       });
-      if (prepareRetryDelaySeconds === undefined) message.retry();
-      else message.retry({ delaySeconds: prepareRetryDelaySeconds });
+      const retryDelaySeconds =
+        error instanceof CloudAgentCredentialUnavailableError
+          ? error.retryAfterSeconds
+          : prepareRetryDelaySeconds;
+      if (retryDelaySeconds === undefined) message.retry();
+      else message.retry({ delaySeconds: retryDelaySeconds });
       return;
     }
 

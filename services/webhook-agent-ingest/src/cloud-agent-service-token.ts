@@ -30,6 +30,17 @@ export class CloudAgentCredentialRefusedError extends Error {
 }
 
 /**
+ * STS could not serve the credential right now. The retry hint travels with the error so the queue
+ * consumer retries on STS's schedule instead of a generic message delay.
+ */
+export class CloudAgentCredentialUnavailableError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super('Cloud Agent service credentials are temporarily unavailable');
+    this.name = 'CloudAgentCredentialUnavailableError';
+  }
+}
+
+/**
  * The bearer for one Cloud Agent action. A held token is a memory read; a cold one mints within
  * the client's attempt timeout, with `waitUntil` keeping the invocation alive for a renewal.
  */
@@ -48,5 +59,5 @@ export async function cloudAgentServiceBearer(
     });
     throw new CloudAgentCredentialRefusedError(read.reason, read.deniedReason);
   }
-  throw new Error('Cloud Agent service credentials are temporarily unavailable');
+  throw new CloudAgentCredentialUnavailableError(read.retryAfterSeconds ?? 5);
 }

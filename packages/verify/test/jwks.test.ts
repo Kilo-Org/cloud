@@ -324,6 +324,23 @@ describe('unknown kid', () => {
     });
   });
 
+  it('keeps answering 503 for an unknown kid while its failed refresh cools down', async () => {
+    h.stsJwks.mode = 'fail';
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    // The refresh failed, so the set never confirmed the kid is absent: the next request must
+    // retry later, not refuse the token as unknown.
+    expect(await verifyWith(stranger)).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'jwks_unavailable',
+    });
+    expect(h.stsJwks.calls).toBe(2);
+  });
+
   it('does not refresh twice for an unknown kid at a cold start', async () => {
     const fresh = await harness();
     h = fresh;
@@ -344,9 +361,10 @@ describe('unknown kid', () => {
     }
     advance(JWKS_FETCH_TIMEOUT_MS);
     const settled = await Promise.all(results);
-    // The cold fetch and the one unknown-kid refresh; nothing else in 3 minutes.
+    // The cold fetch and the one unknown-kid refresh; nothing else in 3 minutes. The refresh
+    // never landed, so its requests answer the retryable failure, never an absent key.
     expect(h.stsJwks.calls).toBe(2);
-    expect(settled.slice(1).every(r => !r.ok && r.reason === 'unknown_kid')).toBe(true);
+    expect(settled.slice(1).every(r => !r.ok && r.reason === 'jwks_unavailable')).toBe(true);
   });
 });
 

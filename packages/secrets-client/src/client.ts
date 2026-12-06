@@ -287,6 +287,14 @@ export function createSecrets(
   }
 
   /**
+   * A stale bundle past the 24-hour limit never serves. A read must refresh it instead of
+   * fast-pathing to `usable()`, which would fail until the next revalidation age came round.
+   */
+  function pastStaleLimit(bundle: CachedBundle, at: number): boolean {
+    return bundle.stale && at - Date.parse(bundle.fetchedAt) >= MAX_STALE_MS;
+  }
+
+  /**
    * Every exit, return or throw, hands this read's unanswered attempts to its own `waitUntil`,
    * each for at most `KEEP_ALIVE_MS`: a call whose request ends is cancelled, and STS may already
    * have written the delivery it answers. Another request's attempt is never handed over. Every
@@ -361,7 +369,10 @@ export function createSecrets(
         case 'ready': {
           const bundle = cache.bundle;
           const age = at - bundle.receivedAt;
-          if (age < REVALIDATE_AFTER_MS) return bundle;
+          // A stale bundle past the 24-hour limit refreshes now: fast-pathing to `usable()` would
+          // refuse it for up to a revalidation age, even after STS recovered.
+          const pastLimit = pastStaleLimit(bundle, at);
+          if (!pastLimit && age < REVALIDATE_AFTER_MS) return bundle;
           const fetch = cache.fetch;
           switch (fetch.state) {
             case 'idle':
@@ -383,7 +394,7 @@ export function createSecrets(
                 timeOut(fetch);
                 continue;
               }
-              if (fetch.failure === null && age >= CACHE_TTL_MS) {
+              if (pastLimit || (fetch.failure === null && age >= CACHE_TTL_MS)) {
                 await waitFor(owned, timesOutAt);
                 continue;
               }

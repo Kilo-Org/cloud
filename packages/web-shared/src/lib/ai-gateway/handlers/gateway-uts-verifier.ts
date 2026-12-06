@@ -9,7 +9,11 @@ import { createVerifier, type Verifier } from '@kilocode/verify';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
-import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  localStsIssuer,
+  stsServiceToken,
+  stsServiceTokenFrom,
+} from '@kilocode/web-shared/lib/sts-service-tokens';
 import { httpsBotKeyLookup, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 import {
   utsBotKeyLookupPort,
@@ -40,12 +44,21 @@ function configureVerifier(): Verifier<true> | null {
   // An org bot key is a first-party operator credential: UTS grants no other workload its
   // lookup. A local run reads the same route through its loopback STS stand-in, so keys minted by
   // the local UTS are accepted instead of refused as `bot_key_not_accepted`.
-  // A local run names its loopback STS in STS_URL; the loopback issuer is the local default.
-  const localStsIssuer = process.env.STS_URL ?? LOCAL_STS_ISSUER;
-  const botKeyToken = (request: Parameters<typeof stsServiceToken>[1]) =>
-    environment === 'development'
-      ? stsServiceTokenFrom(localStsIssuer, request)
-      : stsServiceToken(environment, request);
+  //
+  // A local run mints from `sts-local`'s issuer only: `LOCAL_STS_ISSUER` when STS_URL is unset or
+  // empty, otherwise the same issuer `localStsIssuer()` admits. An unset value must not become the
+  // empty string (a relative `/v1/token`), and another loopback port or a hosted STS is refused
+  // rather than presenting a token no local receiver verifies.
+  let botKeyToken: (request: Parameters<typeof stsServiceToken>[1]) => Promise<string>;
+  if (environment === 'development') {
+    const configured = process.env.STS_URL;
+    const botKeyIssuer =
+      configured === undefined || configured === '' ? LOCAL_STS_ISSUER : localStsIssuer();
+    if (botKeyIssuer === null) return null;
+    botKeyToken = request => stsServiceTokenFrom(botKeyIssuer, request);
+  } else {
+    botKeyToken = request => stsServiceToken(environment, request);
+  }
   const botKeys = {
     lookup: utsBotKeyLookupPort(
       httpsBotKeyLookup(issuer, () => botKeyToken(STS_UTS_BOT_KEY_LOOKUP))

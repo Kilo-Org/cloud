@@ -36,6 +36,7 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { logSafely } from './diagnostics';
 
 /**
@@ -93,15 +94,16 @@ function tokensFor(binding: MintBinding): ServiceTokens {
  */
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
-function verifierFor(stsUrl: string, environment: StsEnvironment, origin: string): Verifier<false> {
-  const key = `${stsUrl}|${environment}|${origin}`;
+function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<false> {
+  const key = `${stsUrl}|${environment}`;
   if (verifier?.key !== key) {
     verifier = {
       key,
       instance: createVerifier({
         audience: USAGE_INGEST_CANARY_TOKEN.audience,
         environment,
-        resourceMetadataUrl: `${origin}/.well-known/oauth-protected-resource`,
+        resourceMetadataUrl:
+          `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${RESOURCE_METADATA_PATH}`,
         sts: { issuer: stsUrl, jwks: httpJwksSource(stsUrl) },
       }),
     };
@@ -169,11 +171,11 @@ export async function handleStsCanaryVerify(
     if (ctx === undefined) void promise;
     else ctx.waitUntil(promise);
   };
-  const result = await verifierFor(
-    configured.stsUrl,
-    configured.environment,
-    new URL(request.url).origin
-  ).verify(request, { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope }, { waitUntil });
+  const result = await verifierFor(configured.stsUrl, configured.environment).verify(
+    request,
+    { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope },
+    { waitUntil }
+  );
   const run = runIdOf(request);
   if (!result.ok) {
     logSafely('warn', () => ({

@@ -648,7 +648,8 @@ describe('createSecrets', () => {
     const transport = vi.fn<Transport>();
     transport
       .mockResolvedValueOnce({ ...ok(), stale: true, fetchedAt })
-      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt));
+      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt))
+      .mockResolvedValueOnce(unavailable(30));
     const secrets = createSecrets(transport);
 
     expect(await secrets.get(SECRET)).toBe('ae-token');
@@ -657,11 +658,33 @@ describe('createSecrets', () => {
     await advance(0);
     expect((await secrets.snapshot()).stale).toBe(true);
 
-    // The confirmation reset receivedAt; fetchedAt is what keeps the 24 hour limit.
+    // The confirmation reset receivedAt; fetchedAt is what keeps the 24 hour limit. The expired
+    // bundle refreshes, and that refresh fails, so the stale copy still never serves.
     await advance(60);
     const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][0]).toEqual({ ifNoneMatch: ETAG_1 });
+  });
+
+  it('refreshes a stale bundle past the 24 hour limit instead of fast-pathing to its refusal', async () => {
+    const fetchedAt = new Date(Date.now() - (24 * 60 * 60 * 1000 - 5 * 60 * 1000)).toISOString();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce({ ...ok(), stale: true, fetchedAt })
+      .mockResolvedValueOnce(notModified(ETAG_1, true, fetchedAt))
+      .mockResolvedValueOnce(ok(ETAG_2, 'recovered-token'));
+    const secrets = createSecrets(transport);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(241);
+    // The 304 resets the receipt age, so the bundle would fast-path for another 4 minutes.
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(60);
+    // Past the 24 hour limit the read refreshes at once and takes the fresh bundle STS sends.
+    expect(await secrets.get(SECRET)).toBe('recovered-token');
+    expect(transport).toHaveBeenCalledTimes(3);
   });
 
   it('refuses a cold-start stale bundle older than the 24 hour limit', async () => {

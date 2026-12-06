@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_O11Y_API_METRICS_WRITE,
+} from '@kilocode/sts-contracts';
 
 // `stsServiceTokenIfHeldFrom` over the real `createHttpServiceTokens` client: only the network
 // (the STS mint call) and the Vercel identity are faked. A held token must come back as a token,
@@ -166,12 +170,19 @@ describe('stsCallerToken', () => {
   });
 
   test('development mints only from the loopback issuer STS_URL names', async () => {
-    const loopback = 'http://localhost:8790';
-    const { stsCallerToken } = await freshWithStsUrl(loopback);
+    const { stsCallerToken } = await freshWithStsUrl(LOCAL_STS_ISSUER);
     await expect(stsCallerToken('development', STS_O11Y_API_METRICS_WRITE)).resolves.toBe(
       'held-token-1'
     );
-    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${loopback}/v1/token`);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_STS_ISSUER}/v1/token`);
+  });
+
+  test('development refuses another loopback port', async () => {
+    const { stsCallerToken } = await freshWithStsUrl('http://localhost:8790');
+    await expect(stsCallerToken('development', STS_O11Y_API_METRICS_WRITE)).rejects.toMatchObject({
+      name: 'StsCallerConfigError',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test('production mints from production STS whatever STS_URL says', async () => {

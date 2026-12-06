@@ -15,7 +15,7 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceToken: jest.fn(),
+  stsServiceTokenWithin: jest.fn(),
 }));
 
 jest.mock('@vercel/functions', () => ({
@@ -38,7 +38,7 @@ import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/km
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { BYOK_DATA_KEY_CACHE_TTL_SECONDS } from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   readBodyText,
   readJsonBody,
@@ -154,7 +154,7 @@ afterEach(() => {
 });
 
 describe('BYOK KMS STS sender', () => {
-  const mint = jest.mocked(stsServiceToken);
+  const mint = jest.mocked(stsServiceTokenWithin);
   const readLegacy = jest.fn(async () => 'unused-fixture');
 
   beforeEach(() => {
@@ -176,8 +176,16 @@ describe('BYOK KMS STS sender', () => {
     await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-test');
 
     expect(mint.mock.calls).toEqual([
-      ['production', { audience: 'byok-kms', scope: 'byok-kms:envelope.create' }],
-      ['production', { audience: 'byok-kms', scope: 'byok-kms:envelope.decrypt' }],
+      [
+        'production',
+        { audience: 'byok-kms', scope: 'byok-kms:envelope.create' },
+        { signal: expect.any(AbortSignal) },
+      ],
+      [
+        'production',
+        { audience: 'byok-kms', scope: 'byok-kms:envelope.decrypt' },
+        { signal: expect.any(AbortSignal) },
+      ],
     ]);
     expect(
       calls.map(({ url, init }) => [url.pathname, new Headers(init.headers).get('authorization')])
@@ -283,9 +291,13 @@ describe('BYOK KMS STS sender', () => {
     const started = Promise.withResolvers<void>();
     const clock = jest.spyOn(Date, 'now').mockReturnValue(0);
     const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    mint.mockImplementation(() => {
+    mint.mockImplementation((_issuer, _request, options) => {
       started.resolve();
-      return Promise.withResolvers<string>().promise;
+      const pending = Promise.withResolvers<string>();
+      options?.signal?.addEventListener('abort', () => pending.reject(options.signal?.reason), {
+        once: true,
+      });
+      return pending.promise;
     });
     try {
       const request = createByokDataKey({ context, actorUserId });
@@ -314,7 +326,7 @@ describe('BYOK KMS STS sender', () => {
 });
 
 describe('BYOK KMS sender switch', () => {
-  const mint = jest.mocked(stsServiceToken);
+  const mint = jest.mocked(stsServiceTokenWithin);
   const readLegacy = jest.fn(async (_name: string, _envValue: string) => 'legacy-token');
 
   beforeEach(() => {
@@ -342,8 +354,16 @@ describe('BYOK KMS sender switch', () => {
       await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-test');
 
       expect(mint.mock.calls).toEqual([
-        ['production', { audience: 'byok-kms', scope: 'byok-kms:envelope.create' }],
-        ['production', { audience: 'byok-kms', scope: 'byok-kms:envelope.decrypt' }],
+        [
+          'production',
+          { audience: 'byok-kms', scope: 'byok-kms:envelope.create' },
+          { signal: expect.any(AbortSignal) },
+        ],
+        [
+          'production',
+          { audience: 'byok-kms', scope: 'byok-kms:envelope.decrypt' },
+          { signal: expect.any(AbortSignal) },
+        ],
       ]);
       expect(calls.map(({ init }) => new Headers(init.headers).get('authorization'))).toEqual([
         'Bearer create-fixture',

@@ -2,7 +2,11 @@ import { SELF, createExecutionContext, env, runInDurableObject } from 'cloudflar
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, vi } from 'vitest';
-import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
+  STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { MAX_PAYLOAD_SIZE } from '../../src/util/constants';
 import { triggerConfig } from '../../src/db/sqlite-schema';
@@ -628,6 +632,37 @@ describe('Hono Routes', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ success: true });
       expect(Date.now() - started).toBeLessThan(5_000);
+    });
+  });
+
+  describe('protected resource metadata in development', () => {
+    const metadataUrl = 'http://localhost/.well-known/oauth-protected-resource';
+
+    it('serves only the callback scope when its receiver admits STS', async () => {
+      const response = await webhookWorker.fetch(
+        new Request(metadataUrl),
+        {
+          ENVIRONMENT: 'development',
+          EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
+          STS_ENVIRONMENT: 'production',
+        } as Env,
+        createExecutionContext()
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        resource: 'https://hooks.kilosessions.ai',
+        scopes_supported: [STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK.scope],
+      });
+    });
+
+    it('answers 404 when the legacy control API is the only resource', async () => {
+      const response = await webhookWorker.fetch(
+        new Request(metadataUrl),
+        { ENVIRONMENT: 'development' } as Env,
+        createExecutionContext()
+      );
+      expect(response.status).toBe(404);
     });
   });
 });

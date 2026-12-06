@@ -167,6 +167,23 @@ describe('callbackAuth', () => {
     }
   );
 
+  it('treats a legacy webhook job without its stored token as terminal', async () => {
+    const STS = mintBinding();
+    expect(
+      await callbackAuth(
+        { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'legacy' },
+        { url: WEBHOOK_URL, headers: {} },
+        undefined,
+        'legacy'
+      )
+    ).toEqual({
+      kind: 'unavailable',
+      reason: 'webhook_callback_capability_unavailable',
+      terminal: true,
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
   it('sends the STS bearer and preserves the webhook execution capability', async () => {
     const STS = mintBinding();
     const target = {

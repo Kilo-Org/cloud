@@ -86,7 +86,7 @@ const env = {
   INTERNAL_API_SECRET_PROD: {
     get: async () => 'classifier-token',
   },
-  KILO_WEB_API_BASE_URL: 'https://web.example.test',
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   AUTO_ROUTING_CONFIG: {
     get: configGet,
     delete: configDelete,

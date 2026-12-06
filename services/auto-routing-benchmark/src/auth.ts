@@ -219,8 +219,29 @@ export type AdminCredentialEnv = {
  * `GET /.well-known/oauth-protected-resource` (RFC 9728): the metadata the STS challenge names,
  * from configuration and code only; null when the STS environment is not configured.
  */
-export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
-  return metadataReceiver.stsProtectedResourceMetadata(env);
+export async function protectedResourceMetadata(
+  env: Env & AdminCredentialEnv
+): Promise<Response | null> {
+  const response = metadataReceiver.stsProtectedResourceMetadata(env);
+  // A non-production deployment refuses caseAdmit with 500, so it must not advertise a scope no
+  // route here can use.
+  if (response === null || env.STS_ENVIRONMENT === 'production') return response;
+  const document: unknown = await response.json();
+  if (typeof document !== 'object' || document === null || !('scopes_supported' in document)) {
+    return response;
+  }
+  const scopes = document.scopes_supported;
+  if (!Array.isArray(scopes)) return response;
+  const scopesSupported: unknown[] = scopes;
+  return Response.json(
+    {
+      ...document,
+      scopes_supported: scopesSupported.filter(
+        scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope
+      ),
+    },
+    { headers: response.headers }
+  );
 }
 
 /**

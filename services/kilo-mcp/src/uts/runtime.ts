@@ -75,7 +75,8 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
         try {
           const token = await workerServiceTokensFor(config.sts).get(
             { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
-            waitUntil ? { waitUntil } : undefined
+            waitUntil ? { waitUntil } : undefined,
+            { signal }
           );
           signal.throwIfAborted();
           return { status: 'ok', token };

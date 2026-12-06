@@ -100,25 +100,33 @@ export function createStsSecretReader(options: {
     const ctx = { waitUntil: options.waitUntil };
     try {
       const { requiredNames } = options;
-      if (requiredNames !== undefined) {
-        const snapshot = await secrets.snapshot(ctx);
-        if (snapshot.etag !== checkedEtag) {
-          const values = await secrets.getMany(requiredNames, ctx);
-          for (const requiredName of requiredNames) {
-            if (Object.hasOwn(values.values, requiredName)) {
-              if (values.values[requiredName] === '') {
-                throw new SecretUnavailableError('missing', { secretName: requiredName });
-              }
-            } else {
-              // A name the bundle does not hold refuses with the client's own reason
-              // (`missing` or `not_granted`), read from the same cached bundle.
-              await secrets.get(requiredName, ctx);
+      if (requiredNames === undefined) return await secrets.get(name, ctx);
+      // One `getMany` names the required names and the requested one, so every value this read
+      // validates and returns comes from the same bundle version. A separate snapshot could name
+      // one bundle and a later call serve another, unchecked one.
+      const read = await secrets.getMany(
+        requiredNames.has(name) ? requiredNames : [...requiredNames, name],
+        ctx
+      );
+      if (read.etag !== checkedEtag) {
+        for (const requiredName of requiredNames) {
+          if (Object.hasOwn(read.values, requiredName)) {
+            if (read.values[requiredName] === '') {
+              throw new SecretUnavailableError('missing', { secretName: requiredName });
             }
+          } else {
+            // The client's own reason for a name this bundle omits (`missing` or `not_granted`).
+            // A concurrent rotation can complete that name between this read and the next; the
+            // bundle validated here is still incomplete, so it refuses as `missing` and does not
+            // become the checked version.
+            await secrets.get(requiredName, ctx);
+            throw new SecretUnavailableError('missing', { secretName: requiredName });
           }
-          checkedEtag = values.etag;
         }
+        checkedEtag = read.etag;
       }
-      return await secrets.get(name, ctx);
+      const delivered = read.values[name];
+      return delivered !== undefined ? delivered : await secrets.get(name, ctx);
     } catch (error) {
       if (error instanceof SecretUnavailableError && error.cause !== undefined) {
         throw new SecretUnavailableError(error.reason, { secretName: name });

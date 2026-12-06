@@ -311,7 +311,7 @@ const env = {
   BENCH_DB: {} as D1Database,
   INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
   STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
-  KILO_WEB_API_BASE_URL: 'https://app.test',
+  KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
 } as unknown as Env;
 
 beforeEach(() => {
@@ -514,7 +514,7 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(fetchProductionAutoMetrics(env)).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://app.test/api/internal/auto-routing-benchmark/production-profile',
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
       expect.objectContaining({ headers: { authorization: 'Bearer secret' } })
     );
   });
@@ -551,7 +551,7 @@ describe('fetchProductionAutoMetrics', () => {
       })
     ).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://app.test/api/internal/auto-routing-benchmark/production-profile',
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
       expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
     );
     expect(secret).not.toHaveBeenCalled();
@@ -593,7 +593,7 @@ describe('fetchProductionAutoMetrics', () => {
       })
     ).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://app.test/api/internal/auto-routing-benchmark/production-profile',
+      'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
       expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
     );
     expect(secret).not.toHaveBeenCalled();

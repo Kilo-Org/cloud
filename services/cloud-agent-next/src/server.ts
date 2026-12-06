@@ -20,7 +20,10 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
-import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  serviceTokenRefusalHeaders,
+} from './internal-service-auth.js';
 import { RESOURCE_METADATA_PATH, userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
@@ -1280,6 +1283,17 @@ app.use(
           stack: error.stack,
         })
         .error('tRPC error');
+    },
+    responseMeta: ({ errors }) => {
+      // A service-token refusal already built the challenge and retry hints the client needs;
+      // the tRPC envelope must not drop them.
+      const headers = new Headers();
+      for (const error of errors) {
+        const refusal = serviceTokenRefusalHeaders(error.cause);
+        if (refusal === null) continue;
+        for (const [name, value] of Object.entries(refusal)) headers.set(name, value);
+      }
+      return { headers };
     },
   })
 );

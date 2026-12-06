@@ -313,11 +313,13 @@ export class SharedExchangedToken {
    * Called after STS refused `token` (`identity_rejected`). A token this instance took from the
    * Runtime Cache is dropped from memory and, if the cache still holds it, from the cache, and
    * `true` returned, so the next `get` reads or exchanges a fresh one; unless a refusal marker
-   * lives (step 2a): then it is kept and `false` returned. A token this instance exchanged itself
-   * is kept and `false` returned, and the refusal marker written: Vercel issued it for this
-   * deployment, so exchanging again would get the same refusal and spend the project's exchange
-   * budget, which previews share with production. A custom environment's token (step 2b) is kept
-   * the same way, with no marker: it never touches the cache.
+   * lives (step 2a): then it is kept and `false` returned. A token another request already
+   * dropped and replaced is `true` returned for, so the caller asks once more for its
+   * replacement, unless a refusal marker lives. A token this instance exchanged itself is kept
+   * and `false` returned, and the refusal marker written: Vercel issued it for this deployment,
+   * so exchanging again would get the same refusal and spend the project's exchange budget,
+   * which previews share with production. A custom environment's token (step 2b) is kept the
+   * same way, with no marker: it never touches the cache.
    */
   async invalidate(token: string): Promise<boolean> {
     const claims = claimsOf(token);
@@ -326,7 +328,14 @@ export class SharedExchangedToken {
     if (deployment === null || typeof audience !== 'string') return false;
     const key = await cacheKey(this.settings.keyPrefix, deployment, audience);
     const remembered = this.memory.get(key);
-    if (remembered?.token !== token) return false;
+    if (remembered === undefined) return false;
+    if (remembered.token !== token) {
+      // A concurrent request dropped the refused token first and this instance holds its
+      // replacement: the caller may ask once more for that one, unless STS refuses this
+      // deployment's freshly exchanged tokens (a live refusal marker, step 2a).
+      if (claims !== null && isCustomEnvironment(claims)) return true;
+      return !isRefused(await this.cache.get(`${key}:refused`).catch(() => null));
+    }
     // A cache that fails keeps no marker and no deletion; this instance still exchanges no more.
     if (!remembered.shared) {
       if (claims !== null && isCustomEnvironment(claims)) return false;
@@ -336,6 +345,9 @@ export class SharedExchangedToken {
       return false;
     }
     if (isRefused(await this.cache.get(`${key}:refused`).catch(() => null))) return false;
+    // Another request may have dropped this token first and installed its replacement while the
+    // refusal lookup ran: never delete a token this call did not refuse.
+    if (this.memory.get(key)?.token !== token) return true;
     this.memory.delete(key);
     try {
       if (asEntry(await this.cache.get(key), deployment, audience)?.token === token) {

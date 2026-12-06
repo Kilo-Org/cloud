@@ -2,7 +2,9 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_BOT_LINK_VALIDATE,
   STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
@@ -32,6 +34,13 @@ import {
   type Verifier,
   type VerifyFailure,
 } from '@kilocode/verify';
+import {
+  UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UTS_WORK_GRANT_LINK_SCOPE,
+} from '@kilocode/uts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL, resolveAppUrl } from '@kilocode/web-shared/lib/constants';
 import {
@@ -474,6 +483,22 @@ function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
   return value === 'dual' || value === 'sts' ? value : null;
 }
 
+/**
+ * Scopes of standalone `/api/internal/*` routes that verify their own STS token with this
+ * document (a literal `/.well-known/oauth-protected-resource/api/internal` challenge) instead of
+ * a `RECEIVER_EDGES` entry. Their routes are STS-only, so the scopes are advertised whenever the
+ * deployment has an STS environment.
+ */
+const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
+  STS_WEB_BOT_LINK_VALIDATE.scope,
+  STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
+  UTS_WORK_GRANT_LINK_SCOPE,
+  UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+];
+
 /** The Web bot mint's two STS scopes: the whole mint retires as one route, so both leave with it. */
 const RETIRED_BOT_MINT_SCOPES: readonly string[] = [
   STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
@@ -655,6 +680,7 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
     scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   }
+  for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;
   return Response.json(

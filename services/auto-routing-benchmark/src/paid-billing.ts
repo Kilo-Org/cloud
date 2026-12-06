@@ -55,6 +55,7 @@ async function deliverPaidPoolPins(
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
 ): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
+  const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
   // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
   // `web:auto-routing.pool-pins.write` STS token. Without one the intent stays pending.
   const credential = await webInternalCredential(
@@ -63,15 +64,17 @@ async function deliverPaidPoolPins(
     {
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-    }
+    },
+    url
   );
   if (credential.kind === 'unavailable') {
     return { ok: false, error: `pool pins credential ${credential.reason}` };
   }
   let response: Response;
   try {
-    response = await fetchImpl(new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL), {
+    response = await fetchImpl(url, {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/json', [credential.header]: credential.value },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),

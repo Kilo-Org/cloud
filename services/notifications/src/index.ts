@@ -260,6 +260,7 @@ function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv 
   return {
     WORKER_ENV: env.WORKER_ENV,
     STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_ISSUER,
     STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
   };
 }
@@ -361,9 +362,21 @@ app.post('/internal/v1/dispatch', async c => {
         kind: parsed.data.kind,
       })
     );
+    const resourceMetadata =
+      gatewayEnv?.STS_RESOURCE_ORIGIN === undefined
+        ? undefined
+        : `${gatewayEnv.STS_RESOURCE_ORIGIN}${internalReceiver.metadataPath}`;
     return c.json(
       { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
-      { status: 403, headers: { 'cache-control': 'no-store' } }
+      {
+        status: 403,
+        headers: {
+          'cache-control': 'no-store',
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${LOW_BALANCE_DISPATCH_ROUTE.scope}"${
+            resourceMetadata === undefined ? '' : `, resource_metadata="${resourceMetadata}"`
+          }`,
+        },
+      }
     );
   }
   if (gatewayWorkload !== undefined) {

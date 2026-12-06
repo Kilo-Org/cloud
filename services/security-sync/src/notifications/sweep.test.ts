@@ -444,7 +444,7 @@ describe('runSecurityNotificationSweep secrets source', () => {
 
     const result = await runSecurityNotificationSweep({
       HYPERDRIVE: { connectionString: 'postgres://worker' },
-      BACKEND_API_URL: 'https://app.test',
+      BACKEND_API_URL: 'https://app.kilo.ai',
       SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
       SECRETS_SOURCE: 'secrets-store',
       ENVIRONMENT: 'production',
@@ -503,14 +503,14 @@ describe('dispatchNotification', () => {
       .mockResolvedValue(Response.json({ outcome: 'sent' }));
 
     const outcome = await dispatchNotification(
-      'https://app.test',
+      'https://app.kilo.ai',
       { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
       'notification-1'
     );
 
     expect(outcome).toEqual({ outcome: 'sent' });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
-    expect(url).toBe('https://app.test/api/internal/security-agent/notifications');
+    expect(url).toBe('https://app.kilo.ai/api/internal/security-agent/notifications');
     const headers = new Headers(init?.headers);
     expect(headers.get('authorization')).toBe('Bearer sts-token');
     expect(headers.has('X-Internal-Secret')).toBe(false);
@@ -597,7 +597,7 @@ function createDispatchDb() {
 describe('runSecurityNotificationSweep dispatch credential', () => {
   const dispatchEnv = {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
-    BACKEND_API_URL: 'https://app.test',
+    BACKEND_API_URL: 'https://app.kilo.ai',
     SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
   };
 

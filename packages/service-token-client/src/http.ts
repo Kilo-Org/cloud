@@ -29,8 +29,8 @@ const MINT_RESERVE_MS = 5_000;
 /**
  * Returns the caller's identity token for one attempt. `invalidate`, when the source caches
  * tokens it did not obtain itself (the shared Vercel cache), hears of every token STS refused:
- * it drops one it took from that cache and says whether it did, so the next call can return a
- * different one.
+ * it drops one it took from that cache, or notes that another request already replaced it, and
+ * says whether the next call may return a different one.
  */
 export type IdentityTokenSource = {
   (): string | Promise<string>;

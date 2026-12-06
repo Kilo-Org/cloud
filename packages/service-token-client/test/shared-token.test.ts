@@ -404,6 +404,104 @@ describe('shared exchanged token (D10)', () => {
     expect(calls.attempts).toBe(1);
   });
 
+  describe('concurrent invalidations', () => {
+    /** A cache that holds every refusal-marker read until the test releases it. */
+    function gatedRefusalCache() {
+      const inner = fakeCache(0);
+      const refused: Array<() => void> = [];
+      let gated = true;
+      const cache: SharedCache = {
+        async get(key) {
+          if (gated && key.endsWith(':refused')) {
+            const held = Promise.withResolvers<void>();
+            refused.push(() => held.resolve());
+            await held.promise;
+          }
+          return await inner.get(key);
+        },
+        set: async (key, value, options) => await inner.set(key, value, options),
+        delete: async key => await inner.delete(key),
+      };
+      const finish = () => {
+        gated = false;
+      };
+      return { cache, refused, stopGating: finish };
+    }
+
+    async function until(condition: () => boolean): Promise<void> {
+      for (let step = 0; step < 1_000 && !condition(); step++) await sleep(1);
+    }
+
+    it('keeps a replacement another invalidation installed while it waited', async () => {
+      const { cache, refused, stopGating } = gatedRefusalCache();
+      const { calls, exchange } = fakeExchange({ budget: 100 });
+      const settings = { jitterMs: 1, claim: false };
+      const first = await new SharedExchangedToken(cache, { settings }).get(
+        BASE_TOKEN,
+        AUDIENCE,
+        exchange
+      );
+      expect(first).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+
+      // This instance takes the token from the cache, so its invalidation drops the cache entry.
+      const instance = new SharedExchangedToken(cache, { settings });
+      const cached = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(cached).toMatchObject({ status: 'ok', report: { source: 'cache' } });
+      const token = cached.status === 'ok' ? cached.token : '';
+
+      const firstInvalidation = instance.invalidate(token);
+      await until(() => refused.length === 1);
+      // Started only after the first invalidation is held at its marker read, so it reads the
+      // token from memory before that first call deletes it.
+      const secondInvalidation = instance.invalidate(token);
+      await until(() => refused.length === 2);
+      stopGating();
+      expect(refused).toHaveLength(2);
+
+      refused[0]?.();
+      expect(await firstInvalidation).toBe(true);
+      const replacement = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(replacement).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+      const replacementToken = replacement.status === 'ok' ? replacement.token : '';
+
+      // The second invalidation found the token it was told about already replaced: it asks for
+      // another one, and never deletes the replacement it did not refuse.
+      refused[1]?.();
+      expect(await secondInvalidation).toBe(true);
+      const served = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(served).toMatchObject({ status: 'ok', report: { source: 'memory' } });
+      expect(served.status === 'ok' && served.token).toBe(replacementToken);
+      expect(calls.attempts).toBe(2);
+    });
+
+    it('keeps the replacement and answers false while a refusal marker lives', async () => {
+      const cache = fakeCache(0);
+      const { exchange } = fakeExchange({ budget: 100 });
+      const instance = new SharedExchangedToken(cache, {
+        settings: { jitterMs: 1, claim: false },
+      });
+      const own = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(own.status).toBe('ok');
+      const token = own.status === 'ok' ? own.token : '';
+
+      // STS refused the token this instance exchanged: kept, with the deployment's refusal marker.
+      expect(await instance.invalidate(token)).toBe(false);
+
+      // A token another request dropped earlier is not asked for again while the marker lives.
+      const earlier = unsignedJwt({
+        ...DEPLOYMENT,
+        exp: nowSeconds() + 7200,
+        aud: AUDIENCE,
+        act: ACT,
+      });
+      expect(await instance.invalidate(earlier)).toBe(false);
+
+      const served = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(served).toMatchObject({ status: 'ok', report: { source: 'memory' } });
+      expect(served.status === 'ok' && served.token).toBe(token);
+    });
+  });
+
   describe('a custom environment (step 2b)', () => {
     /** A cache that records every call: a custom environment must make none. */
     function watchedCache() {

@@ -15,7 +15,7 @@ import {
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -115,17 +115,12 @@ async function attemptKmsRequest(
   if (config.auth === 'legacy') {
     token = config.token;
   } else {
-    const timeout = Promise.withResolvers<never>();
-    const onAbort = () => timeout.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
     try {
-      token = await Promise.race([
-        stsServiceToken(
-          'production',
-          route === '/data-key' ? STS_BYOK_KMS_CREATE : STS_BYOK_KMS_DECRYPT
-        ),
-        timeout.promise,
-      ]);
+      token = await stsServiceTokenWithin(
+        'production',
+        route === '/data-key' ? STS_BYOK_KMS_CREATE : STS_BYOK_KMS_DECRYPT,
+        { signal }
+      );
     } catch (error) {
       const tokenError = error instanceof ServiceTokenError ? error : undefined;
       const retryAfterSeconds = tokenError?.retryAfterSeconds;
@@ -135,8 +130,6 @@ async function attemptKmsRequest(
         retryable: tokenError ? tokenError.reason === 'unavailable' : isTransientKmsError(error),
         retryAfterMs: retryAfterSeconds === undefined ? undefined : retryAfterSeconds * 1000,
       };
-    } finally {
-      signal.removeEventListener('abort', onAbort);
     }
   }
   try {

@@ -108,10 +108,16 @@ type Held = { token: string; renewAt: number; usableUntil: number };
 /** The failures since the last answer; `count` sets the backoff. */
 type Failure = { count: number; retryAt: number; cause: unknown };
 
+/**
+ * `attempt` is the one whose failure set the delay. A late `unavailable` answer from it extends
+ * `retryAt` with STS's `retryAfterSeconds`, without counting another failure.
+ */
+type BackingOff = { state: 'backing_off'; attempt: Attempt; failure: Failure };
+
 type Fetch =
   | { state: 'idle' }
   | { state: 'running'; attempt: Attempt; failure: Failure | null }
-  | { state: 'backing_off'; failure: Failure };
+  | BackingOff;
 
 /**
  * One audience and scope. The four states: empty (`held` and `denied` null, idle), cold (no token,
@@ -181,10 +187,19 @@ export function createServiceTokens(
 
   function fail(entry: Entry, attempt: Attempt, at: number, retryAfterMs: number, cause: unknown) {
     const fetch = entry.fetch;
+    if (fetch.state === 'backing_off') {
+      if (fetch.attempt !== attempt) return;
+      // A late answer from the attempt whose failure set the delay: STS's Retry-After can push
+      // the next attempt out, but it is not a new failure and a newer attempt stays untouched.
+      const retryAt = Math.max(fetch.failure.retryAt, at + retryAfterMs);
+      if (retryAt === fetch.failure.retryAt) return;
+      entry.fetch = { ...fetch, failure: { ...fetch.failure, retryAt } };
+      return;
+    }
     if (fetch.state !== 'running' || fetch.attempt !== attempt) return;
     const count = (fetch.failure?.count ?? 0) + 1;
     const retryAt = at + Math.max(backoffMs(count), retryAfterMs);
-    entry.fetch = { state: 'backing_off', failure: { count, retryAt, cause } };
+    entry.fetch = { state: 'backing_off', attempt, failure: { count, retryAt, cause } };
   }
 
   function apply(entry: Entry, attempt: Attempt, outcome: CallOutcome, at: number): void {
@@ -279,15 +294,28 @@ export function createServiceTokens(
 
   /**
    * Sleeps `pollMs`, or less when `deadline` comes first; an answer to one of this read's own
-   * attempts wakes it sooner. Its timer is cleared or has fired before it returns.
+   * attempts, or the read's abort, wakes it sooner. Its timer and abort listener are cleared or
+   * have fired before it returns.
    */
-  async function waitFor(owned: Owned[], deadline: number, pollMs: number): Promise<void> {
+  async function waitFor(
+    owned: Owned[],
+    deadline: number,
+    pollMs: number,
+    signal: AbortSignal | undefined
+  ): Promise<void> {
     const timer = Promise.withResolvers<void>();
-    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(pollMs, deadline - Date.now())));
-    for (const own of owned) own.wake = timer.resolve;
-    await timer.promise;
-    clearTimeout(handle);
-    for (const own of owned) own.wake = null;
+    const wake = () => timer.resolve();
+    const handle = setTimeout(wake, Math.max(0, Math.min(pollMs, deadline - Date.now())));
+    if (signal?.aborted) wake();
+    else signal?.addEventListener('abort', wake, { once: true });
+    for (const own of owned) own.wake = wake;
+    try {
+      await timer.promise;
+    } finally {
+      clearTimeout(handle);
+      signal?.removeEventListener('abort', wake);
+      for (const own of owned) own.wake = null;
+    }
   }
 
   function withinKeepAlive(settled: Promise<void>): Promise<void> {
@@ -299,13 +327,18 @@ export function createServiceTokens(
   async function read(
     entry: Entry,
     owned: Owned[],
-    ctx: ServiceTokensExecutionContext | undefined
+    ctx: ServiceTokensExecutionContext | undefined,
+    signal: AbortSignal | undefined
   ): Promise<string> {
     const arrivedAt = Date.now();
     /** The attempt this read started or joined; it waits for that one only. */
     let mine: Attempt | null = null;
     let pollMs = POLL_START_MS;
     for (;;) {
+      if (signal?.aborted) {
+        // Nothing this read starts now serves it: the caller stopped waiting.
+        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason);
+      }
       const at = Date.now();
       const { fetch, held } = entry;
       if (fetch.state === 'running' && at >= fetch.attempt.startedAt + attemptTimeoutMs) {
@@ -353,7 +386,7 @@ export function createServiceTokens(
           new Error('no STS answer before this read gave up')
         );
       }
-      await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs);
+      await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs, signal);
       pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
     }
   }
@@ -410,15 +443,17 @@ export function createServiceTokens(
       }
       const owned: Owned[] = [];
       try {
-        const reading = read(entry, owned, ctx);
+        const reading = read(entry, owned, ctx, signal);
         const token = abort === null ? await reading : await Promise.race([reading, abort.promise]);
         // A read that returns a held token can still own the renewal it started. Without a
         // lifetime extension the renewal runs before the read returns: a runtime that ends the
         // request, as workerd does, would cancel it, and only `waitUntil` lets it run on after.
         if (ctx === undefined) {
-          await Promise.all(
+          const renewals = Promise.all(
             owned.filter(own => own.pending).map(own => withinKeepAlive(own.settled))
           );
+          if (abort === null) await renewals;
+          else await Promise.race([renewals, abort.promise]);
           if (owned.length > 0) return afterRenewal(entry);
         }
         return token;

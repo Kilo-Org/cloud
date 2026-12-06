@@ -15,8 +15,9 @@ export type ServiceTokenRequest = { audience: string; scope: string };
 
 export type ServiceTokenReadOptions = {
   /**
-   * Aborts this read's wait only. An attempt the read started stays alive through `ctx.waitUntil`,
-   * so it can warm the cache for a later read, and the rejection is `unavailable`.
+   * Aborts this read's wait only, a blocking renewal or a wait on another attempt included, and
+   * the rejection is `unavailable`. An attempt the read started stays alive through
+   * `ctx.waitUntil`, so it can warm the cache for a later read.
    */
   signal?: AbortSignal;
 };

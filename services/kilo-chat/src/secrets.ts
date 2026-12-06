@@ -52,6 +52,39 @@ export async function readKiloChatSecret(
 }
 
 /**
+ * Reads several secrets from one bundle version. Rotation must not pair one version's key ID with
+ * another's signing secret, so callers that use the values together read them in one call.
+ */
+export async function readKiloChatSecrets<T extends KiloChatSecretName>(
+  env: KiloChatSecretsEnv,
+  names: readonly T[],
+  ctx?: SecretsExecutionContext
+): Promise<Partial<Record<T, string>>> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true') {
+    const values: Partial<Record<T, string>> = {};
+    for (const name of names) {
+      const binding = BINDINGS[name];
+      const value = env[binding];
+      if (value === undefined) throw new Error(`${binding} is not configured`);
+      values[name] = typeof value === 'string' ? value : await value.get();
+    }
+    return values;
+  }
+
+  const binding = env.STS;
+  if (binding === undefined) {
+    throw new Error('the STS service binding is missing');
+  }
+  const { values } = await workerSecretsFor(binding).getMany(names, ctx);
+  const found: Partial<Record<T, string>> = {};
+  for (const name of names) {
+    const value = values[name];
+    if (value !== undefined) found[name] = value;
+  }
+  return found;
+}
+
+/**
  * The legacy shared secret of `POST /internal/v1/post-message-as-user`. Production pins the route
  * to STS, so no STS bundle grants it (services/sts/policy/kilo-chat.yaml); only the raw local
  * profile serves it, and every other profile refuses the read.

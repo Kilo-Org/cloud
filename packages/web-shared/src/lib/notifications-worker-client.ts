@@ -81,6 +81,8 @@ const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 const resolvedNotificationsSender = resolveServiceSenderAuth({
   auth: NOTIFICATIONS_SENDER_AUTH,
   url: NOTIFICATIONS_WORKER_URL,
+  // Under production STS the token reaches the Worker's production origin only.
+  productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
 
@@ -88,9 +90,11 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
  * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * The Worker admits only the `web` workload, so an ai-gateway build (`next.config.mjs` inlines
- * `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured gateway low-balance
- * switch selects the separate edge below; Vercel production pins that switch to `sts`.
+ * Vercel production pins this switch to `sts` (`config.server.ts`) and mints only for the Worker's
+ * production origin. The Worker admits only the `web` workload, so an ai-gateway build
+ * (`next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured
+ * gateway low-balance switch selects the separate edge below; Vercel production pins that switch to
+ * `sts`.
  */
 const notificationsSender: ServiceSenderAuth =
   resolvedNotificationsSender.kind === 'sts' && !isWebStsWorkload()

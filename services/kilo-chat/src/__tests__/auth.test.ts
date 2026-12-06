@@ -3,6 +3,7 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signKiloToken } from '@kilocode/worker-utils';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { getWorkerDb } from '@kilocode/db/client';
 import { createPatString } from '@kilocode/verify';
 import { LOCAL_STS_ISSUER, ServiceTokenClaimsSchema } from '@kilocode/sts-contracts';
@@ -187,6 +188,40 @@ describe('authMiddleware', () => {
       STS: stsBinding({ NEXTAUTH_SECRET: 'rotated-secret-that-is-long-enough-for-hs256' }),
     };
     expect((await request(token, rotated)).response.status).toBe(401);
+  });
+
+  it('answers 503 to retry when STS cannot serve the signer', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    const unavailable = {
+      ...defaultEnv,
+      STS: {
+        getBundle: async () => {
+          throw new SecretUnavailableError('unavailable');
+        },
+      },
+    };
+    const { response, downstreamCalls } = await request(token, unavailable);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBe('5');
+    expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
+    expect(downstreamCalls()).toBe(0);
+  });
+
+  it('answers 401 when the signer is missing rather than waiting for it', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    const missing = {
+      ...defaultEnv,
+      STS: {
+        getBundle: async () => {
+          throw new SecretUnavailableError('missing', { secretName: 'NEXTAUTH_SECRET' });
+        },
+      },
+    };
+    const { response, downstreamCalls } = await request(token, missing);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Unauthorized' });
+    expect(downstreamCalls()).toBe(0);
   });
 
   it.each([

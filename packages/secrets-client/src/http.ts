@@ -17,13 +17,16 @@ import type { Secrets } from './types';
  * a newer attempt. Both tries of one attempt share this deadline.
  */
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
+/** A retry the source confirmed is not a denial: the attempt ran out of time instead. */
+const RETRY_DEADLINE_MESSAGE = 'STS bundle retry exceeded request deadline';
 
 const FetchedAtSchema = z.iso.datetime();
 
 /**
  * Returns the caller's identity token for one attempt. `invalidate`, when the source caches
  * tokens it did not obtain itself, hears of every token STS refused: it drops one it took from
- * that cache and says whether it did, so the same attempt can ask once more with a fresh one.
+ * that cache, or notes that another request already replaced it, and says whether the attempt
+ * may ask once more for a different one.
  */
 export type IdentityTokenSource = {
   (): string | Promise<string>;
@@ -44,8 +47,10 @@ export type HttpSecretsOptions = {
  * Reads the bundle over `POST /v1/bundle` for runtimes outside the Cloudflare account. A token
  * provider that fails or returns an empty token is a retryable failure, so the client keeps
  * serving the bundle it holds. When STS answers `identity_rejected`, the identity source hears
- * of it through `invalidate`; when it drops a token it took from a shared cache, the same attempt
- * asks once more with a fresh one. Both tries share one request deadline.
+ * of it through `invalidate`; when it drops a token it took from a shared cache, or a concurrent
+ * request already replaced one, the same attempt asks once more with a different one. Both tries
+ * share one request deadline; a retry the source confirmed but the deadline cut short is a
+ * retryable timeout, never a denial, and a refusal of the second token reaches `invalidate` too.
  */
 export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_BUNDLE_HTTP_PATH}`;
@@ -65,13 +70,27 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
     ) {
       return first;
     }
-    if (!(await invalidateBefore(identity, token, deadline))) return first;
-    if (Date.now() >= deadline) return first;
 
-    const fresh = await identityBefore(identity, deadline);
-    if (!fresh) throw new Error('STS identity token is empty');
-    if (Date.now() >= deadline) return first;
-    return postBundle(fetchFn, url, request, fresh, deadline);
+    /** One more try with `fresh`; a refusal there reaches `invalidate` too. */
+    async function retryWith(fresh: string): Promise<BundleResult> {
+      if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
+      const second = await postBundle(fetchFn, url, request, fresh, deadline);
+      if (second.status === 'denied' && second.reason === 'identity_rejected') {
+        await invalidateBefore(identity, fresh, deadline);
+      }
+      return second;
+    }
+
+    if (await invalidateBefore(identity, token, deadline)) {
+      // The source dropped the refused token, or another request already replaced it: the
+      // attempt owes a retry with the token the source answers now. Running out of time before
+      // that retry is a retryable timeout, never a terminal denial.
+      if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
+      const fresh = await identityBefore(identity, deadline);
+      if (!fresh) throw new Error('STS identity token is empty');
+      return await retryWith(fresh);
+    }
+    return first;
   }, options.requiredNames);
 }
 

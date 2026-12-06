@@ -164,16 +164,18 @@ class CodeReviewWorkerClient {
 
   /**
    * One call to the Worker under one `FETCH_TIMEOUT_MS` deadline that starts before the credential
-   * read, so a cold STS mint and the request share it rather than add up. Past the deadline the
-   * call fails with the same timeout error as before and the request, if sent, is aborted. An STS
-   * token is for this origin only, so a redirect is an error rather than a hop that would carry it
-   * elsewhere; the legacy credential keeps the default behaviour.
+   * read, so a cold STS mint, the request and reading its body share it rather than add up. Past
+   * the deadline the call fails with the same timeout error as before, the request is aborted and
+   * an unread body is cancelled. An STS token is for this origin only, so a redirect is an error
+   * rather than a hop that would carry it elsewhere; the legacy credential keeps the default
+   * behaviour.
    */
-  private async fetchWorker(
+  private async fetchWorker<T>(
     url: string,
     action: CodeReviewWorkerAction,
-    init: { method?: 'POST'; body?: string } = {}
-  ): Promise<Response> {
+    init: { method?: 'POST'; body?: string },
+    consume: (response: Response) => Promise<T>
+  ): Promise<T> {
     const controller = new AbortController();
     const deadline = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
@@ -196,8 +198,9 @@ class CodeReviewWorkerClient {
       });
       // A fetch that rejects after the deadline won must not surface as unhandled.
       void request.catch(() => undefined);
+      let response: Response;
       try {
-        return await Promise.race([request, deadline.promise]);
+        response = await Promise.race([request, deadline.promise]);
       } catch (error) {
         if (controller.signal.aborted) {
           throw workerTimeoutError();
@@ -212,6 +215,15 @@ class CodeReviewWorkerClient {
           throw Object.assign(failure, { code: 'ECONNREFUSED' });
         }
         throw failure;
+      }
+      try {
+        return await Promise.race([consume(response), deadline.promise]);
+      } catch (error) {
+        if (isCodeReviewWorkerTimeout(error)) {
+          // The body this call was reading past the deadline is released rather than left open.
+          void response.body?.cancel().catch(() => undefined);
+        }
+        throw error;
       }
     } finally {
       clearTimeout(timer);
@@ -231,17 +243,22 @@ class CodeReviewWorkerClient {
    * Creates a CodeReviewOrchestrator Durable Object and starts the review
    */
   async dispatchReview(payload: CodeReviewPayload): Promise<DispatchReviewResponse> {
-    const response = await this.fetchWorker(`${this.baseUrl}/review`, 'dispatch', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const data = await this.fetchWorker(
+      `${this.baseUrl}/review`,
+      'dispatch',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, DispatchReviewResponseSchema);
+      }
+    );
 
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    const data = await parseWorkerResponse(response, DispatchReviewResponseSchema);
     if (data.status !== 'queued' && data.status !== 'running') {
       throw new Error('Dispatch returned a terminal status');
     }
@@ -257,18 +274,18 @@ class CodeReviewWorkerClient {
     reason?: string,
     attemptId?: string
   ): Promise<CancelReviewResponse> {
-    const response = await this.fetchWorker(
+    return await this.fetchWorker(
       this.buildReviewUrl(reviewId, 'cancel', attemptId),
       'cancel',
-      { method: 'POST', body: JSON.stringify({ reason, attemptId }) }
+      { method: 'POST', body: JSON.stringify({ reason, attemptId }) },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, ReviewActionResponseSchema);
+      }
     );
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async retryReviewFresh(
@@ -280,40 +297,40 @@ class CodeReviewWorkerClient {
       retryAttemptId?: string;
     }
   ): Promise<RetryReviewFreshResponse> {
-    const response = await this.fetchWorker(
+    return await this.fetchWorker(
       `${this.baseUrl}/reviews/${reviewId}/retry-fresh`,
       'retryFresh',
-      { method: 'POST', body: JSON.stringify(input) }
+      { method: 'POST', body: JSON.stringify(input) },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, ReviewActionResponseSchema);
+      }
     );
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async getReviewStatus(
     reviewId: string,
     attemptId?: string
   ): Promise<ReviewStatusResponse | null> {
-    const response = await this.fetchWorker(
+    return await this.fetchWorker(
       this.buildReviewUrl(reviewId, 'status', attemptId),
-      'statusRead'
+      'statusRead',
+      {},
+      async response => {
+        if (response.status === 404) {
+          void response.body?.cancel().catch(() => {});
+          return null;
+        }
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Failed to fetch review status: ${response.status}`);
+        }
+        return parseWorkerResponse(response, ReviewStatusResponseSchema);
+      }
     );
-
-    if (response.status === 404) {
-      void response.body?.cancel().catch(() => {});
-      return null;
-    }
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Failed to fetch review status: ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewStatusResponseSchema);
   }
 }
 

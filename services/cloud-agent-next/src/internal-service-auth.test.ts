@@ -9,6 +9,8 @@ import {
   INTERNAL_PROCEDURES,
   createServiceTokenVerifier,
   decideBalanceBypass,
+  serviceTokenRefusalCause,
+  serviceTokenRefusalHeaders,
 } from './internal-service-auth.js';
 import {
   serviceToken,
@@ -387,5 +389,30 @@ describe('decideBalanceBypass', () => {
         ...USER,
       })
     ).toEqual({ kind: 'refused', reason: 'missing_bypass_credential' });
+  });
+});
+
+describe('service token refusal headers', () => {
+  it('carries the challenge, retry hint and no-store directive through an error cause', () => {
+    const challenge =
+      'Bearer error="insufficient_scope", scope="cloud-agent-next:session:prepare"';
+    const response = new Response(null, {
+      status: 403,
+      headers: {
+        'www-authenticate': challenge,
+        'retry-after': '7',
+        'cache-control': 'no-store',
+      },
+    });
+    expect(serviceTokenRefusalHeaders(serviceTokenRefusalCause(response))).toEqual({
+      'www-authenticate': challenge,
+      'retry-after': '7',
+      'cache-control': 'no-store',
+    });
+  });
+
+  it('ignores an unrelated cause', () => {
+    expect(serviceTokenRefusalHeaders({ error: 'some_client_error', retryable: false })).toBeNull();
+    expect(serviceTokenRefusalHeaders(undefined)).toBeNull();
   });
 });

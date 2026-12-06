@@ -31,7 +31,7 @@ import { setTypingFor, stopTypingFor } from '../services/typing';
 import { resolveUserDisplayInfo, type UserDisplayInfo } from '../services/user-lookup';
 import contentDisposition from 'content-disposition';
 import { mintGetUrl, mintPutUrl } from '../util/presigner';
-import { readKiloChatSecret } from '../secrets';
+import { readKiloChatSecrets } from '../secrets';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type {
   CreateMessageResponse,
@@ -644,8 +644,9 @@ export async function handleAttachmentInit(c: HonoCtx) {
   }
 
   const ctx = honoExecutionCtx(c);
-  const accessKeyId = await readKiloChatSecret(c.env, 'R2_ACCESS_KEY_ID', ctx);
-  const secretAccessKey = await readKiloChatSecret(c.env, 'R2_SECRET_ACCESS_KEY', ctx);
+  const r2 = await readKiloChatSecrets(c.env, ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'], ctx);
+  const accessKeyId = r2.R2_ACCESS_KEY_ID;
+  const secretAccessKey = r2.R2_SECRET_ACCESS_KEY;
   if (!accessKeyId || !secretAccessKey) {
     return c.json({ error: 'R2 credentials unavailable' }, 503);
   }
@@ -708,8 +709,9 @@ export async function handleAttachmentGetUrl(c: HonoCtx) {
   }
 
   const ctx = honoExecutionCtx(c);
-  const accessKeyId = await readKiloChatSecret(c.env, 'R2_ACCESS_KEY_ID', ctx);
-  const secretAccessKey = await readKiloChatSecret(c.env, 'R2_SECRET_ACCESS_KEY', ctx);
+  const r2 = await readKiloChatSecrets(c.env, ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'], ctx);
+  const accessKeyId = r2.R2_ACCESS_KEY_ID;
+  const secretAccessKey = r2.R2_SECRET_ACCESS_KEY;
   if (!accessKeyId || !secretAccessKey) {
     return c.json({ error: 'R2 credentials unavailable' }, 503);
   }

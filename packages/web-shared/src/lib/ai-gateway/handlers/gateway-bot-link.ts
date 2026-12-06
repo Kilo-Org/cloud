@@ -8,7 +8,7 @@ import {
   parseInternalServiceUrl,
 } from '@kilocode/web-shared/lib/internal-service-url';
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
-import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const scope = STS_WEB_BOT_LINK_VALIDATE;
 const answer = z.strictObject({ valid: z.boolean() });
@@ -52,7 +52,9 @@ export async function validateGatewayBotLink({
   try {
     const issuer = stsIssuerOfDeployment(process.env, STS_URL);
     if (!issuer) return null;
-    const token = await stsServiceTokenFrom(issuer, scope);
+    // A cold mint must not outlast the caller's own 5 s request budget: past this the read ends
+    // and the validation answers unavailable rather than holding the request for a token.
+    const token = await stsServiceTokenWithin(issuer, scope, { timeoutMs: 2_000 });
     const response = await fetch(url, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

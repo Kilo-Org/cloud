@@ -70,11 +70,17 @@ export function resolveApiMetricsSender(config: {
   url: URL | null;
   runtime: VercelRuntime;
 }): ApiMetricsSender {
+  const { url } = config;
+  // With neither an endpoint nor a switch there is nothing to configure: a staging, preview or
+  // local deployment that sets neither stays quietly off instead of logging an invalid switch.
+  // An explicit switch value with no endpoint is still checked, so a stale `legacy` reports.
+  if (url === null && (config.auth === undefined || config.auth === '')) {
+    return { kind: 'off', reason: 'unconfigured' };
+  }
   const auth = ApiMetricsSenderAuthSchema.safeParse(config.auth);
   if (!auth.success || auth.data !== 'sts') {
     return { kind: 'misconfigured', reason: 'invalid_auth' };
   }
-  const { url } = config;
   if (url === null) return { kind: 'off', reason: 'unconfigured' };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'off', reason: 'sts_production_only' };

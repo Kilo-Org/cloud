@@ -215,7 +215,7 @@ describe('POST /internal/case-admit', () => {
     expect(fetches).toEqual([]);
   });
 
-  it('publishes every registered scope in both STS environments', async () => {
+  it('publishes every scope usable in each STS environment', async () => {
     const production = makeEnv(PRODUCTION);
     const metadata = await call(
       workerApp,
@@ -234,7 +234,9 @@ describe('POST /internal/case-admit', () => {
     );
     await expect(stagingMetadata.json()).resolves.toMatchObject({
       resource: 'http://localhost:8814',
-      scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
+      scopes_supported: Object.values(ROUTE_CONTRACTS)
+        .map(contract => contract.scope)
+        .filter(scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope),
     });
   });
 });

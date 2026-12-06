@@ -146,6 +146,26 @@ afterEach(() => {
 describe('O11Y_API_METRICS_SENDER_AUTH', () => {
   const url = new URL(`${PRODUCTION_URL}/ingest/api-metrics`);
 
+  test.each([undefined, ''])(
+    'with no endpoint and no switch (%j), is quietly unconfigured',
+    auth => {
+      expect(resolveApiMetricsSender({ auth, url: null, runtime: PRODUCTION })).toEqual({
+        kind: 'off',
+        reason: 'unconfigured',
+      });
+    }
+  );
+
+  test.each(['legacy', 'dual'])(
+    'with no endpoint but an explicit switch %j, still reports invalid_auth',
+    auth => {
+      expect(resolveApiMetricsSender({ auth, url: null, runtime: PRODUCTION })).toEqual({
+        kind: 'misconfigured',
+        reason: 'invalid_auth',
+      });
+    }
+  );
+
   test.each([undefined, '', 'legacy'])('%j is the retired shared-secret switch', auth => {
     expect(resolveApiMetricsSender({ auth, url, runtime: PRODUCTION })).toEqual({
       kind: 'misconfigured',

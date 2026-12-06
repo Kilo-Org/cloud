@@ -28,28 +28,17 @@ export async function internalAuthorization(
   };
   if (auth !== 'sts') throw refused('auth_misconfigured');
   if (env.STS === undefined) throw refused('sts_binding_missing');
-  const deadline = new AbortController();
-  const attempt = workerServiceTokensFor(env.STS).get(target, ctx, {
-    signal: deadline.signal,
-  });
-  const expired = Promise.withResolvers<'deadline'>();
-  const timer = setTimeout(() => {
-    deadline.abort();
-    expired.resolve('deadline');
-  }, waitMs);
+  const signal = AbortSignal.timeout(waitMs);
   try {
-    const outcome = await Promise.race([attempt, expired.promise]);
-    if (outcome !== 'deadline') return `Bearer ${outcome}`;
-    // Let the isolate's in-flight mint serve the next request, not this one.
-    const abandoned = attempt.catch(() => {});
-    ctx?.waitUntil(abandoned);
-    throw refused('token_deadline');
+    const token = await workerServiceTokensFor(env.STS).get(target, ctx, { signal });
+    return `Bearer ${token}`;
   } catch (error) {
     if (!(error instanceof ServiceTokenError)) throw error;
-    throw error.reason === 'denied'
-      ? refused('token_denied', { denied_reason: error.deniedReason ?? 'unknown' })
-      : refused('token_unavailable');
-  } finally {
-    clearTimeout(timer);
+    if (error.reason === 'denied') {
+      throw refused('token_denied', { denied_reason: error.deniedReason ?? 'unknown' });
+    }
+    // The client aborts its read at the deadline; that failure is this request's timeout, not a
+    // mint that failed on its own.
+    throw refused(signal.aborted ? 'token_deadline' : 'token_unavailable');
   }
 }

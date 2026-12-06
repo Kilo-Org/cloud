@@ -17,6 +17,7 @@ import {
   checkInternalApiKey,
   logMisconfigured,
   logStsRefusal,
+  serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
 import { botGrantDenied } from '../bot-work-grant.js';
@@ -252,6 +253,7 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
     throw new TRPCError({
       code: STS_REFUSAL_CODES[verdict.status] ?? 'UNAUTHORIZED',
       message: 'Service token refused',
+      cause: serviceTokenRefusalCause(verdict.response),
     });
   }
   return { method: 'sts', workload: verdict.workload };

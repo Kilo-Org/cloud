@@ -321,7 +321,7 @@ describe('the home-widget exchange', () => {
     );
   });
 
-    /**
+  /**
    * An exchange held at its app-grant lock (by `holder`) after it took the account and membership
    * locks, and `revoking`, a statement on another app connection that starts meanwhile. Releasing
    * the holder must let both finish, the revoking one last, with no deadlock (40P01).
@@ -411,7 +411,7 @@ describe('the home-widget exchange', () => {
     expect(await sessionStatus(parent.sessionId)).toBe('revoked');
   });
 
-    it('refuses a mismatched key, a replayed proof, a missing scope, a widget subject and another client', async () => {
+  it('refuses a mismatched key, a replayed proof, a missing scope, a widget subject and another client', async () => {
     const parent = await appGrant();
     expect(
       await grants.exchangeHomeWidget(
@@ -555,8 +555,7 @@ describe('the home-widget exchange in an organization', () => {
       await grants.exchangeHomeWidget(widgetExchange(parent, { orgId: randomUUID() }).input)
     ).toEqual({ outcome: 'org_denied' });
   });
-
-  });
+});
 
 describe('widget grant status reads', () => {
   it('answers only a non-active widget child grant, never the ordinary app grant', async () => {

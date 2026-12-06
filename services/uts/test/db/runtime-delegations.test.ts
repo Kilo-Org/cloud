@@ -1734,7 +1734,7 @@ describe('Cloud Agent runtime delegation', () => {
     }
   });
 
-    it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
     const orgId = randomUUID();
     const { id } = await issue(orgId);
     expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);

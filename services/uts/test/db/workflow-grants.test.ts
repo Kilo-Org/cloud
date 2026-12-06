@@ -110,7 +110,6 @@ async function created(
   return { result, session };
 }
 
-
 it('uses an account index covering revoked rows for cascading deletion', async () => {
   const { rows } = await owner.query(
     `SELECT indexrelid::regclass::text AS index_name FROM pg_index
@@ -193,7 +192,7 @@ describe('uts.create_workflow_grant', () => {
     expect(audits.map(audit => audit.type)).toContain('ai.kilo.uts.workflow_grant.created');
   });
 
-    it('binds required SSO consent to an active WorkOS connection of the requested organization', async () => {
+  it('binds required SSO consent to an active WorkOS connection of the requested organization', async () => {
     const org = randomUUID();
     const otherOrg = randomUUID();
     const accountId = await insertAccount(owner);
@@ -356,8 +355,7 @@ describe('uts.mint_workflow_token', () => {
     );
     expect((await mint(third, thirdGrant)).outcome).toBe('account_inactive');
   });
-
-    });
+});
 
 describe('the Bitbucket workspace access-token grant revoke', () => {
   const BITBUCKET_SCOPE = 'git-token-service:bitbucket.workspace-access-token';

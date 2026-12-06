@@ -803,8 +803,7 @@ describe('browser-session tickets', () => {
     });
     expect(await issue(token())).toEqual({ outcome: 'invalid_session' });
   });
-
-  });
+});
 
 describe('an organization-bound token from the browser session', () => {
   const ORG_SCOPE = 'git-token-service:bitbucket.repositories.read';
@@ -919,7 +918,7 @@ describe('an organization-bound token from the browser session', () => {
     expect((await auditRows(accountId)).length).toBe(before);
   });
 
-    it('keeps an organization’s SSO rule: only a handle whose sign-in includes SSO passes', async () => {
+  it('keeps an organization’s SSO rule: only a handle whose sign-in includes SSO passes', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const orgId = await joinOrg(accountId, 'member', 'required');
     expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');

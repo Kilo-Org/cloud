@@ -26,7 +26,7 @@ async function renew(
     generation,
   });
   const { rows } = await app.query<{ generation: string }>(
-    'SELECT generation FROM uts.web_authority_readiness WHERE environment = $1',
+    'SELECT generation::text AS generation FROM uts.web_authority_readiness WHERE environment = $1',
     [environment]
   );
   return { ready, generation: rows[0]?.generation };
@@ -92,7 +92,7 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
 
 it('refuses a stale first heartbeat and reports the environment as not fresh', async () => {
   const result = await renew(await cutoff(-1), 1, 'development');
-  expect(result).toEqual({ ready: false, generation: undefined });
+  expect(result).toEqual({ ready: false, generation: '0' });
 });
 
 it('rejects an environment outside the readiness contract', async () => {
@@ -130,8 +130,7 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
         const accepted =
           written &&
           (await new IdentityStore(reader).drizzle(
-            async db =>
-              (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
+            async db => (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
           ));
         const { rows } = await snapshot.query(
           `SELECT environment, generation, fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'development'`

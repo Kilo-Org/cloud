@@ -17,12 +17,7 @@ import {
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
 import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
-import {
-  TestDatabase,
-  insertAccount,
-  insertGatePass,
-  sqlStateOf,
-} from './harness';
+import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
 
 /**
  * The provider, SSO and email sign-in functions (migrations 0009 and 0018) through the Worker's
@@ -870,7 +865,7 @@ describe('WorkOS SSO', () => {
     expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
-      it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {
+  it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {
     const email = `unknown-${randomUUID()}@${domain}`;
     const accountId = await accountWithEmail(email);
     const flow = await ssoFlow();

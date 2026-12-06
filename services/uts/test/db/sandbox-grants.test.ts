@@ -62,7 +62,6 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
   };
 }
 
-
 /** Lock requests of this database's backends that wait for another holder. */
 async function waitingLocks(): Promise<number> {
   const { rows } = await owner.query<{ waiting: number }>(
@@ -601,5 +600,5 @@ describe('sandbox grant issue and mint', () => {
     }
   });
 
-      // A Worker clock ahead of the store, within the 10-second bound, must not let the launch through.
-  });
+  // A Worker clock ahead of the store, within the 10-second bound, must not let the launch through.
+});

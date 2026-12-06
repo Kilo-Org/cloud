@@ -697,7 +697,7 @@ describe('org bot keys', () => {
 });
 
 describe('member removal', () => {
-          it('refuses a keep when its keeper loses the session while waiting for the key', async () => {
+  it('refuses a keep when its keeper loses the session while waiting for the key', async () => {
     const { orgId, admin } = await organization();
     const key = await createdBotKey(admin, orgId);
     await owner.query(
@@ -773,8 +773,7 @@ describe('member removal', () => {
       await holder.query('ROLLBACK');
     }
   });
-
-        });
+});
 
 /**
  * A browser session of the web BFF that signed in `minutesAgo` minutes ago with `amr`, by `kind`:

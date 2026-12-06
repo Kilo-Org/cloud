@@ -778,7 +778,7 @@ describe('credential removal authority', () => {
     ]);
   });
 
-        it('retires unredeemed email approvals and email-origin third-party refresh', async () => {
+  it('retires unredeemed email approvals and email-origin third-party refresh', async () => {
     const request = importRequest();
     const email = identity('email', request.primary_email);
     request.verified_identities.push(imported(email));
@@ -1042,8 +1042,7 @@ describe('credential removal authority', () => {
       ).rows
     ).toEqual([]);
   });
-
-  });
+});
 
 describe('uts.import_account', () => {
   it('keeps the app user id, the identities, the passkeys and the SSO tie, once', async () => {

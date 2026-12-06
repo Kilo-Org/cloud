@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { WebSocketManagerConfig } from '@/lib/cloud-agent/websocket-manager';
 import type * as WebSocketManager from '@/lib/cloud-agent/websocket-manager';
+import { StreamTicketError } from '@/lib/cloud-agent/stream-ticket-client';
 import type * as SandboxStatusStream from './sandbox-status-stream';
 
 jest.mock('@/lib/cloud-agent/websocket-manager', () => ({ createWebSocketManager: jest.fn() }));
@@ -134,6 +135,59 @@ describe('sandbox status subscription', () => {
     expect(onDisconnected).toHaveBeenCalledTimes(1);
     expect(createManager).not.toHaveBeenCalled();
     dispose();
+  });
+
+  it.each([401, 403])('stops retrying after a %i refusal', async status => {
+    getTicket.mockRejectedValue(new StreamTicketError(status, 'refused'));
+    const dispose = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDisconnected).toHaveBeenCalledWith({ kind: 'refused', status });
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(getTicket).toHaveBeenCalledTimes(1);
+    expect(createManager).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it.each([401, 403])(
+    'reports a %i refusal from a ticket refresh on a live connection',
+    async status => {
+      const dispose = subscribe();
+      await Promise.resolve();
+      config.onEvent(frame());
+      expect(onSnapshot).toHaveBeenCalledWith(snapshot);
+
+      getTicket.mockRejectedValueOnce(new StreamTicketError(status, 'refused'));
+      config.onStateChange({ status: 'refreshing_ticket' });
+      await expect(config.onRefreshTicket?.()).rejects.toBeInstanceOf(StreamTicketError);
+      expect(onDisconnected).toHaveBeenLastCalledWith({ kind: 'refused', status });
+
+      config.onStateChange({
+        status: 'error',
+        error: 'Failed to refresh authentication ticket',
+        retryable: false,
+      });
+      expect(onDisconnected).toHaveBeenLastCalledWith({ kind: 'refused', status });
+      dispose();
+    }
+  );
+
+  it('connects a fresh observation after a refusal', async () => {
+    getTicket.mockRejectedValueOnce(new StreamTicketError(401, 'Unauthorized'));
+    const stopFirst = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onDisconnected).toHaveBeenCalledWith({ kind: 'refused', status: 401 });
+    stopFirst();
+
+    getTicket.mockResolvedValue({ ticket: 'fresh-ticket', expiresAt: 100 });
+    const stopSecond = subscribe();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(config.ticket).toBe('fresh-ticket');
+    expect(connect).toHaveBeenCalledTimes(1);
+    stopSecond();
   });
 
   it('retries failed ticket acquisition with capped backoff and connects after recovery', async () => {

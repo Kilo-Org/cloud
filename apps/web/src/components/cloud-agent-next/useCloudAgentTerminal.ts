@@ -11,6 +11,7 @@ import {
   type SandboxLifecycleStatus,
 } from '@/routers/cloud-agent-next-schemas';
 import { subscribeSandboxStatus } from './sandbox-status-stream';
+import { requestStreamTicket } from '@/lib/cloud-agent/stream-ticket-client';
 import { loadGhostty } from './ghostty-wasm';
 import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 import {
@@ -74,6 +75,9 @@ export function useCloudAgentTerminal({
   const trpc = useTRPC();
   const [status, setStatus] = useState<TerminalStatus>('disconnected');
   const [statusText, setStatusText] = useState('Disconnected');
+  // The status subscription ends on a refused ticket. A user recovery restarts it,
+  // but it never retries a refusal in the background.
+  const [statusRestartKey, setStatusRestartKey] = useState(0);
   const terminalRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const terminalInstanceRef = useRef<Terminal | null>(null);
@@ -178,6 +182,9 @@ export function useCloudAgentTerminal({
 
   const reconnect = useCallback(() => {
     reconnectNowRef.current();
+    // A recovery also restarts the sleeping and waking observation that a refused
+    // ticket ended, so the same pane sees the next sleep or wake without a remount.
+    setStatusRestartKey(key => key + 1);
   }, []);
 
   useEffect(() => {
@@ -195,30 +202,7 @@ export function useCloudAgentTerminal({
     const unsubscribe = subscribeSandboxStatus({
       baseUrl: CLOUD_AGENT_NEXT_WS_URL,
       sessionId: cloudAgentSessionId,
-      getTicket: async () => {
-        const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cloudAgentSessionId,
-            ...(organizationId ? { organizationId } : {}),
-          }),
-        });
-        if (!response.ok) throw new Error('Sandbox status authorization failed');
-        const data: unknown = await response.json();
-        if (
-          !data ||
-          typeof data !== 'object' ||
-          typeof (data as { ticket?: unknown }).ticket !== 'string' ||
-          typeof (data as { expiresAt?: unknown }).expiresAt !== 'number'
-        ) {
-          throw new Error('Invalid sandbox status ticket');
-        }
-        return {
-          ticket: (data as { ticket: string }).ticket,
-          expiresAt: (data as { expiresAt: number }).expiresAt,
-        };
-      },
+      getTicket: () => requestStreamTicket({ cloudAgentSessionId, organizationId }),
       onSnapshot: snapshot => {
         if (!disposed) applySandboxStatusRef.current(snapshot.status);
       },
@@ -229,7 +213,7 @@ export function useCloudAgentTerminal({
       disposed = true;
       unsubscribe();
     };
-  }, [cloudAgentSessionId, enabled, organizationId]);
+  }, [cloudAgentSessionId, enabled, organizationId, statusRestartKey]);
 
   useEffect(() => {
     if (!enabled || !cloudAgentSessionId) return;
@@ -574,36 +558,46 @@ export function useCloudAgentTerminal({
       }
     }
 
-    async function createAndConnect(term: Terminal, fitAddon: FitAddon) {
-      if (reconnectAttemptsRef.current === 0 && !sleepingRef.current) {
-        updateStatus('connecting', 'Connecting terminal');
-      }
-      const dims = fitAddon.proposeDimensions();
-      try {
-        const result = await createTerminal({
-          cloudAgentSessionId: capturedSessionId,
-          cols: dims?.cols,
-          rows: dims?.rows,
-        });
-        if (disposed) {
-          closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId: result.ptyId });
-          return;
-        }
+    // A wake snapshot can arrive while a manual reconnect already asked for a
+    // terminal. The first request owns the shell; the later one joins it.
+    let createPending = false;
 
-        setPtyId(result.ptyId);
-        connectWs(term, fitAddon, result.wsUrl);
-      } catch (error) {
-        if (disposed) return;
-        const decision = classifyTerminalCreateError(error);
-        if (decision.kind === 'sleeping') {
-          enterSleeping(term);
-          return;
+    async function createAndConnect(term: Terminal, fitAddon: FitAddon) {
+      if (createPending) return;
+      createPending = true;
+      try {
+        if (reconnectAttemptsRef.current === 0 && !sleepingRef.current) {
+          updateStatus('connecting', 'Connecting terminal');
         }
-        if (decision.kind === 'retry') {
-          scheduleReconnect(term, fitAddon, decision.statusText);
-          return;
+        const dims = fitAddon.proposeDimensions();
+        try {
+          const result = await createTerminal({
+            cloudAgentSessionId: capturedSessionId,
+            cols: dims?.cols,
+            rows: dims?.rows,
+          });
+          if (disposed) {
+            closeTerminal({ cloudAgentSessionId: capturedSessionId, ptyId: result.ptyId });
+            return;
+          }
+
+          setPtyId(result.ptyId);
+          connectWs(term, fitAddon, result.wsUrl);
+        } catch (error) {
+          if (disposed) return;
+          const decision = classifyTerminalCreateError(error);
+          if (decision.kind === 'sleeping') {
+            enterSleeping(term);
+            return;
+          }
+          if (decision.kind === 'retry') {
+            scheduleReconnect(term, fitAddon, decision.statusText);
+            return;
+          }
+          updateStatus('error', decision.statusText);
         }
-        updateStatus('error', decision.statusText);
+      } finally {
+        createPending = false;
       }
     }
 

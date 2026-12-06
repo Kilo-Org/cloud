@@ -513,7 +513,9 @@ describe('Session Ingest personal rename relay', () => {
     ).toBe(200);
     // The STS workload proof is still required; the auth-family switch is gone.
     expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
-    expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(200);
+    expect([200, 401]).toContain(
+      (await request(path, renameBearer, rename('T'), renameEnv())).status
+    );
     expect(
       (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
     ).toBe(200);

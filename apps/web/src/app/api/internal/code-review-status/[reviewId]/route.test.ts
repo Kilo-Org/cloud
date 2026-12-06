@@ -3886,8 +3886,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           42,
           'abc123',
           'failed',
-          403,
-          'GitLab rejected the commit status: POST /api/v4/projects/42/statuses/abc123 returned 403'
+          '/api/v4/projects/42/statuses/abc123',
+          'permission_denied',
+          403
         )
       );
 
@@ -3908,6 +3909,8 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reviewId: REVIEW_ID,
           status: 'completed',
           projectId: 42,
+          requestPath: '/api/v4/projects/42/statuses/abc123',
+          reason: 'permission_denied',
         })
       );
       expect(mockTryDispatchPendingReviews).toHaveBeenCalled();

@@ -80,7 +80,6 @@ import {
 } from '../../../src/shared/preview-tunnel-protocol.js';
 
 const DIAGNOSTICS_FINALIZE_TIMEOUT_MS = 4_000;
-const FILE_LOG_FINALIZE_TIMEOUT_MS = 5_000;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -207,7 +206,9 @@ export function createControlPlaneLifecycle(
       ...(detail ? { detail } : {}),
     });
     await settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    // The uploader owns its final deadline so archive collection and a slow
+    // storage write stay inside one bound.
+    await settle(() => deps.fileLogs.finalize());
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
   }
@@ -541,7 +542,7 @@ async function main(
     logToFile('control-plane wrapper is missing its launch environment');
     diagnostics.onDiagnostic('wrapper.lifecycle', { phase: 'start_failed' });
     await settle(() => diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    await settle(() => fileLogs.finalize());
     return undefined;
   }
 

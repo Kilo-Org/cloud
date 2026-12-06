@@ -443,4 +443,115 @@ describe('control-plane file log archive', () => {
       expect(requests).toBe(1);
     }
   );
+
+  it('delivers the final archive when storage answers slower than the old five-second cap', async () => {
+    const files = await fixture();
+    let delivered = false;
+    let abortedBeforeDelivery = false;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            delivered = true;
+            resolve(new Response(null, { status: 204 }));
+          }, 5_600);
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              if (delivered) return;
+              abortedBeforeDelivery = true;
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }),
+    });
+    uploaders.push(uploader);
+
+    await uploader.finalize();
+
+    expect(abortedBeforeDelivery).toBe(false);
+    expect(delivered).toBe(true);
+  }, 15_000);
+
+  it('lets an in-flight upload finish at finalize instead of starting another', async () => {
+    const files = await fixture();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async () => {
+        requests += 1;
+        await Bun.sleep(30);
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+    const inFlight = uploader.uploadNow();
+
+    await uploader.finalize(1_000);
+
+    expect(requests).toBe(1);
+    await inFlight;
+  });
+
+  it('makes one final attempt when the in-flight upload fails at finalize', async () => {
+    const files = await fixture();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async () => {
+        requests += 1;
+        if (requests === 1) {
+          await Bun.sleep(20);
+          throw new Error('storage unavailable');
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+    const inFlight = uploader.uploadNow();
+
+    await uploader.finalize(1_000);
+
+    expect(requests).toBe(2);
+    await inFlight;
+  });
+
+  it('bounds a final attempt that storage never answers', async () => {
+    const files = await fixture();
+    const started = Promise.withResolvers<AbortSignal>();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: (_url, init) => {
+        requests += 1;
+        if (!init.signal) throw new Error('Missing abort signal');
+        started.resolve(init.signal);
+        return new Promise<Response>(() => {});
+      },
+    });
+    uploaders.push(uploader);
+    const startedAt = performance.now();
+
+    await uploader.finalize(50);
+
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect((await started.promise).aborted).toBe(true);
+    await uploader.uploadNow();
+    expect(requests).toBe(1);
+  });
 });

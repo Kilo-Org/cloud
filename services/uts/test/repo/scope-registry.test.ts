@@ -423,7 +423,7 @@ describe('the UTS scope registry', () => {
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
             : scope === 'kilo-api:organizations.write'
-              ? ['kilo-mobile', 'kilo-web']
+              ? ['kilo-cli', 'kilo-mobile', 'kilo-web']
               : scope === 'kilo-api:permission-policy.read'
                 ? ['kilo-cli']
                 : ['kilo-cli', 'kilo-web'],

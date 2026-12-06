@@ -243,6 +243,12 @@ export const KILO_API_UTS_SCOPES = {
   kiloChatUse: `${KILO_API_AUDIENCE}:kilo-chat.use`,
   /** The model catalog and the caller's preferences: `modelPreferences.get`, `models.*`. */
   modelsRead: `${KILO_API_AUDIENCE}:models.read`,
+  /**
+   * The model-preference read an existing `kilo-extension` grant still holds. Kept registered so a
+   * stored grant's scope stays valid, and accepted as the alternate policy of
+   * `modelPreferences.get` until those grants rotate.
+   */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
   organizationsAuditRead: `${KILO_API_AUDIENCE}:organizations.audit.read`,
   organizationsBillingRead: `${KILO_API_AUDIENCE}:organizations.billing.read`,
   organizationsBillingWrite: `${KILO_API_AUDIENCE}:organizations.billing.write`,
@@ -520,6 +526,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
+  [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION),
   [KILO_API_UTS_SCOPES.organizationsAuditRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingWrite]: kiloApiSessionScope(MOBILE),
@@ -615,7 +622,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // The mobile app's organization writes and the web BFF's organization resource-token mint.
   // Account grants can create an organization; every organization write still checks its target.
-  'kilo-api:organizations.write': kiloApiSessionScope(MOBILE, BFF),
+  // The CLI keeps its MCP guardrail report (`/api/organizations/[id]/guardrails/mcp-connections`).
+  'kilo-api:organizations.write': kiloApiSessionScope(CLI, MOBILE, BFF),
   'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),

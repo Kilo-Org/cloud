@@ -21,7 +21,7 @@ import { exemptOnlyStore, fakeGrants, testScopes } from '../runtime/oauth-suppor
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
-import { readSignInConfig } from '../../src/signin/providers/config';
+import { readSignInConfig, type SignInConfig } from '../../src/signin/providers/config';
 
 /**
  * The native sign-in endpoints of `kilo-mobile`: the challenge, the email start and the token call
@@ -66,6 +66,9 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     completeEmailLink: recorded('completeEmailLink', calls, implementation.completeEmailLink),
     finishResolvedEmail: recorded('finishResolvedEmail', calls, implementation.finishResolvedEmail),
     readEmailLink: recorded('readEmailLink', calls, implementation.readEmailLink),
+    beginSignUp: recorded('beginSignUp', calls, implementation.beginSignUp),
+    readSignUp: recorded('readSignUp', calls, implementation.readSignUp),
+    completeSignUp: recorded('completeSignUp', calls, implementation.completeSignUp),
   };
   return { store: work => work(store), calls };
 }
@@ -86,6 +89,7 @@ function nativeDeps(options: {
   email?: SignInMethods['email'];
   methods?: Partial<SignInMethods>;
   scopes?: NativeSignInDeps['scopes'];
+  settings?: SignInConfig;
 }): NativeSignInDeps {
   const signIn = options.signIn ?? fakeSignIn();
   return {
@@ -95,7 +99,7 @@ function nativeDeps(options: {
     signIn: signIn.deps.signIn,
     methods: {
       config,
-      settings,
+      settings: options.settings ?? settings,
       store: options.providerStore ?? (() => Promise.reject(new Error('unexpected store'))),
       email: options.email ?? { status: 'off' },
       ...options.methods,
@@ -172,8 +176,15 @@ describe('native sign-in challenge', () => {
     const provider = fakeProviderStore({
       startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
     });
+    const googleSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_GOOGLE_CLIENT_ID: 'test-google-client',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'test-google-secret',
+      }),
+      config
+    );
     const result = await call(
-      nativeDeps({ providerStore: provider.store }),
+      nativeDeps({ providerStore: provider.store, settings: googleSettings }),
       UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
       { client_id: KILO_MOBILE_CLIENT_ID, method: 'google' }
     );

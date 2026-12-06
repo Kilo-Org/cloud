@@ -206,6 +206,9 @@ async function oidcIdentity(
   if (configured.spec.protocol !== 'oidc') {
     return refusal('method_unavailable', `${method} sign-in is not configured`);
   }
+  // An unread attestation policy still admits the client, but it cannot supply the app's bundle
+  // audiences: refuse retryably instead of verifying a native token against the web client id only.
+  if (method === 'apple' && attestation.kind === 'unavailable') return retryLater();
   const spec: OidcSpec = configured.spec;
   // Apple's native SDK issues the app's ID token for the app id's bundle id, not the web Services
   // ID. Google's SDK issues its token for the server (web) client id the deployment registers.
@@ -403,6 +406,9 @@ async function settledCode(
     if (outcome.outcome === 'invalid_scope') {
       return refusal('invalid_scope', 'a requested scope needs another role in the organization');
     }
+    if (outcome.outcome === 'access_denied') {
+      return refusal('invalid_grant', 'the account cannot authorize this organization');
+    }
     if (outcome.outcome !== 'issued') {
       return refusal(
         'link_required',
@@ -411,10 +417,12 @@ async function settledCode(
           : 'the account cannot authorize this sign-in'
       );
     }
-  } catch (error) {
-    return classifyFailure(error, 'native_sign_in') === 'retryable'
-      ? retryLater()
-      : refusal('temporarily_unavailable', 'the sign-in could not be completed');
+  } catch {
+    // The proof is already spent by the settlement above; a retried request cannot issue a code.
+    return refusal(
+      'invalid_grant',
+      'the sign-in was completed but its authorization code could not be issued; sign in again'
+    );
   }
   return jsonResponse(
     {
@@ -437,6 +445,13 @@ export async function handleNativeChallenge(
   if (read instanceof Response) return read;
   const clientFailed = clientRefusal(deps);
   if (clientFailed !== null) return clientFailed;
+  if (read.method !== 'passkey') {
+    const provider = deps.methods.settings.providers[read.method];
+    if (provider.status === 'unavailable') return retryLater();
+    if (provider.status !== 'on') {
+      return refusal('method_unavailable', `${read.method} sign-in is not configured`);
+    }
+  }
   const network = requestNetwork(request);
   const limited = anonymousWriteRefusal(
     network.clientIp,
@@ -655,6 +670,10 @@ async function settleIdentity(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const result = await deps.methods.store(async store => {
+      const live = await store.readFlow(await sha256(challengeId), await sha256(challenge), method);
+      if (live === null) {
+        return refusal('invalid_grant', 'the challenge is unknown, used or expired');
+      }
       const expectedAccount = await resolvedAccount(
         deps,
         store,
@@ -743,7 +762,8 @@ async function settleIdentity(
       { config: deps.config, signIn: deps.signIn, methods: deps.methods },
       store,
       network,
-      await sha256(sessionToken)
+      await sha256(sessionToken),
+      { native: true }
     );
     if (result.outcome === 'temporarily_unavailable') return retryLater();
     if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);

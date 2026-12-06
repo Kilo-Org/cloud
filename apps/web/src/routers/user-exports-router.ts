@@ -208,8 +208,20 @@ async function requireExportableOrganization(
  * can enumerate or start an export on someone's behalf. The artifact itself
  * still needs the emailed step-up code, which no session can substitute for.
  */
-function requireSignedInSession(ctx: Pick<TRPCContext, 'authViaToken' | 'deviceSessionId'>): void {
-  if (ctx.authViaToken && !ctx.deviceSessionId) {
+function requireSignedInSession(
+  ctx: Pick<TRPCContext, 'authViaToken' | 'deviceSessionId'> & {
+    userBearerFamily?: 'uts';
+    utsGrant?: { sid: string };
+  }
+): void {
+  // A verified UTS user bearer is a live signed-in grant (`requiresSession`), the mobile app's own
+  // session on the phone. It carries no legacy device-session id, so admit it here; a bare legacy
+  // API token still has neither a device session nor a UTS grant and stays refused.
+  if (
+    ctx.authViaToken &&
+    !ctx.deviceSessionId &&
+    (ctx.userBearerFamily !== 'uts' || !ctx.utsGrant)
+  ) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'A signed-in session is required for data exports',

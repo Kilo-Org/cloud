@@ -63,6 +63,17 @@ const EnvVarsSchema = z
       .string()
       .transform(value => value.split(','))
       .pipe(z.array(OriginSchema).min(1).max(4)),
+    /** The Android signing-certificate origins only the native passkey sign-in accepts. */
+    WEBAUTHN_ANDROID_ORIGINS: z
+      .string()
+      .transform(value => value.split(','))
+      .pipe(
+        z
+          .array(z.string().regex(/^android:apk-key-hash:[A-Za-z0-9_-]{43}$/))
+          .min(1)
+          .max(8)
+      )
+      .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
@@ -121,7 +132,16 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
  * the pages that run the ceremonies, the issuer origin in a deployed environment, which the
  * production app host lists as a WebAuthn related origin.
  */
-export type RelyingParty = { rpId: string; origins: readonly string[] };
+export type RelyingParty = {
+  rpId: string;
+  origins: readonly string[];
+  /**
+   * The registered Android signing-certificate origins (`android:apk-key-hash:<hash>`). Only the
+   * native passkey sign-in accepts them; browser and step-up ceremonies never do. Absent when a
+   * deployment registers none.
+   */
+  androidOrigins?: readonly string[];
+};
 
 export type UtsConfig = {
   environment: UtsEnvironment;
@@ -310,7 +330,11 @@ export function readConfig(env: Env): UtsConfig {
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     ...(env.UTS_BROWSER_SESSIONS === 'on' ? { webBrowserSignIn: true as const } : {}),
     jurisdiction: vars.DO_JURISDICTION,
-    relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
+    relyingParty: {
+      rpId: vars.WEBAUTHN_RP_ID,
+      origins: vars.WEBAUTHN_ORIGINS,
+      androidOrigins: vars.WEBAUTHN_ANDROID_ORIGINS ?? [],
+    },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),

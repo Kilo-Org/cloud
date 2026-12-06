@@ -297,18 +297,20 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
-    '%s requires separate permission for history hydration',
-    prefix => {
-      expect(kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))).toEqual(
-        {
-          scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-          allowedClients: ['kilo-mobile', 'kilo-extension'],
-          requiresSession: true,
-        }
-      );
-    }
-  );
+  test('organizations.cloudAgentNext requires separate permission for history hydration', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
+      )
+    ).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
+      requiresSession: true,
+    });
+  });
 
   test('two Cloud Agent reads share the read scope', () => {
     expect(
@@ -360,15 +362,18 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
   });
 
-  test('a declaration does not by itself admit an organization-bound credential', () => {
+  test('an organization-bound declaration binds the verified tenant', () => {
     const path = 'organizations.cloudAgentNext.getSandboxStatus';
+    const organizationId = crypto.randomUUID();
     const policy = kiloApiUtsProcedurePolicy(
       calls('query', path),
       KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      crypto.randomUUID()
+      organizationId
     );
-    expect(policy).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
-    expect(policy).not.toHaveProperty('organizationId');
+    expect(policy).toMatchObject({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      organizationId,
+    });
   });
 
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
@@ -515,8 +520,37 @@ describe('policy table against the router', () => {
     );
     // The ratchet stores one namespace alias (`organizations.securityAgent`) beside its leaves;
     // a path with no declaration of its own is a namespace exactly when a call extends it.
+    // These paths stay legacy-only on purpose: the Web receiver does not route them to the Cloud
+    // Agent Worker (or cannot satisfy their guard) for a UTS bearer, so they declare no scope. The
+    // mobile ratchet keeps them because the app still calls them on the legacy bearer.
+    const LEGACY_ONLY: Readonly<Record<string, true>> = Object.fromEntries(
+      [
+        'activeSessions.widgetCredential',
+        'cliSessionsV2.delete',
+        'cloudAgentNext.getPendingInteractions',
+        'cloudAgentNext.getSandboxStatus',
+        'cloudAgentNext.getWorktreeChanges',
+        'cloudAgentNext.getWorktreeFile',
+        'cloudAgentNext.listPreviewServices',
+        'cloudAgentNext.refreshWorktreeChanges',
+        'cloudAgentNext.removeWorkspaceSnapshot',
+        'cloudAgentNext.getWorkspaceSnapshotRecovery',
+        'kiloChat.getToken',
+        'organizations.cloudAgentNext.getSessionMessagesPage',
+        'organizations.cloudAgentNext.getWorktreeChanges',
+        'organizations.cloudAgentNext.getWorktreeFile',
+        'organizations.cloudAgentNext.listPreviewServices',
+        'organizations.cloudAgentNext.refreshWorktreeChanges',
+        'organizations.cloudAgentNext.removeWorkspaceSnapshot',
+        'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery',
+        'user.deletePasskey',
+        'user.renamePasskey',
+        'user.revokeCurrentDeviceSession',
+      ].map(path => [path, true] as const)
+    );
     const missing = ratchet.filter(
       path =>
+        LEGACY_ONLY[path] !== true &&
         !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path) &&
         !ratchet.some(other => other.startsWith(`${path}.`))
     );

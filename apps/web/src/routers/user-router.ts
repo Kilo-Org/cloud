@@ -1041,7 +1041,6 @@ export const userRouter = createTRPCRouter({
     }),
 
   renamePasskey: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
         id: z.uuid(),
@@ -1085,7 +1084,6 @@ export const userRouter = createTRPCRouter({
     ),
 
   deletePasskey: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(
       z.object({
         id: z.uuid(),
@@ -1518,16 +1516,14 @@ export const userRouter = createTRPCRouter({
       return successResult();
     }),
 
-  revokeCurrentDeviceSession: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .mutation(async ({ ctx }) => {
-      // A browser session has no device session, so its call changes nothing
-      // and records nothing.
-      if (ctx.deviceSessionId) {
-        await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
-      }
-      return successResult();
-    }),
+  revokeCurrentDeviceSession: baseProcedure.mutation(async ({ ctx }) => {
+    // A browser session has no device session, so its call changes nothing
+    // and records nothing.
+    if (ctx.deviceSessionId) {
+      await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
+    }
+    return successResult();
+  }),
 
   getCreditBlocks: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })

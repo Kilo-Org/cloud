@@ -89,9 +89,11 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
 - **Availability.** An unavailable provider key lookup returns 503 with `Retry-After: 30`, before
   reading the mint body or calling the signer. The signer keeps its independent 5 s deadline and
   10 s retry hint. Provider lookup failures log only the stage (`discovery` or `jwks`), outcome,
-  elapsed milliseconds and retry hint. Failed or incomplete signer calls log the same fields with
-  stage `signer`, plus the workload whose policy allowed the mint. Neither log includes a token
-  or raw error.
+  elapsed milliseconds and retry hint. A failed signer call logs the same fields with stage
+  `signer`, the workload whose policy allowed the mint, and the shard addressed, under the event
+  `sts.token_signer.call_failed`; an incomplete answer keeps `outcome: incomplete`. A call that
+  takes at least 1 s logs `sts.token_signer.call_slow` with the workload, shard, elapsed
+  milliseconds and outcome. No log includes a token, a claim or a raw error.
 - **Per-token decision**, in this order: no policy for the caller in this environment
   (`unknown_workload`), a scope `STS_SCOPE_REGISTRY` does not list (`unknown_scope`), an audience
   the policy does not list (`audience_not_allowed`), a scope the policy does not list

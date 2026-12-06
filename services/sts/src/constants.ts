@@ -119,6 +119,13 @@ export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
  */
 export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
 
+/**
+ * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
+ * outcome. The signer's p99.9 was 442 ms over 2026-11-30 to 2026-12-04, so 1 s sits above ordinary
+ * calls and the record holds only the rare slow one.
+ */
+export const TOKEN_SIGNER_SLOW_MS = 1_000;
+
 /** A mint whose lifetime, capped at the attestation's `exp`, is below this is refused. */
 export const MIN_TOKEN_LIFETIME_SECONDS = 60;
 

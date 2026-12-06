@@ -117,6 +117,7 @@ import {
 import {
   cancelPaidCaseStatements,
   claimPaidCaseStatements,
+  closeOrphanedSettledCaseRunStatements,
   paidUnfundedStopOutcome,
   platformCoverageStatements,
   pausePaidUnfundedCaseStatements,
@@ -125,6 +126,7 @@ import {
   failUnavailablePaidRequestStatements,
   markServingPairReusedStatements,
   readLiveRequestPairStatement,
+  readOrphanedRunningCaseGenerations,
   readReusedRequestPairStatement,
   failUnreconciledServingPairStatements,
   readPaidBenchmarkRequest,
@@ -228,6 +230,7 @@ import {
   resolveSchedulerConfig,
   scheduleRunChunks,
   schedulerBackoffSeconds,
+  SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SCHEDULER_UNSETTLED_SQL,
   startChunk,
   SCHEDULER_MAX_ATTEMPTS,
@@ -4602,11 +4605,12 @@ type SettledLaneAccountingSnapshot =
   | { kind: 'settled'; accounting: LaneAccounting };
 
 /**
- * One atomic accounting read for a settled scheduler run: status, the unsettled-chunk
- * guard, lane counts, lane failures, chunk expectations and cancelled slots come from a
- * single D1 batch, so a healthy lane that writes its last row between the initial read
- * and this snapshot is seen complete instead of recorded dead. Only a `running`,
- * scheduler-initialized run with no unsettled chunk can settle a lane as incomplete.
+ * One atomic accounting read for a settled scheduler run: status, the unsettled-chunk and
+ * unrecorded-failed-chunk guards, lane counts, lane failures, chunk expectations and
+ * cancelled slots come from a single D1 batch, so a healthy lane that writes its last row
+ * between the initial read and this snapshot is seen complete instead of recorded dead.
+ * Only a `running`, scheduler-initialized run whose whole work really settled can settle a
+ * lane as incomplete.
  */
 export async function readSettledLaneAccountingSnapshot(
   db: D1Database,
@@ -4617,6 +4621,7 @@ export async function readSettledLaneAccountingSnapshot(
   const results = await db.batch([
     db.prepare('SELECT status FROM benchmark_runs WHERE id = ?').bind(runId),
     db.prepare(SCHEDULER_UNSETTLED_SQL).bind(runId),
+    db.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL).bind(runId),
     db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId),
     db.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
     db.prepare(LANE_CASE_EXPECTATIONS_SQL).bind(runId),
@@ -4624,22 +4629,27 @@ export async function readSettledLaneAccountingSnapshot(
   ]);
   const status = (results[0] as { results: { status: string }[] } | undefined)?.results[0]?.status;
   if (status !== 'running') return { kind: 'not_running' };
+  // An unrecorded failed chunk still owes recovery a lane death and its output-recovery
+  // pass; synthesizing one here would race that pass.
   if (((results[1] as { results: unknown[] } | undefined)?.results.length ?? 0) > 0) {
     return { kind: 'unsettled' };
   }
-  const laneCounts = ((results[2] as { results: LaneCaseCount[] } | undefined)?.results ?? []).map(
+  if (((results[2] as { results: unknown[] } | undefined)?.results.length ?? 0) > 0) {
+    return { kind: 'unsettled' };
+  }
+  const laneCounts = ((results[3] as { results: LaneCaseCount[] } | undefined)?.results ?? []).map(
     row => ({ model: row.model, variant: row.variant, rep: row.rep, n: Number(row.n) })
   );
-  const laneFailures = (results[3] as { results: RunLaneFailureRow[] } | undefined)?.results ?? [];
+  const laneFailures = (results[4] as { results: RunLaneFailureRow[] } | undefined)?.results ?? [];
   const expectationRows =
     (
-      results[4] as
+      results[5] as
         | { results: { model: string; variant: string; rep: number; n: number }[] }
         | undefined
     )?.results ?? [];
   const cancelledRows =
     (
-      results[5] as
+      results[6] as
         | { results: { model: string; variant: string; rep: number; n: number }[] }
         | undefined
     )?.results ?? [];
@@ -4747,6 +4757,57 @@ function eligibleAttemptHasValidRow(
   );
 }
 
+/**
+ * Close the case generations this run leaves `running` without a result for their slot,
+ * limited to its dead lanes: a settled run's missing generation otherwise stays claimed
+ * forever (a later attempt gets `PaidCaseAttachedError`, and a completed run refuses
+ * cancellation). Runs before `markRunCompleted`, so a deferred publication or a crash
+ * between the lane death and completion retries the idempotent close. Every statement is
+ * guarded on running + settled work + no unrecorded death, and billing receipts are never
+ * touched; the executor run/token/generation stay intact so late recoverable output can
+ * still grade into the terminal row.
+ */
+async function closeOrphanedSettledCaseRuns(
+  env: Env,
+  runId: string,
+  deadLaneKeys: ReadonlySet<string>
+): Promise<void> {
+  const orphans = await readOrphanedRunningCaseGenerations(env.BENCH_DB, runId);
+  const targets = orphans
+    .filter(row => deadLaneKeys.has(laneKey(row.model, row.variant, row.rep)))
+    .map(row => ({
+      engineIdentity: row.engine_identity,
+      model: row.model,
+      variant: row.variant,
+      rep: row.rep,
+      caseId: row.case_id,
+      generation: row.generation,
+      token: row.executor_token,
+    }));
+  if (targets.length === 0) return;
+  const settlementId = `settled-missing:${runId}`;
+  const reason = 'Settled benchmark run ended without a graded case result.';
+  // One batch covers a bounded slice of the run's own slots; each statement seeks by
+  // primary key, so a wide run stays a bounded transaction.
+  for (let index = 0; index < targets.length; index += 50) {
+    await env.BENCH_DB.batch(
+      closeOrphanedSettledCaseRunStatements(env.BENCH_DB, {
+        runId,
+        settlementId,
+        reason,
+        targets: targets.slice(index, index + 50),
+      })
+    );
+  }
+  console.warn(
+    JSON.stringify({
+      event: 'benchmark_settled_orphaned_case_runs_closed',
+      runId,
+      closed: targets.length,
+    })
+  );
+}
+
 export async function finalizeRunIfComplete(
   env: Env,
   runId: string,
@@ -4777,48 +4838,106 @@ export async function finalizeRunIfComplete(
       lane => !accounting.deadLaneKeys.has(laneKey(lane.model, lane.variant, lane.rep))
     );
     if (unrecorded.length > 0) {
-      // One statement for every lane, on the same settled rule the snapshot read: a chunk
-      // that became unsettled in between makes the insert write nothing, and the run then
-      // waits for that chunk instead of killing a lane with live work.
-      const [inserted, status, failures] = await env.BENCH_DB.batch([
+      // The write and every post-write guard share one D1 batch (one SQLite transaction):
+      // the insert re-checks each lane's shortfall against cancelled slots, and the
+      // accounting below is read from that same transaction. A pause or a late result
+      // between the snapshot and this write therefore can never turn a released pair into
+      // a failure.
+      const [
+        inserted,
+        status,
+        unsettled,
+        unrecordedFailed,
+        counts,
+        failures,
+        expectations,
+        cancelled,
+      ] = await env.BENCH_DB.batch([
         recordSettledIncompleteLanesStatement(env.BENCH_DB, {
           runId,
           lanes: unrecorded,
           failedAtIso: new Date().toISOString(),
         }),
         env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?').bind(runId),
+        env.BENCH_DB.prepare(SCHEDULER_UNSETTLED_SQL).bind(runId),
+        env.BENCH_DB.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL).bind(runId),
+        env.BENCH_DB.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId),
         env.BENCH_DB.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
+        env.BENCH_DB.prepare(LANE_CASE_EXPECTATIONS_SQL).bind(runId),
+        env.BENCH_DB.prepare(LANE_CANCELLED_CASE_COUNTS_SQL).bind(runId),
       ]);
       const runStatus = (status as { results: { status: string }[] } | undefined)?.results[0]
         ?.status;
       if (runStatus !== 'running') return;
-      const refreshedFailures =
-        (failures as { results: RunLaneFailureRow[] } | undefined)?.results ?? [];
-      const refreshedDead = new Set(
-        refreshedFailures.map(failure => laneKey(failure.model, failure.variant, failure.rep))
-      );
+      // A chunk that became live, or a failed chunk whose lane death recovery has not
+      // recorded yet, means this transaction refused the insert: wait for that work.
       if (
-        unrecorded.some(lane => !refreshedDead.has(laneKey(lane.model, lane.variant, lane.rep)))
+        ((unsettled as { results: unknown[] } | undefined)?.results.length ?? 0) > 0 ||
+        ((unrecordedFailed as { results: unknown[] } | undefined)?.results.length ?? 0) > 0
       ) {
         return;
       }
-      accounting = { ...accounting, deadLaneKeys: refreshedDead, laneFailures: refreshedFailures };
-      console.warn(
-        JSON.stringify({
-          event: 'benchmark_settled_lane_missing_results',
-          runId,
-          purpose: state.purpose,
-          inserted: inserted?.meta.changes ?? 0,
-          lanes: unrecorded.map(lane => ({
-            model: lane.model,
-            variant: lane.variant,
-            rep: lane.rep,
-          })),
-        })
-      );
+      const postAccounting = computeLaneAccounting({
+        state,
+        caseCount,
+        initialized: true,
+        laneCounts: ((counts as { results: LaneCaseCount[] } | undefined)?.results ?? []).map(
+          row => ({ ...row, n: Number(row.n) })
+        ),
+        laneFailures: (failures as { results: RunLaneFailureRow[] } | undefined)?.results ?? [],
+        expectations: new Map(
+          (
+            (
+              expectations as
+                | { results: { model: string; variant: string; rep: number; n: number }[] }
+                | undefined
+            )?.results ?? []
+          ).map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
+        ),
+        cancelled: new Map(
+          (
+            (
+              cancelled as
+                | { results: { model: string; variant: string; rep: number; n: number }[] }
+                | undefined
+            )?.results ?? []
+          ).map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
+        ),
+      });
+      // Every lane still owing rows must be recorded dead by this transaction; otherwise
+      // the insert was refused and the run waits instead of settling over a live lane.
+      if (
+        postAccounting.unfinished.some(
+          lane => !postAccounting.deadLaneKeys.has(laneKey(lane.model, lane.variant, lane.rep))
+        )
+      ) {
+        return;
+      }
+      accounting = { ...postAccounting, initialized: true };
+      if ((inserted?.meta.changes ?? 0) > 0) {
+        console.warn(
+          JSON.stringify({
+            event: 'benchmark_settled_lane_missing_results',
+            runId,
+            purpose: state.purpose,
+            inserted: inserted?.meta.changes ?? 0,
+            lanes: unrecorded.map(lane => ({
+              model: lane.model,
+              variant: lane.variant,
+              rep: lane.rep,
+            })),
+          })
+        );
+      }
     }
   }
-  const { unfinished: deadLanes, laneFailures, hasCancelledSlots, cancelledPairKeys } = accounting;
+  const {
+    unfinished: deadLanes,
+    deadLaneKeys,
+    laneFailures,
+    hasCancelledSlots,
+    cancelledPairKeys,
+  } = accounting;
 
   // A classifier run derives one winner from a single comparable set, and its
   // models are not registry-tracked, so a dead lane fails the whole run. Decider
@@ -5012,6 +5131,9 @@ export async function finalizeRunIfComplete(
         return;
       }
       await releaseProfileClaimsForEntries(env.BENCH_DB, runId, releasedPairs);
+      if (accounting.initialized && deadLanes.length > 0) {
+        await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys);
+      }
       await markRunCompleted(env.BENCH_DB, runId);
       console.log(
         JSON.stringify({
@@ -5124,6 +5246,9 @@ export async function finalizeRunIfComplete(
         })
       );
       return;
+    }
+    if (accounting.initialized && deadLanes.length > 0) {
+      await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys);
     }
     await markRunCompleted(env.BENCH_DB, runId);
     console.log(

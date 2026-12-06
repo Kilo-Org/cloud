@@ -36,6 +36,10 @@ import type {
   PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
+import {
+  SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
+  SCHEDULER_UNSETTLED_CHUNK_PREDICATE,
+} from './scheduler';
 
 export type PaidCreditOwner = {
   ownerType: 'user' | 'organization';
@@ -2266,6 +2270,204 @@ export async function readPaidCasePayers(
     .bind(...keyParams(key), ...(generation === undefined ? [] : [generation]))
     .all<PaidCasePayerRow>();
   return rows.results;
+}
+
+/**
+ * A case generation this run still owns as `running` without a result for the slot: a
+ * settled run leaves these behind when a chunk completed after a billed provider stop.
+ * Read from the executor index, so only this run's claims are visited.
+ */
+export type OrphanedRunningCaseGenerationRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+  generation: number;
+  executor_token: string;
+};
+
+export const LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL = `
+  SELECT case_run.engine_identity, case_run.model, case_run.variant, case_run.rep,
+    case_run.case_id, case_run.generation, case_run.executor_token
+  FROM benchmark_case_runs AS case_run
+  WHERE case_run.executor_run_id = ?1
+    AND case_run.status = 'running'
+    AND case_run.result_usable = 0
+    AND case_run.executor_token IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS result
+      WHERE result.run_id = ?1
+        AND result.model = case_run.model
+        AND result.variant = case_run.variant
+        AND result.rep = case_run.rep
+        AND result.case_id = case_run.case_id)
+`;
+
+export async function readOrphanedRunningCaseGenerations(
+  db: D1Database,
+  runId: string
+): Promise<OrphanedRunningCaseGenerationRow[]> {
+  const rows = await db
+    .prepare(LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL)
+    .bind(runId)
+    .all<OrphanedRunningCaseGenerationRow>();
+  return rows.results;
+}
+
+/** One still-running case generation of a settled run, keyed for a guarded close. */
+export type OrphanedSettledCaseRunTarget = {
+  engineIdentity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  caseId: string;
+  generation: number;
+  token: string;
+};
+
+/** The exact key a close target names, read from its JSON element. */
+const closeTargetKeyPredicate = `
+  case_run.engine_identity = json_extract(target.value, '$.engineIdentity')
+    AND case_run.model = json_extract(target.value, '$.model')
+    AND case_run.variant = json_extract(target.value, '$.variant')
+    AND case_run.rep = CAST(json_extract(target.value, '$.rep') AS INTEGER)
+    AND case_run.case_id = json_extract(target.value, '$.caseId')
+`;
+
+/**
+ * Statement 0 of {@link closeOrphanedSettledCaseRunStatements}: close this run's own
+ * generations as `failed` on the exact executor token and generation, never touching a
+ * generation that settled, got a result, or belongs to another run. `executor_run_id`,
+ * `executor_token` and `generation` stay intact so
+ * {@link completePaidCaseStatements} can still grade late recoverable output into the
+ * terminal row.
+ */
+export const CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL = `
+  UPDATE benchmark_case_runs
+  SET status = 'failed', failure_reason = ?5, settled_at = ?2, settlement_id = ?3, updated_at = ?2
+  WHERE rowid IN (
+    SELECT case_run.rowid
+    FROM json_each(?4) AS target
+    CROSS JOIN benchmark_case_runs AS case_run
+    WHERE ${closeTargetKeyPredicate}
+      AND case_run.status = 'running'
+      AND case_run.result_usable = 0
+      AND case_run.executor_run_id = ?1
+      AND case_run.executor_token = json_extract(target.value, '$.token')
+      AND case_run.generation = CAST(json_extract(target.value, '$.generation') AS INTEGER)
+      AND NOT EXISTS (
+        SELECT 1 FROM case_results AS result
+        WHERE result.run_id = ?1
+          AND result.model = case_run.model
+          AND result.variant = case_run.variant
+          AND result.rep = case_run.rep
+          AND result.case_id = case_run.case_id)
+  )
+    AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = ?1 AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = ?1 AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+`;
+
+/**
+ * Statement 1 of {@link closeOrphanedSettledCaseRunStatements}: close the payer rows of a
+ * generation this batch just failed. Billing receipts and model requests stay untouched.
+ */
+export const CLOSE_ORPHANED_SETTLED_PAYERS_SQL = `
+  UPDATE benchmark_case_payers
+  SET status = 'closed', updated_at = ?2
+  WHERE rowid IN (
+    SELECT payer.rowid
+    FROM json_each(?4) AS target
+    CROSS JOIN benchmark_case_runs AS case_run
+    CROSS JOIN benchmark_case_payers AS payer
+    WHERE ${closeTargetKeyPredicate}
+      AND case_run.status = 'failed'
+      AND case_run.settlement_id = ?3
+      AND case_run.executor_run_id = ?1
+      AND case_run.executor_token = json_extract(target.value, '$.token')
+      AND case_run.generation = CAST(json_extract(target.value, '$.generation') AS INTEGER)
+      AND payer.engine_identity = case_run.engine_identity
+      AND payer.model = case_run.model
+      AND payer.variant = case_run.variant
+      AND payer.rep = case_run.rep
+      AND payer.case_id = case_run.case_id
+      AND payer.generation = case_run.generation
+      AND payer.status IN ('eligible', 'accepted')
+  )
+`;
+
+/**
+ * Statement 2 of {@link closeOrphanedSettledCaseRunStatements}: the staged request rows of
+ * the closed generation show `failed` instead of waiting on a case that will never grade.
+ */
+export const CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL = `
+  UPDATE paid_benchmark_request_cases
+  SET status = 'failed', reason = ?5, updated_at = ?2
+  WHERE rowid IN (
+    SELECT request_case.rowid
+    FROM json_each(?4) AS target
+    CROSS JOIN benchmark_case_runs AS case_run
+    CROSS JOIN paid_benchmark_request_cases AS request_case
+    WHERE ${closeTargetKeyPredicate}
+      AND case_run.status = 'failed'
+      AND case_run.settlement_id = ?3
+      AND case_run.executor_run_id = ?1
+      AND case_run.executor_token = json_extract(target.value, '$.token')
+      AND case_run.generation = CAST(json_extract(target.value, '$.generation') AS INTEGER)
+      AND request_case.engine_identity = case_run.engine_identity
+      AND request_case.model = case_run.model
+      AND request_case.variant = case_run.variant
+      AND request_case.rep = case_run.rep
+      AND request_case.case_id = case_run.case_id
+      AND request_case.status IN ('queued', 'running')
+  )
+`;
+
+/**
+ * The three statements that close orphaned generations of a settled run in one D1 batch:
+ * the case run, its payers, and its staged request rows. Every statement is driven from the
+ * same JSON targets and seeks by primary key, so no statement scans a table.
+ */
+export function closeOrphanedSettledCaseRunStatements(
+  db: D1Database,
+  input: {
+    runId: string;
+    settlementId: string;
+    reason: string;
+    targets: readonly OrphanedSettledCaseRunTarget[];
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const at = iso(input.now ?? Date.now());
+  const targets = JSON.stringify(
+    input.targets.map(target => ({
+      engineIdentity: target.engineIdentity,
+      model: target.model,
+      variant: target.variant,
+      rep: target.rep,
+      caseId: target.caseId,
+      generation: target.generation,
+      token: target.token,
+    }))
+  );
+  return [
+    db
+      .prepare(CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL)
+      .bind(input.runId, at, input.settlementId, targets, input.reason),
+    db
+      .prepare(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)
+      .bind(input.runId, at, input.settlementId, targets),
+    db
+      .prepare(CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL)
+      .bind(input.runId, at, input.settlementId, targets, input.reason),
+  ];
 }
 
 // ---------------------------------------------------------------------------

@@ -8,10 +8,19 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { COUNT_CASE_RESULTS_BY_LANE_SQL } from './db';
+import { COUNT_CASE_RESULTS_BY_LANE_SQL, completePaidCaseStatements } from './db';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
+import {
+  CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL,
+  CLOSE_ORPHANED_SETTLED_PAYERS_SQL,
+  CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL,
+} from './paid-case-store';
 import { dispatchScheduler, finalizeRunIfComplete, getRunState } from './run';
-import { SCHEDULER_SETTLED_RUNS_SQL, SETTLED_INCOMPLETE_LANE_FAILURE_SQL } from './scheduler';
+import {
+  SCHEDULER_SETTLED_RUNS_SQL,
+  SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
+  SETTLED_INCOMPLETE_LANE_FAILURE_SQL,
+} from './scheduler';
 
 const ENGINE = 'engine-test';
 const NOW = '2026-12-05T15:25:22.795Z';
@@ -195,6 +204,135 @@ function hookAfterQuery(base: D1Database, sqlText: string, hook: () => void): D1
     } as D1PreparedStatement;
   };
   return { ...base, prepare } as D1Database;
+}
+
+/**
+ * Wraps a D1 binding: the first `db.batch` after `sqlText` was prepared runs `hook` before
+ * the batch executes, moving a concurrent write into the transaction's own window.
+ */
+function hookBeforeBatchContaining(
+  base: D1Database,
+  sqlText: string,
+  hook: () => void
+): D1Database {
+  let armed = false;
+  let fired = false;
+  return {
+    ...base,
+    prepare: (sql: string) => {
+      if (!fired && sql === sqlText) armed = true;
+      return base.prepare(sql);
+    },
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (armed && !fired) {
+        fired = true;
+        armed = false;
+        hook();
+      }
+      return base.batch(statements);
+    },
+  } as D1Database;
+}
+
+function insertCaseRun(input: {
+  model: string;
+  caseId: string;
+  generation: number;
+  executorRunId: string;
+  executorToken: string;
+}): void {
+  sqlite
+    .prepare(
+      `INSERT INTO benchmark_case_runs (
+        engine_identity, model, variant, rep, case_id, status, generation,
+        executor_run_id, executor_token, platform_covered, result_usable, created_at, updated_at
+      ) VALUES (?, ?, '', 0, ?, 'running', ?, ?, ?, 0, 0, ?, ?)`
+    )
+    .run(
+      ENGINE,
+      input.model,
+      input.caseId,
+      input.generation,
+      input.executorRunId,
+      input.executorToken,
+      NOW,
+      NOW
+    );
+}
+
+function caseRun(model: string, caseId: string): Record<string, unknown> | undefined {
+  return sqlite
+    .prepare(
+      `SELECT status, generation, executor_run_id, executor_token, result_usable,
+        settlement_id, failure_reason
+      FROM benchmark_case_runs WHERE engine_identity = ? AND model = ? AND variant = ''
+        AND rep = 0 AND case_id = ?`
+    )
+    .get(ENGINE, model, caseId);
+}
+
+function insertPayer(input: { model: string; caseId: string; generation: number }): void {
+  sqlite
+    .prepare(
+      `INSERT INTO benchmark_case_payers (
+        engine_identity, model, variant, rep, case_id, generation, owner_type, owner_id,
+        request_id, status, reason, created_at, updated_at
+      ) VALUES (?, ?, '', 0, ?, ?, 'user', 'user-1', 'request-1', 'eligible', NULL, ?, ?)`
+    )
+    .run(ENGINE, input.model, input.caseId, input.generation, NOW, NOW);
+}
+
+function insertRequest(): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_requests (
+        id, owner_type, owner_id, router, router_id, pool_version, engine_identity, status,
+        quote_id, estimate_microdollars, maximum_microdollars, charged_microdollars,
+        plan_cases, staged_cases, actor_user_id, context, created_at, updated_at, activated_at
+      ) VALUES ('request-1', 'user', 'user-1', 'efficient', 'router-1', 'pool-v1', ?, 'active',
+        'quote-1', 0, 0, 0, 1, 1, 'user-1', '{}', ?, ?, ?)`
+    )
+    .run(ENGINE, NOW, NOW, NOW);
+}
+
+function insertRequestCase(input: { model: string; caseId: string; generation: number }): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_request_cases (
+        request_id, engine_identity, model, variant, rep, case_id, status, generation,
+        covered_by_kilo, charged_microdollars, reason, updated_at
+      ) VALUES ('request-1', ?, ?, '', 0, ?, 'queued', ?, 0, 0, NULL, ?)`
+    )
+    .run(ENGINE, input.model, input.caseId, input.generation, NOW);
+}
+
+function insertModelRequest(input: { model: string; caseId: string; generation: number }): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_model_requests (
+        id, engine_identity, model, variant, rep, case_id, generation, state,
+        platform_covered, created_at, updated_at
+      ) VALUES ('mr-1', ?, ?, '', 0, ?, ?, 'used', 0, ?, ?)`
+    )
+    .run(ENGINE, input.model, input.caseId, input.generation, NOW, NOW);
+}
+
+function insertAttemptUsage(input: { model: string; caseId: string; generation: number }): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_attempt_usage (
+        usage_id, model_request_id, request_id, engine_identity, model, variant, rep, case_id,
+        generation, owner_type, owner_id, microdollars, platform_covered, created_at
+      ) VALUES ('usage-1', 'mr-1', 'request-1', ?, ?, '', 0, ?, ?, 'user', 'user-1', 1234, 0, ?)`
+    )
+    .run(ENGINE, input.model, input.caseId, input.generation, NOW);
+}
+
+function billingRows(): { requests: unknown[]; usage: unknown[] } {
+  return {
+    requests: sqlite.prepare('SELECT * FROM paid_model_requests').all(),
+    usage: sqlite.prepare('SELECT * FROM paid_attempt_usage').all(),
+  };
 }
 
 function profile(model: string): Record<string, unknown> | undefined {
@@ -392,15 +530,194 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(runStatus(runId)).toBe('running');
   });
 
+  it('closes this run’s orphaned paid generation without touching billing or foreign claims', async () => {
+    const runId = insertRun({ models: ['vendor/complete', 'vendor/missing'] });
+    insertChunk(runId, 'vendor/complete', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/complete', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/complete', 'case-a');
+    insertCaseResult(runId, 'vendor/complete', 'case-b');
+    insertChunk(runId, 'vendor/missing', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/missing', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/missing', 'case-a');
+    insertCaseRun({
+      model: 'vendor/missing',
+      caseId: 'case-b',
+      generation: 7,
+      executorRunId: runId,
+      executorToken: 'tok-1',
+    });
+    insertCaseRun({
+      model: 'vendor/complete',
+      caseId: 'case-a',
+      generation: 1,
+      executorRunId: 'other-run',
+      executorToken: 'tok-other',
+    });
+    insertPayer({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
+    insertModelRequest({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
+    insertAttemptUsage({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
+    const before = billingRows();
+
+    await dispatchScheduler(env);
+
+    expect(caseRun('vendor/missing', 'case-b')).toMatchObject({
+      status: 'failed',
+      generation: 7,
+      executor_run_id: runId,
+      executor_token: 'tok-1',
+      result_usable: 0,
+      settlement_id: `settled-missing:${runId}`,
+      failure_reason: 'Settled benchmark run ended without a graded case result.',
+    });
+    // Another run's claim on a different case is untouched.
+    expect(caseRun('vendor/complete', 'case-a')).toMatchObject({
+      status: 'running',
+      executor_run_id: 'other-run',
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/missing'`)
+        .get()
+    ).toEqual({ status: 'closed' });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, reason FROM paid_benchmark_request_cases
+          WHERE model = 'vendor/missing'`
+        )
+        .get()
+    ).toEqual({
+      status: 'failed',
+      reason: 'Settled benchmark run ended without a graded case result.',
+    });
+    // Billing receipts are never part of the close.
+    expect(billingRows()).toEqual(before);
+    expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([
+      { event: 'benchmark_settled_orphaned_case_runs_closed', runId, closed: 1 },
+    ]);
+
+    // Late recoverable output still grades into the terminal generation.
+    await env.BENCH_DB.batch(
+      completePaidCaseStatements(env.BENCH_DB, {
+        key: {
+          engineIdentity: ENGINE,
+          model: 'vendor/missing',
+          variant: '',
+          rep: 0,
+          caseId: 'case-b',
+        },
+        generation: { runId, token: 'tok-1', generation: 7 },
+        resultUsable: true,
+        settlementId: 'late-grade',
+      })
+    );
+    expect(caseRun('vendor/missing', 'case-b')).toMatchObject({
+      status: 'failed',
+      result_usable: 1,
+    });
+  });
+
+  it('rechecks the lane shortfall in the write transaction when the owner pauses meanwhile', async () => {
+    const cases = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION);
+    const caseIds = cases.map(benchCase => benchCase.id);
+    const missingCase = caseIds[caseIds.length - 1] as string;
+    const runId = insertRun({ purpose: 'user', models: ['vendor/paused'] });
+    insertChunk(runId, 'vendor/paused', 0, caseIds, 'completed');
+    for (const caseId of caseIds.slice(0, -1)) insertCaseResult(runId, 'vendor/paused', caseId);
+    insertCaseRun({
+      model: 'vendor/paused',
+      caseId: missingCase,
+      generation: 1,
+      executorRunId: runId,
+      executorToken: 'tok-paused',
+    });
+    // The owner pauses the slot after the settled snapshot and before the write batch, so
+    // only an in-transaction shortfall recheck with cancelled slots can see it.
+    env.BENCH_DB = hookBeforeBatchContaining(
+      env.BENCH_DB,
+      SETTLED_INCOMPLETE_LANE_FAILURE_SQL,
+      () => {
+        sqlite
+          .prepare(
+            `UPDATE benchmark_case_runs SET status = 'paused', updated_at = ?
+            WHERE engine_identity = ? AND model = 'vendor/paused' AND case_id = ?`
+          )
+          .run(NOW, ENGINE, missingCase);
+      }
+    );
+
+    await dispatchScheduler(env);
+
+    expect(laneFailures(runId)).toEqual([]);
+    expect(attempts(runId)).toEqual([]);
+    expect(profile('vendor/paused')).toMatchObject({ status: 'pending', run_id: null });
+    expect(runStatus(runId)).toBe('completed');
+    expect(emitted('benchmark_settled_lane_missing_results')).toEqual([]);
+  });
+
+  it('leaves a run with an unrecorded failed chunk to recovery instead of synthesizing a death', async () => {
+    const runId = insertRun({ models: ['vendor/recorded', 'vendor/recovering'] });
+    insertChunk(runId, 'vendor/recorded', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/recorded', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/recorded', 'case-a');
+    insertLaneFailure(runId, 'vendor/recorded', 0, 'ambiguous_execution');
+    insertChunk(runId, 'vendor/recovering', 0, ['case-a'], 'failed');
+
+    await finalizeRunIfComplete(env, runId, 'decider', await getRunState(env, runId));
+
+    expect(laneFailures(runId)).toEqual([
+      {
+        model: 'vendor/recorded',
+        variant: '',
+        rep: 0,
+        chunk: 0,
+        shard: 0,
+        failure_class: 'ambiguous_execution',
+      },
+    ]);
+    expect(profile('vendor/recovering')).toMatchObject({ status: 'running', run_id: runId });
+    expect(runStatus(runId)).toBe('running');
+    expect(emitted('benchmark_settled_lane_missing_results')).toEqual([]);
+  });
+
   it('plans the settled-lane insert on indexes only', () => {
     const detail = plan(SETTLED_INCOMPLETE_LANE_FAILURE_SQL);
     expect(detail).not.toMatch(/SCAN (scheduler_chunks|chunk)\b/);
     expect(detail).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
+    expect(detail).not.toMatch(/SCAN (case_results|lane_result)\b/);
+    expect(detail).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
     expect(detail).toMatch(/SEARCH (?:benchmark_runs|scheduler_runs)/);
     // The shared predicate still probes lane deaths by full primary key.
     expect(detail).toMatch(
       /SEARCH failure USING (?:COVERING )?(?:PRIMARY KEY|INDEX sqlite_autoindex_run_lane_failures_1)/
     );
     expect(detail).toMatch(/SEARCH chunk USING/);
+  });
+
+  it('plans the unrecorded-death probe and all three close statements on indexes only', () => {
+    const probe = plan(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL);
+    expect(probe).not.toMatch(/SCAN (scheduler_chunks|failed_chunk)\b/);
+    expect(probe).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
+    expect(probe).toMatch(/SEARCH failed_chunk USING/);
+
+    for (const sql of [
+      CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL,
+      CLOSE_ORPHANED_SETTLED_PAYERS_SQL,
+      CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL,
+    ]) {
+      const closeDetail = plan(sql);
+      expect(closeDetail).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (benchmark_case_payers|payer)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (paid_benchmark_request_cases|request_case)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (scheduler_chunks|chunk|failed_chunk)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
+      expect(closeDetail).toMatch(/SEARCH case_run USING/);
+    }
+    expect(plan(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)).toMatch(/SEARCH payer USING/);
+    expect(plan(CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL)).toMatch(
+      /SEARCH request_case USING (?:COVERING )?INDEX IX_paid_benchmark_request_cases_case/
+    );
   });
 });

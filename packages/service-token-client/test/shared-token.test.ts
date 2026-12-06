@@ -409,7 +409,7 @@ describe('shared exchanged token (D10)', () => {
     function gatedRefusalCache() {
       const inner = fakeCache(0);
       const refused: Array<() => void> = [];
-      let gated = true;
+      let gated = false;
       const cache: SharedCache = {
         async get(key) {
           if (gated && key.endsWith(':refused')) {
@@ -422,10 +422,16 @@ describe('shared exchanged token (D10)', () => {
         set: async (key, value, options) => await inner.set(key, value, options),
         delete: async key => await inner.delete(key),
       };
-      const finish = () => {
-        gated = false;
+      return {
+        cache,
+        refused,
+        startGating: () => {
+          gated = true;
+        },
+        stopGating: () => {
+          gated = false;
+        },
       };
-      return { cache, refused, stopGating: finish };
     }
 
     async function until(condition: () => boolean): Promise<void> {
@@ -433,7 +439,7 @@ describe('shared exchanged token (D10)', () => {
     }
 
     it('keeps a replacement another invalidation installed while it waited', async () => {
-      const { cache, refused, stopGating } = gatedRefusalCache();
+      const { cache, refused, startGating, stopGating } = gatedRefusalCache();
       const { calls, exchange } = fakeExchange({ budget: 100 });
       const settings = { jitterMs: 1, claim: false };
       const first = await new SharedExchangedToken(cache, { settings }).get(
@@ -448,6 +454,8 @@ describe('shared exchanged token (D10)', () => {
       const cached = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
       expect(cached).toMatchObject({ status: 'ok', report: { source: 'cache' } });
       const token = cached.status === 'ok' ? cached.token : '';
+
+      startGating();
 
       const firstInvalidation = instance.invalidate(token);
       await until(() => refused.length === 1);

@@ -109,13 +109,19 @@ export async function attemptLogoutReconciliation(
   }
   lastAttemptAtMs = now;
   const epoch = currentAuthEpoch();
+  // Await the upgrade fence BEFORE joining the tombstone chain: a failed
+  // legacy unregister merges its record through that same chain, so holding
+  // it while waiting on the fence would deadlock both. The assignment stays
+  // synchronous, so the attempt is still single-flight.
   // Serialize the whole read/cleanup/write attempt with scope-cleanup merges.
   // Capture auth before queueing so a later account change still fences it.
-  attemptInFlight = chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
+  attemptInFlight = (async () => {
     await awaitUpgradeCleanupSettled();
-    const outcome = await runReconciliation(userId, epoch);
-    return outcome;
-  });
+    return chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
+      const outcome = await runReconciliation(userId, epoch);
+      return outcome;
+    });
+  })();
   try {
     return await attemptInFlight;
   } finally {

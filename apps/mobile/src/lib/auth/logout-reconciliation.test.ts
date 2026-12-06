@@ -59,9 +59,12 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   attemptLogoutReconciliation,
   hasPendingActivityUnregister,
+  fenceLegacyUpgradeCleanup,
   resetLogoutReconciliationForTests,
   TOMBSTONE_MAX_AGE_MS,
 } from '@/lib/auth/logout-reconciliation';
+import { chainSave } from '@/lib/hooks/save-chain';
+import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 /* eslint-enable import/first */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -658,5 +661,29 @@ describe('attemptLogoutReconciliation', () => {
     // No record of that payload is readable for this build, so registration
     // does not wait while it exists.
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(false);
+  });
+
+  it('does not deadlock sign-in reconciliation against a failing legacy unregister', async () => {
+    const order: string[] = [];
+    cleanupMock.readLogoutCleanupStore.mockImplementation(async () => {
+      order.push('read-store');
+      return cleanupMock.defaultStoreRead();
+    });
+    // The failed legacy unregister merges its record through the tombstone
+    // chain, exactly as `chainLogoutCleanupRecords` does. If reconciliation
+    // held that chain while awaiting the fence, each would wait on the other
+    // and this test would time out instead of settling.
+    const upgradeCleanup = fenceLegacyUpgradeCleanup(async () => {
+      await Promise.resolve();
+      await chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
+        await Promise.resolve();
+        order.push('merge');
+      });
+    });
+    const attempt = attemptLogoutReconciliation('u1');
+
+    await expect(upgradeCleanup).resolves.toBeUndefined();
+    await expect(attempt).resolves.toEqual({ kind: 'no-tombstone' });
+    expect(order).toEqual(['merge', 'read-store']);
   });
 });

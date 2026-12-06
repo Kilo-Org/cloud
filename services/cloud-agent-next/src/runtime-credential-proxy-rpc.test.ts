@@ -25,6 +25,7 @@ import {
   issueRuntimeCredentialProxyHandle,
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyGrantSchema,
+  verifyRuntimeCredentialProxyHandle,
   type RuntimeProxyFence,
   type RuntimeProxyGrant,
 } from './runtime-credential-proxy.js';
@@ -207,6 +208,21 @@ describe('UTS runtime custody', () => {
       })
     ).resolves.toBeNull();
     expect(resolution.inferenceToken).toHaveBeenCalledOnce();
+  });
+
+  it('round-trips a delegated-runtime Worker handle through proxy ingress', async () => {
+    const { resolution, currentMetadata } = await utsRuntimeFixture();
+    const claims = await verifyRuntimeCredentialProxyHandle(
+      { NEXTAUTH_SECRET: secret } as never,
+      resolution.handle
+    );
+    expect(claims).toMatchObject({
+      grantId: expect.any(String),
+      sessionId: currentMetadata.identity.sessionId,
+      kiloSessionId: 'kilo_1',
+      userId: currentMetadata.identity.userId,
+    });
+    expect(claims && 'runtime' in claims ? claims.runtime : undefined).not.toBe('bot');
   });
 });
 

@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
@@ -112,6 +114,23 @@ async function verifyProjectWebhookCheckout(
   );
 }
 
+export /**
+ * Serializes recovery for one project: the advisory lock is held for the lifetime of the enclosing
+ * transaction, which outlives the recovery's own transaction, so a duplicate delivery waits rather
+ * than minting a second provider token.
+ */
+function withGitLabProjectRecoveryLock<T>(
+  integrationId: string,
+  projectId: string,
+  recover: () => Promise<T>
+): Promise<T> {
+  const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
+  return db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+    return recover();
+  });
+}
+
 export async function handleMergeRequestCodeReview(
   payload: MergeRequestPayload,
   integration: GitLabWebhookIntegration,
@@ -213,14 +232,14 @@ export async function handleMergeRequestCodeReview(
     }
 
     let providerRepositoryId: string | undefined;
-    // Recover the credential first: a missing or broken stored project credential must still be
-    // usable once the caller's live grant covers this project. The checkout check below keeps its
-    // exactness because it runs on the credential this call just resolved.
     // Recovery runs first: a stored credential that is missing or broken is re-provisioned under
-    // the caller's live grant. The checkout check below then verifies the exact checkout with the
+    // the caller's live grant. Recovery is serialized per project, so two concurrent copies of one
+    // webhook cannot each mint a provider token. The checkout check below still runs on the
     // credential this call resolved.
     const boundAccessToken = binding
-      ? await getOrCreateProjectAccessToken(binding.integration, binding.projectId, credentialActor)
+      ? await withGitLabProjectRecoveryLock(binding.integration.id, String(binding.projectId), () =>
+          getOrCreateProjectAccessToken(binding.integration, binding.projectId, credentialActor)
+        )
       : undefined;
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {

@@ -104,6 +104,21 @@ export async function enrollGitLabForgeGrant(
     digests.set(projectId, createHash('sha256').update(token).digest('hex'));
   }
 
+  // Enrolment rotates and binds project credentials, and the binding lives in the integration
+  // row: that write advances the row's xmin. The reconnect fence compares against the version the
+  // enrolment itself produced, or enrolment would report its own sync as a reconnect.
+  const [ownWrite] = await db
+    .select({ version: sql<string>`${platform_integrations}.xmin::text` })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, snapshot.integration.id),
+        eq(platform_integrations.updated_at, snapshot.integration.updated_at)
+      )
+    )
+    .limit(1);
+  const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
+
   const stored = await db.transaction(async tx => {
     const [live] = await tx
       .select({ version: sql<string>`${platform_integrations}.xmin::text` })
@@ -116,7 +131,7 @@ export async function enrollGitLabForgeGrant(
         )
       )
       .for('update');
-    if (live?.version !== snapshot.connectionVersion) return false;
+    if (live?.version !== expectedConnectionVersion) return false;
     const [config] = await tx
       .select({ id: agent_configs.id })
       .from(agent_configs)

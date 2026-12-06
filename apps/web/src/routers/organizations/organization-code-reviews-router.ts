@@ -4,7 +4,7 @@ import {
   createTRPCRouter,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { agent_configs } from '@kilocode/db/schema';
 import * as z from 'zod';
 import {
@@ -1213,15 +1213,24 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             );
           } catch (error) {
             // Enrollment failed after the selection committed. Put the previous config and its
-            // revision back, so the stored selection never names projects a grant does not cover.
+            // revision back, but only while this save's revision is still the stored one: a
+            // concurrent save that already moved it must never be overwritten by this rollback.
             if (previousConfigRow) {
-              await db
-                .update(agent_configs)
-                .set({
-                  config: previousConfigRow.config,
-                  config_revision: previousConfigRow.config_revision,
-                })
-                .where(eq(agent_configs.id, previousConfigRow.id));
+              const written = await getAgentConfig(input.organizationId, 'code_review', platform);
+              if (written && written.config_revision !== previousConfigRow.config_revision) {
+                await db
+                  .update(agent_configs)
+                  .set({
+                    config: previousConfigRow.config,
+                    config_revision: previousConfigRow.config_revision,
+                  })
+                  .where(
+                    and(
+                      eq(agent_configs.id, previousConfigRow.id),
+                      eq(agent_configs.config_revision, written.config_revision)
+                    )
+                  );
+              }
             }
             throw error;
           }

@@ -403,7 +403,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(summary.currentMessage).toBeNull();
     expect(messages).toEqual([]);
     const missing = sessions.get(sessions.idFromName(newSessionId()));
-    expect(missing.getSessionMetadataSummary()).toEqual({
+    expect(await missing.getSessionMetadataSummary()).toEqual({
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,

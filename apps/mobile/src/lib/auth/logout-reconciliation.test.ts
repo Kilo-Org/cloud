@@ -217,6 +217,27 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
+  it('keeps a null-owned record when this account lookup finds no row', async () => {
+    // A cold legacy upgrade stored the tombstone with no cached identity. The
+    // lookup is owner-scoped, so another account finding no row proves
+    // nothing about the former account's row: the record stays until an
+    // account actually finds and deletes it, or it expires.
+    cleanupMock.readState.records = [makeRecord({ userId: null, pushLookupPending: true })];
+    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
+      kind: 'token',
+      token: 'push-9',
+    });
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
+
+    const outcome = await attemptLogoutReconciliation('u2');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+      expect.objectContaining({ userId: null, pushTokens: ['push-9'] }),
+    ]);
+  });
+
   it('uses the recorded push tokens instead of re-reading the device', async () => {
     cleanupMock.readState.records = [
       makeRecord({ pushTokens: ['push-stored'], pushLookupPending: false }),

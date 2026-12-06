@@ -327,8 +327,18 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
     }
   }
 
+  // The lookup is owner-scoped: for a record whose owner is known (and is this
+  // session, or it would not be reconciled here) an absent row is retired. A
+  // null-owned record (a cold legacy upgrade with no cached identity) may
+  // belong to another account, whose row this session cannot see — an empty
+  // lookup must never discard it; only an account that finds and deletes the
+  // row, or the 30-day expiry, retires it.
+  const absentIsRetired = record.userId !== null;
   const settled = await Promise.all(
-    [...tokens].map(async token => ({ token, ok: await retirePushRegistration(token) }))
+    [...tokens].map(async token => ({
+      token,
+      ok: await retirePushRegistration(token, absentIsRetired),
+    }))
   );
   return {
     lookupPending,
@@ -336,12 +346,16 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   };
 }
 
-/** Retires one Expo push row by the version the server holds now; true when it holds none. */
-async function retirePushRegistration(token: string): Promise<boolean> {
+/**
+ * Retires one Expo push row by the version the server holds now. True when it
+ * holds none only when `absentIsRetired`: the lookup is owner-scoped, so an
+ * absent row for an unknown owner may belong to another account.
+ */
+async function retirePushRegistration(token: string, absentIsRetired: boolean): Promise<boolean> {
   try {
     const { expo } = await trpcClient.user.lookupDeliveryRegistrations.query({ expoToken: token });
     if (expo === null) {
-      return true;
+      return absentIsRetired;
     }
     const answer = await trpcClient.user.unregisterPushToken.mutate({
       registration: { id: expo.id, updatedAt: expo.updatedAt },
@@ -381,9 +395,17 @@ async function reconcileActivityUnregister(
       activityTokens: record.activityTokens,
     });
     if (activity.length === 0) {
-      // The server holds none of them any more: an earlier attempt, or the row's own retirement,
-      // already removed them.
-      return { done: true, tokens: [], registrations: [] };
+      // The server holds none of them for this account: for a known owner an
+      // earlier attempt, or the row's own retirement, already removed them.
+      // A null-owned record's rows may belong to another account this session
+      // cannot see, so it stays outstanding like the push part above.
+      return record.userId !== null
+        ? { done: true, tokens: [], registrations: [] }
+        : {
+            done: false,
+            tokens: record.activityTokens,
+            registrations: record.activityRegistrations,
+          };
     }
     const answer = await trpcClient.user.unregisterActivityToken.mutate({
       registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })),

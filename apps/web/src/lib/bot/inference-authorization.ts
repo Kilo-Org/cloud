@@ -24,11 +24,8 @@ import {
 } from '@/lib/bounded-service-fetch';
 
 const inference = {
-  slack: { selector: 'SLACK_BOT_INFERENCE_TOKEN_ISSUER', scope: 'kilo-gateway:slack.inference' },
-  github: {
-    selector: 'GITHUB_BOT_INFERENCE_TOKEN_ISSUER',
-    scope: 'kilo-gateway:github-bot.inference',
-  },
+  slack: 'kilo-gateway:slack.inference',
+  github: 'kilo-gateway:github-bot.inference',
 } as const;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
 /**
@@ -62,14 +59,8 @@ export async function botInferenceAuthorization(input: {
 }): Promise<{ baseURL: string; fetch: typeof fetch } | null> {
   const { platform, adapter, integrationId, providerAccountId, subject, organizationId } = input;
   if (platform !== 'slack' && platform !== 'github') return null;
-  const { selector, scope } = inference[platform];
-  const mode = getEnvVariable(selector);
-  if (mode === '') return null;
-  if (
-    mode !== 'uts' ||
-    adapter !== platform ||
-    (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web'
-  ) {
+  const scope = inference[platform];
+  if (adapter !== platform || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }
   const environment = utsDeploymentEnvironment();

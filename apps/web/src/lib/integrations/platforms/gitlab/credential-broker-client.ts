@@ -3,11 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import {
-  gitLabCredentialIssuer,
-  gitLabForgeBearer,
-  type GitLabCredentialActor,
-} from './forge-grant';
+import { gitLabForgeBearer, type GitLabCredentialActor } from './forge-grant';
 
 export type { GitLabCredentialActor };
 
@@ -108,11 +104,7 @@ export async function fetchGitLabCredential(
   let utsBearer: string | undefined;
   try {
     let sender = actor;
-    if (
-      purpose === 'runtime' &&
-      parsedSelector.data.credential === 'project-exact' &&
-      gitLabCredentialIssuer() === 'uts'
-    ) {
+    if (purpose === 'runtime' && parsedSelector.data.credential === 'project-exact') {
       const bearer = await gitLabForgeBearer(
         actor,
         parsedSelector.data.integrationId,

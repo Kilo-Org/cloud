@@ -7,12 +7,7 @@ import {
   verifyUserOwnsSessionV2ByCloudAgentId,
   verifyOrgOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
-import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import {
-  cloudAgentEntryTicketIssuer,
-  EntryTicketRefusal,
-  mintUtsEntryTicket,
-} from '@/lib/cloud-agent/uts-entry-ticket';
+import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
@@ -117,62 +112,47 @@ async function postStreamTicketHandler(request: Request) {
       );
     }
 
-    const sessionAccess = organizationId
-      ? {
-          verify: () =>
-            verifyOrgOwnsSessionV2ByCloudAgentId(db, organizationId, user.id, cloudAgentSessionId),
-          refusal: 'Organization does not own this session',
-          ticketFields: { organizationId },
+    const ownsSession = await (organizationId
+      ? verifyOrgOwnsSessionV2ByCloudAgentId(db, organizationId, user.id, cloudAgentSessionId)
+      : verifyUserOwnsSessionV2ByCloudAgentId(db, user.id, cloudAgentSessionId));
+
+    if (!ownsSession) {
+      return NextResponse.json(
+        {
+          error: organizationId
+            ? 'Organization does not own this session'
+            : 'Session not found or access denied',
+        },
+        { status: 403 }
+      );
+    }
+
+    try {
+      return NextResponse.json(
+        await mintUtsEntryTicket({
+          headers: request.headers,
+          userId: user.id,
+          organizationId,
+          target: { purpose: 'stream', cloudAgentSessionId },
+          auth,
+        }),
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    } catch (error) {
+      if (!(error instanceof EntryTicketRefusal)) throw error;
+      return NextResponse.json(
+        { error: error.message },
+        {
+          status: error.status,
+          headers: {
+            'Cache-Control': 'no-store',
+            ...(error.retryAfterSeconds === null
+              ? {}
+              : { 'Retry-After': String(error.retryAfterSeconds) }),
+          },
         }
-      : {
-          verify: () => verifyUserOwnsSessionV2ByCloudAgentId(db, user.id, cloudAgentSessionId),
-          refusal: 'Session not found or access denied',
-          ticketFields: {},
-        };
-
-    const sessionOwnership = await sessionAccess.verify();
-
-    if (!sessionOwnership) {
-      return NextResponse.json({ error: sessionAccess.refusal }, { status: 403 });
+      );
     }
-
-    if (cloudAgentEntryTicketIssuer() === 'uts') {
-      try {
-        return NextResponse.json(
-          await mintUtsEntryTicket({
-            headers: request.headers,
-            userId: user.id,
-            organizationId,
-            target: { purpose: 'stream', cloudAgentSessionId },
-            auth,
-          }),
-          { headers: { 'Cache-Control': 'no-store' } }
-        );
-      } catch (error) {
-        if (!(error instanceof EntryTicketRefusal)) throw error;
-        return NextResponse.json(
-          { error: error.message },
-          {
-            status: error.status,
-            headers: {
-              'Cache-Control': 'no-store',
-              ...(error.retryAfterSeconds === null
-                ? {}
-                : { 'Retry-After': String(error.retryAfterSeconds) }),
-            },
-          }
-        );
-      }
-    }
-
-    return NextResponse.json(
-      await signStreamTicket({
-        userId: user.id,
-        kiloSessionId: sessionOwnership.kiloSessionId,
-        cloudAgentSessionId,
-        ...sessionAccess.ticketFields,
-      })
-    );
   } catch (error) {
     return handleTRPCError(error);
   }

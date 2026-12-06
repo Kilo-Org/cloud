@@ -20,7 +20,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
-import { createGitForgeGrant, gitForgeIssuer, mintGitForgeToken } from '../git-forge-grants';
+import { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
 
 /** The actor a GitLab credential or forge-grant request is resolved for. */
 export type GitLabCredentialActor = {
@@ -32,10 +32,6 @@ const selectionSchema = z.looseObject({
   repository_selection_mode: z.literal('selected'),
   selected_repository_ids: z.array(z.number().int().positive()),
 });
-
-export function gitLabCredentialIssuer() {
-  return gitForgeIssuer('GITLAB_CREDENTIAL_TOKEN_ISSUER');
-}
 
 type GitLabForgeGrantEnrollment =
   | 'off'
@@ -54,7 +50,6 @@ export async function enrollGitLabForgeGrant(
     actor: GitLabCredentialActor
   ) => Promise<string>
 ): Promise<GitLabForgeGrantEnrollment> {
-  if (gitLabCredentialIssuer() === 'legacy') return 'off';
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
   const [snapshot, ambiguous] = await db

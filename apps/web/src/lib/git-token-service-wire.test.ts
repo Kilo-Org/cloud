@@ -26,6 +26,7 @@ import {
 import { disconnectStoredGitHubUserAuthorization } from './integrations/platforms/github/user-authorization-client';
 import {
   __resetGitHubUserAccessTokenClientForTests,
+  evictGitHubUserAccessTokenCache,
   getGitHubUserAccessToken,
 } from './integrations/platforms/github/user-token-client';
 import { fetchGitLabCredential } from './integrations/platforms/gitlab/credential-broker-client';
@@ -289,245 +290,217 @@ afterEach(async () => {
   await __resetGitHubUserAccessTokenClientForTests();
 });
 
-it.each(['sts', 'legacy'] as const)(
-  'runs the same Git broker operations and actors over the %s wire',
-  async mode => {
-    if (mode === 'sts') process.env[senderFlag] = mode;
-    else delete process.env[senderFlag];
-    const { env, sent, nextAuthGet, getEnsureRequest } = await fixture(
-      mode === 'sts' ? 'sts-only' : undefined
-    );
-    if (mode === 'legacy') {
-      delete env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS;
-      delete env.STS_RESOURCE_ORIGIN;
-      delete env.STS_ENVIRONMENT;
-    }
-    mockDisconnect
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new GitHubIdentityConflictError());
-    mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
-    mockGitLab.mockResolvedValue({ status: 'not_connected' });
-    mockList.mockResolvedValue({ status: 'available', repositories: [] });
-    mockWorkspace.mockResolvedValue({
-      status: 'available',
-      token: 'fixture-bitbucket-provider-token',
-      workspace: target,
-      integrationId: workspace.integrationId,
-      organizationId,
-      credentialId: expected.authorizationId,
-      credentialVersion: expected.credentialVersion,
-      providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
-    });
-    mockPullRequest.mockResolvedValue({ success: false, reason: 'not_found' });
-    const hookId = '66666666-6666-4666-8666-666666666666';
-    const unrelatedId = '77777777-7777-4777-8777-777777777777';
-    const events = [
-      'pullrequest:created',
-      'pullrequest:updated',
-      'pullrequest:fulfilled',
-      'pullrequest:rejected',
-    ];
-    const unrelated = {
-      uuid: unrelatedId,
-      url: 'https://other.example.test/webhook',
-      active: true,
-      events,
-      secret_set: false,
-    };
-    const expectedHook = { uuid: hookId, url: callbackUrl, active: true, events, secret_set: true };
-    const hooks = new Map([[unrelatedId, unrelated]]);
-    const hooksPath = `/2.0/workspaces/${workspace.workspaceSlug}/hooks`;
-    mockProviderFetch.mockImplementation(async (input: string, init: RequestInit) => {
-      const endpoint = new URL(input);
-      expect(endpoint.origin).toBe('https://api.bitbucket.org');
-      switch (init.method ?? 'GET') {
-        case 'GET':
-          expect(endpoint.pathname).toBe(hooksPath);
-          return Response.json({ pagelen: 50, values: [...hooks.values()] });
-        case 'POST':
-        case 'PUT': {
-          const creating = init.method === 'POST';
-          expect(endpoint.pathname).toBe(creating ? hooksPath : `${hooksPath}/${hookId}`);
-          expect(JSON.parse(String(init.body))).toMatchObject({
-            url: callbackUrl,
-            active: true,
-            events,
-            secret: webhookFixture,
-          });
-          hooks.set(hookId, expectedHook);
-          return Response.json(expectedHook, { status: creating ? 201 : 200 });
-        }
-        case 'DELETE':
-          expect(endpoint.pathname).toBe(`${hooksPath}/${hookId}`);
-          expect(hooks.delete(hookId)).toBe(true);
-          return new Response(null, { status: 204 });
-        default:
-          throw new Error('Unexpected provider operation');
+it('runs the same Git broker operations and actors over the sts wire', async () => {
+  process.env[senderFlag] = 'sts';
+  const { env, sent, nextAuthGet, getEnsureRequest } = await fixture('sts-only');
+  mockDisconnect
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new GitHubIdentityConflictError());
+  mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
+  mockGitLab.mockResolvedValue({ status: 'not_connected' });
+  mockList.mockResolvedValue({ status: 'available', repositories: [] });
+  mockWorkspace.mockResolvedValue({
+    status: 'available',
+    token: 'fixture-bitbucket-provider-token',
+    workspace: target,
+    integrationId: workspace.integrationId,
+    organizationId,
+    credentialId: expected.authorizationId,
+    credentialVersion: expected.credentialVersion,
+    providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
+  });
+  mockPullRequest.mockResolvedValue({ success: false, reason: 'not_found' });
+  const hookId = '66666666-6666-4666-8666-666666666666';
+  const unrelatedId = '77777777-7777-4777-8777-777777777777';
+  const events = [
+    'pullrequest:created',
+    'pullrequest:updated',
+    'pullrequest:fulfilled',
+    'pullrequest:rejected',
+  ];
+  const unrelated = {
+    uuid: unrelatedId,
+    url: 'https://other.example.test/webhook',
+    active: true,
+    events,
+    secret_set: false,
+  };
+  const expectedHook = { uuid: hookId, url: callbackUrl, active: true, events, secret_set: true };
+  const hooks = new Map([[unrelatedId, unrelated]]);
+  const hooksPath = `/2.0/workspaces/${workspace.workspaceSlug}/hooks`;
+  mockProviderFetch.mockImplementation(async (input: string, init: RequestInit) => {
+    const endpoint = new URL(input);
+    expect(endpoint.origin).toBe('https://api.bitbucket.org');
+    switch (init.method ?? 'GET') {
+      case 'GET':
+        expect(endpoint.pathname).toBe(hooksPath);
+        return Response.json({ pagelen: 50, values: [...hooks.values()] });
+      case 'POST':
+      case 'PUT': {
+        const creating = init.method === 'POST';
+        expect(endpoint.pathname).toBe(creating ? hooksPath : `${hooksPath}/${hookId}`);
+        expect(JSON.parse(String(init.body))).toMatchObject({
+          url: callbackUrl,
+          active: true,
+          events,
+          secret: webhookFixture,
+        });
+        hooks.set(hookId, expectedHook);
+        return Response.json(expectedHook, { status: creating ? 201 : 200 });
       }
-    });
+      case 'DELETE':
+        expect(endpoint.pathname).toBe(`${hooksPath}/${hookId}`);
+        expect(hooks.delete(hookId)).toBe(true);
+        return new Response(null, { status: 204 });
+      default:
+        throw new Error('Unexpected provider operation');
+    }
+  });
 
-    await expect(
-      disconnectStoredGitHubUserAuthorization(userId, expected)
-    ).resolves.toBeUndefined();
-    await expect(
-      disconnectStoredGitHubUserAuthorization(userId, { ...expected, credentialVersion: 1 })
-    ).rejects.toBeInstanceOf(GitHubIdentityConflictError);
-    const fetch = { op: 'fetch' } as const;
-    const rotate = {
-      op: 'rotate',
-      staleAuthorizationId: expected.authorizationId,
-      staleCredentialVersion: expected.credentialVersion,
-    } as const;
-    const report = { op: 'reportRejected', ...expected } as const;
-    for (const body of [fetch, rotate, report]) await getGitHubUserAccessToken(userId, body);
-    const integration = {
-      credential: 'integration',
+  await expect(disconnectStoredGitHubUserAuthorization(userId, expected)).resolves.toBeUndefined();
+  await expect(
+    disconnectStoredGitHubUserAuthorization(userId, { ...expected, credentialVersion: 1 })
+  ).rejects.toBeInstanceOf(GitHubIdentityConflictError);
+  const fetch = { op: 'fetch' } as const;
+  const rotate = {
+    op: 'rotate',
+    staleAuthorizationId: expected.authorizationId,
+    staleCredentialVersion: expected.credentialVersion,
+  } as const;
+  const report = { op: 'reportRejected', ...expected } as const;
+  for (const body of [fetch, rotate, report]) await getGitHubUserAccessToken(userId, body);
+  const integration = {
+    credential: 'integration',
+    integrationId: workspace.integrationId,
+  } as const;
+  const project = {
+    credential: 'project-exact',
+    integrationId: workspace.integrationId,
+    projectId: '17',
+  } as const;
+  await fetchGitLabCredential(personal, integration);
+  await fetchGitLabCredential({ userId: bot, organizationId }, project);
+  await expect(fetchBitbucketRepositoriesFromTokenService(userId, organizationId)).resolves.toEqual(
+    { status: 'available', repositories: [] }
+  );
+  await expect(fetchBitbucketRepositoriesFromTokenService(userId)).resolves.toEqual({
+    status: 'temporarily_unavailable',
+  });
+  await expect(
+    fetchBitbucketWorkspaceAccessToken({
+      userId,
+      organizationId,
       integrationId: workspace.integrationId,
-    } as const;
-    const project = {
-      credential: 'project-exact',
-      integrationId: workspace.integrationId,
-      projectId: '17',
-    } as const;
-    await fetchGitLabCredential(personal, integration);
-    await fetchGitLabCredential({ userId: bot, organizationId }, project);
-    await expect(
-      fetchBitbucketRepositoriesFromTokenService(userId, organizationId)
-    ).resolves.toEqual({ status: 'available', repositories: [] });
-    await expect(fetchBitbucketRepositoriesFromTokenService(userId)).resolves.toEqual({
-      status: 'temporarily_unavailable',
-    });
-    await expect(
-      fetchBitbucketWorkspaceAccessToken({
-        userId,
-        organizationId,
-        integrationId: workspace.integrationId,
-        expectedWorkspace: target,
-      })
-    ).resolves.toMatchObject({
-      status: 'available',
-      workspace: { uuid: target.uuid, slug: target.slug },
-    });
-    await fetchBitbucketPullRequestFromTokenService({
-      botUserId: bot,
+      expectedWorkspace: target,
+    })
+  ).resolves.toMatchObject({
+    status: 'available',
+    workspace: { uuid: target.uuid, slug: target.slug },
+  });
+  await fetchBitbucketPullRequestFromTokenService({
+    botUserId: bot,
+    organizationId,
+    workspace,
+    repository,
+    pullRequestId: 17,
+  });
+  await expect(
+    ensureBitbucketWorkspaceWebhookFromTokenService({
+      managerUserId: bot,
       organizationId,
       workspace,
-      repository,
-      pullRequestId: 17,
-    });
-    await expect(
-      ensureBitbucketWorkspaceWebhookFromTokenService({
-        managerUserId: bot,
-        organizationId,
-        workspace,
-        callbackUrl,
-        secret: webhookFixture,
-      })
-    ).resolves.toMatchObject({ success: true });
-    expect([...hooks]).toEqual([
-      [unrelatedId, unrelated],
-      [hookId, expectedHook],
-    ]);
-    const replay = getEnsureRequest();
-    if (!replay) throw new Error('Expected the original webhook request');
-    expect((await worker.fetch(replay, env)).status).toBe(200);
-    expect([...hooks]).toEqual([
-      [unrelatedId, unrelated],
-      [hookId, expectedHook],
-    ]);
-    expect(mockProviderFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(
-      1
-    );
-    await expect(
-      deleteBitbucketWorkspaceWebhooksFromTokenService({
-        managerUserId: bot,
-        organizationId,
-        workspace,
-        callbackUrl,
-      })
-    ).resolves.toEqual({ success: true });
-    expect([...hooks]).toEqual([[unrelatedId, unrelated]]);
+      callbackUrl,
+      secret: webhookFixture,
+    })
+  ).resolves.toMatchObject({ success: true });
+  expect([...hooks]).toEqual([
+    [unrelatedId, unrelated],
+    [hookId, expectedHook],
+  ]);
+  const replay = getEnsureRequest();
+  if (!replay) throw new Error('Expected the original webhook request');
+  expect((await worker.fetch(replay, env)).status).toBe(200);
+  expect([...hooks]).toEqual([
+    [unrelatedId, unrelated],
+    [hookId, expectedHook],
+  ]);
+  expect(mockProviderFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  await expect(
+    deleteBitbucketWorkspaceWebhooksFromTokenService({
+      managerUserId: bot,
+      organizationId,
+      workspace,
+      callbackUrl,
+    })
+  ).resolves.toEqual({ success: true });
+  expect([...hooks]).toEqual([[unrelatedId, unrelated]]);
 
-    expect(mockDisconnect.mock.calls).toEqual([
-      [userId, expected],
-      [userId, { ...expected, credentialVersion: 1 }],
-    ]);
-    expect(mockGitHub.mock.calls).toEqual([
-      [userId, fetch],
-      [userId, rotate],
-      [userId, report],
-    ]);
-    expect(mockGitLab.mock.calls.map(([, actor, selector]) => [actor, selector])).toEqual([
-      [personal, integration],
-      [botOwner, project],
-    ]);
-    expect(mockList.mock.calls.map(([, actor]) => actor)).toEqual([org]);
-    expect(mockPullRequest).toHaveBeenCalledWith({
-      owner: botOwner,
-      ...workspace,
-      ...repository,
-      pullRequestId: 17,
-    });
-    expect(mockWorkspace.mock.calls.map(([owner]) => owner)).toEqual([
-      org,
-      botOwner,
-      botOwner,
-      botOwner,
-    ]);
-    const expectedWire: GitTokenRoute[] = [
-      disconnect,
-      disconnect,
-      ghToken,
-      ghToken,
-      ghToken,
-      gitlab,
-      gitlab,
-      bbList,
-      bbList,
-      bbToken,
-      bbPr,
-      bbEnsure,
-      bbDelete,
-    ];
-    expect(sent.map(call => call.path)).toEqual(expectedWire);
-    expect(sent.map(call => call.status)).toEqual([
-      200, 409, 200, 200, 200, 200, 200, 200, 403, 200, 200, 200, 200,
-    ]);
-    const credentialRoutes = new Set<string>([ghToken, gitlab, bbToken]);
-    expect(
-      sent
-        .filter(call => credentialRoutes.has(call.path))
-        .every(call => call.noStore === 'no-store')
-    ).toBe(true);
-    for (const call of sent) {
-      const auth = call.headers.get('authorization');
-      const sts = call.headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
-      const proof = call.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
-      if (mode === 'legacy') {
-        expect(auth).toMatch(/^Bearer /);
-        expect(sts).toBeNull();
-        expect(proof).toBeNull();
-      } else {
-        expect(auth).toBeNull();
-        expect(sts).toMatch(/^Bearer /);
-        if (!proof) throw new Error('Missing Git user proof');
-        const claims = decodeJwt(proof);
-        expect(Number(claims.exp) - Number(claims.iat)).toBe(60);
-        if (call.path === ghToken || call.path === disconnect) expect(claims.org).toBeUndefined();
-      }
-    }
-    if (mode === 'sts') {
-      expect(nextAuthGet).not.toHaveBeenCalled();
-      expect(mockServiceToken.mock.calls.map(([, request]) => request)).toEqual(
-        expectedWire.map(path => STS_GIT_TOKEN_SERVICE_ROUTES[path])
-      );
-      expect(mockReadSecret).toHaveBeenCalledWith('GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY');
-    } else {
-      expect(mockServiceToken).not.toHaveBeenCalled();
-      expect(mockReadSecret).not.toHaveBeenCalled();
-    }
+  expect(mockDisconnect.mock.calls).toEqual([
+    [userId, expected],
+    [userId, { ...expected, credentialVersion: 1 }],
+  ]);
+  expect(mockGitHub.mock.calls).toEqual([
+    [userId, fetch],
+    [userId, rotate],
+    [userId, report],
+  ]);
+  expect(mockGitLab.mock.calls.map(([, actor, selector]) => [actor, selector])).toEqual([
+    [personal, integration],
+    [botOwner, project],
+  ]);
+  expect(mockList.mock.calls.map(([, actor]) => actor)).toEqual([org]);
+  expect(mockPullRequest).toHaveBeenCalledWith({
+    owner: botOwner,
+    ...workspace,
+    ...repository,
+    pullRequestId: 17,
+  });
+  expect(mockWorkspace.mock.calls.map(([owner]) => owner)).toEqual([
+    org,
+    botOwner,
+    botOwner,
+    botOwner,
+  ]);
+  const expectedWire: GitTokenRoute[] = [
+    disconnect,
+    disconnect,
+    ghToken,
+    ghToken,
+    ghToken,
+    gitlab,
+    gitlab,
+    bbList,
+    bbList,
+    bbToken,
+    bbPr,
+    bbEnsure,
+    bbDelete,
+  ];
+  expect(sent.map(call => call.path)).toEqual(expectedWire);
+  expect(sent.map(call => call.status)).toEqual([
+    200, 409, 200, 200, 200, 200, 200, 200, 403, 200, 200, 200, 200,
+  ]);
+  const credentialRoutes = new Set<string>([ghToken, gitlab, bbToken]);
+  expect(
+    sent.filter(call => credentialRoutes.has(call.path)).every(call => call.noStore === 'no-store')
+  ).toBe(true);
+  for (const call of sent) {
+    const auth = call.headers.get('authorization');
+    const sts = call.headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+    const proof = call.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
+    expect(auth).toBeNull();
+    expect(sts).toMatch(/^Bearer /);
+    if (!proof) throw new Error('Missing Git user proof');
+    const claims = decodeJwt(proof);
+    expect(Number(claims.exp) - Number(claims.iat)).toBe(60);
+    if (call.path === ghToken || call.path === disconnect) expect(claims.org).toBeUndefined();
   }
-);
+  expect(nextAuthGet).not.toHaveBeenCalled();
+  expect(mockServiceToken.mock.calls.map(([, request]) => request)).toEqual(
+    expectedWire.map(path => STS_GIT_TOKEN_SERVICE_ROUTES[path])
+  );
+  expect(mockReadSecret).toHaveBeenCalledWith('GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY');
+});
 
 it('requires both scoped STS workload and a live UTS browser actor before disconnect dispatch', async () => {
   process.env[senderFlag] = 'sts';
@@ -757,15 +730,14 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 
-  // With the issuer off the same call keeps the signed-user STS arm and the same actor.
+  // There is no selector to turn the UTS arm off: the same browser session always mints.
   delete process.env.GIT_FORGE_TOKEN_ISSUER;
   mockReadSecret.mockClear();
   await expect(
     fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
   ).resolves.toEqual(listing);
   expect(mockList).toHaveBeenCalledWith(expect.anything(), org, undefined, undefined);
-  expect(sent.at(-1)?.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER) === token).toBe(false);
-  expect(mockReadSecret).toHaveBeenCalled();
+  expect(sent.at(-1)?.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER) === token).toBe(true);
 });
 
 it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound proofs without dispatch', async () => {
@@ -923,28 +895,6 @@ it('refuses an assertion that expires while its matching request body is read', 
   expect(mockDisconnect).not.toHaveBeenCalled();
 });
 
-it('does not turn an STS transport refusal into a GitHub reconnect prompt', async () => {
-  process.env[senderFlag] = 'sts';
-  const { env, sent } = await fixture('sts-only');
-  const pinned = env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS;
-  const other = await generateKeyPair('EdDSA', { extractable: true });
-  env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = JSON.stringify({
-    keys: [{ ...(await exportJWK(other.publicKey)), kid: 'fixture-web-key' }],
-  });
-  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
-    status: 'temporarily_unavailable',
-  });
-  expect(sent.map(({ status }) => status)).toEqual([401]);
-  expect(mockGitHub).not.toHaveBeenCalled();
-
-  env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = pinned;
-  mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
-  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
-    status: 'disconnected',
-    reason: 'not_connected',
-  });
-});
-
 it('releases the GitHub credential to a git-forge workflow token and never falls back', async () => {
   process.env[senderFlag] = 'sts';
   process.env.GITHUB_USER_TOKEN_ISSUER = 'uts';
@@ -1029,7 +979,9 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   expect(mockReadSecret).not.toHaveBeenCalled();
   expect(nextAuthGet).not.toHaveBeenCalled();
 
-  // The service no longer finds the grant bound to the connection.
+  // The service no longer finds the grant bound to the connection. The sender caches a live
+  // credential for its own short window, so the fixture drops it first.
+  evictGitHubUserAccessTokenCache(userId);
   mockGitHub.mockResolvedValueOnce('grant_not_bound');
   await expect(fetchCredential()).resolves.toEqual({ status: 'disconnected', reason: 'revoked' });
   expect(sent.at(-1)?.status).toBe(403);
@@ -1062,21 +1014,4 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   });
   expect(sent.at(-1)?.status).toBe(401);
   expect(mockGitHub).toHaveBeenCalledTimes(2);
-});
-
-it('keeps the GitHub credential request off grants while the selector is unset', async () => {
-  process.env[senderFlag] = 'sts';
-  const { env, sent } = await fixture('legacy-and-sts');
-  env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
-  mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
-  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
-    status: 'disconnected',
-    reason: 'not_connected',
-  });
-  expect(mockGitHub).toHaveBeenCalledWith(userId, { op: 'fetch' });
-  expect(mockBoundGrant).not.toHaveBeenCalled();
-  expect(mockStsFrom).not.toHaveBeenCalled();
-  expect(mockDeployment).not.toHaveBeenCalled();
-  expect(mockReadSecret).toHaveBeenCalled();
-  expect(sent.map(({ path }) => path)).toEqual([ghToken]);
 });

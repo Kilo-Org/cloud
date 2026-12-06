@@ -402,7 +402,7 @@ describe('processDiscordBotMessage session start authorization', () => {
     return organization;
   }
 
-  it('signs the stream ticket for the linked human on a UTS organization launch', async () => {
+  it('starts an organization launch with the UTS bot token', async () => {
     const organization = await makeOrganizationOwned();
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);
@@ -415,30 +415,15 @@ describe('processDiscordBotMessage session start authorization', () => {
     );
 
     expect(result.response).toBe('The session finished.');
-    const [sessionInput] = mockRunSessionToCompletion.mock.calls[0];
-    expect(sessionInput.ticketPayload).toEqual({
-      userId: installationOwner.id,
-      organizationId: organization.id,
-    });
-  });
-
-  it('keeps the bot account as the stream ticket subject on a legacy organization launch', async () => {
-    const organization = await makeOrganizationOwned();
-    const discordUserId = nextSnowflake();
-    await linkDiscordAccount(installationOwner.id, discordUserId);
-
-    const result = await processDiscordBotMessage(
-      `Change something in ${CONNECTED_REPOSITORY}`,
-      guildId,
-      eventContext(discordUserId)
+    expect(mockBotCloudAgentToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'discord',
+        organizationId: organization.id,
+        operation: 'launch',
+      })
     );
-
-    expect(result.response).toBe('The session finished.');
     const [sessionInput] = mockRunSessionToCompletion.mock.calls[0];
-    expect(sessionInput.ticketPayload).toEqual({
-      userId: generateBotUserId(organization.id, 'discord-bot'),
-      organizationId: organization.id,
-    });
+    expect(sessionInput.prepareInput).toMatchObject({ createdOnPlatform: 'discord' });
   });
 
   it('returns the installation-bound consent link directly, outside model context, when no installation grant exists', async () => {

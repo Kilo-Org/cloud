@@ -79,7 +79,6 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
 import {
-  bitbucketCodeReviewIssuer,
   enrollBitbucketCodeReviewGrant,
   revokeBitbucketCodeReviewGrants,
 } from '@/lib/integrations/platforms/bitbucket/code-review-grant';
@@ -385,7 +384,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
   workspace: BitbucketCodeReviewWebhookWorkspace;
   grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
 }): Promise<void> {
-  if (bitbucketCodeReviewIssuer() !== 'legacy') {
+  {
     const enrollment = await enrollBitbucketCodeReviewGrant({
       headers: input.grant.headers ?? new Headers(),
       userId: input.grant.userId,
@@ -1482,9 +1481,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           } else if (existingConfig) {
             await setAgentEnabled(input.organizationId, 'code_review', platform, false);
-            if (bitbucketCodeReviewIssuer() !== 'legacy') {
-              await revokeBitbucketCodeReviewGrants(input.organizationId);
-            }
+            await revokeBitbucketCodeReviewGrants(input.organizationId);
           } else {
             didChange = false;
           }

@@ -290,7 +290,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         modelId: input.model,
       });
       const sidebarParentAdmission =
-        process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
         !ctx.cloudAgentAuthority &&
         !ctx.headersList?.has('authorization')
           ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE)
@@ -614,11 +614,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         cloudAgentSessionId: input.cloudAgentSessionId,
         messageId: input.messageId,
       };
-      if (
-        process.env.CLOUD_AGENT_MESSAGE_RESULT_TOKEN_ISSUER === 'uts' &&
-        ctx.scopedUtsBrowserSession === true &&
-        ctx.cloudAgentAuthority === undefined
-      ) {
+      if (ctx.scopedUtsBrowserSession === true && ctx.cloudAgentAuthority === undefined) {
         return await queryScopedMessageResult(ctx, read, messageResultUnavailable, signal);
       }
       return await createCloudAgentNextClient(
@@ -821,7 +817,6 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const target = previewTargetFromInput(input);
       if (target === null) return { enabled: false };
       if (
-        process.env.CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER === 'uts' &&
         input.organizationId === undefined &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined
@@ -1228,18 +1223,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
       // Scoped hydration reads only the workspace root; a child session keeps the existing
       // child-history path, chosen here and never as a retry after a scoped refusal.
       const scoped =
-        process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER === 'uts' &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined &&
         (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
-      // A native UTS bearer forwards its own hydration-scoped token; with the selector off it
-      // is refused here and never falls back to the legacy control token.
+      // A native UTS bearer forwards its own hydration-scoped token; a delegated authority is
+      // refused here rather than falling back to the legacy control token.
       let client: Pick<CloudAgentNextClient, 'getSessionMessagesPage'> | null;
       if (ctx.userBearerFamily === 'uts') {
-        if (
-          process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER !== 'uts' ||
-          ctx.cloudAgentAuthority !== undefined
-        ) {
+        if (ctx.cloudAgentAuthority !== undefined) {
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
@@ -1335,7 +1326,6 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
       if (
-        process.env.CLOUD_AGENT_PENDING_INTERACTIONS_TOKEN_ISSUER === 'uts' &&
         'scopedUtsBrowserSession' in ctx &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined

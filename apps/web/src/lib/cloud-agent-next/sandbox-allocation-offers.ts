@@ -236,11 +236,7 @@ export async function loadSandboxCapabilities(
   organizationId: string | undefined,
   repositoryType?: SandboxRepositoryType
 ): Promise<SandboxSelectionCapabilities> {
-  if (
-    process.env.CLOUD_AGENT_ALLOCATION_OFFERS_TOKEN_ISSUER === 'uts' &&
-    organizationId !== undefined &&
-    ctx.scopedUtsBrowserSession === true
-  ) {
+  if (organizationId !== undefined && ctx.scopedUtsBrowserSession === true) {
     return readUtsSandboxCapabilities(ctx, organizationId, repositoryType);
   }
 

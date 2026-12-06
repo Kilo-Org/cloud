@@ -14,7 +14,6 @@ import {
 import {
   BitbucketWorkspaceGrantRetirementError,
   createGitForgeGrant,
-  gitForgeIssuer,
   retireBitbucketWorkspaceAccessTokenGrant,
 } from '@/lib/integrations/platforms/git-forge-grants';
 import {
@@ -208,30 +207,26 @@ export const organizationBitbucketRouter = createTRPCRouter({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
-          ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
-            ? {}
-            : {
-                createWorkflowGrant: async organizationId => {
-                  if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
-                  const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
-                    scopes: ['git-token-service:bitbucket.workspace-access-token'],
-                    org: organizationId,
-                  });
-                  if (grant.kind === 'created') return grant.grantId;
-                  if (grant.kind === 'denied') {
-                    throw new TRPCError({
-                      code: 'FORBIDDEN',
-                      message: 'Sign in again to connect Bitbucket.',
-                    });
-                  }
-                  throw new TRPCError({
-                    code: 'SERVICE_UNAVAILABLE',
-                    message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
-                  });
-                },
-                retireWorkflowGrant: (grantId: string) =>
-                  retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
-              }),
+          createWorkflowGrant: async organizationId => {
+            if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
+            const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
+              scopes: ['git-token-service:bitbucket.workspace-access-token'],
+              org: organizationId,
+            });
+            if (grant.kind === 'created') return grant.grantId;
+            if (grant.kind === 'denied') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Sign in again to connect Bitbucket.',
+              });
+            }
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
+            });
+          },
+          retireWorkflowGrant: (grantId: string) =>
+            retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -354,12 +349,8 @@ export const organizationBitbucketRouter = createTRPCRouter({
                   integrationId: input.integrationId,
                   workspace: integration.workspace,
                 }),
-              ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
-                ? {}
-                : {
-                    retireWorkflowGrant: (grantId: string) =>
-                      retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
-                  }),
+              retireWorkflowGrant: (grantId: string) =>
+                retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
             });
           } catch (error) {
             rethrowBitbucketMutationError(error);

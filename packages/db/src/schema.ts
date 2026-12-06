@@ -8453,10 +8453,10 @@ export const app_shell_handoff_tokens = pgTable(
     /** The allow-listed shell path this token opens, including its query. */
     target_path: text().notNull(),
     /**
-     * The UTS browser session the hand-off was minted from, when the mint
-     * required one (`APP_SHELL_HANDOFF_ISSUER=uts`). Null for a hand-off
-     * minted before that, or by a legacy web session. The consume refuses
-     * unless the request still carries this live session for the same account.
+     * The UTS browser session the hand-off was minted from. Null for a hand-off
+     * minted before the shell required one, or by a legacy web session. The
+     * consume refuses unless the request still carries this live session for
+     * the same account.
      */
     uts_session_id: text(),
     // The account's web-session pepper when the token was minted. Any rotation

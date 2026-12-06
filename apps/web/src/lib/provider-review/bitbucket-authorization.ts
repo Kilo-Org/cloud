@@ -21,7 +21,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
-import { gitForgeIssuer, mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
+import { mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -354,22 +354,19 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 
   let response: Response;
   try {
-    // Missing or refused consent ends the selected release without falling back.
-    let utsBearer: string | undefined;
-    if (gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'uts') {
-      const grantId = await readWorkspaceGrant(input);
-      if (!grantId) return { status: 'reconnect_required' };
-      const minted = await mintGitForgeToken({
-        grantId,
-        scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
-        userId: input.userId,
-        org: input.organizationId,
-        destination: GIT_TOKEN_SERVICE_API_URL,
-      });
-      if (minted.kind === 'refused') return { status: 'reconnect_required' };
-      if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
-      utsBearer = minted.token;
-    }
+    // Missing or refused consent ends the release without falling back.
+    const grantId = await readWorkspaceGrant(input);
+    if (!grantId) return { status: 'reconnect_required' };
+    const minted = await mintGitForgeToken({
+      grantId,
+      scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+      userId: input.userId,
+      org: input.organizationId,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (minted.kind === 'refused') return { status: 'reconnect_required' };
+    if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
+    const utsBearer: string = minted.token;
     const { headers } = await gitTokenServiceAuth(
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
       input.userId,

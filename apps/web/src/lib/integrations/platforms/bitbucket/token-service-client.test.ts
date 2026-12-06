@@ -379,16 +379,14 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     }
   });
 
-  it('stays on the legacy arm without a browser context or with the flag off', async () => {
+  it('stays on the service sender without a browser context', async () => {
     mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
     mockFetchResponse(jsonResponse({ status: 'available', repositories: [] }));
 
     await fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG);
-    process.env.GIT_FORGE_TOKEN_ISSUER = 'legacy';
-    await fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session);
 
     expect(mint).not.toHaveBeenCalled();
-    expect(auth).toHaveBeenCalledTimes(2);
+    expect(auth).toHaveBeenCalledTimes(1);
     expect(auth.mock.calls.every(call => call[4] === undefined)).toBe(true);
   });
 });

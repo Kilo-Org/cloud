@@ -44,7 +44,6 @@ import {
 } from '@/lib/active-sessions-list';
 import { homeWidgetResponseSchema } from '@kilocode/app-shared/home-widget';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
-import { issueHomeWidgetCredential } from '@/lib/auth/home-widget-credential';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 // Re-exported for existing consumers and tests.
@@ -317,16 +316,6 @@ async function mintWebTicket(
 
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
-/**
- * The one switch for the instance roster: only `uts` moves the issuer. Every other value, unset
- * included, keeps the HS256 internal-service token this procedure has always sent.
- */
-export function liveInstancesReadIssuer(
-  runtime: Readonly<Record<string, string | undefined>> = process.env
-): 'legacy' | 'uts' {
-  return runtime.LIVE_INSTANCES_READ_ISSUER === 'uts' ? 'uts' : 'legacy';
-}
-
 function staleBrowserSession(): TRPCError {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
 }
@@ -465,7 +454,7 @@ function mintRelayTicket(
   if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
     return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant });
   }
-  const selected = process.env.LIVE_RELAY_TICKET_ISSUER === 'uts' && ctx.interactiveUtsBrowser;
+  const selected = ctx.interactiveUtsBrowser;
   return mintWebTicket(ctx.user.id, selected ? { browser: ctx } : { relayGrant });
 }
 
@@ -503,7 +492,7 @@ async function listScopedRoster(
   organizationId: string | null,
   signal: AbortSignal
 ) {
-  if (process.env.SESSION_INGEST_LIVE_ROSTER !== 'on' || ctx.interactiveUtsBrowser !== true) {
+  if (ctx.interactiveUtsBrowser !== true) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: 'Scoped roster is unavailable',
@@ -579,17 +568,6 @@ export const activeSessionsRouter = createTRPCRouter({
    */
   createWebTicket: baseProcedure.mutation(({ ctx }) => mintRelayTicket(ctx)),
 
-  /**
-   * TODO: remove once no shipped client calls this. Superseded by
-   * `createWebTicket`. Store builds and installed extensions cannot update in
-   * step with the server, so the procedure has to stay a query: tRPC answers a
-   * query-shaped call to a mutation with 405, and fails the whole batch with
-   * 400 "Cannot mix procedure types in call" when it is batched beside a query.
-   * Drop it when the mobile and extension releases that call `createWebTicket`
-   * have rolled out and the getToken traffic in Axiom reaches zero.
-   */
-  getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
-
   list: baseProcedure
     .input(listInputSchema)
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
@@ -660,9 +638,15 @@ export const activeSessionsRouter = createTRPCRouter({
   widgetCredential: baseProcedure
     .input(z.object({ organizationId: z.uuid().nullable() }))
     .output(z.object({ token: z.string().min(1), expiresAt: z.number().int().positive() }))
-    .query(({ ctx, input }) =>
-      issueHomeWidgetCredential(ctx.user, input.organizationId, ctx.headersList)
-    ),
+    .query(() => {
+      // The Home widget credential is minted by the client from its own UTS grant
+      // (`KILO_API_HOME_WIDGET_SCOPE`); Web no longer issues the long-lived HS256 credential.
+      // Older native builds get this terminal answer instead of a credential.
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'The Home widget credential is minted by the client from its UTS grant',
+      });
+    }),
 
   /**
    * Live snapshot of every `kilo remote` instance currently connected for the
@@ -677,14 +661,14 @@ export const activeSessionsRouter = createTRPCRouter({
    * terminal, like `mintWebTicket`. The companion `getToken` call is owned by
    * C2.
    *
-   * With `LIVE_INSTANCES_READ_ISSUER=uts`, a request that arrived through a UTS browser session
-   * sends an account-wide `session-ingest:instances.read` token minted from that live session
-   * instead of the HS256 internal-service token. A refusal of that mint is final and never falls
-   * back to the legacy token. Every other caller keeps the legacy token.
+   * With a UTS browser session, this sends an account-wide `session-ingest:instances.read`
+   * token minted from that live session instead of the HS256 internal-service token. A refusal
+   * of that mint is final and never falls back to the legacy token. Every other caller keeps the
+   * legacy token.
    */
   listInstances: baseProcedure.query(async ({ ctx }) => {
     const workerUrl = sessionIngestWorkerUrl();
-    const utsArm = liveInstancesReadIssuer() === 'uts' && ctx.interactiveUtsBrowser === true;
+    const utsArm = ctx.interactiveUtsBrowser === true;
     // One budget covers the authorization work, the Worker fetch and the body read: a slow mint
     // must not add a second upstream window to the poll.
     const startedAt = Date.now();
@@ -831,7 +815,7 @@ export const activeSessionsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (process.env.SESSION_INGEST_LIVE_ROSTER !== 'on' || ctx.interactiveUtsBrowser !== true) {
+      if (ctx.interactiveUtsBrowser !== true) {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
           message: 'Scoped roster is unavailable',

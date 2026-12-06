@@ -44,10 +44,8 @@ import {
 } from '@/lib/integrations/db/platform-integrations';
 import {
   getOrCreateProjectAccessToken,
-  getValidGitLabToken,
   getValidGitLabProjectAccessToken,
 } from '@/lib/integrations/gitlab-service';
-import { gitLabCredentialIssuer } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
@@ -215,15 +213,12 @@ export async function handleMergeRequestCodeReview(
     }
 
     let providerRepositoryId: string | undefined;
-    const usesWorkflowGrant = gitLabCredentialIssuer() === 'uts';
     const boundAccessToken = binding
-      ? usesWorkflowGrant
-        ? await getValidGitLabProjectAccessToken(
-            binding.integration,
-            binding.projectId,
-            credentialActor
-          )
-        : await getValidGitLabToken(binding.integration, credentialActor)
+      ? await getValidGitLabProjectAccessToken(
+          binding.integration,
+          binding.projectId,
+          credentialActor
+        )
       : undefined;
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {
@@ -283,10 +278,12 @@ export async function handleMergeRequestCodeReview(
         action: mr.action,
         check: async () => {
           if (!fullIntegration) return false;
-          if (usesWorkflowGrant && mr.source_project_id !== project.id) return false;
-          const accessToken = usesWorkflowGrant
-            ? await getValidGitLabProjectAccessToken(fullIntegration, project.id, credentialActor)
-            : await getValidGitLabToken(fullIntegration, credentialActor);
+          if (mr.source_project_id !== project.id) return false;
+          const accessToken = await getValidGitLabProjectAccessToken(
+            fullIntegration,
+            project.id,
+            credentialActor
+          );
           return isMergeCommit(accessToken, mr.source_project_id, headSha, instanceUrl);
         },
       }))

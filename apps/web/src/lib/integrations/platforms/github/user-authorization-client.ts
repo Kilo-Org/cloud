@@ -102,9 +102,7 @@ export async function disconnectStoredGitHubUserAuthorization(
   const body = JSON.stringify(expected);
   let response: Response;
   try {
-    const useUts =
-      process.env.GITHUB_DISCONNECT_TOKEN_ISSUER === 'uts' &&
-      session?.scopedUtsBrowserSession === true;
+    const useUts = session?.scopedUtsBrowserSession === true;
     const bearer = useUts
       ? await mintDisconnectBearer(kiloUserId, session, new URL(GIT_TOKEN_SERVICE_API_URL))
       : undefined;

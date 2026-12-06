@@ -2,8 +2,6 @@
 
 import { kiloChatTokenResponseSchema } from '@/lib/kilo-chat/token-schema';
 
-type TokenIssuer = 'legacy' | 'uts';
-
 type CachedToken = {
   token: string;
   refreshAt: number;
@@ -101,15 +99,10 @@ function createTokenCache(path: string, requireIssuer = false) {
   return { get, invalidate };
 }
 
-const chat = createTokenCache('/api/kilo-chat/token');
+const chat = createTokenCache('/api/kilo-chat/token', true);
 const event = createTokenCache('/api/kilo-chat/event-token', true);
-let chatIssuerHint: TokenIssuer | null = null;
 
-export function getKiloChatToken(hint: TokenIssuer | null = null): Promise<string> {
-  if (hint !== chatIssuerHint) {
-    chatIssuerHint = hint;
-    chat.invalidate();
-  }
+export function getKiloChatToken(): Promise<string> {
   return chat.get();
 }
 

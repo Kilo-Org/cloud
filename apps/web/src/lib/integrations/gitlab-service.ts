@@ -25,10 +25,7 @@ import {
   resetCodeReviewConfigForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
-import {
-  enrollGitLabForgeGrant,
-  gitLabCredentialIssuer,
-} from '@/lib/integrations/platforms/gitlab/forge-grant';
+import { enrollGitLabForgeGrant } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -1013,9 +1010,7 @@ export function getOrCreateProjectAccessToken(
   projectId: string | number,
   actor: GitLabCredentialActor
 ): Promise<string> {
-  return gitLabCredentialIssuer() === 'uts'
-    ? getValidGitLabProjectAccessToken(integration, projectId, actor)
-    : provisionGitLabProjectAccessToken(integration, projectId, actor, false);
+  return getValidGitLabProjectAccessToken(integration, projectId, actor);
 }
 
 export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {

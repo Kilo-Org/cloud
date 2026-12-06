@@ -6,16 +6,12 @@ import type {
   OrganizationMembership,
 } from '@kilocode/db/schema';
 import jwt from 'jsonwebtoken';
-import { getResourceDelegationAuthority } from './resource-delegation';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import {
   authenticateHomeWidget,
-  issueHomeWidgetCredential,
   HOME_WIDGET_AUDIENCE,
   HOME_WIDGET_CREDENTIAL_SECONDS,
 } from './home-widget-credential';
-
-jest.mock('./resource-delegation', () => ({ getResourceDelegationAuthority: jest.fn() }));
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -38,7 +34,6 @@ const user = {
 } as User;
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const deviceSessionId = '22222222-2222-4222-8222-222222222222';
-const authority = jest.mocked(getResourceDelegationAuthority);
 const currentUser = jest.mocked(db.query.kilocode_users.findFirst);
 const session = jest.mocked(db.query.device_sessions.findFirst);
 const refresh = jest.mocked(db.query.device_refresh_tokens.findFirst);
@@ -49,6 +44,26 @@ function headers(token: string): Headers {
   return new Headers({ Authorization: `Bearer ${token}` });
 }
 
+/** The retired long-lived credential's exact wire, signed here so the verifier keeps its contract. */
+function legacyCredential(organizationId: string | null = null) {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const claims = {
+    widgetUserId: user.id,
+    apiTokenPepper: user.api_token_pepper,
+    organizationId,
+    deviceSessionId,
+    env: process.env.NODE_ENV,
+    tokenPurpose: 'home-widget' as const,
+    aud: HOME_WIDGET_AUDIENCE,
+    iat: issuedAt,
+    exp: issuedAt + HOME_WIDGET_CREDENTIAL_SECONDS,
+  };
+  return {
+    token: jwt.sign(claims, 'widget-contract-test-secret', { algorithm: 'HS256' }),
+    expiresAt: claims.exp * 1000,
+  };
+}
+
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: 'widget-contract-test-secret' };
   jest.clearAllMocks();
@@ -57,17 +72,6 @@ beforeEach(() => {
   refresh.mockResolvedValue({ token_hash: 'unconsumed' } as DeviceRefreshToken);
   organization.mockResolvedValue({ id: organizationId } as Organization);
   membership.mockResolvedValue({ organization_id: organizationId } as OrganizationMembership);
-  authority.mockResolvedValue({
-    user,
-    credentialKind: 'device-access',
-    deviceSessionId,
-    isModern: false,
-    runtimeAdmission: {
-      source: 'user',
-      authorizationUserId: user.id,
-      authorizationPepper: user.api_token_pepper,
-    },
-  });
 });
 
 afterEach(() => {
@@ -75,18 +79,10 @@ afterEach(() => {
 });
 
 describe('dedicated Home widget credential', () => {
-  it('binds verified device/account/org authority, lasts thirty days, and cannot authorize ordinary APIs', async () => {
-    const requestHeaders = headers('source-access-token');
-    const issued = await issueHomeWidgetCredential(user, organizationId, requestHeaders);
-    expect(authority).toHaveBeenCalledWith(user, { headers: requestHeaders, organizationId });
+  it('accepts a well-formed legacy credential and refuses it on ordinary API auth', async () => {
+    const issued = legacyCredential(organizationId);
     const claims = jwt.verify(issued.token, 'widget-contract-test-secret', {
       audience: HOME_WIDGET_AUDIENCE,
-    });
-    expect(claims).toMatchObject({
-      widgetUserId: user.id,
-      deviceSessionId,
-      organizationId,
-      tokenPurpose: 'home-widget',
     });
     if (typeof claims === 'string' || claims.exp === undefined || claims.iat === undefined)
       throw new Error('claims missing');
@@ -104,43 +100,6 @@ describe('dedicated Home widget credential', () => {
     );
   });
 
-  it('refuses browser or human API principals without a native device session', async () => {
-    authority.mockResolvedValue({
-      user,
-      credentialKind: 'human-api',
-      isModern: false,
-      runtimeAdmission: {
-        source: 'user',
-        authorizationUserId: user.id,
-        authorizationPepper: user.api_token_pepper,
-      },
-    });
-    await expect(issueHomeWidgetCredential(user, null, new Headers())).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-    });
-  });
-
-  it.each([
-    ['another organization', '22222222-2222-4222-8222-222222222222'],
-    ['the personal account', null],
-  ])('refuses an organization-scoped credential minting for %s', async (_target, requested) => {
-    authority.mockResolvedValue({
-      user,
-      credentialKind: 'device-access',
-      deviceSessionId,
-      organizationId,
-      isModern: false,
-      runtimeAdmission: {
-        source: 'user',
-        authorizationUserId: user.id,
-        authorizationPepper: user.api_token_pepper,
-      },
-    });
-    await expect(issueHomeWidgetCredential(user, requested)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-  });
-
   it.each([
     'user missing',
     'blocked',
@@ -150,7 +109,7 @@ describe('dedicated Home widget credential', () => {
     'org removed',
     'membership removed',
   ])('rejects %s on every read', async failure => {
-    const issued = await issueHomeWidgetCredential(user, organizationId);
+    const issued = legacyCredential(organizationId);
     if (failure === 'user missing') currentUser.mockResolvedValue(undefined);
     if (failure === 'blocked')
       currentUser.mockResolvedValue({ ...user, blocked_reason: 'blocked' });
@@ -168,7 +127,7 @@ describe('dedicated Home widget credential', () => {
   it.each(['wrong audience', 'wrong environment', 'expired', 'future issuance', 'wrong signature'])(
     'rejects %s before database access',
     async failure => {
-      const issued = await issueHomeWidgetCredential(user, null);
+      const issued = legacyCredential();
       const claims = jwt.verify(issued.token, 'widget-contract-test-secret');
       if (typeof claims === 'string') throw new Error('claims missing');
       if (failure === 'wrong audience') claims.aud = 'kilo-api';
@@ -188,7 +147,7 @@ describe('dedicated Home widget credential', () => {
   );
 
   it('rejects a credential that carries no device session before database access', async () => {
-    const issued = await issueHomeWidgetCredential(user, null);
+    const issued = legacyCredential();
     const claims = jwt.verify(issued.token, 'widget-contract-test-secret');
     if (typeof claims === 'string') throw new Error('claims missing');
     delete claims.deviceSessionId;
@@ -213,7 +172,7 @@ describe('dedicated Home widget credential', () => {
 
   it('still accepts a legacy credential while the UTS receiver is off', async () => {
     process.env.UTS_HOME_WIDGET_RECEIVER = 'off';
-    const issued = await issueHomeWidgetCredential(user, null);
+    const issued = legacyCredential();
     await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
       userId: user.id,
       organizationId: null,

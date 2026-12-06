@@ -22,7 +22,6 @@ let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: jest.fn(),
   mintGitForgeToken: jest.fn(),
-  gitForgeIssuer: (variable: string) => process.env[variable] ?? 'legacy',
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
 

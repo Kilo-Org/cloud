@@ -2,13 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import {
-  PERSONAL_RESOURCE_SCOPES,
-  createDelegatedResourceToken,
-  isDelegableResource,
-  isPersonalResourceScope,
-  TypedResourceDelegationError,
-} from '@/lib/auth/resource-delegation';
+import { PERSONAL_RESOURCE_SCOPES, isPersonalResourceScope } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import {
   resourceTokenRefusal as refusal,
@@ -25,66 +19,15 @@ const UtsPersonalResourceTokenBodySchema = z.strictObject({
 });
 
 /**
- * `PERSONAL_RESOURCE_TOKEN_ISSUER=uts` replaces the resource name with one exact personal UTS
- * scope minted from the caller's live browser session (G4-07b). Every other value, unset
- * included, keeps the legacy HS256 delegated mint byte-identical.
+ * Mint one exact personal UTS scope from the caller's live browser session. The legacy delegated
+ * HS256 mint is retired; a refusal never falls back to it.
  */
 export async function POST(request: NextRequest) {
-  let body: unknown = undefined;
-  let parsedBody = true;
-  try {
-    body = await request.json();
-  } catch {
-    parsedBody = false;
-  }
-
-  if (process.env.PERSONAL_RESOURCE_TOKEN_ISSUER === 'uts') {
-    return issueUtsPersonalResourceToken(request, body);
-  }
-  if (!parsedBody) {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  const resource =
-    body && typeof body === 'object' && 'resource' in body ? body.resource : undefined;
-  if (!isDelegableResource(resource)) {
-    return NextResponse.json({ error: 'Unsupported resource' }, { status: 400 });
-  }
-  if (!request.headers.has('authorization') && !isSameOriginRequest(request)) {
-    return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 });
-  }
-  const { user, authFailedResponse, organizationId, tokenSource } = await getUserFromAuth({
-    adminOnly: false,
-  });
-  if (authFailedResponse) return authFailedResponse;
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  if (organizationId) {
-    return NextResponse.json(
-      { error: 'Organization credentials are not supported' },
-      { status: 403 }
-    );
-  }
-  if (resource === 'attribution') {
-    return NextResponse.json(
-      { error: 'Attribution requires an organization resource token' },
-      { status: 403 }
-    );
-  }
-  try {
-    const result = await createDelegatedResourceToken(user, resource, {
-      headers: request.headers,
-      tokenSource,
-    });
-    return NextResponse.json({ token: result.token, expiresAt: result.expiresAt });
-  } catch (error) {
-    if (error instanceof TypedResourceDelegationError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
-    throw error;
-  }
+  const body: unknown = await request.json().catch(() => undefined);
+  return issueUtsPersonalResourceToken(request, body);
 }
 
-/** The switched arm: one exact personal scope, never an organization claim, never a fallback. */
+/** One exact personal scope, never an organization claim, never a fallback. */
 async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown) {
   const parsed = UtsPersonalResourceTokenBodySchema.safeParse(body);
   if (!parsed.success) {

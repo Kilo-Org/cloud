@@ -1974,10 +1974,11 @@ describe('setCommitStatus', () => {
   });
 
   it('still fails a running 400 that is not the duplicate transition', async () => {
+    const providerText = 'private-request-detail-7f3a';
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 400,
-      text: async () => JSON.stringify({ message: 'State is missing' }),
+      text: async () => JSON.stringify({ message: providerText }),
     });
 
     await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).rejects.toThrow(
@@ -1988,12 +1989,12 @@ describe('setCommitStatus', () => {
       '[setCommitStatus] Failed to set commit status',
       {
         status: 400,
-        message: 'State is missing',
         projectId: 123,
         sha: 'abc123de',
         state: 'running',
       }
     );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(providerText);
   });
 });
 

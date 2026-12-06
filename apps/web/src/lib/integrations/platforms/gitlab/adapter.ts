@@ -3231,7 +3231,6 @@ export async function setCommitStatus(
 
     logExceptInTest('[setCommitStatus] Failed to set commit status', {
       status: response.status,
-      ...(gitlabMessage ? { message: gitlabMessage } : {}),
       projectId,
       sha: sha.substring(0, 8),
       state,

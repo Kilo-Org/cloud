@@ -29,6 +29,7 @@ import {
   cliOrgGrantAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
+  orgSsoRequired,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
@@ -147,7 +148,11 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   ) {
     return { outcome: 'invalid_scope' };
   }
-  const requiresProof = mcp || mobile || extension || cliOrg?.kind === 'required';
+  const requiresProof =
+    mcp ||
+    mobile ||
+    (extension && orgId !== null && (await orgSsoRequired(tx, accountId, orgId))) ||
+    cliOrg?.kind === 'required';
   const proof =
     requiresProof && browserSessionId !== null && orgId !== null
       ? await selectedOrgSsoFromBrowser(
@@ -277,14 +282,24 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         }
       } else if (
         source.orgId === null ||
-        !(await selectedOrgSsoIsCurrent(
-          tx,
-          source.accountId,
-          source.orgId,
-          source.selectedSsoConnection,
-          source.selectedSsoOrganization,
-          source.selectedSsoActivation
-        ))
+        (clientId === 'kilo-extension'
+          ? (await orgSsoRequired(tx, source.accountId, source.orgId)) &&
+            !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            ))
+          : !(await selectedOrgSsoIsCurrent(
+              tx,
+              source.accountId,
+              source.orgId,
+              source.selectedSsoConnection,
+              source.selectedSsoOrganization,
+              source.selectedSsoActivation
+            )))
       ) {
         return { outcome: 'invalid_grant', feedEntries: [] };
       }

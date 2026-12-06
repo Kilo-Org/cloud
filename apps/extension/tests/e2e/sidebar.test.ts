@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { expectEvalToolBoxNoHorizontalOverflow } from './eval-overflow-fixture';
 import { dangerousToolNames, mockKiloApi } from './kilo-api-fixture';
 import {
+  openSettings,
   extensionPath,
   launchExtensionContext,
   seedExtensionAuth,
@@ -116,7 +117,7 @@ test('dangerous mode conversation can evaluate against a normal tab', async () =
 
     await expect(sidePanel.getByLabel('Settings')).toBeVisible();
     await expect(sidePanel.getByText('user@kilo.ai')).toBeHidden();
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await expect(sidePanel.getByText('user@kilo.ai')).toBeVisible();
     await sidePanel.getByLabel('Close settings').click();
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo extension fixture');

@@ -6,7 +6,6 @@ import { render, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import type { JSX } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { StoredAuth } from '@/src/shared/auth';
 import { AgentsNewSession } from './agents-new-session';
 import { AgentsSessionList } from './agents-session-list';
 
@@ -23,7 +22,6 @@ interface Handlers {
 }
 
 let scope: Scope = { organizationId: null, token: 'token-a' };
-let storedAuth: StoredAuth = { token: 'token-a', userEmail: 'first@example.test' };
 let handlers: Handlers = {
   activeSessions: () => resolved({ sessions: [] }),
   history: () => resolved({ cliSessions: [] }),
@@ -43,9 +41,8 @@ function rejected(message: string): Promise<never> {
   return Promise.reject(new Error(message));
 }
 
-vi.mock('@/src/shared/auth', () => ({
+vi.mock('@/src/shared/kilo-api-url', () => ({
   getKiloApiBaseUrl: () => 'https://app.kilo.test',
-  loadStoredAuth: () => resolved(storedAuth),
 }));
 
 vi.mock('@/src/shared/model-preferences-client', () => ({
@@ -68,6 +65,14 @@ vi.mock('./use-model-preferences', () => ({
     status: 'ready',
     toggleError: false,
     toggleFavorite: () => {},
+  }),
+}));
+
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    apiBaseUrl: 'https://app.kilo.test',
+    identity: 'test-account',
+    tokenFor: () => Promise.resolve('test-token'),
   }),
 }));
 
@@ -168,8 +173,7 @@ const alphaHandlers: Handlers = {
 
 const switchIdentity = (queryClient: QueryClient): void => {
   scope = { organizationId: null, token: 'token-b' };
-  storedAuth = { token: 'token-b', userEmail: 'second@example.test' };
-  queryClient.setQueryData(['side-panel', 'stored-auth'], storedAuth);
+  queryClient.clear();
 };
 
 const renderProbe = (queryClient: QueryClient) =>
@@ -179,7 +183,6 @@ describe('agents views render the signed-in identity data', () => {
   // eslint-disable-next-line jest/no-hooks -- each test starts from a fresh identity
   beforeEach(() => {
     scope = { organizationId: null, token: 'token-a' };
-    storedAuth = { token: 'token-a', userEmail: 'first@example.test' };
     handlers = alphaHandlers;
   });
 

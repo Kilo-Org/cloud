@@ -128,12 +128,12 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    if (
-      scope === KILO_API_UTS_SCOPES.deliveryManage ||
-      scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate
-    ) {
+    if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
       // Mobile-only authorities: no CLI, extension or web client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
+    } else if (scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate) {
+      // The browser extension reads session history beside mobile.
+      expect(entry?.allowedClients).toEqual([KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID]);
     } else {
       // The CLI, the browser extension and the web BFF hold Web-app scopes; no third-party
       // client can. The five code-indexing operation scopes are minted by the web BFF only.

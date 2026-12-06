@@ -12,7 +12,6 @@ const config: UtsConfig = {
   endpoints: UTS_ENDPOINTS.staging,
   jurisdiction: 'eu',
   relyingParty: { rpId: 'staging-app.kilo.ai', origins: ['https://uts-staging.kiloapps.io'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };

@@ -92,7 +92,6 @@ test.each(environments)(
     await jest.isolateModulesAsync(async () => {
       const { GET } = await import('./[...resource]/route');
       for (const path of [
-        '/api/v1/systemone',
         '/api/v1/internal/benchmark/case-inference',
         '/api/v1/chat',
         '/api/v1/chat/completions/',

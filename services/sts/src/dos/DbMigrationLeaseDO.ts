@@ -1290,13 +1290,14 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .all();
     // Filter pending-audit rows in memory and delete in bounded batches (<= 50 params) so a large
     // pending backlog can never exceed Durable Object SQLite's 100-parameter limit.
-    const eligible = candidates
-      .map(row => row.slot)
-      .filter(slot => !pendingSlots.has(slot));
+    const eligible = candidates.map(row => row.slot).filter(slot => !pendingSlots.has(slot));
     const PRUNE_CHUNK = 50;
     for (let i = 0; i < eligible.length; i += PRUNE_CHUNK) {
       const chunk = eligible.slice(i, i + PRUNE_CHUNK);
-      this.#db.delete(schema.dbMigrationLease).where(inArray(schema.dbMigrationLease.slot, chunk)).run();
+      this.#db
+        .delete(schema.dbMigrationLease)
+        .where(inArray(schema.dbMigrationLease.slot, chunk))
+        .run();
       for (const slot of chunk) this.#clearRevoker(slot);
     }
   }

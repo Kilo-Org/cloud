@@ -334,6 +334,26 @@ describe('profile failure history (production migrations and real SQLite)', () =
     );
   }
 
+  /**
+   * A binding that records every statement it is asked to prepare, so a per-model read
+   * loop is visible as more than one `case_results` query in one settlement.
+   */
+  function captureStatements(): { db: D1Database; statements: string[] } {
+    const statements: string[] = [];
+    const base = sqliteD1(sqlite);
+    const proxy = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            statements.push(sql);
+            return target.prepare(sql);
+          };
+        return Reflect.get(target, property);
+      },
+    }) as D1Database;
+    return { db: proxy, statements };
+  }
+
   async function settleFailure(
     index: number,
     options: {
@@ -747,5 +767,162 @@ describe('profile failure history (production migrations and real SQLite)', () =
       freshValid: 0,
       copiedValid: 1,
     });
+  });
+
+  it('settles a multi-model run with one history read and exact per-pair counts', async () => {
+    insertRun('prior', iso(T0), 'completed');
+    insertResult('prior', { latency_ms: 7 }, { model: 'vendor/copied' });
+    insertResult('prior', { latency_ms: 7 }, { model: 'vendor/mixed' });
+    insertRun('current', iso(T0 + HOUR));
+    for (const model of ['vendor/copied', 'vendor/mixed', 'vendor/failed']) {
+      claimProfile('current', { model });
+    }
+    insertResult('current', { latency_ms: 7 }, { model: 'vendor/copied' });
+    insertResult('current', { latency_ms: 7 }, { model: 'vendor/mixed' });
+    insertResult('current', { case_id: 'case-b', latency_ms: 11 }, { model: 'vendor/mixed' });
+    insertResult('current', { error: 'boom', exit_code: 1 }, { model: 'vendor/failed' });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const before = probe.statements.length;
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'current',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [
+        row({ run_id: 'current', model: 'vendor/copied', latency_ms: 7 }),
+        row({ run_id: 'current', model: 'vendor/mixed', latency_ms: 7 }),
+        row({ run_id: 'current', model: 'vendor/mixed', case_id: 'case-b', latency_ms: 11 }),
+        row({ run_id: 'current', model: 'vendor/failed', error: 'boom', exit_code: 1 }),
+      ],
+      attempts: [
+        { entry: { model: 'vendor/copied', variant: null }, failure: null },
+        { entry: { model: 'vendor/mixed', variant: null }, failure: null },
+        { entry: { model: 'vendor/failed', variant: null }, failure: providerDown },
+      ],
+    });
+
+    // One read for the whole run: a per-model loop would prepare one query per pair.
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      1
+    );
+    expect(
+      settled.map(({ outcome, reason, freshValid, copiedValid }) => ({
+        outcome,
+        reason,
+        freshValid,
+        copiedValid,
+      }))
+    ).toEqual([
+      { outcome: 'skip', reason: 'copied_only', freshValid: 0, copiedValid: 1 },
+      { outcome: 'progress', reason: undefined, freshValid: 1, copiedValid: 1 },
+      { outcome: 'failed', reason: undefined, freshValid: 0, copiedValid: 0 },
+    ]);
+  });
+
+  it('classifies a differing copied column as fresh, null versus a value included', async () => {
+    insertRun('prior', iso(T0), 'completed');
+    insertResult('prior', { case_id: 'case-a', latency_ms: 7 });
+    insertResult('prior', { case_id: 'case-b', output_prefix: null });
+    insertRun('current', iso(T0 + HOUR));
+    claimProfile('current');
+    insertResult('current', { case_id: 'case-a', latency_ms: 8 });
+    insertResult('current', { case_id: 'case-b' });
+    insertResult('current', { case_id: 'case-c' });
+
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'current',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [
+        row({ run_id: 'current', case_id: 'case-a', latency_ms: 8 }),
+        row({ run_id: 'current', case_id: 'case-b' }),
+        row({ run_id: 'current', case_id: 'case-c' }),
+      ],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 3, copiedValid: 0 });
+  });
+
+  it('reads no history at all when no attempt produced a valid row', async () => {
+    insertRun('prior', iso(T0), 'completed');
+    insertResult('prior', { latency_ms: 7 });
+    insertRun('current', iso(T0 + HOUR));
+    claimProfile('current');
+    insertResult('current', { error: 'boom', exit_code: 1 });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const before = probe.statements.length;
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'current',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [row({ run_id: 'current', error: 'boom', exit_code: 1 })],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: providerDown }],
+    });
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      0
+    );
+    expect(settled[0]).toMatchObject({ outcome: 'failed', freshValid: 0, copiedValid: 0 });
+  });
+
+  it('only accepts a strictly earlier settled decider run as the copy source', async () => {
+    // A still-running source proves nothing yet.
+    insertRun('source-running', iso(T0), 'running');
+    insertResult('source-running', { latency_ms: 7 }, { model: 'vendor/a' });
+    insertRun('current-running', iso(T0 + HOUR));
+    claimProfile('current-running', { model: 'vendor/a' });
+    insertResult('current-running', { latency_ms: 7 }, { model: 'vendor/a' });
+    const running = await settleProfileRunAttempts(db, {
+      runId: 'current-running',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [row({ run_id: 'current-running', model: 'vendor/a', latency_ms: 7 })],
+      attempts: [{ entry: { model: 'vendor/a', variant: null }, failure: null }],
+    });
+    expect(running[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+
+    // A source that started after this run cannot be its history.
+    insertRun('source-later', iso(T0 + 3 * HOUR), 'completed');
+    insertResult('source-later', { latency_ms: 7 }, { model: 'vendor/b' });
+    insertRun('current-earlier', iso(T0 + 2 * HOUR));
+    claimProfile('current-earlier', { model: 'vendor/b' });
+    insertResult('current-earlier', { latency_ms: 7 }, { model: 'vendor/b' });
+    const earlier = await settleProfileRunAttempts(db, {
+      runId: 'current-earlier',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [row({ run_id: 'current-earlier', model: 'vendor/b', latency_ms: 7 })],
+      attempts: [{ entry: { model: 'vendor/b', variant: null }, failure: null }],
+    });
+    expect(earlier[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+
+    // The same start instant with a greater run id is not strictly earlier either.
+    insertRun('current-tie', iso(T0 + 4 * HOUR));
+    claimProfile('current-tie', { model: 'vendor/c' });
+    insertResult('current-tie', { latency_ms: 7 }, { model: 'vendor/c' });
+    insertRun('source-tie', iso(T0 + 4 * HOUR), 'completed');
+    insertResult('source-tie', { latency_ms: 7 }, { model: 'vendor/c' });
+    const tie = await settleProfileRunAttempts(db, {
+      runId: 'current-tie',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 4 * HOUR),
+      rows: [row({ run_id: 'current-tie', model: 'vendor/c', latency_ms: 7 })],
+      attempts: [{ entry: { model: 'vendor/c', variant: null }, failure: null }],
+    });
+    expect(tie[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
   });
 });

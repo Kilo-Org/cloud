@@ -28,6 +28,10 @@ import {
   laneCancelledCaseCounts,
   listRuns,
 } from './db';
+import {
+  COPIED_VALID_CASE_SLOTS_SQL,
+  PRIOR_RESULT_SIGNATURES_SQL,
+} from './profile-failure-history';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
 import {
@@ -1150,5 +1154,34 @@ describe('terminal-incomplete paid close', () => {
     // The sync batch does not count; the single atomic snapshot groups once, and the live run
     // reuses it instead of scanning the same rows again.
     expect(countGroups).toBe(1);
+  });
+});
+
+describe('profile settlement query plans', () => {
+  it('checks every copied slot of a run with one self-join over both case_results keys', () => {
+    const detail = plan(COPIED_VALID_CASE_SLOTS_SQL);
+    expect(detail).toContain('SEARCH prev_run USING INDEX IX_benchmark_runs_router_started');
+    expect(detail).toContain(
+      'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH curr USING INDEX sqlite_autoindex_case_results_1 ' +
+        '(run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
+    );
+    // A scan of either side is the overload this statement replaced.
+    expect(detail).not.toMatch(/\bSCAN (?:prev|curr)\b/);
+    // The pairs array is the only virtual-table scan: a per-row json_each probe adds another.
+    expect(detail.match(/VIRTUAL TABLE/g) ?? []).toHaveLength(1);
+  });
+
+  it('reads prior signatures without a json_each probe per historical row', () => {
+    const detail = plan(PRIOR_RESULT_SIGNATURES_SQL);
+    expect(detail).toContain('SEARCH prev_run USING INDEX IX_benchmark_runs_router_started');
+    expect(detail).toContain(
+      'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
+    );
+    expect(detail).not.toContain('json_each');
+    expect(detail).not.toMatch(/VIRTUAL TABLE/);
+    expect(detail).not.toMatch(/\bSCAN prev\b/);
   });
 });

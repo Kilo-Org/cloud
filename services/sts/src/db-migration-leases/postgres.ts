@@ -3,6 +3,13 @@ import { z } from 'zod';
 import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
 import { SCRAM_VERIFIER_PATTERN } from './scram';
 
+/**
+ * The bound on one PostgreSQL statement, set on both sides: the client's `query_timeout` never
+ * exceeds it (it is lowered to the deadline left), and the server's `statement_timeout` is set to
+ * it, so a statement whose answer was lost cannot keep running and commit later.
+ */
+export const DB_LEASE_QUERY_TIMEOUT_MS = DB_MIGRATION_LEASE_STEP_TIMEOUT_MS;
+
 export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
 
 /**
@@ -143,10 +150,9 @@ export function isLoopbackHost(host: string): boolean {
  * error always carries the server's severity, so a real server error keeps its code.
  */
 function isErrnoCode(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
-  const { code } = error as { code?: unknown };
-  if (typeof code !== 'string' || !ERRNO_PATTERN.test(code)) return false;
-  if ('severity' in error) return false;
+  if (typeof error !== 'object' || error === null) return false;
+  const code = errnoCode(error);
+  if (code === null || 'severity' in error) return false;
   return code.startsWith('E') || 'errno' in error || 'syscall' in error;
 }
 
@@ -280,6 +286,7 @@ async function createClient(
       connectionString: connection.connectionString,
       connectionTimeoutMillis: connectTimeout,
       query_timeout: connectTimeout,
+      statement_timeout: DB_LEASE_QUERY_TIMEOUT_MS,
     });
   } else {
     const loopback = isLoopbackHost(connection.host);
@@ -295,6 +302,7 @@ async function createClient(
       ssl: loopback ? false : { rejectUnauthorized: true },
       connectionTimeoutMillis: connectTimeout,
       query_timeout: connectTimeout,
+      statement_timeout: DB_LEASE_QUERY_TIMEOUT_MS,
       application_name: 'sts-db-migration-lease',
     });
     if (!loopback) {

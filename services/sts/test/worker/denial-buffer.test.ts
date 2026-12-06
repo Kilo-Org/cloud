@@ -6,6 +6,7 @@ import {
   MAX_OVERFLOW_KEYS,
   type Denial,
   type DenialCount,
+  type DeployTokenDenial,
 } from '../../src/audit/denials';
 
 function replayed(ref: string): Denial {
@@ -119,6 +120,59 @@ describe('isolate denial buffer', () => {
     expect(overflow.map(entry => [entry.denial.channel, entry.count])).toEqual([
       ['http', 1],
       ['worker-binding', 1],
+    ]);
+  });
+
+  it('keeps a create and a revoke denial with the same reason apart', async () => {
+    const subject = buffer();
+    const create: DeployTokenDenial = {
+      kind: 'deploy_token',
+      channel: 'http',
+      reason: 'not_owner',
+      actor: 'ci-deploy',
+      claims: {},
+      operation: 'create',
+    };
+    const revoke: DeployTokenDenial = { ...create, operation: 'revoke' };
+    await subject.add(create);
+    const hop = subject.add(revoke);
+    expect(hop).not.toBeNull();
+    await hop;
+    expect(subject.sent.at(-1)).toEqual([
+      { denial: revoke, count: 1, overflow: false, minute: FIRST },
+    ]);
+  });
+
+  it('counts create and revoke overflow rows separately', async () => {
+    const subject = buffer();
+    for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE; index += 1) {
+      await subject.add(replayed(`refs/heads/branch-${index}`));
+    }
+    const denial = (operation: 'create' | 'revoke'): Denial => ({
+      kind: 'deploy_token',
+      channel: 'http',
+      reason: 'not_owner',
+      actor: 'ci-deploy',
+      claims: {},
+      operation,
+    });
+    await subject.add(denial('create'));
+    await subject.add(denial('revoke'));
+    // The first occurrence of each was already sent; the second is counted for the ended minute.
+    expect(subject.add(denial('create'))).toBeNull();
+    expect(subject.add(denial('revoke'))).toBeNull();
+    subject.advance(60_000);
+    await subject.add(replayed('refs/heads/next-minute'));
+    const overflow = (subject.sent.at(-1) ?? []).filter(entry => entry.overflow);
+    expect(
+      overflow.map(entry => [
+        entry.denial.kind,
+        'operation' in entry.denial ? entry.denial.operation : null,
+        entry.count,
+      ])
+    ).toEqual([
+      ['deploy_token', 'create', 1],
+      ['deploy_token', 'revoke', 1],
     ]);
   });
 

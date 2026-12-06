@@ -536,10 +536,12 @@ export class RefresherDO extends DurableObject<Env> {
   #recordFailure(startedAt: number, detail: string, retryAfterMs: number | null): void {
     const failures = this.#state(startedAt).failures + 1;
     const delay = backoffDelayMs(failures, retryAfterMs);
+    // From the receipt of the failure: a slow read must not shorten the backoff that follows it.
+    const nextRefreshAt = Date.now() + delay;
     this.ctx.storage.transactionSync(() => {
       this.#db
         .update(schema.refresherState)
-        .set({ failures, nextRefreshAt: startedAt + delay })
+        .set({ failures, nextRefreshAt })
         .where(eq(schema.refresherState.id, 1))
         .run();
       this.#advanceGeneration();

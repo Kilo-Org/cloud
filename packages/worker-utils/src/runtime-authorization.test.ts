@@ -217,12 +217,15 @@ describe('runtime authorization', () => {
     });
 
     expect(result.authorization.source.createdOnPlatform).toBe('cli');
+    // One lookup per call, not one per principal: the admitted user is its own authorizer.
+    expect(lookups.principal).toEqual(['user']);
+    expect(lookups.membership).toEqual(['org:user']);
     await checkRuntimeAuthorization({
       ...commonInput,
       adapters: counting,
       authorization: result.authorization,
     });
-    // One lookup per call, not one per principal: the admitted user is its own authorizer.
+    // Renewal deduplicates the same way: one principal and one membership lookup.
     expect(lookups.principal).toEqual(['user', 'user']);
     expect(lookups.membership).toEqual(['org:user', 'org:user']);
   });

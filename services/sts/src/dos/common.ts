@@ -13,8 +13,8 @@ export function retryAfterSeconds(ms: number): number {
 }
 
 /** One GitHub run attempt, for `maxPerRun` counting; a request without an attempt is attempt 1. */
-export function runKey(runId: string, runAttempt: string): string {
-  return `${runId}:${runAttempt}`;
+export function runKey(runId: string, runAttempt?: string | null): string {
+  return `${runId}:${runAttempt ?? '1'}`;
 }
 
 /**
@@ -27,3 +27,5 @@ export const GithubHttpCallerSchema = z.strictObject({
   channel: z.literal('http'),
   run: GithubRunSchema,
 });
+
+export type GithubHttpCaller = z.infer<typeof GithubHttpCallerSchema>;

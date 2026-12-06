@@ -23,7 +23,7 @@ type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
 /**
  * Distinct denials kept per minute. Further distinct ones in that minute only add to one overflow
- * row per channel, kind and reason, so a flood of varied valid tokens writes at most
+ * row per channel, kind, operation and reason, so a flood of varied valid tokens writes at most
  * `MAX_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS` audit events per minute.
  */
 export const MAX_DISTINCT_PER_MINUTE = 100;

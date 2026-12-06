@@ -149,18 +149,13 @@ export const GithubAppTokenRequestSchema = z.strictObject({
 });
 export type GithubAppTokenRequest = z.infer<typeof GithubAppTokenRequestSchema>;
 
-/** Non-retryable refusals of the caller itself, before its policy's grant is read. */
-export const GITHUB_APP_TOKEN_CALLER_DENIED_REASONS = CI_CALLER_DENIED_REASONS;
-export type GithubAppTokenCallerDeniedReason =
-  (typeof GITHUB_APP_TOKEN_CALLER_DENIED_REASONS)[number];
-
 /**
  * Non-retryable: the caller holds no grant (`grant_not_allowed`), asked for more than it grants
  * (`request_exceeds_grant`), or STS's own App setup is incomplete (`not_configured`: the private
  * key or the App's installation is missing, or GitHub refused the key).
  */
 export const GITHUB_APP_TOKEN_DENIED_REASONS = [
-  ...GITHUB_APP_TOKEN_CALLER_DENIED_REASONS,
+  ...CI_CALLER_DENIED_REASONS,
   'grant_not_allowed',
   'request_exceeds_grant',
   'not_configured',

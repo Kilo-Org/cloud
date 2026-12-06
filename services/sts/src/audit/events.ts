@@ -11,6 +11,7 @@ import {
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
+import type { GithubHttpCaller } from '../dos/common';
 import type {
   BundleDenial,
   Denial,
@@ -142,7 +143,7 @@ const DENIED_KINDS = {
   deploy_token: {
     type: 'ai.kilo.sts.deploy_token.denied',
     activityId: (denial: DeployTokenDenial) =>
-      denial.tokenId === undefined ? OCSF_API_ACTIVITY.create : OCSF_API_ACTIVITY.delete,
+      denial.operation === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
     actorKind: () => 'service',
     attributes: (denial: DeployTokenDenial) => {
       const attributes: AuditEvent['data']['attributes'] = {
@@ -165,7 +166,7 @@ const DENIED_KINDS = {
   db_migration_lease: {
     type: 'ai.kilo.sts.db_migration_lease.denied',
     activityId: (denial: DbMigrationLeaseDenial) =>
-      denial.leaseId === undefined ? OCSF_API_ACTIVITY.create : OCSF_API_ACTIVITY.delete,
+      denial.operation === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
     actorKind: () => 'service',
     attributes: (denial: DbMigrationLeaseDenial) => {
       const attributes: AuditEvent['data']['attributes'] = {
@@ -474,17 +475,8 @@ export function tokenKeyRevokedEvent(input: {
   });
 }
 
-/** Who asked for a mint: the policy workload, how it proved itself, and a CI caller's run. */
-export type MintAuditCaller = {
-  workload: WorkloadName;
-  /** `worker-binding`, or the OIDC provider. */
-  identity: string;
-  channel: 'worker-binding' | 'http';
-  run: GithubRun | null;
-};
-
 /** Who asked for a Cloudflare deploy token: a verified GitHub job of a policy workload. */
-export type DeployTokenAuditCaller = MintAuditCaller & { run: GithubRun };
+export type DeployTokenAuditCaller = GithubHttpCaller;
 
 /**
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
@@ -788,7 +780,7 @@ export function deployTokenScriptCheckFailedEvent(input: {
 }
 
 /** Who asked for a GitHub App installation token: a verified GitHub job of a policy workload. */
-export type GithubAppTokenAuditCaller = MintAuditCaller & { run: GithubRun };
+export type GithubAppTokenAuditCaller = GithubHttpCaller;
 
 /**
  * One GitHub App installation token STS handed to its caller: the installation, the exact
@@ -863,7 +855,7 @@ export function githubAppTokenMintFailedEvent(input: {
 
 
 /** Who asked for a CI DB migration lease: a verified GitHub job of a policy workload. */
-export type DbMigrationLeaseAuditCaller = MintAuditCaller & { run: GithubRun };
+export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
 export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';

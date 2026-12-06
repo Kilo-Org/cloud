@@ -51,7 +51,7 @@ export type StsTokenRead =
 /** One token client per binding, so every sender of the isolate shares its held tokens. */
 let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
 
-export function tokensFor(binding: MintBinding): ServiceTokens {
+function tokensFor(binding: MintBinding): ServiceTokens {
   if (tokens?.binding !== binding) tokens = { binding, client: createWorkerServiceTokens(binding) };
   return tokens.client;
 }

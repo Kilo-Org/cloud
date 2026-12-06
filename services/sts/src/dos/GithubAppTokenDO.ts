@@ -83,11 +83,6 @@ export type GithubAppTokenMintResult =
   | { status: 'refused'; reason: 'not_configured' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
-type PrivateKeyRead =
-  | { status: 'ok'; key: CryptoKey }
-  | { status: 'missing'; detail: string }
-  | { status: 'unavailable'; detail: string };
-
 const UNAVAILABLE = {
   status: 'unavailable',
   retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
@@ -234,7 +229,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     permissions: Record<string, 'read' | 'write'>,
     deadline: number
   ): Promise<GithubAppTokenMintResult> {
-    const key = await this.#privateKeyForMint();
+    const key = await this.#privateKey.get();
     if (key.status !== 'ok') {
       console.error('sts: github app token refused: no usable app key', {
         workload: caller.workload,
@@ -247,7 +242,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
     let jwt: string;
     try {
-      jwt = await signAppJwt(key.key, installationConfig.clientId, Date.now());
+      jwt = await signAppJwt(key.value, installationConfig.clientId, Date.now());
     } catch (error) {
       console.error('sts: github app token refused: the app JWT could not be signed', {
         workload: caller.workload,
@@ -288,6 +283,14 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             retryAfterSeconds: retryAfterSeconds(installation.retryAfterMs),
           };
     }
+    if (Date.now() >= deadline) {
+      // The key read and the installation lookup may have spent the budget: create no token.
+      console.error('sts: github app token budget ran out before the token was created', {
+        workload: caller.workload,
+      });
+      this.#failSlot(slot, deadline);
+      return UNAVAILABLE;
+    }
     const created = await this.#github.createInstallationToken(
       jwt,
       installation.installationId,
@@ -327,7 +330,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     if (created.status === 'unavailable') {
-      this.#noteGithubRefusal(created.httpStatus);
+      // A relay refusal (401 with the relay's error header) says nothing about the App key: the
+      // relay's own token is evicted by the client.
       console.error('sts: github app installation token creation unavailable', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -443,12 +447,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (httpStatus === 404) this.#installation = null;
   }
 
-  /** The App private key from `MINTING_FOLDER`, cached like a deploy token's credential. */
-  async #privateKeyForMint(): Promise<PrivateKeyRead> {
-    const read = await this.#privateKey.get();
-    return read.status === 'ok' ? { status: 'ok', key: read.value } : read;
-  }
-
   /** Mints and caches STS's own short-lived service token for `services/github-app-relay`. */
   async #relayTokenForGithub(): Promise<string | null> {
     const cached = this.#relayToken;
@@ -527,7 +525,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       installationConfig.slug
     );
     if (lookup.status !== 'ok') {
-      this.#noteGithubRefusal(lookup.httpStatus);
+      // GitHub refusing the JWT or the installation is the App setup's fault; a relay refusal
+      // only means the relay's own service token expired, which the client already evicted.
+      if (lookup.status === 'not_configured' || lookup.cause !== 'relay_refused') {
+        this.#noteGithubRefusal(lookup.httpStatus);
+      }
       return lookup;
     }
     this.#installation = { name, id: lookup.installation.installationId, readAt: Date.now() };
@@ -571,8 +573,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
       return null;
     }
-    const ownKey = runKey(caller.run.runId, caller.run.runAttempt ?? '1');
-    const own = rows.filter(row => runKey(row.runId, row.runAttempt ?? '1') === ownKey);
+    const ownKey = runKey(caller.run.runId, caller.run.runAttempt);
+    const own = rows.filter(row => runKey(row.runId, row.runAttempt) === ownKey);
     if (own.length >= grant.maxPerRun) {
       const freeing = own[own.length - grant.maxPerRun];
       return {
@@ -583,7 +585,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
     const others = new Map<string, number>();
     for (const row of rows) {
-      const key = runKey(row.runId, row.runAttempt ?? '1');
+      const key = runKey(row.runId, row.runAttempt);
       if (key === ownKey) continue;
       others.set(key, row.createdAt);
     }
@@ -619,8 +621,20 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   }
 
   async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
-    const at = this.#audit.nextAlarmAt(now, failed);
-    if (at === null) return;
-    await scheduleAlarmAt(this.ctx.storage, Math.max(at, now + 1_000));
+    // A failed mint row no audit row follows still needs an alarm at its prune deadline; the audit
+    // log has none of its own then.
+    const oldest = this.#db
+      .select({ createdAt: schema.githubAppToken.createdAt })
+      .from(schema.githubAppToken)
+      .orderBy(asc(schema.githubAppToken.createdAt))
+      .limit(1)
+      .get();
+    const candidates = [
+      this.#audit.nextAlarmAt(now, failed),
+      // One past retention: the alarm deletes rows strictly older than the cutoff.
+      oldest === undefined ? null : oldest.createdAt + GITHUB_APP_TOKEN_ROW_RETENTION_MS + 1,
+    ].filter((at): at is number => at !== null);
+    if (candidates.length === 0) return;
+    await scheduleAlarmAt(this.ctx.storage, Math.max(Math.min(...candidates), now + 1_000));
   }
 }

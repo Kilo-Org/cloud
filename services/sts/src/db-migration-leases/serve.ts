@@ -5,10 +5,10 @@ import {
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
-import { recordDenial, type DbMigrationLeaseDenialReason } from '../audit/denials';
+import type { CiCredentialOperation, DbMigrationLeaseDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { githubAuditCaller, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
 import {
   DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
@@ -18,7 +18,6 @@ import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
-import { callWithDeadline } from '../rpc';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -32,18 +31,19 @@ export function recordDbMigrationLeaseDenial(
   caller: Pick<CiCaller, 'workload' | 'claims'>,
   waitUntil: WaitUntil,
   reason: DbMigrationLeaseDenialReason,
+  operation: CiCredentialOperation,
   detail: { target?: DbMigrationLeaseTarget; leaseId?: string } = {}
 ): void {
-  const hop = recordDenial(env, config, {
+  recordCiDenial(env, config, waitUntil, {
     kind: 'db_migration_lease',
     channel: 'http',
     reason,
     actor: caller.workload,
     claims: caller.claims,
+    operation,
     ...(detail.target === undefined ? {} : { target: detail.target }),
     ...(detail.leaseId === undefined ? {} : { leaseId: detail.leaseId }),
   });
-  if (hop !== null) waitUntil(hop);
 }
 
 /**
@@ -69,14 +69,14 @@ export async function serveDbMigrationLease(
   const grant = policy === null ? undefined : dbMigrationLeaseGrant(policy);
   if (grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
-    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, reason, {
+    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, reason, 'create', {
       target: parsed.data.target,
     });
     return { status: 'denied', reason };
   }
 
   if (parsed.data.target !== undefined && parsed.data.target !== grant.target) {
-    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'target_mismatch', {
+    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'target_mismatch', 'create', {
       target: parsed.data.target,
     });
     return { status: 'denied', reason: 'target_mismatch' };
@@ -84,7 +84,7 @@ export async function serveDbMigrationLease(
 
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
-    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'identity_rejected', {
+    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'identity_rejected', 'create', {
       target: grant.target,
     });
     return { status: 'denied', reason: 'identity_rejected' };
@@ -92,8 +92,11 @@ export async function serveDbMigrationLease(
 
   const ttlSeconds = Math.min(parsed.data.ttlSeconds ?? grant.ttlSeconds, grant.ttlSeconds);
   const requestedAt = Date.now();
-  const outcome = await callWithDeadline(
-    async () =>
+  const result = await callCiObject({
+    label: 'db migration lease',
+    workload: caller.workload,
+    fields: { target: grant.target },
+    call: async () =>
       await getDbMigrationLeaseStub(env, config).issue({
         environment: config.environment,
         caller: auditCaller,
@@ -101,23 +104,13 @@ export async function serveDbMigrationLease(
         ttlSeconds,
         requestedAt,
       }),
-    DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS
-  );
-  if (outcome.status !== 'answered') {
-    console.error('sts: db migration lease object call failed; no lease is returned', {
-      workload: caller.workload,
-      target: grant.target,
-      outcome: outcome.status,
-      reason:
-        outcome.status === 'failed' && outcome.error instanceof Error ? outcome.error.name : 'none',
-    });
-    return UNAVAILABLE;
-  }
+    deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
+  });
+  if (result === null) return UNAVAILABLE;
 
-  const result = outcome.value;
   if (result.status === 'unavailable') return result;
   if (result.status === 'limited' || result.status === 'refused') {
-    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, result.reason, {
+    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, result.reason, 'create', {
       target: grant.target,
     });
     return result.status === 'limited' ? result : { status: 'denied', reason: result.reason };
@@ -149,7 +142,9 @@ export async function serveDbMigrationLeaseRevoke(
   const { leaseId } = parsed.data;
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
-    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'not_owner', { leaseId });
+    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'not_owner', 'revoke', {
+      leaseId,
+    });
     return { status: 'not_found' };
   }
 
@@ -166,7 +161,9 @@ export async function serveDbMigrationLeaseRevoke(
 
   if (result.status === 'unavailable') return result;
   if (result.status === 'not_found') {
-    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, result.reason, { leaseId });
+    recordDbMigrationLeaseDenial(env, config, caller, waitUntil, result.reason, 'revoke', {
+      leaseId,
+    });
     return { status: 'not_found' };
   }
   return { status: 'revoked', leaseId };

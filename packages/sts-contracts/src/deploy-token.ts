@@ -38,17 +38,13 @@ export type CloudflareDeployTokenRevokeRequest = z.infer<
   typeof CloudflareDeployTokenRevokeRequestSchema
 >;
 
-/** Non-retryable refusals of the caller itself, on both routes. */
-export const DEPLOY_TOKEN_CALLER_DENIED_REASONS = CI_CALLER_DENIED_REASONS;
-export type DeployTokenCallerDeniedReason = (typeof DEPLOY_TOKEN_CALLER_DENIED_REASONS)[number];
-
 /**
  * Non-retryable: the caller gets no deploy token until its identity or policy changes, or, for
  * `not_configured`, until STS's own deploy-token setup is complete (the forbidden and allowed
  * permission groups are pinned).
  */
 export const DEPLOY_TOKEN_DENIED_REASONS = [
-  ...DEPLOY_TOKEN_CALLER_DENIED_REASONS,
+  ...CI_CALLER_DENIED_REASONS,
   'grant_not_allowed',
   'not_configured',
 ] as const;
@@ -105,7 +101,7 @@ export const CloudflareDeployTokenRevokeResultSchema = z.discriminatedUnion('sta
   z.strictObject({ status: z.literal('not_found') }),
   z.strictObject({
     status: z.literal('denied'),
-    reason: z.enum(DEPLOY_TOKEN_CALLER_DENIED_REASONS),
+    reason: z.enum(CI_CALLER_DENIED_REASONS),
   }),
   InvalidRequestSchema,
   UnavailableSchema,

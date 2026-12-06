@@ -35,12 +35,12 @@ export type PolicySnapshotEntry = {
   scopes?: string[];
   /**
    * One `<grant>:<maxTtlSeconds>:<defaultTtlSeconds>:<maxActive>` per lease grant, and one
-   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>` with
-   * the first 8 characters of each sorted id, then the sorted `intendedScripts` and
-   * `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the grant sets it. Every
-   * field that changes what the policy grants or reviews moves the hash. Absent when the policy has
-   * none, so the snapshot and its hash stay what a reader without leases expects (a rollback to it
-   * then parses the stored snapshot).
+   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>`
+   * with each group's id, scope and name sorted by id, then the sorted zone ids, the sorted
+   * `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
+   * grant sets it. Every field that changes what the policy grants or reviews moves the hash.
+   * Absent when the policy has none, so the snapshot and its hash stay what a reader without
+   * leases expects (a rollback to it then parses the stored snapshot).
    */
   dynamic?: string[];
 };
@@ -58,18 +58,17 @@ function dynamicKey(entry: DynamicGrant): string {
     const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
     return `${entry.grant}:${entry.installation}:${entry.maxPerHour}:${repositories}:${permissions}${perRun}`;
   }
-  const short = (ids: string[]) =>
-    [...ids]
-      .sort()
-      .map(id => id.slice(0, 8))
-      .join('+');
-  const groups = short(entry.permissionGroups.map(group => group.id));
+  // The full canonical grant: an id swap, a renamed group, a scope or zone change and the review
+  // lists all change what the policy grants or checks, so each moves the hash.
+  const groups = [...entry.permissionGroups]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(group => `${group.id}:${group.scope}:${group.name}`)
+    .join('+');
+  const zones = [...entry.zones].sort().join('+');
   const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
-  // The deploy monitoring lists are review-only for Cloudflare, so they must still move the hash:
-  // an edit to them changes what the review compares, and the policy-change event names it.
   const scripts = JSON.stringify([...entry.intendedScripts].sort());
   const routes = JSON.stringify([...entry.intendedRoutes].sort());
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${short(entry.zones)}:${scripts}:${routes}${perRun}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}`;
 }
 
 /**

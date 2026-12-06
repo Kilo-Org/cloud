@@ -2364,7 +2364,7 @@ dynamic:${value.grant}
     const grant = index.get('production', 'ci-deploy-x')?.dynamic[0];
     expect(grant).toMatchObject({ grant: 'cloudflare-deploy', ttlSeconds: 3600, zones: [] });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa::["x"]:[]',
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::["x"]:[]`,
     ]);
   });
 
@@ -2381,7 +2381,7 @@ dynamic:${value.grant}
       intendedScripts: [],
     });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa::[]:[]:run40',
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::[]:[]:run40`,
     ]);
   });
 

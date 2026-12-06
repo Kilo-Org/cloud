@@ -12,7 +12,6 @@ export const CI_CALLER_DENIED_REASONS = [
   'unknown_workload',
   'environment_mismatch',
 ] as const;
-export type CiCallerDeniedReason = (typeof CI_CALLER_DENIED_REASONS)[number];
 
 export const RetryAfterSchema = z.number().int().positive().max(3600);
 

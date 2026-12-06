@@ -260,23 +260,30 @@ describe('token key-set object', () => {
     await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
 
     const getJwks = TokenSignerDO.prototype.getJwks;
-    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    let held = false;
+    const changedShardAnswered = Promise.withResolvers<void>();
     vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(async function (
       this: TokenSignerDO
     ) {
-      if (!held) {
-        held = true;
-        entered.resolve();
+      const { ctx } = this as unknown as { ctx: DurableObjectState };
+      // Shard 0 holds the build open until the test has landed the change note for shard 1.
+      if (ctx.id.equals(shard(0).id)) {
+        held.resolve();
         await release.promise;
       }
-      return await getJwks.call(this);
+      const jwks = await getJwks.call(this);
+      // Its call returned, so the build sampled shard 1's change count for this answer.
+      if (ctx.id.equals(shard(1).id)) changedShardAnswered.resolve();
+      return jwks;
     });
 
     const outcome = await runInDurableObject(keySet(), async instance => {
       const pendingRead = instance.read(list);
-      await entered.promise;
+      await held.promise;
+      // The change note for a shard that already answered must still make the build stale.
+      await changedShardAnswered.promise;
+      await scheduler.wait(0);
       const invalidation = instance.invalidate(1);
       release.resolve();
       const result = await pendingRead;
@@ -284,6 +291,62 @@ describe('token key-set object', () => {
       return result;
     });
     expect(outcome).toMatchObject({ status: 'ok', stale: true });
+  });
+
+  it('persists overlapping invalidations of every kept list', async () => {
+    const [first, second] = [[unusedKid()], [unusedKid()]];
+    await read(first);
+    await read(second);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Every shard is down: the marks are all a read can answer from.
+    vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
+    const outcome = await runInDurableObject(keySet(), async instance => {
+      // Both notes overlap: each list must end stored stale, whichever write lands first.
+      await Promise.all([instance.invalidate(0), instance.invalidate(1)]);
+      return instance.read(first);
+    });
+    expect(outcome).toMatchObject({ status: 'ok', stale: true });
+    expect((await storedDocument(first))?.stale).toBe(true);
+    expect((await storedDocument(second))?.stale).toBe(true);
+
+    // A later change note's alarm rebuilds both clean once the shards answer again.
+    vi.restoreAllMocks();
+    await runInDurableObject(keySet(), instance => instance.alarm());
+    expect((await storedDocument(first))?.stale).toBe(false);
+    expect((await storedDocument(second))?.stale).toBe(false);
+  });
+
+  it('marks a cold build stale when an invalidation lands while its document is stored', async () => {
+    const list = [unusedKid()];
+    // Warm every shard, so the only digest the store waits on is the document name's.
+    await perShardKeys([]);
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const storing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let gated = false;
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      if (!gated) {
+        gated = true;
+        storing.resolve();
+        await release.promise;
+      }
+      return await digest(algorithm, data);
+    });
+
+    const outcome = await runInDurableObject(keySet(), async instance => {
+      const pendingRead = instance.read(list);
+      await storing.promise;
+      // A cold build holds no document for the change note to mark; the store must notice it.
+      const invalidation = instance.invalidate(0);
+      release.resolve();
+      const result = await pendingRead;
+      await invalidation;
+      return result;
+    });
+    expect(outcome).toMatchObject({ status: 'ok', stale: true });
+    expect((await storedDocument(list))?.stale).toBe(true);
+    // It must be rebuilt now, not left clean until the next read.
+    expect(await storedAlarm()).not.toBeNull();
   });
 
   it('never answers fresh for a read invalidated while its read mark was stored', async () => {

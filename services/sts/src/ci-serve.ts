@@ -3,9 +3,12 @@ import {
   isDurableObjectRetryDeadline,
   withDORetry,
 } from '@kilocode/worker-utils';
-import { errorName } from './dos/common';
+import { recordDenial, type Denial } from './audit/denials';
+import type { WaitUntil } from './broker';
+import { errorName, type GithubHttpCaller } from './dos/common';
+import type { Env, StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
-import { plainCopy } from './rpc';
+import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
 
 /**
  * A verified HTTP caller of a CI route: the audit fields, plus the stable claims its denial rows
@@ -18,18 +21,46 @@ export type CiCaller = {
   claims: Record<string, string>;
 };
 
-/** The audit caller of a verified GitHub job, the only caller a CI object mints for. */
-export type CiAuditCaller = {
-  workload: string;
-  identity: 'github';
-  channel: 'http';
-  run: GithubRun;
-};
-
 /** The audit caller of a GitHub job; null for any other verified caller. */
-export function githubAuditCaller(caller: CiCaller): CiAuditCaller | null {
+export function githubAuditCaller(caller: CiCaller): GithubHttpCaller | null {
   if (caller.identity !== 'github' || caller.run === null) return null;
   return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
+}
+
+/** Records one refused CI request after the response: at most one denial-object hop. */
+export function recordCiDenial(
+  env: Env,
+  config: StsConfig,
+  waitUntil: WaitUntil,
+  denial: Denial
+): void {
+  const hop = recordDenial(env, config, denial);
+  if (hop !== null) waitUntil(hop);
+}
+
+/**
+ * One mint call to a CI object, bounded by `deadlineMs` and never retried: the mint has a side
+ * effect at its provider. A call that failed or missed its deadline is logged and null returned,
+ * so the caller answers `unavailable`.
+ */
+export async function callCiObject<Reply extends object>(input: {
+  /** The object kind, for the log line: `deploy-token`, `db migration lease`, `github app token`. */
+  label: string;
+  workload: string;
+  /** Extra log fields, such as the lease target. */
+  fields?: Record<string, string>;
+  call: () => Promise<Reply>;
+  deadlineMs: number;
+}): Promise<Reply | null> {
+  const outcome = await callWithDeadline(async () => plainCopy(await input.call()), input.deadlineMs);
+  if (outcome.status === 'answered') return outcome.value;
+  console.error(`sts: ${input.label} object call failed`, {
+    workload: input.workload,
+    ...input.fields,
+    outcome: outcome.status,
+    reason: deadlineFailureReason(outcome),
+  });
+  return null;
 }
 
 /**

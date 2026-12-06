@@ -1,5 +1,5 @@
 import type { MintBinding, ServiceTokenRequest } from '@kilocode/service-token-client';
-import { readStsToken, senderAuth, type SenderAuth } from './sts-sender';
+import { readStsToken, senderAuth } from './sts-sender';
 
 /**
  * The credential a Worker presents to one of the web app's `/api/internal/*` routes (design 6.5:
@@ -13,17 +13,11 @@ import { readStsToken, senderAuth, type SenderAuth } from './sts-sender';
  *   has the binding, STS grants the scope, and the receiving route accepts STS.
  * Any other value sends nothing.
  */
-export type WebInternalAuthMode = SenderAuth;
-
 export type WebInternalAuthEnv = {
   WEB_INTERNAL_AUTH?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding;
 };
-
-export function webInternalAuthMode(value: string | undefined): WebInternalAuthMode | null {
-  return senderAuth(value);
-}
 
 /**
  * The credential environment of a deployment: production pins `sts`, so `WEB_INTERNAL_AUTH` only

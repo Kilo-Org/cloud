@@ -28,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { waitUntil } from '@vercel/functions';
 import { randomUUID } from 'crypto';
 import { ServiceTokenError } from '@kilocode/service-token-client';
+import { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
 import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage-contracts';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
@@ -35,7 +36,6 @@ import { installServerSecretRead } from './server-secret';
 import { stsServiceToken } from './sts-service-tokens';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
-  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   webInternalSenderCredential,
   webInternalSenderMode,
 } from './web-internal-sts';

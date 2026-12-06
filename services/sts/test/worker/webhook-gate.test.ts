@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebhookGate } from '../../src/infisical/webhook';
+import { WEBHOOK_SECRET_TTL_MS, WebhookGate } from '../../src/infisical/webhook';
 import { signWebhook, webhookBody } from './webhook';
 
 const SECRET = 'webhook-secret-from-the-refresher';
@@ -72,6 +72,31 @@ describe('webhook gate', () => {
     expect(subject.loads()).toBe(2);
     const forged = subject.body();
     await subject.verify(forged, await signWebhook('guess', forged));
+    expect(subject.loads()).toBe(2);
+  });
+
+  it('reloads a rotated secret after its TTL, without a failed signature', async () => {
+    let current = SECRET;
+    const subject = gate({ secret: () => current });
+    const first = subject.body();
+    expect(await subject.verify(first, await signWebhook(SECRET, first))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(1);
+
+    current = 'a-rotated-secret';
+    subject.advance(WEBHOOK_SECRET_TTL_MS - 1);
+    const before = subject.body();
+    expect(await subject.verify(before, await signWebhook(SECRET, before))).toEqual({
+      status: 'refresh',
+    });
+    expect(subject.loads()).toBe(1);
+
+    subject.advance(1);
+    const after = subject.body();
+    expect(await subject.verify(after, await signWebhook(current, after))).toEqual({
+      status: 'refresh',
+    });
     expect(subject.loads()).toBe(2);
   });
 

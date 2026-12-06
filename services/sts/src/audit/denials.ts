@@ -15,6 +15,7 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { errorName } from '../dos/common';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 
@@ -67,6 +68,9 @@ export const DB_MIGRATION_LEASE_DENIAL_REASONS = [
 ] as const;
 export type DbMigrationLeaseDenialReason = (typeof DB_MIGRATION_LEASE_DENIAL_REASONS)[number];
 
+/** Whether the caller asked to create a CI credential or revoke it. */
+export type CiCredentialOperation = 'create' | 'revoke';
+
 type DenialBase = {
   /** `worker-binding` for a Worker's STS binding; `http` for a provider token on a route. */
   channel: 'worker-binding' | 'http';
@@ -96,6 +100,11 @@ export type TokenDenial = DenialBase & {
 export type DeployTokenDenial = DenialBase & {
   kind: 'deploy_token';
   reason: DeployTokenDenialReason;
+  /**
+   * What the caller asked for. Absent on rows in flight from a version before the field existed;
+   * those were all creations, so every reader treats absent as `create`.
+   */
+  operation?: CiCredentialOperation;
   tokenId?: string;
 };
 
@@ -109,6 +118,8 @@ export type GithubAppTokenDenial = DenialBase & {
 export type DbMigrationLeaseDenial = DenialBase & {
   kind: 'db_migration_lease';
   reason: DbMigrationLeaseDenialReason;
+  /** As on a deploy-token denial: absent means an in-flight creation. */
+  operation?: CiCredentialOperation;
   target?: DbMigrationLeaseTarget;
   leaseId?: string;
 };
@@ -147,6 +158,7 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     ...DenialBaseSchema,
     kind: z.literal('deploy_token'),
     reason: z.enum(DEPLOY_TOKEN_DENIAL_REASONS),
+    operation: z.enum(['create', 'revoke']).optional(),
     tokenId: CloudflareTokenIdSchema.optional(),
   }),
   z.strictObject({
@@ -158,6 +170,7 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     ...DenialBaseSchema,
     kind: z.literal('db_migration_lease'),
     reason: z.enum(DB_MIGRATION_LEASE_DENIAL_REASONS),
+    operation: z.enum(['create', 'revoke']).optional(),
     target: DbMigrationLeaseTargetSchema.optional(),
     leaseId: DbMigrationLeaseIdSchema.optional(),
   }),
@@ -185,6 +198,7 @@ export function denialKey(denial: Denial): string {
       denial.channel,
       denial.reason,
       denial.actor,
+      denial.operation ?? 'create',
       denial.tokenId ?? null,
       claims,
     ]);
@@ -204,6 +218,7 @@ export function denialKey(denial: Denial): string {
       denial.channel,
       denial.reason,
       denial.actor,
+      denial.operation ?? 'create',
       denial.target ?? null,
       denial.leaseId ?? null,
       claims,
@@ -215,6 +230,9 @@ export function denialKey(denial: Denial): string {
 /** The row that counts a reason's denials past the per-minute distinct limit, per channel. */
 export function overflowKey(denial: Denial): string {
   const channel = denial.channel;
+  if (denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease') {
+    return `overflow:${channel}:${denial.kind}:${denial.operation ?? 'create'}:${denial.reason}`;
+  }
   return denial.kind === undefined || denial.kind === 'bundle'
     ? `overflow:${channel}:${denial.reason}`
     : `overflow:${channel}:${denial.kind}:${denial.reason}`;
@@ -227,11 +245,21 @@ export function overflowDenial(denial: Denial): Denial {
     case 'token':
       return { ...base, kind: 'token', reason: denial.reason };
     case 'deploy_token':
-      return { ...base, kind: 'deploy_token', reason: denial.reason };
+      return {
+        ...base,
+        kind: 'deploy_token',
+        reason: denial.reason,
+        operation: denial.operation ?? 'create',
+      };
     case 'github_app_token':
       return { ...base, kind: 'github_app_token', reason: denial.reason };
     case 'db_migration_lease':
-      return { ...base, kind: 'db_migration_lease', reason: denial.reason };
+      return {
+        ...base,
+        kind: 'db_migration_lease',
+        reason: denial.reason,
+        operation: denial.operation ?? 'create',
+      };
     default:
       return { ...base, reason: denial.reason };
   }
@@ -241,17 +269,17 @@ export function overflowDenial(denial: Denial): Denial {
 export const MAX_ISOLATE_DISTINCT_PER_MINUTE = 100;
 
 /**
- * Overflow rows one minute can hold: one per kind and reason per channel. DenialBuffer's per-minute
- * cap lets a batch hold this many overflow entries past the distinct ones, so the denial object's
- * validation accepts every batch the buffer can build.
+ * Overflow rows one minute can hold: one per kind and reason per channel, and one per operation
+ * for the two kinds that carry one. DenialBuffer's per-minute cap lets a batch hold this many
+ * overflow entries past the distinct ones, so the denial object's validation accepts every batch
+ * the buffer can build.
  */
 export const MAX_OVERFLOW_KEYS =
   (BUNDLE_DENIED_REASONS.length +
     TOKEN_DENIED_REASONS.length +
-    DEPLOY_TOKEN_DENIAL_REASONS.length +
-    GITHUB_APP_TOKEN_DENIAL_REASONS.length +
-    DB_MIGRATION_LEASE_DENIAL_REASONS.length) *
-  2;
+    GITHUB_APP_TOKEN_DENIAL_REASONS.length) *
+    2 +
+  (DEPLOY_TOKEN_DENIAL_REASONS.length + DB_MIGRATION_LEASE_DENIAL_REASONS.length) * 4;
 
 /**
  * Denials sent in one record call: `count` occurrences of `denial` (or of its reason when
@@ -282,14 +310,15 @@ export function utcMinute(time: number): string {
   return new Date(time).toISOString().slice(0, 16);
 }
 
-/**
- * One distinct denial of the current minute. `unsent` counts occurrences not yet handed to the
- * denial object; `sent` is false until a send of this entry succeeded or is in flight.
- */
+/** The key an entry merges on: the overflow row of a reason, or the distinct denial. */
 function entryKey(count: { denial: Denial; overflow: boolean }): string {
   return count.overflow ? overflowKey(count.denial) : denialKey(count.denial);
 }
 
+/**
+ * One distinct denial of the current minute. `unsent` counts occurrences not yet handed to the
+ * denial object; `sent` is false until a send of this entry succeeded or is in flight.
+ */
 type Pending = {
   minute: string;
   denial: Denial;
@@ -441,7 +470,7 @@ export function recordDenial(
       (error, counts) => {
         console.error('sts: denials could not be recorded; kept for the next hop', {
           denials: counts.length,
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorName(error),
         });
       }
     );

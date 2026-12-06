@@ -142,6 +142,23 @@ describe('SecretsBroker', () => {
     });
   });
 
+  it('answers unavailable when the bundle object refuses the request it was handed', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // A Worker binding's request crosses RPC unchecked; the object's own schema refuses it.
+    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({
+      ifNoneMatch: 'not-an-etag',
+    });
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    });
+    expect(errors).toHaveBeenCalledWith(
+      'sts: bundle object call failed',
+      expect.objectContaining({ workload: 'o11y', channel: 'worker_rpc' })
+    );
+  });
+
   it('clears the deadline timer when the bundle object answers in time', async () => {
     standInBundleObject(async () => OK_BUNDLE);
     vi.useFakeTimers();

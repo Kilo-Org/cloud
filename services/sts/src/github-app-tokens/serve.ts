@@ -3,10 +3,10 @@ import {
   type GithubAppTokenResult,
   type GithubAppPermissionLevel,
 } from '@kilocode/sts-contracts';
-import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
+import type { GithubAppTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { githubAuditCaller } from '../ci-serve';
+import { callCiObject, githubAuditCaller, recordCiDenial } from '../ci-serve';
 import {
   GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
@@ -15,7 +15,6 @@ import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
-import { callWithDeadline } from '../rpc';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -30,14 +29,13 @@ export function recordGithubAppTokenDenial(
   waitUntil: WaitUntil,
   reason: GithubAppTokenDenialReason
 ): void {
-  const hop = recordDenial(env, config, {
+  recordCiDenial(env, config, waitUntil, {
     kind: 'github_app_token',
     channel: 'http',
     reason,
     actor: caller.workload,
     claims: caller.claims,
   });
-  if (hop !== null) waitUntil(hop);
 }
 
 /**
@@ -139,8 +137,10 @@ export async function serveGithubAppToken(
   }
 
   const requestedAt = Date.now();
-  const outcome = await callWithDeadline(
-    async () =>
+  const result = await callCiObject({
+    label: 'github app token',
+    workload: caller.workload,
+    call: async () =>
       await getGithubAppTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
@@ -149,18 +149,9 @@ export async function serveGithubAppToken(
         permissions: matched.permissions,
         requestedAt,
       }),
-    GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS
-  );
-  if (outcome.status !== 'answered') {
-    console.error('sts: github app token object call failed; no token is returned', {
-      workload: caller.workload,
-      outcome: outcome.status,
-      reason:
-        outcome.status === 'failed' && outcome.error instanceof Error ? outcome.error.name : 'none',
-    });
-    return UNAVAILABLE;
-  }
-  const result = outcome.value;
+    deadlineMs: GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
+  });
+  if (result === null) return UNAVAILABLE;
   if (result.status === 'minted') {
     return {
       status: 'ok',

@@ -695,6 +695,103 @@ describe('mint', () => {
     expect(lookups()).toBe(2);
   });
 
+  it('keeps the App key and installation through relay refusals of the token create', async () => {
+    const installed = fake();
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
+    };
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const request = (runId: string): GithubAppTokenMintRequest => ({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId },
+      },
+      grant,
+      repositories: ['Kilo-Org/widgets'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+    const lookups = () =>
+      installed.calls.filter(
+        call => call.method === 'GET' && call.path === '/orgs/Kilo-Org/installation'
+      ).length;
+
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) => {
+        const relayObject = new GithubAppTokenDO(state, relayEnv);
+        const minted = await relayObject.mint(request('9101'));
+        // The relay's own 401 and 404: neither says the App key or installation is wrong.
+        installed.faults.createStatus = 401;
+        installed.faults.createHeaders = { [GITHUB_RELAY_ERROR_HEADER]: 'expired' };
+        const unauthorized = await relayObject.mint(request('9102'));
+        installed.faults.createStatus = 404;
+        const notFound = await relayObject.mint(request('9103'));
+        installed.faults.createStatus = 200;
+        installed.faults.createHeaders = {};
+        const recovered = await relayObject.mint(request('9104'));
+        return { minted, unauthorized, notFound, recovered };
+      }
+    );
+
+    expect(result.minted.status).toBe('minted');
+    expect(result.unauthorized).toMatchObject({ status: 'unavailable' });
+    expect(result.notFound).toMatchObject({ status: 'unavailable' });
+    expect(result.recovered.status).toBe('minted');
+    // The key was read once, and the installation resolved once: no refusal dropped either.
+    expect(installed.manager.reads).toHaveLength(1);
+    expect(lookups()).toBe(1);
+  });
+
+  it('keeps the App key through a relay refusal of the installation lookup', async () => {
+    const installed = fake();
+    const relayEnv = {
+      ...env,
+      GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
+    };
+    const policy = authority.policies.get('staging', 'ci-app-token');
+    const grant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (grant === undefined) throw new Error('no grant');
+    const request = (runId: string): GithubAppTokenMintRequest => ({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId },
+      },
+      grant,
+      repositories: ['Kilo-Org/widgets'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+
+    installed.faults.installationStatus = 401;
+    installed.faults.installationHeaders = { [GITHUB_RELAY_ERROR_HEADER]: 'expired' };
+    const result = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      async (_instance, state) => {
+        const relayObject = new GithubAppTokenDO(state, relayEnv);
+        const refused = await relayObject.mint(request('9201'));
+        installed.faults.installationStatus = 200;
+        installed.faults.installationHeaders = {};
+        const recovered = await relayObject.mint(request('9202'));
+        return { refused, recovered };
+      }
+    );
+
+    expect(result.refused).toMatchObject({ status: 'unavailable' });
+    expect(result.recovered.status).toBe('minted');
+    // The refusal read the key once; the recovered mint reused it instead of reading again.
+    expect(installed.manager.reads).toHaveLength(1);
+  });
+
   it('answers unavailable with Retry-After when GitHub is unreachable', async () => {
     const installed = fake();
     installed.faults.createStatus = 503;

@@ -107,6 +107,7 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
       installation: 'kilo-maintainer',
       repositories: ['Kilo-Org/kilocode'],
       permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+      maxPerHour: 12,
     },
   },
 ] as const;
@@ -329,20 +330,26 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
   );
 }
 
+/** One policy's pinned `github-app-token` grant: every field, limits included, matches exactly. */
+type PinnedGithubAppGrant = {
+  installation: GithubAppInstallationName;
+  repositories: readonly string[];
+  permissions: Readonly<Record<string, 'read' | 'write'>>;
+  maxPerHour: number;
+  /** Absent: the grant must set no per-run limit. */
+  maxPerRun?: number;
+};
+
 /** Exact comparison of a policy's one `github-app-token` grant against a pinned exception. */
-function matchesPinnedGithubAppGrant(
-  policy: Policy,
-  expected: {
-    installation: GithubAppInstallationName;
-    repositories: readonly string[];
-    permissions: Readonly<Record<string, 'read' | 'write'>>;
-  }
-): boolean {
+function matchesPinnedGithubAppGrant(policy: Policy, expected: PinnedGithubAppGrant): boolean {
   if (policy.dynamic.length !== 1) return false;
   const entry = githubAppTokenGrant(policy);
   if (entry === undefined) return false;
   if (entry.installation !== expected.installation) return false;
   if (!sameList(entry.repositories, expected.repositories)) return false;
+  if (entry.maxPerHour !== expected.maxPerHour) return false;
+  // Absent is a pin of its own: a limit added to a pinned grant widens what it allows.
+  if (entry.maxPerRun !== expected.maxPerRun) return false;
   const actualKeys = Object.keys(entry.permissions).sort();
   const expectedKeys = Object.keys(expected.permissions).sort();
   if (!sameList(actualKeys, expectedKeys)) return false;
@@ -354,6 +361,8 @@ const KILO_MCP_RELEASE_APP_GRANT = {
   installation: 'kilo-maintainer',
   repositories: ['Kilo-Org/cloud'],
   permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+  maxPerHour: 6,
+  maxPerRun: 4,
 } as const;
 
 /**
@@ -409,6 +418,7 @@ export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
       installation: 'kilo-maintainer',
       repositories: ['Kilo-Org/cloud'],
       permissions: { pull_requests: 'write' },
+      maxPerHour: 12,
     },
   },
 ] as const;
@@ -428,11 +438,7 @@ type PinnedPolicy = {
   environments: readonly string[];
   secrets: readonly string[];
   /** Absent: the policy must list no dynamic grant. */
-  githubAppToken?: {
-    installation: GithubAppInstallationName;
-    repositories: readonly string[];
-    permissions: Readonly<Record<string, 'read' | 'write'>>;
-  };
+  githubAppToken?: PinnedGithubAppGrant;
 };
 
 /**
@@ -463,7 +469,8 @@ const PINNED_POLICIES: readonly PinnedPolicy[] = [
 /**
  * True when the policy is exactly one pin: the same workload, repository and ids, GitHub
  * environment, refs, workflow files, events, manager environments and secrets, with its one pinned
- * `github-app-token` grant (or no dynamic grant), and no audience, scope or environment grant.
+ * `github-app-token` grant, its limits included (or no dynamic grant), and no audience, scope or
+ * environment grant.
  */
 function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean {
   return PINNED_POLICIES.some(

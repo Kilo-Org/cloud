@@ -345,6 +345,30 @@ export function createServiceTokens(
     }
   }
 
+  /**
+   * The token to answer with once this read's blocking renewal settled. The read may have served a
+   * held token that its own renewal started before it crossed `usableUntil`; a replacement the
+   * renewal installed wins, and a failed renewal must not serve a token past that window.
+   */
+  function afterRenewal(entry: Entry, served: Held | null): string {
+    const now = Date.now();
+    const held = entry.held;
+    if (held !== null && now < held.usableUntil) return held.token;
+    if (served !== null && now < served.usableUntil) return served.token;
+    if (entry.denied !== null) {
+      throw new ServiceTokenError(
+        { reason: 'denied', deniedReason: entry.denied.reason },
+        entry.target
+      );
+    }
+    const failure = entry.fetch.state === 'backing_off' ? entry.fetch.failure : null;
+    throw unavailable(
+      entry,
+      failure?.retryAt ?? now + BACKOFF_BASE_MS,
+      failure?.cause ?? new Error('renewal left the served token past its usable window')
+    );
+  }
+
   return {
     async get(target, ctx?: ServiceTokensExecutionContext) {
       if (
@@ -354,9 +378,11 @@ export function createServiceTokens(
       ) {
         throw new ServiceTokenError({ reason: 'denied', deniedReason: 'invalid_request' }, target);
       }
+      const entry = entryFor(target);
       const owned: Owned[] = [];
       try {
-        const token = await read(entryFor(target), owned);
+        const token = await read(entry, owned);
+        const served = entry.held;
         // A read that returns a held token can still own the renewal it started. Without a
         // lifetime extension the renewal runs before the read returns: a runtime that ends the
         // request, as workerd does, would cancel it, and only `waitUntil` lets it run on after.
@@ -364,6 +390,7 @@ export function createServiceTokens(
           await Promise.all(
             owned.filter(own => own.pending).map(own => withinKeepAlive(own.settled))
           );
+          if (owned.length > 0) return afterRenewal(entry, served);
         }
         return token;
       } finally {

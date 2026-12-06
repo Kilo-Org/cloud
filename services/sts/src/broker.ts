@@ -1,5 +1,4 @@
 import {
-  BundleRequestSchema,
   WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
@@ -10,6 +9,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from './constants';
+import { errorName } from './dos/common';
 import { getBundleStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
@@ -190,7 +190,7 @@ export async function serveBundle(
   env: Env,
   config: StsConfig,
   workload: string,
-  request: unknown,
+  request: BundleRequest,
   options: {
     channel: BundleChannel;
     deadlineMs?: number;
@@ -198,14 +198,13 @@ export async function serveBundle(
     vercelTarget?: string;
   }
 ): Promise<BundleResult> {
-  const parsed = BundleRequestSchema.parse(request);
   const started = performance.now();
   const outcome = await callWithDeadline(
     async () =>
       await getBundleStub(env, config, workload).getBundle(
         workload,
         config.environment,
-        parsed,
+        request,
         options.run ?? null,
         options.vercelTarget
       ),
@@ -217,7 +216,7 @@ export async function serveBundle(
     console.error('sts: bundle object call failed', {
       workload,
       channel: options.channel,
-      reason: outcome.error instanceof Error ? outcome.error.name : 'unknown',
+      reason: errorName(outcome.error),
       // One bounded line: an RPC failure must not print a token or a whole stack.
       detail:
         outcome.error instanceof Error

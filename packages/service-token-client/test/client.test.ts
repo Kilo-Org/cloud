@@ -187,7 +187,7 @@ describe('renewal', () => {
     expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
   });
 
-  it('without a lifetime extension, a read that starts a renewal waits for it', async () => {
+  it('without a lifetime extension, a read waits for the renewal it started and answers with it', async () => {
     const { transport } = scripted(issueAll());
     const tokens = client(transport);
     expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
@@ -201,9 +201,26 @@ describe('renewal', () => {
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS - 1);
     expect(returned).toBe(false);
     expect(transport).toHaveBeenCalledTimes(1);
-    expect(await settle(renewal)).toBe('web:sts.canary#1');
+    expect(await settle(renewal)).toBe('web:sts.canary#2');
     expect(transport).toHaveBeenCalledTimes(2);
     expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
+  });
+
+  it('fails instead of serving a token that a slow renewal let expire', async () => {
+    const hanging: Answer = () => Promise.withResolvers<MintResult>().promise;
+    const { transport } = scripted(issueAll(), hanging);
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // Past the renewal point but still inside `usableUntil`: the read serves #1 and blocks on the
+    // renewal it starts. Its keep-alive bound runs past `usableUntil`, so #1 is no longer
+    // serviceable and the read must fail rather than answer with it.
+    await vi.advanceTimersByTimeAsync(300_000 - HELD_TOKEN_MARGIN_SECONDS * 1000 - 500);
+    const error = await settleError(
+      tokens.get(WEB),
+      MINT_BATCH_WINDOW_MS + ATTEMPT_TIMEOUT_MS + 5_100
+    );
+    expect(error.reason).toBe('unavailable');
   });
 
   it('a renewal batch whose timer the runtime dropped does not hold later mints', async () => {

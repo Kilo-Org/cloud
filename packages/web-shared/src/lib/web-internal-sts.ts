@@ -24,9 +24,6 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  * Any other value sends nothing.
  */
 
-/** The US-region usage writes handed to the Frankfurt app: usage record and Enkrypt record. */
-export { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
-
 /**
  * The longest a region handoff waits for a cold mint. The handoffs count it inside their own
  * request budget and write locally without a token, so a slow STS cannot push the `after()` work

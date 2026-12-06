@@ -44,10 +44,12 @@ const ACCEPTANCE: Readonly<Record<InternalCredentialAcceptMode, Acceptance>> = {
   'sts-only': { legacy: false, sts: true },
 };
 
+const InternalCredentialAcceptModeSchema = z.enum(INTERNAL_CREDENTIAL_ACCEPT_MODES);
+
 /** The credentials `mode` admits, or null when the value is outside the closed set. */
 export function internalCredentialAcceptance(mode: string | undefined): Acceptance | null {
   if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  const parsed = z.enum(INTERNAL_CREDENTIAL_ACCEPT_MODES).safeParse(mode);
+  const parsed = InternalCredentialAcceptModeSchema.safeParse(mode);
   return parsed.success ? ACCEPTANCE[parsed.data] : null;
 }
 

@@ -11,6 +11,7 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
+import { utcMinute } from '../audit/denials';
 import { bundleDeliveredEvent } from '../audit/events';
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
@@ -72,10 +73,6 @@ type ServedBundle =
 type BundleWrite =
   | { status: 'stored'; row: BundleRow; changed: boolean }
   | { status: 'superseded'; row: BundleRow };
-
-function utcMinute(time: number): string {
-  return new Date(time).toISOString().slice(0, 16);
-}
 
 /**
  * One object per environment and workload. It holds the workload's bundle sealed with a key it

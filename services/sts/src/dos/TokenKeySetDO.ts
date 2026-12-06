@@ -21,7 +21,7 @@ import {
   type StsConfig,
 } from '../env';
 import { signJwksSnapshot } from '../jwks-snapshot';
-import { callWithDeadline } from '../rpc';
+import { callWithDeadline, deadlineFailureReason } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import { getTokenKeySetId, getTokenSignerStub } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
@@ -281,19 +281,18 @@ export class TokenKeySetDO extends DurableObject<Env> {
     this.#invalidations += 1;
     // Mark every held document stale BEFORE the first await, so no read served meanwhile answers
     // from the old key set; a change starts a new run of retries for every list.
-    const marked: { previous: KeySetDocument; next: KeySetDocument }[] = [];
+    const marked: KeySetDocument[] = [];
     for (const previous of [...this.#documents.values()]) {
       // A revision number taken now wins over any store already in flight for the old copy.
       this.#lastStored += 1;
       const next = { ...previous, stale: true, retry: null, stored: this.#lastStored };
       this.#documents.set(previous.revokedKids, next);
-      marked.push({ previous, next });
+      marked.push(next);
     }
-    // A document already marked with no retry run needs no stored rewrite.
-    for (const { previous, next } of marked) {
-      if (previous.stale && previous.retry === null) continue;
-      await this.#store(next);
-    }
+    // Unconditional: an overlapping invalidation or a concurrent rebuild may have replaced the
+    // map copy, and `#update` writes only a document the map still holds with this revision. It
+    // also keeps every list's place in store order and never resurrects an evicted list.
+    for (const next of marked) await this.#update(next);
     // A previous attempt may have marked the lists stale before it set the alarm.
     if (this.#documents.size > 0) await scheduleAlarmAt(this.ctx.storage, Date.now());
   }
@@ -406,10 +405,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
       if (outcome.status !== 'answered') {
         console.warn('sts: token key set could not be built', {
           outcome: outcome.status,
-          reason:
-            outcome.status === 'failed' && outcome.error instanceof Error
-              ? outcome.error.name
-              : 'none',
+          reason: deadlineFailureReason(outcome),
         });
         return null;
       }
@@ -457,20 +453,26 @@ export class TokenKeySetDO extends DurableObject<Env> {
    */
   async #store(document: KeySetDocument): Promise<KeySetDocument> {
     const { revokedKids } = document;
+    // An invalidation that lands while the digest is awaited (a cold build holds no map entry
+    // for it to mark) must still keep this document out of a clean state.
+    const invalidationsBefore = this.#invalidations;
     // The revision this store becomes, taken before the digest is awaited: a store that started
     // later holds a higher number and wins, whichever write reaches the map first.
     this.#lastStored += 1;
     const stored = this.#lastStored;
     const name = await documentName(revokedKids);
+    const invalidated = !document.stale && this.#invalidations !== invalidationsBefore;
     const current = this.#documents.get(revokedKids);
     // A newer revision (an invalidation mark, a later store) already landed: keep its copy.
     if (current !== undefined && current.stored > stored) return current;
-    const kept = { ...document, stored };
+    const kept = { ...document, stale: document.stale || invalidated, stored };
     this.#documents.delete(revokedKids);
     this.#documents.set(revokedKids, kept);
     // No await between the revision check and this write: a newer revision enqueues its own
     // write after it, and storage applies them in that order.
     await this.ctx.storage.put(name, kept);
+    // A change note may have found no document to mark; the alarm rebuilds this one now.
+    if (invalidated) await scheduleAlarmAt(this.ctx.storage, Date.now());
     return kept;
   }
 

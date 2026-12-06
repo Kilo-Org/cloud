@@ -4,17 +4,16 @@ import {
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
 } from '@kilocode/sts-contracts';
-import { recordDenial, type DeployTokenDenialReason } from '../audit/denials';
+import type { CiCredentialOperation, DeployTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { githubAuditCaller, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
-import { callWithDeadline } from '../rpc';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -28,17 +27,18 @@ export function recordDeployTokenDenial(
   caller: Pick<CiCaller, 'workload' | 'claims'>,
   waitUntil: WaitUntil,
   reason: DeployTokenDenialReason,
+  operation: CiCredentialOperation,
   tokenId?: string
 ): void {
-  const hop = recordDenial(env, config, {
+  recordCiDenial(env, config, waitUntil, {
     kind: 'deploy_token',
     channel: 'http',
     reason,
     actor: caller.workload,
     claims: caller.claims,
+    operation,
     ...(tokenId === undefined ? {} : { tokenId }),
   });
-  if (hop !== null) waitUntil(hop);
 }
 
 /**
@@ -67,40 +67,33 @@ export async function serveDeployToken(
   const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
   if (grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
-    recordDeployTokenDenial(env, config, caller, waitUntil, reason);
+    recordDeployTokenDenial(env, config, caller, waitUntil, reason, 'create');
     return { status: 'denied', reason };
   }
   // The loader admits the grant on GitHub policies only; a token without a run cannot own one.
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
-    recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
+    recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
 
   const requestedAt = Date.now();
-  const outcome = await callWithDeadline(
-    async () =>
+  const result = await callCiObject({
+    label: 'deploy-token',
+    workload: caller.workload,
+    call: async () =>
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
         grant,
         requestedAt,
       }),
-    DEPLOY_TOKEN_OBJECT_DEADLINE_MS
-  );
-  if (outcome.status !== 'answered') {
-    console.error('sts: deploy-token object call failed; no token is returned', {
-      workload: caller.workload,
-      outcome: outcome.status,
-      reason:
-        outcome.status === 'failed' && outcome.error instanceof Error ? outcome.error.name : 'none',
-    });
-    return UNAVAILABLE;
-  }
-  const result = outcome.value;
+    deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,
+  });
+  if (result === null) return UNAVAILABLE;
   if (result.status === 'unavailable') return result;
   if (result.status === 'limited' || result.status === 'refused') {
-    recordDeployTokenDenial(env, config, caller, waitUntil, result.reason);
+    recordDeployTokenDenial(env, config, caller, waitUntil, result.reason, 'create');
     return result.status === 'limited' ? result : { status: 'denied', reason: result.reason };
   }
   return {
@@ -131,7 +124,7 @@ export async function serveDeployTokenRevoke(
   const { tokenId } = parsed.data;
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
-    recordDeployTokenDenial(env, config, caller, waitUntil, 'not_owner', tokenId);
+    recordDeployTokenDenial(env, config, caller, waitUntil, 'not_owner', 'revoke', tokenId);
     return { status: 'not_found' };
   }
   const result = await revokeThroughObject({
@@ -146,7 +139,7 @@ export async function serveDeployTokenRevoke(
   if (result === null) return UNAVAILABLE;
   if (result.status === 'unavailable') return result;
   if (result.status === 'not_found') {
-    recordDeployTokenDenial(env, config, caller, waitUntil, result.reason, tokenId);
+    recordDeployTokenDenial(env, config, caller, waitUntil, result.reason, 'revoke', tokenId);
     return { status: 'not_found' };
   }
   return { status: 'revoked', tokenId };

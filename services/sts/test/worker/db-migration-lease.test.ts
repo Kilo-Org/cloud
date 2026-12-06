@@ -9,6 +9,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
+import { AuditLog } from '../../src/audit/log';
 import {
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_LEASE_DROP_CLEANUP_MS,
@@ -17,6 +18,7 @@ import {
   MINTING_FOLDER,
 } from '../../src/constants';
 import {
+  DB_LEASE_QUERY_TIMEOUT_MS,
   PgDbMigrationClient,
   classifyDbError,
   type CreateLeaseOutcome,
@@ -1257,6 +1259,95 @@ describe('db migration lease drop and create races', () => {
     expect(stateDuringAlarm).toBe('pending');
     expect(result.status).toBe('issued');
     expect(observed.created).toHaveLength(1);
+  });
+});
+
+describe('db migration lease drop ambiguity and audit', () => {
+  const leaseRow = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{
+          state: string;
+          drop_cause: string | null;
+          drop_retry_at: number | null;
+          drop_attempts: number;
+        }>('SELECT state, drop_cause, drop_retry_at, drop_attempts FROM db_migration_lease')
+        .one()
+    );
+
+  const droppedEvents = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+        .map(
+          row =>
+            JSON.parse(row.event) as {
+              type: string;
+              data: { outcome: string; outcomeDetail?: string };
+            }
+        )
+        .filter(event => event.type === 'ai.kilo.sts.db_migration_lease.dropped')
+        .map(event => `${event.data.outcome}:${event.data.outcomeDetail ?? ''}`)
+    );
+
+  it('keeps an ambiguous create owed until its statement timeout passes', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    fakePg.createResult = { status: 'unavailable', detail: 'timeout' };
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app' },
+      makeClaims({ run_id: '889201' })
+    );
+    expect(issued.status).toBe(503);
+    expect(await leaseRow()).toMatchObject({
+      state: 'failed',
+      drop_cause: 'late',
+      drop_attempts: 0,
+    });
+
+    // A `gone` inside the server-side statement timeout may race a create that still commits.
+    fakePg.dropResult = { status: 'gone' };
+    vi.setSystemTime(start + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({
+      drop_cause: 'late',
+      drop_attempts: 0,
+      drop_retry_at: start + DB_LEASE_QUERY_TIMEOUT_MS,
+    });
+
+    // Past the timeout no create can commit: the drop ends the row.
+    vi.setSystemTime(start + DB_LEASE_QUERY_TIMEOUT_MS + 1);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({ drop_cause: null });
+  });
+
+  it('leaves a confirmed drop owed when its audit row cannot be committed', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889202' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    const prepareAppend = vi
+      .spyOn(AuditLog.prototype, 'prepareAppend')
+      .mockRejectedValueOnce(new Error('queue down'));
+    vi.setSystemTime(start + 301_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    prepareAppend.mockRestore();
+    // Postgres dropped the login, but the row and its audit row must commit together.
+    expect(await leaseRow()).toMatchObject({ state: 'active', drop_cause: 'expired' });
+
+    vi.setSystemTime(start + 335_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(await leaseRow()).toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:expired']);
   });
 });
 

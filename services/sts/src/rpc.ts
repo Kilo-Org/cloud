@@ -21,6 +21,11 @@ export type DeadlineOutcome<T> =
   | { status: 'failed'; error: unknown }
   | { status: 'deadline' };
 
+/** The failure a log line may name: an error's class, `none` for a deadline or a thrown non-Error. */
+export function deadlineFailureReason(outcome: DeadlineOutcome<unknown>): string {
+  return outcome.status === 'failed' && outcome.error instanceof Error ? outcome.error.name : 'none';
+}
+
 /**
  * One Durable Object call, bounded by `deadlineMs`. A caller cannot cancel an RPC, and a Durable
  * Object waiting on one stays in memory, billed, until it completes, so STS stops waiting itself.

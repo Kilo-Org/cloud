@@ -17,6 +17,7 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
+import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
 
@@ -518,6 +519,39 @@ ${lists}    maxActive: 2
     expect(await base.hash('production')).not.toBe(await routes.hash('production'));
   });
 
+  it('moves the policy hash when a permission group is renamed', async () => {
+    const deploy = (groupName: string) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: ${groupName}, scope: account }
+    maxActive: 2
+    maxPerHour: 12
+`;
+    const base = loadPolicies({
+      'ci-deploy-x.yaml': deploy('Workers Scripts Write'),
+    });
+    const renamed = loadPolicies({
+      'ci-deploy-x.yaml': deploy('Workers Routes Write'),
+    });
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      renamed.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
+  });
+
   it('rejects more than 256 distinct merged secrets at load time', () => {
     const secret = (index: number) => `SECRET_${index}`;
     const base = Array.from({ length: 256 }, (_unused, index) => secret(index));
@@ -964,6 +998,11 @@ ${GRANT}
       metadata: read
     maxPerHour: 1`,
         ],
+        [
+          'a per-run limit in the grant',
+          '    maxPerHour: 12',
+          '    maxPerHour: 12\n    maxPerRun: 4',
+        ],
         ['staging as well', 'environments: [production]', 'environments: [production, staging]'],
         [
           'an environment grant',
@@ -986,6 +1025,27 @@ ${GRANT}
             { scopeRegistry: REGISTRY }
           )
         ).toThrow(REFUSED);
+      });
+    });
+
+    describe('the pinned kilo-mcp release grant', () => {
+      const REFUSED =
+        'a github-oidc policy with dynamic github-app-token cannot accept workflow_run';
+
+      it('loads only its exact hourly and per-run limits', () => {
+        expect(() =>
+          loadPolicies({ 'ci-kilo-mcp-release.yaml': ciKiloMcpReleasePolicy })
+        ).not.toThrow();
+        for (const [from, to] of [
+          ['maxPerHour: 6', 'maxPerHour: 12'],
+          ['maxPerRun: 4', 'maxPerRun: 8'],
+        ] as const) {
+          const widened = ciKiloMcpReleasePolicy.replace(from, to);
+          expect(widened).not.toBe(ciKiloMcpReleasePolicy);
+          expect(() =>
+            loadPolicies({ 'ci-kilo-mcp-release.yaml': widened })
+          ).toThrow(REFUSED);
+        }
       });
     });
 

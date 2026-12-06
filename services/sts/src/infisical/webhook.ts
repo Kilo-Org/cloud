@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { WEBHOOK_KEY_RELOAD_MS, WEBHOOK_MAX_SKEW_MS } from '../constants';
 
 /**
+ * How long a loaded webhook secret serves before a later request loads it again: a warm isolate
+ * picks a rotation up without waiting for a bad signature to trigger the reload.
+ */
+export const WEBHOOK_SECRET_TTL_MS = 5 * 60 * 1000;
+
+/**
  * Infisical signs a webhook as `x-infisical-signature: t=<ms>;<hex HMAC-SHA256 of the body>`, keyed
  * by the webhook's secret string, and the body's `timestamp` equals `t`.
  * https://infisical.com/docs/documentation/platform/webhooks
@@ -102,10 +108,12 @@ export type WebhookRequest = {
  * Only plain data crosses requests (the imported key and load times), never a promise: workerd
  * ties a promise to the request that created it, so a request awaiting another request's pending
  * load stalls when that request ends first. A request that finds no key loads the secret itself,
- * so concurrent first requests in a cold isolate each make one load. A signature that fails is
- * checked again against a freshly loaded secret, and a failed first load is retried by one request,
- * each at most once per `WEBHOOK_KEY_RELOAD_MS`; requests meanwhile answer 503. A failed reload
- * keeps the key already loaded.
+ * so concurrent first requests in a cold isolate each make one load. A loaded secret serves for
+ * `WEBHOOK_SECRET_TTL_MS`; after that one request per `WEBHOOK_KEY_RELOAD_MS` loads it again, and
+ * the others keep the key already loaded. A signature that fails is checked again against a
+ * freshly loaded secret, and a failed first load is retried by one request, each at most once per
+ * `WEBHOOK_KEY_RELOAD_MS`; requests meanwhile answer 503. A failed reload keeps the key already
+ * loaded.
  */
 export class WebhookGate {
   /** The newest loaded key, by the time its load started. */
@@ -117,14 +125,14 @@ export class WebhookGate {
 
   constructor(private readonly options: { now: () => number }) {}
 
-  /** Throws when the secret cannot be loaded; the caller answers 503. */
+  /** Throws when the secret cannot be loaded and none is held; the caller answers 503. */
   async verify(
     body: string,
     signature: string | null,
     request: WebhookRequest
   ): Promise<WebhookOutcome> {
     const now = this.options.now();
-    const key = this.loaded?.key ?? (await this.firstKey(now, request.loadSecret));
+    const key = await this.currentKey(now, request.loadSecret);
     const outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;
     if (!this.mayReload(now)) return outcome;
@@ -136,6 +144,22 @@ export class WebhookGate {
       });
     }
     return retried;
+  }
+
+  /**
+   * The key to check with: the loaded one while it is fresh, otherwise a freshly loaded one. Past
+   * the TTL, one request per reload interval loads again; the others keep the loaded key, and a
+   * failed load does too, so a refresher outage does not stop a webhook the current secret signs.
+   */
+  private async currentKey(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
+    const loaded = this.loaded;
+    if (loaded === null) return await this.firstKey(now, loadSecret);
+    if (now - loaded.at < WEBHOOK_SECRET_TTL_MS || !this.mayReload(now)) return loaded.key;
+    try {
+      return await this.load(now, loadSecret);
+    } catch {
+      return loaded.key;
+    }
   }
 
   private async firstKey(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {

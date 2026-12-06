@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
@@ -55,7 +60,7 @@ const URLS = {
   MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.test.example.com',
   WEBHOOK_AGENT_URL: 'https://hooks.test.example.com',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
-  SESSION_INGEST_WORKER_URL: 'https://session-ingest.test.example.com',
+  SESSION_INGEST_WORKER_URL: SESSION_INGEST_PRODUCTION_ORIGIN,
   SESSION_SYNC_WORKER_URL: 'https://session-sync.kiloapps.io',
 };
 const OWNER = { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };

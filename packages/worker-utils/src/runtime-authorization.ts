@@ -357,7 +357,10 @@ export async function createRuntimeAuthorization(
     throw new Error('Invalid runtime admission');
   }
   const user = await getPrincipal(input, claims.kiloUserId);
-  const authorizationUser = await getPrincipal(input, admission.authorizationUserId);
+  const authorizationUser =
+    claims.kiloUserId === admission.authorizationUserId
+      ? user
+      : await getPrincipal(input, admission.authorizationUserId);
   if (
     user === null ||
     authorizationUser === null ||
@@ -505,11 +508,10 @@ async function assembleRuntimeAuthorization(
   let authorizationUserMembershipId: string | undefined;
   if (input.organizationId) {
     const userMembership = await getMembership(input, user.id, input.organizationId);
-    const authorizationMembership = await getMembership(
-      input,
-      authorizationUser.id,
-      input.organizationId
-    );
+    const authorizationMembership =
+      user.id === authorizationUser.id
+        ? userMembership
+        : await getMembership(input, authorizationUser.id, input.organizationId);
     if (
       userMembership === null ||
       authorizationMembership === null ||

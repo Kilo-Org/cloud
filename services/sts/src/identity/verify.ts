@@ -332,7 +332,9 @@ export class IdentityVerifier {
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
     if (response.status !== 200) {
-      await response.body?.cancel();
+      // Cancelling an errored body can itself reject; that must not turn a provider outage into a
+      // rejection. Same as `vercelJwksResponse`.
+      void response.body?.cancel().catch(() => undefined);
       throw new ProviderUnavailableError();
     }
     let text: string;

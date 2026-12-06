@@ -121,8 +121,6 @@ export type DeployTokenRevokeOutcome =
   | { status: 'not_found'; reason: 'not_owner' | 'other_run' | 'unknown_token' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
-type CredentialRead = { status: 'ok'; value: string } | { status: 'unavailable'; detail: string };
-
 /** Why one deletion attempt could not reach Cloudflare, or Cloudflare refused it. */
 type FailedAttempt = { detail: string; credentialRefused: boolean; retryAfterMs: number | null };
 
@@ -433,7 +431,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     accountId: string,
     deadline: number
   ): Promise<DeployTokenMintResult> {
-    const credential = await this.#mintingCredential();
+    const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       console.error('sts: deploy token refused: no minting credential', {
         workload: caller.workload,
@@ -447,6 +445,13 @@ export class DeployTokenDO extends DurableObject<Env> {
     const policies = deployTokenPolicies(accountId, grant);
     const notBefore = Date.now();
     const requestedExpiry = Date.parse(cloudflareTime(notBefore + grant.ttlSeconds * 1000));
+    if (Date.now() >= deadline) {
+      // The credential read may have spent the budget: make no token, and give the slot back.
+      console.error('sts: deploy token budget ran out before the token was created', {
+        workload: caller.workload,
+      });
+      return await this.#releaseCreation(slot);
+    }
     const created = await new CloudflareTokens(accountId).create(credential.value, {
       name,
       policies,
@@ -861,7 +866,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     grant: CloudflareDeployGrant,
     now: number
   ): DeployTokenMintResult | null {
-    const ownKey = runKey(caller.run.runId, caller.run.runAttempt ?? '1');
+    const ownKey = runKey(caller.run.runId, caller.run.runAttempt);
     const rows = this.#db
       .select({
         runId: schema.deployToken.runId,
@@ -888,7 +893,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       .orderBy(asc(schema.deployToken.createdAt))
       .all();
     const own = rows.filter(
-      row => runKey(row.runId, row.runAttempt ?? '1') === ownKey && row.createdAt > now - HOUR_MS
+      row => runKey(row.runId, row.runAttempt) === ownKey && row.createdAt > now - HOUR_MS
     );
     if (own.length >= maxPerRun) {
       const freeing = own[own.length - maxPerRun];
@@ -902,7 +907,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const activeUntil = new Map<string, number>();
     const lastCreated = new Map<string, number>();
     for (const row of rows) {
-      const key = runKey(row.runId, row.runAttempt ?? '1');
+      const key = runKey(row.runId, row.runAttempt);
       if (key === ownKey) continue;
       if ((row.state === 'pending' || row.state === 'active') && row.expiresAt > now) {
         activeUntil.set(key, Math.max(activeUntil.get(key) ?? 0, row.expiresAt));
@@ -971,16 +976,6 @@ export class DeployTokenDO extends DurableObject<Env> {
       .from(schema.deployToken)
       .where(eq(schema.deployToken.tokenId, tokenId))
       .get();
-  }
-
-  /**
-   * The minting credential, read through the manager when the cached copy is older than
-   * `MINTING_CREDENTIAL_CACHE_MS` or was dropped after Cloudflare refused it. Concurrent reads
-   * merge into one.
-   */
-  async #mintingCredential(): Promise<CredentialRead> {
-    const read = await this.#credential.get();
-    return read.status === 'ok' ? read : { status: 'unavailable', detail: read.detail };
   }
 
   /**
@@ -1148,7 +1143,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         retryAfterMs: this.#cloudflareHoldUntil - Date.now(),
       };
     }
-    const credential = await this.#mintingCredential();
+    const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       return { detail: credential.detail, credentialRefused: false, retryAfterMs: null };
     }
@@ -1231,7 +1226,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       this.#setSweep(this.#cloudflareResumeAt(), state.page);
       return;
     }
-    const credential = await this.#mintingCredential();
+    const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       console.error('sts: deploy token sweep has no minting credential', {
         detail: credential.detail,
@@ -1338,7 +1333,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
     if (batch.length === 0) return;
     try {
-      const credential = await this.#mintingCredential();
+      const credential = await this.#credential.get();
       if (credential.status !== 'ok') throw new WindowCheckFailure(credential.detail);
       const client = new CloudflareTokens(accountId);
       const scripts = await client.listScripts(credential.value);

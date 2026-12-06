@@ -59,18 +59,13 @@ export const DbMigrationLeaseRevokeRequestSchema = z.strictObject({
 });
 export type DbMigrationLeaseRevokeRequest = z.infer<typeof DbMigrationLeaseRevokeRequestSchema>;
 
-/** Non-retryable refusals of the caller itself, on both routes. */
-export const DB_MIGRATION_LEASE_CALLER_DENIED_REASONS = CI_CALLER_DENIED_REASONS;
-export type DbMigrationLeaseCallerDeniedReason =
-  (typeof DB_MIGRATION_LEASE_CALLER_DENIED_REASONS)[number];
-
 /**
  * Non-retryable: the caller holds no `db-migration-lease` grant (`grant_not_allowed`), asked for a
  * different target than its policy grants (`target_mismatch`), or STS's own target configuration
  * or issuer credential is missing (`not_configured`).
  */
 export const DB_MIGRATION_LEASE_DENIED_REASONS = [
-  ...DB_MIGRATION_LEASE_CALLER_DENIED_REASONS,
+  ...CI_CALLER_DENIED_REASONS,
   'grant_not_allowed',
   'target_mismatch',
   'not_configured',
@@ -132,7 +127,7 @@ export const DbMigrationLeaseRevokeResultSchema = z.discriminatedUnion('status',
   InvalidRequestSchema,
   z.strictObject({
     status: z.literal('denied'),
-    reason: z.enum(DB_MIGRATION_LEASE_CALLER_DENIED_REASONS),
+    reason: z.enum(CI_CALLER_DENIED_REASONS),
   }),
   UnavailableSchema,
 ]);

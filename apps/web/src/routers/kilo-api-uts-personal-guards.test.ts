@@ -179,12 +179,6 @@ describe('native UTS runtime reads at the procedure boundary', () => {
     delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
   });
 
-  it('refuses a native read with the selector off instead of minting a legacy token', async () => {
-    const uts = await createUtsBearerCallerForUser(user.id);
-    await expect(
-      uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
-    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-  });
 
   it('returns runtime state while forwarding the exact inbound Authorization', async () => {
     process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';

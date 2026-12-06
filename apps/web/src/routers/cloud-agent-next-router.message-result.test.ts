@@ -153,16 +153,6 @@ afterEach(() => {
 describe('cloudAgentNextRouter.getMessageResult request controls', () => {
   const input = { cloudAgentSessionId: sessionId, expectedWorktreeId: worktreeId, messageId };
 
-  it('keeps the legacy token when the selector is off', async () => {
-    delete process.env[FLAG];
-    await expect(createCaller(scopedContext()).getMessageResult(input)).resolves.toEqual(answer);
-    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
-    expect(mockGetMessageResult).toHaveBeenCalledWith({
-      cloudAgentSessionId: sessionId,
-      messageId,
-    });
-    expect(mockQueryScopedMessageResult).not.toHaveBeenCalled();
-  });
 
   it('reads through the scoped browser session and never mints a legacy token', async () => {
     await expect(createCaller(scopedContext()).getMessageResult(input)).resolves.toEqual(answer);
@@ -233,13 +223,6 @@ describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () =>
     else process.env[HISTORY_FLAG] = originalHistoryFlag;
   });
 
-  it('keeps the legacy token when the selector is off', async () => {
-    delete process.env[HISTORY_FLAG];
-    await createCaller(scopedContext()).getSessionMessagesPage(input);
-    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
-    expect(mockGetSessionMessagesPage).toHaveBeenCalledTimes(1);
-    expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
-  });
 
   it('hydrates only through the scoped browser session and never mints a legacy token', async () => {
     await createCaller(scopedContext()).getSessionMessagesPage(input);

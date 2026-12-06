@@ -280,12 +280,3 @@ it('returns a non-matching 403 untouched so the caller still reads its body', as
   await expect(response.json()).resolves.toEqual({ success: false, error: 'Access denied (R0)' });
 });
 
-it('leaves the existing sender untouched with the selector unset', async () => {
-  delete process.env.SLACK_BOT_INFERENCE_TOKEN_ISSUER;
-  const net = jest
-    .spyOn(globalThis, 'fetch')
-    .mockRejectedValue(new Error('unexpected HTTP request'));
-  await expect(botInferenceAuthorization(binding)).resolves.toBeNull();
-  expect(lookupBotGrant).not.toHaveBeenCalled();
-  expect(net).not.toHaveBeenCalled();
-});

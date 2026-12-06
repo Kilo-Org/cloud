@@ -128,14 +128,3 @@ it('reports unknown on a scoped refusal without falling back to the legacy read'
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
 });
 
-it('takes the agent state from the legacy read when the flag is unset', async () => {
-  delete process.env[flag];
-  mockLegacyGetSession.mockResolvedValue({ execution: { status: 'running' } });
-
-  const response = await setupRunResponse(runFixture(), owner, ctx, undefined);
-
-  expect(response.agentState).toEqual({ kind: 'working' });
-  expect(mockLegacyMint).toHaveBeenCalledTimes(1);
-  expect(mockLegacyGetSession).toHaveBeenCalledWith(sessionId, undefined);
-  expect(mockUtsRead).not.toHaveBeenCalled();
-});

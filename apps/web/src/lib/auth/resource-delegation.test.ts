@@ -92,7 +92,9 @@ test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
         body: JSON.stringify({ resource: 'attribution' }),
       });
     const personal = await personalResourcePost(request());
-    expect(personal.status).toBe(403);
+    // The personal route only mints exact UTS scopes now: a legacy resource name is not a
+    // scope, so it is refused as a malformed request before any token can issue.
+    expect(personal.status).toBe(400);
     expect(await personal.json()).not.toHaveProperty('token');
     const response = await organizationResourcePost(request(), {
       params: Promise.resolve({ id: organization.id }),
@@ -146,16 +148,16 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
       headers: { origin: 'https://example.test' },
       body: JSON.stringify({ resource: 'html-deploy' }),
     });
-  const responses = [
+  const [personal, organizationResponse] = [
     await personalResourcePost(request()),
     await organizationResourcePost(request(), {
       params: Promise.resolve({ id: organization.id }),
     }),
   ];
-  for (const response of responses) {
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'Unsupported resource' });
-  }
+  expect(personal.status).toBe(400);
+  expect(await personal.json()).toMatchObject({ error: 'scope_required' });
+  expect(organizationResponse.status).toBe(400);
+  expect(await organizationResponse.json()).toEqual({ error: 'Unsupported resource' });
 });
 
 beforeEach(() => {

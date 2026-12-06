@@ -634,4 +634,23 @@ describe('customRouterBenchmarks', () => {
       code: 'SERVICE_UNAVAILABLE',
     });
   });
+
+  test('maps an overloaded worker to the retryable unavailable state naming the wait', async () => {
+    await createRouter({ userId: user.id });
+    mockedQuote.mockResolvedValue({
+      ok: false,
+      status: 503,
+      error: {
+        code: null,
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      },
+      retryAfterSeconds: 5,
+    });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Benchmark service is temporarily overloaded. Try again in 5s.',
+    });
+  });
 });

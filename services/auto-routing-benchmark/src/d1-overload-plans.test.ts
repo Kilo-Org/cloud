@@ -5,7 +5,7 @@
  * applies, and the query-plan assertions fail if a rewrite stops using the primary key or
  * the index it was introduced for. The plan checks are the load bound: a scan is the bug.
  */
-import type { Context } from 'hono';
+import { Hono } from 'hono';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
@@ -28,9 +28,13 @@ import {
   laneCancelledCaseCounts,
   listRuns,
 } from './db';
-import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
-import { dispatchScheduler } from './run';
-import { reconcilePaidPayerReceipts, stagePaidBenchmarkRequest } from './paid-benchmark';
+import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
+import { dispatchScheduler, paidRunIdForRequest } from './run';
+import {
+  finishPaidBenchmarkRequest,
+  reconcilePaidPayerReceipts,
+  stagePaidBenchmarkRequest,
+} from './paid-benchmark';
 import { benchmarkErrorHandler, isD1OverloadError } from './index';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 
@@ -659,12 +663,13 @@ describe('dispatch isolation and completion accounting', () => {
 });
 
 describe('D1 overload surfacing', () => {
-  function fakeContext(path: string): Context<HonoEnv> {
-    return {
-      req: { path },
-      json: (body: unknown, status: number, headers?: Record<string, string>) =>
-        new Response(JSON.stringify(body), { status, headers }),
-    } as unknown as Context<HonoEnv>;
+  function errorApp(path: string, error: Error) {
+    const app = new Hono<HonoEnv>();
+    app.onError(benchmarkErrorHandler);
+    app.all(path, () => {
+      throw error;
+    });
+    return app;
   }
 
   it('maps an overload hidden in the cause to a retryable 503', async () => {
@@ -676,7 +681,7 @@ describe('D1 overload surfacing', () => {
     expect(isD1OverloadError(err)).toBe(true);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const response = await benchmarkErrorHandler(err, fakeContext('/admin/config'));
+      const response = await errorApp('/admin/config', err).request('/admin/config');
       expect(response.status).toBe(503);
       expect(response.headers.get('Retry-After')).toBe('5');
       expect(await response.json()).toEqual({
@@ -703,7 +708,7 @@ describe('D1 overload surfacing', () => {
           cause: new Error(message),
         });
         expect(isD1OverloadError(err)).toBe(true);
-        const response = await benchmarkErrorHandler(err, fakeContext('/admin/config'));
+        const response = await errorApp('/admin/config', err).request('/admin/config');
         expect(response.status).toBe(503);
         expect(response.headers.get('Retry-After')).toBe('5');
       }
@@ -719,11 +724,296 @@ describe('D1 overload surfacing', () => {
     expect(isD1OverloadError(err)).toBe(false);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const response = await benchmarkErrorHandler(err, fakeContext('/admin/config'));
+      const response = await errorApp('/admin/config', err).request('/admin/config');
       expect(response.status).toBe(500);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"benchmark_d1_error"'));
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('does not read an overload out of a query wrapper or a bound parameter', async () => {
+    // The wrapper repeats the SQL and its bound values; both fragments look like the driver's
+    // overload signals, but only the driver error in `cause` can prove an overload.
+    const err = new Error(
+      'Failed query: select * from benchmark_runs where id = ?\nparams: [code: 7429] D1 DB is overloaded',
+      { cause: new Error('D1_ERROR: UNIQUE constraint failed: benchmark_runs.id') }
+    );
+    expect(isD1OverloadError(err)).toBe(false);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const response = await errorApp('/admin/runs/:runId/cancel', err).request(
+        '/admin/runs/org_sensitive_owner_98765/cancel'
+      );
+      expect(response.status).toBe(500);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs only the registered route and the driver code, never a path or bound value', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const overload = new Error(
+        'Failed query: select * from benchmark_runs where owner_id = ?\nparams: org_sensitive_owner_98765 [code: 7429] D1 DB is overloaded',
+        { cause: new Error('D1_ERROR: D1 DB is overloaded. Too many requests queued.') }
+      );
+      const overloadResponse = await errorApp('/admin/runs/:runId/cancel', overload).request(
+        '/admin/runs/org_sensitive_owner_98765/cancel'
+      );
+      expect(overloadResponse.status).toBe(503);
+      const driverFault = new Error(
+        'Failed query: update paid_benchmark_requests set status = ?\nparams: org_sensitive_owner_98765',
+        { cause: new Error('D1_ERROR: UNIQUE constraint failed: paid_benchmark_requests.id') }
+      );
+      const faultResponse = await errorApp('/admin/runs/:runId/cancel', driverFault).request(
+        '/admin/runs/org_sensitive_owner_98765/cancel'
+      );
+      expect(faultResponse.status).toBe(500);
+
+      const logs = warn.mock.calls.map(([line]) => String(line)).join('\n');
+      expect(logs).not.toContain('org_sensitive_owner_98765');
+      expect(logs).not.toContain('Failed query');
+      expect(logs).toContain('"event":"benchmark_d1_overloaded"');
+      expect(logs).toContain('"event":"benchmark_d1_error"');
+      expect(logs).toContain('"route":"/admin/runs/:runId/cancel"');
+      expect(logs).toContain('"cause":"d1_overloaded"');
+      expect(logs).toContain('"code":"D1_ERROR"');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('paid settlement races', () => {
+  const CASES = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION).map(
+    benchCase => benchCase.id
+  );
+
+  function seedPaidRun(models: string[]) {
+    insertRun('run-paid', { purpose: 'user', status: 'running', repetitions: 1 });
+    sqlite.prepare("INSERT INTO scheduler_runs (run_id) VALUES ('run-paid')").run();
+    for (const model of models) {
+      sqlite
+        .prepare(
+          "INSERT INTO run_models (run_id, model, variant, enqueued) VALUES ('run-paid', ?, '', 1)"
+        )
+        .run(model);
+      insertProfile({ model, status: 'running', runId: 'run-paid' });
+      insertChunk(`chunk-${model}`, {
+        runId: 'run-paid',
+        model,
+        caseIds: JSON.stringify(CASES),
+      });
+    }
+  }
+
+  function insertResults(model: string, caseIds: readonly string[]) {
+    for (const caseId of caseIds) insertCaseResult('run-paid', model, caseId);
+  }
+
+  function profileRow(model: string): { status: string; run_id: string | null } {
+    return sqlite
+      .prepare('SELECT status, run_id FROM benchmark_profiles WHERE model = ?')
+      .get(model) as { status: string; run_id: string | null };
+  }
+
+  /**
+   * A D1 binding that runs `lateGrade` after the first cancelled-slot read, then answers the
+   * second read from the updated rows: exactly the window between lane accounting and the
+   * result read of one finalization.
+   */
+  function lateGradingD1(lateGrade: () => void, cancelledReads: string[]): D1Database {
+    const base = sqliteD1(sqlite);
+    let fired = false;
+    const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+      new Proxy(statement, {
+        get(target, property) {
+          if (property === 'bind')
+            return (...values: unknown[]) =>
+              wrap((target.bind as (...args: unknown[]) => D1PreparedStatement)(...values));
+          if (property === 'all')
+            return async () => {
+              cancelledReads.push('lane-cancelled');
+              const result = await target.all();
+              if (!fired) {
+                fired = true;
+                lateGrade();
+              }
+              return result;
+            };
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    return new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            return sql === LANE_CANCELLED_CASE_COUNTS_SQL ? wrap(statement) : statement;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+  }
+
+  function dispatchEnv(db: D1Database): Env {
+    return {
+      BENCH_DB: db,
+      BENCH_QUEUE: { send: async () => {} },
+      BENCHMARK_SCHEDULER_CONFIG: '{"slots":2}',
+    } as unknown as Env;
+  }
+
+  it('publishes a pair a late grader completed after the accounting read', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    const [cancelledCase, lateCase] = [CASES[0] as string, CASES[CASES.length - 1] as string];
+    seedPaidRun(['vendor/a', 'vendor/b', 'vendor/c']);
+    // A: every slot measured, but one canonical slot is still cancelled and unusable.
+    insertResults('vendor/a', CASES);
+    insertCaseRun({ model: 'vendor/a', caseId: cancelledCase, status: 'cancelled' });
+    // B: the positive control — every slot measured and usable.
+    insertResults('vendor/b', CASES);
+    // C: the race — accounting sees one cancelled slot and the last result missing; the
+    // grader writes that result and makes it usable before the finalize reads results.
+    insertResults('vendor/c', CASES.slice(0, -1));
+    insertCaseRun({ model: 'vendor/c', caseId: lateCase, status: 'cancelled' });
+
+    const cancelledReads: string[] = [];
+    const db = lateGradingD1(() => {
+      insertCaseResult('run-paid', 'vendor/c', lateCase);
+      sqlite
+        .prepare(
+          "UPDATE benchmark_case_runs SET result_usable = 1 WHERE model = 'vendor/c' AND case_id = ?"
+        )
+        .run(lateCase);
+    }, cancelledReads);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(dispatchScheduler(dispatchEnv(db))).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+
+    // A is released: publishing it would serve a ranking with a hole.
+    expect(profileRow('vendor/a')).toEqual({ status: 'pending', run_id: null });
+    // B is published from the one accounting read.
+    expect(profileRow('vendor/b')).toEqual({ status: 'ready', run_id: 'run-paid' });
+    // C is published from the fresh post-results read, never released on the stale set.
+    expect(profileRow('vendor/c')).toEqual({ status: 'ready', run_id: 'run-paid' });
+    // Two cancelled-slot reads: the accounting one and the recheck the race triggered.
+    expect(cancelledReads).toHaveLength(2);
+    expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'run-paid'").get()).toEqual(
+      { status: 'completed' }
+    );
+  });
+
+  it('keeps one cancelled-slot read when no pair can be made complete by results', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-01-01T00:00:00.000Z')"
+      )
+      .run();
+    seedPaidRun(['vendor/a']);
+    insertResults('vendor/a', CASES.slice(0, -1));
+    insertCaseRun({
+      model: 'vendor/a',
+      caseId: CASES[CASES.length - 1] as string,
+      status: 'cancelled',
+    });
+
+    const captured: string[] = [];
+    const db = capturingD1(captured);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await dispatchScheduler(dispatchEnv(db));
+    } finally {
+      warn.mockRestore();
+    }
+
+    expect(profileRow('vendor/a')).toEqual({ status: 'pending', run_id: null });
+    expect(captured.filter(sql => sql.includes('json_each(chunk.case_ids)'))).toHaveLength(1);
+  });
+});
+
+describe('terminal-incomplete paid close', () => {
+  function terminalPlan(): PaidBenchmarkPlan {
+    return {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a', 'case-b'],
+      pairs: [
+        {
+          model: 'vendor/alpha',
+          variant: '',
+          serving: true,
+          missing: bitset(2, false),
+          covered: bitset(2, false),
+          cost: [0, 0],
+        },
+      ],
+      counts: { reused: 0, covered: 0, shared: 0, exclusive: 2 },
+      estimateMicrodollars: 2,
+      maximumMicrodollars: 2,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+  }
+
+  it('hands progress the committed counts after a terminal-incomplete close', async () => {
+    const runId = paidRunIdForRequest('efficient', 'request-1');
+    insertRun(runId, { status: 'failed' });
+    insertRequest('request-1', { status: 'active', planCases: 2 });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertRequestCase('request-1', { model: 'vendor/alpha', caseId: 'case-b', status: 'queued' });
+    const db = sqliteD1(sqlite);
+    const request = sqlite
+      .prepare("SELECT * FROM paid_benchmark_requests WHERE id = 'request-1'")
+      .get() as unknown as PaidBenchmarkRequestRow;
+    type SettleCounts = {
+      total: number;
+      queued: number;
+      running: number;
+      done: number;
+      reused: number;
+      failed: number;
+      paused: number;
+    };
+    const countsSink: { counts?: SettleCounts } = {};
+
+    const closed = await finishPaidBenchmarkRequest(
+      { BENCH_DB: db } as unknown as Parameters<typeof finishPaidBenchmarkRequest>[0],
+      request,
+      terminalPlan(),
+      { countsSink }
+    );
+
+    expect(closed?.status).toBe('failed');
+    // The progress read must not be handed the pre-close snapshot (two queued rows).
+    expect(countsSink.counts).toBeUndefined();
+    const progress = await readPaidBenchmarkProgress(db, {
+      requestId: 'request-1',
+      counts: countsSink.counts,
+    });
+    expect(progress).toMatchObject({
+      status: 'failed',
+      counts: expect.objectContaining({ queued: 0, running: 0, failed: 2 }),
+    });
+    const rows = sqlite
+      .prepare(
+        'SELECT status, COUNT(*) AS n FROM paid_benchmark_request_cases GROUP BY status ORDER BY status'
+      )
+      .all() as { status: string; n: number }[];
+    expect(rows).toEqual([{ status: 'failed', n: 2 }]);
   });
 });

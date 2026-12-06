@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { routePath } from 'hono/route';
 import {
   AUTO_ROUTERS,
   type AutoRouter,
@@ -144,8 +145,17 @@ const D1_OVERLOAD_FRAGMENTS = [
   'Too many requests queued',
   'Too many resources consumed within a 10 second window',
   'Requests queued for too long',
-  'code: 7429',
+  // Cloudflare's bracketed code, not a bare `code: 7429`: a bound parameter can hold the
+  // latter, and an overload verdict must come from driver diagnostics alone.
+  '[code: 7429]',
 ];
+
+/** Drizzle's query wrapper prefixes every failed statement; its `cause` holds the driver error. */
+const DRIZZLE_WRAPPER_PREFIX = 'Failed query:';
+
+/** A fixed category, never the matched text: raw driver input is not echoed into a log. */
+const D1_OVERLOAD_EVIDENCE = 'd1_overloaded';
+const D1_OVERLOAD_CODE_EVIDENCE = 'd1_code_7429';
 
 /** The error and its wrapped causes, outermost first (bounded against cycles). */
 function errorChain(error: unknown): unknown[] {
@@ -159,17 +169,20 @@ function errorChain(error: unknown): unknown[] {
 }
 
 /**
- * The overload evidence in a D1 error chain, or null for an ordinary failure. Drizzle hides
- * the driver error in `cause`, so the top-level message alone is not enough.
+ * The overload evidence in a D1 error chain, or null for an ordinary failure.
+ *
+ * Drizzle hides the driver error in `cause`, and its own wrapper message repeats the SQL and
+ * the bound parameters. A value such as `[code: 7429]` in a bound parameter is data, not a
+ * driver diagnostic, so wrapper frames are skipped and only the driver's exact overload
+ * signals count.
  */
 function d1OverloadEvidence(error: unknown): string | null {
   for (const item of errorChain(error)) {
     if (typeof item === 'object' && item !== null && 'code' in item && item.code === 7429)
-      return 'D1_ERROR code 7429';
+      return D1_OVERLOAD_CODE_EVIDENCE;
     const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
-    if (message === null) continue;
-    const fragment = D1_OVERLOAD_FRAGMENTS.find(value => message.includes(value));
-    if (fragment !== undefined) return fragment;
+    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
+    if (D1_OVERLOAD_FRAGMENTS.some(value => message.includes(value))) return D1_OVERLOAD_EVIDENCE;
   }
   return null;
 }
@@ -178,15 +191,19 @@ export function isD1OverloadError(error: unknown): boolean {
   return d1OverloadEvidence(error) !== null;
 }
 
+/** A strict driver code token from a non-wrapper frame: `D1_ERROR`, `SQLITE_CONSTRAINT`, … */
+const DRIVER_CODE_PATTERN = /\b(D1_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+)\b/;
+
 /**
- * The D1/SQLite diagnostic line in an error's cause chain. Only driver diagnostics are
- * returned: an arbitrary upstream or SDK body in `cause` is never logged from here.
+ * The allowlisted D1/SQLite code of an error's cause chain, or null. Only driver diagnostics
+ * are read: a statement body, a bound parameter or an arbitrary upstream body is never logged.
  */
-function d1DiagnosticCause(error: unknown): string | null {
+function d1DriverCode(error: unknown): string | null {
   for (const item of errorChain(error)) {
     const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
-    if (message === null) continue;
-    if (message.includes('D1_ERROR') || message.includes('SQLITE_')) return message;
+    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
+    const match = DRIVER_CODE_PATTERN.exec(message);
+    if (match?.[1] !== undefined) return match[1];
   }
   return null;
 }
@@ -226,13 +243,15 @@ export function benchmarkErrorHandler(
   err: Error,
   c: Context<HonoEnv>
 ): Response | Promise<Response> {
+  // The registered route, never the request path: a dynamic value such as a run id is not
+  // diagnostic data and must not enter a log event.
+  const route = routePath(c) || '/unknown';
   const overload = d1OverloadEvidence(err);
   if (overload !== null) {
     console.warn(
       JSON.stringify({
         event: 'benchmark_d1_overloaded',
-        path: c.req.path,
-        error: err.message,
+        route,
         cause: overload,
       })
     );
@@ -248,15 +267,15 @@ export function benchmarkErrorHandler(
     );
   }
   // A non-overload driver fault still hides its reason in the cause; surface only the
-  // D1/SQLite line so the log is actionable without exposing anything else the chain holds.
-  const d1Cause = d1DiagnosticCause(err);
-  if (d1Cause !== null)
+  // allowlisted D1/SQLite code so the log is actionable without exposing anything else the
+  // chain holds.
+  const code = d1DriverCode(err);
+  if (code !== null)
     console.warn(
       JSON.stringify({
         event: 'benchmark_d1_error',
-        path: c.req.path,
-        error: err.message,
-        cause: d1Cause,
+        route,
+        code,
       })
     );
   return createErrorHandler()(err, c);

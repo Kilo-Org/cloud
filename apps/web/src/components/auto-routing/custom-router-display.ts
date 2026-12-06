@@ -33,12 +33,15 @@ export const CUSTOM_ROUTERS_POLL_INTERVAL_MS = 15_000;
 /**
  * How often the card re-reads its pool's benchmark request. Only a request that is still
  * staging or measuring changes; a settled, paused or failed one (or no request at all)
- * returns `false` so an idle page stops reading the shared database every 15 s.
+ * returns `false` so an idle page stops reading the shared database every 15 s. A failed
+ * first read keeps retrying at the same cadence: it is a transient state, and without this
+ * the card would stay empty until the page is reloaded.
  */
 export function customRouterProgressRefetchInterval(
-  progress: PaidBenchmarkProgress | undefined
+  progress: PaidBenchmarkProgress | undefined,
+  { isError = false }: { isError?: boolean } = {}
 ): number | false {
-  if (progress === undefined) return false;
+  if (progress === undefined) return isError ? CUSTOM_ROUTERS_POLL_INTERVAL_MS : false;
   return progress.status === 'preparing' || progress.status === 'active'
     ? CUSTOM_ROUTERS_POLL_INTERVAL_MS
     : false;

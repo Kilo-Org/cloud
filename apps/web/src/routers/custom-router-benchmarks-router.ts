@@ -117,8 +117,9 @@ function workerRef(subject: CustomRouterBenchmarkSubject) {
 function paidBenchmarkError(result: {
   status: number;
   error: PaidBenchmarkWorkerError;
+  retryAfterSeconds?: number;
 }): TRPCError {
-  const { status, error } = result;
+  const { status, error, retryAfterSeconds } = result;
   if (error.code === 'insufficient_balance' || status === 402) {
     return new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -143,6 +144,17 @@ function paidBenchmarkError(result: {
   // and a later attempt may hold one.
   if (error.code === 'token_unavailable') {
     return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message });
+  }
+  // The worker's retryable overload (its D1 is busy). The UI offers the same request again, and
+  // the wait the worker named is repeated when it sent one.
+  if (status === 503) {
+    return new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message:
+        retryAfterSeconds === undefined
+          ? error.message
+          : `Benchmark service is temporarily overloaded. Try again in ${retryAfterSeconds}s.`,
+    });
   }
   if (status === 404) return new TRPCError({ code: 'NOT_FOUND', message: error.message });
   if (status === 429) {
@@ -291,6 +303,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
       if (result.status !== 200 || !('table' in result.body)) {
         throw paidBenchmarkError({
           status: result.status,
+          retryAfterSeconds: result.retryAfterSeconds,
           error: {
             code: null,
             message:

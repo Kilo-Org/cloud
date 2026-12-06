@@ -4699,16 +4699,43 @@ async function finalizeRunIfComplete(
       const deadPairKeys = new Set(
         deadLanes.map(lane => exactPairKey(lane.model, variantFromStorage(lane.variant)))
       );
+      const expected =
+        state.repetitions * expectedCaseCount(kind, state.router, state.measurementRevision);
+      const measuredByPair = new Map<string, number>();
+      for (const row of rows) {
+        const key = exactPairKey(row.model, variantFromStorage(row.variant));
+        measuredByPair.set(key, (measuredByPair.get(key) ?? 0) + 1);
+      }
+      // A late grader can complete a pair between the lane accounting and this result read: its
+      // last case run turns usable after the accounting still saw it cancelled. The accounting
+      // set is then stale, and releasing on it would unpublish a pair that measured everything.
+      // Re-read the cancelled slots only when that race can change a verdict, so the common
+      // settle path keeps its one accounting read.
+      let effectiveCancelledPairKeys = cancelledPairKeys;
+      if (
+        enqueuedModels.some(model => {
+          const key = exactPairKey(model.model, variantFromStorage(model.variant));
+          return (
+            !deadPairKeys.has(key) &&
+            cancelledPairKeys.has(key) &&
+            (measuredByPair.get(key) ?? 0) >= expected
+          );
+        })
+      ) {
+        effectiveCancelledPairKeys = new Set<string>();
+        for (const [key, n] of await laneCancelledCaseCounts(env.BENCH_DB, runId)) {
+          if (n <= 0) continue;
+          const [model, variant] = LANE_KEY_SCHEMA.parse(JSON.parse(key));
+          effectiveCancelledPairKeys.add(exactPairKey(model, variantFromStorage(variant)));
+        }
+      }
       for (const model of enqueuedModels) {
         const entry = { model: model.model, variant: variantFromStorage(model.variant) };
         const key = exactPairKey(entry.model, entry.variant);
-        const measuredCases = rows.filter(
-          row => row.model === entry.model && row.variant === variantToStorage(entry.variant)
-        ).length;
-        const expected =
-          state.repetitions * expectedCaseCount(kind, state.router, state.measurementRevision);
         const done =
-          !deadPairKeys.has(key) && !cancelledPairKeys.has(key) && measuredCases >= expected;
+          !deadPairKeys.has(key) &&
+          !effectiveCancelledPairKeys.has(key) &&
+          (measuredByPair.get(key) ?? 0) >= expected;
         if (done) completePairs.push(entry);
         else releasedPairs.push(entry);
       }

@@ -128,6 +128,13 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
         setQuoteRequested(false);
         if (result.request.status !== 'empty') setRequestId(result.request.id);
         setShowQuote(false);
+        // The card reads this pool's latest request under the slug-only key, and the pool's
+        // entry statuses change when a benchmark starts. Both must refresh for the same page
+        // and for any other viewer/tab the list poll reaches.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.customRouterBenchmarks.progress.queryKey({ slug, organizationId }),
+        });
+        void queryClient.invalidateQueries({ queryKey: customRoutersQueryKey(organizationId) });
       },
       onError: error => setStartFailure(benchmarkRequestErrorCopy(error)),
     })
@@ -138,7 +145,11 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
       onMutate: () => setPauseFailure(null),
       onSuccess: () => {
         // The paused receipt is the server's settlement on the next progress
-        // read; nothing about reserved credit is derived here.
+        // read; nothing about reserved credit is derived here. The slug-only key is the
+        // card's latest-request read, so it must refresh with the request-scoped one.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.customRouterBenchmarks.progress.queryKey({ slug, organizationId }),
+        });
         void queryClient.invalidateQueries({
           queryKey: trpc.customRouterBenchmarks.progress.queryKey({
             slug,
@@ -175,14 +186,24 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   }, [hasRequest]);
 
   useEffect(() => {
-    // A finished or paused request changed the pool's entry statuses and table.
-    if (progress?.status === 'completed' || progress?.status === 'paused') {
+    // A finished, failed or paused request changed the pool's entry statuses and table, and it
+    // is also the request the card reads under the slug-only key (the dialog names it), so that
+    // read must refresh too.
+    if (
+      progress?.status === 'completed' ||
+      progress?.status === 'paused' ||
+      progress?.status === 'failed'
+    ) {
       void queryClient.invalidateQueries({ queryKey: customRoutersQueryKey(organizationId) });
       void queryClient.invalidateQueries({
         queryKey: trpc.customRouterBenchmarks.table.queryKey({ slug, organizationId }),
       });
+      if (requestId !== undefined)
+        void queryClient.invalidateQueries({
+          queryKey: trpc.customRouterBenchmarks.progress.queryKey({ slug, organizationId }),
+        });
     }
-  }, [progress?.status, organizationId, queryClient, slug, trpc]);
+  }, [progress?.status, requestId, organizationId, queryClient, slug, trpc]);
 
   useEffect(() => {
     // The second-confirmation notice describes one request in flight and is dropped only when

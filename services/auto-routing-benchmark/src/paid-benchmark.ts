@@ -637,6 +637,12 @@ export async function finishPaidBenchmarkRequest(
   } = {}
 ): Promise<PaidBenchmarkRequestRow | null> {
   if (request.status !== 'active') return request;
+  // A mutating close changes the request's rows. Handing a pre-close snapshot to the caller's
+  // progress read would then report work that no longer exists, so only an unchanged request
+  // passes its counts on; a closed one clears them for a fresh read.
+  const handOffCounts = (counts?: RequestCounts) => {
+    if (options.countsSink) options.countsSink.counts = counts;
+  };
   // Display rows follow the canonical runs before anything is counted. A case that has
   // conclusively finished unusable is already terminal, so without this the request would
   // wait forever on a `queued` row nobody can measure again.
@@ -644,8 +650,10 @@ export async function finishPaidBenchmarkRequest(
     syncPaidRequestCaseDisplayStatements(env.BENCH_DB, { requestId: request.id, now: options.now })
   );
   const counts = await readRequestCounts(env.BENCH_DB, request.id);
-  if (options.countsSink) options.countsSink.counts = counts;
-  if (counts.total < planSlotCount(plan)) return request;
+  if (counts.total < planSlotCount(plan)) {
+    handOffCounts(counts);
+    return request;
+  }
   if (counts.queued > 0 || counts.running > 0) {
     // The status read below is only a cheap gate: `counts` may be stale by a settle that also
     // completed the run. The close therefore commits as one guarded batch that re-proves the
@@ -657,7 +665,10 @@ export async function finishPaidBenchmarkRequest(
     const run = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
       .bind(runId)
       .first<{ status: string }>();
-    if (run === null || (run.status !== 'failed' && run.status !== 'completed')) return request;
+    if (run === null || (run.status !== 'failed' && run.status !== 'completed')) {
+      handOffCounts(counts);
+      return request;
+    }
     await env.BENCH_DB.batch(
       closeTerminalIncompletePaidRequestStatements(env.BENCH_DB, {
         requestId: request.id,
@@ -669,16 +680,21 @@ export async function finishPaidBenchmarkRequest(
       })
     );
     const closed = await readPaidBenchmarkRequest(env.BENCH_DB, request.id);
-    if (closed?.status === 'failed') return closed;
+    if (closed?.status === 'failed') {
+      handOffCounts(undefined);
+      return closed;
+    }
     // The guard deferred (a live successor or a recoverable pending output), or the in-batch
     // sync settled the remaining rows. Only the latter may fall through to completion.
     const settled = await readRequestCounts(env.BENCH_DB, request.id);
-    if (options.countsSink) options.countsSink.counts = settled;
     if (settled.total < planSlotCount(plan) || settled.queued > 0 || settled.running > 0) {
+      handOffCounts(settled);
       return closed ?? request;
     }
+    handOffCounts(undefined);
     return finishTerminalPaidRequest(env, closed ?? request, settled, options);
   }
+  handOffCounts(undefined);
   return finishTerminalPaidRequest(env, request, counts, options);
 }
 

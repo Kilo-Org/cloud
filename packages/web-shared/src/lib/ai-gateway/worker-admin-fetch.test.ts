@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
-import { createWorkerAdminFetch, WORKER_ADMIN_TIMEOUT_MS } from './worker-admin-fetch';
+import {
+  createWorkerAdminFetch,
+  workerAdminResponseInit,
+  WORKER_ADMIN_TIMEOUT_MS,
+} from './worker-admin-fetch';
 
 // Leave the sender switches unset so these requests use legacy auth.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
@@ -200,5 +204,44 @@ describe('createWorkerAdminFetch', () => {
         responseSchema
       )
     ).rejects.toBe(controller.signal.reason);
+  });
+
+  test('carries a valid Retry-After of an error reply', async () => {
+    mockFetch.mockResolvedValue(
+      Response.json(
+        { error: 'Service temporarily overloaded' },
+        { status: 503, headers: { 'Retry-After': '5' } }
+      )
+    );
+    const fetchAdmin = configuredFetch('https://worker.example.com');
+
+    await expect(
+      fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema)
+    ).resolves.toEqual({
+      status: 503,
+      body: { error: 'Service temporarily overloaded' },
+      retryAfterSeconds: 5,
+    });
+  });
+
+  test.each(['0', '3601', 'soon', '-3'])('ignores an invalid Retry-After of %s', async raw => {
+    mockFetch.mockResolvedValue(
+      Response.json({ error: 'busy' }, { status: 503, headers: { 'Retry-After': raw } })
+    );
+    const fetchAdmin = configuredFetch('https://worker.example.com');
+
+    const result = await fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, responseSchema);
+
+    expect(result).toEqual({ status: 503, body: { error: 'busy' } });
+  });
+});
+
+describe('workerAdminResponseInit', () => {
+  test('forwards a validated Retry-After to the admin route response', () => {
+    expect(workerAdminResponseInit({ status: 503, retryAfterSeconds: 5 })).toEqual({
+      status: 503,
+      headers: { 'retry-after': '5' },
+    });
+    expect(workerAdminResponseInit({ status: 200 })).toEqual({ status: 200 });
   });
 });

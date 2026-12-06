@@ -146,6 +146,9 @@ const RETRYABLE_CODES: Record<string, true> = {
   TIMEOUT: true,
   TOO_MANY_REQUESTS: true,
   CLIENT_CLOSED_REQUEST: true,
+  // The worker asked for another attempt (a busy benchmark database included); nothing was
+  // decided or charged.
+  SERVICE_UNAVAILABLE: true,
   INTERNAL_SERVER_ERROR: true,
 };
 

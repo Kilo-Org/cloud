@@ -423,7 +423,19 @@ describe('custom router progress refetch interval', () => {
 
   it('does not poll without a request or for an empty pool', () => {
     expect(customRouterProgressRefetchInterval(undefined)).toBe(false);
+    expect(customRouterProgressRefetchInterval(undefined, { isError: false })).toBe(false);
     expect(customRouterProgressRefetchInterval(requestAt('empty'))).toBe(false);
+  });
+
+  it('retries a failed first read until the pool data recovers', () => {
+    expect(customRouterProgressRefetchInterval(undefined, { isError: true })).toBe(
+      CUSTOM_ROUTERS_POLL_INTERVAL_MS
+    );
+    // A failed read that still holds a request keeps the request's own cadence.
+    expect(customRouterProgressRefetchInterval(requestAt('active'), { isError: true })).toBe(
+      CUSTOM_ROUTERS_POLL_INTERVAL_MS
+    );
+    expect(customRouterProgressRefetchInterval(requestAt('paused'), { isError: true })).toBe(false);
   });
 
   it('polls while a request is staging or measuring', () => {

@@ -279,6 +279,7 @@ describe('benchmarkRequestErrorCopy', () => {
     const retryableCodes: TRPC_ERROR_CODE_KEY[] = [
       'TIMEOUT',
       'TOO_MANY_REQUESTS',
+      'SERVICE_UNAVAILABLE',
       'INTERNAL_SERVER_ERROR',
     ];
     for (const code of retryableCodes) {

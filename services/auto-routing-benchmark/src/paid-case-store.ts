@@ -2510,10 +2510,11 @@ export function closeOrphanedSettledCaseRunStatements(
 /**
  * The one completion transition a settled scheduler run may make. It refuses while any
  * scheduled work could still settle, while recovery still owes a failed chunk's lane death,
- * or while an unrecoverable generation this run owns is still open — completing then would
- * strand that generation under a terminal run (a later attempt gets `PaidCaseAttachedError`
- * and the run refuses cancellation). A generation with recoverable durable output is left
- * to recovery, which closes it by grading.
+ * or while ANY generation this run owns is still open without its result — completing then
+ * would strand that generation under a terminal run (a later attempt gets
+ * `PaidCaseAttachedError` and the run refuses cancellation). Leaving the run `running` keeps
+ * the settled-run sweep retrying it, so recovery grades or closes the generation first and
+ * the next pass completes the run, even across an engine rollover.
  */
 export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
   UPDATE benchmark_runs
@@ -2542,16 +2543,6 @@ export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
             AND result.rep = orphan.rep
             AND result.case_id = orphan.case_id
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM pending_decider_outputs AS pending
-          WHERE pending.run_id = benchmark_runs.id
-            AND pending.model = orphan.model
-            AND pending.variant = orphan.variant
-            AND pending.rep = orphan.rep
-            AND pending.case_id = orphan.case_id
-            AND orphan.engine_identity = ?3
-            AND ${recoverablePendingOutputPayloadSql('pending')}
-        )
     )
 `;
 
@@ -2559,13 +2550,9 @@ export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
 export async function completeSettledSchedulerRun(
   db: D1Database,
   runId: string,
-  currentEngineIdentity: string,
   now: number = Date.now()
 ): Promise<boolean> {
-  const result = await db
-    .prepare(COMPLETE_SETTLED_SCHEDULER_RUN_SQL)
-    .bind(iso(now), runId, currentEngineIdentity)
-    .run();
+  const result = await db.prepare(COMPLETE_SETTLED_SCHEDULER_RUN_SQL).bind(iso(now), runId).run();
   return (result.meta.changes ?? 0) > 0;
 }
 

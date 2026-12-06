@@ -4859,14 +4859,13 @@ async function completeSettledDeciderRun(
   env: Env,
   runId: string,
   initialized: boolean,
-  purpose: BenchmarkRunPurpose,
-  currentEngineIdentity: string
+  purpose: BenchmarkRunPurpose
 ): Promise<boolean> {
   if (!initialized) {
     await markRunCompleted(env.BENCH_DB, runId);
     return true;
   }
-  if (await completeSettledSchedulerRun(env.BENCH_DB, runId, currentEngineIdentity)) return true;
+  if (await completeSettledSchedulerRun(env.BENCH_DB, runId)) return true;
   const current = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
     .bind(runId)
     .first<{ status: string }>();
@@ -5195,15 +5194,7 @@ export async function finalizeRunIfComplete(
       if (accounting.initialized && deadLanes.length > 0) {
         await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys, currentEngineIdentity);
       }
-      if (
-        !(await completeSettledDeciderRun(
-          env,
-          runId,
-          accounting.initialized,
-          state.purpose,
-          currentEngineIdentity
-        ))
-      ) {
+      if (!(await completeSettledDeciderRun(env, runId, accounting.initialized, state.purpose))) {
         return;
       }
       console.log(
@@ -5321,15 +5312,7 @@ export async function finalizeRunIfComplete(
     if (accounting.initialized && deadLanes.length > 0) {
       await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys, currentEngineIdentity);
     }
-    if (
-      !(await completeSettledDeciderRun(
-        env,
-        runId,
-        accounting.initialized,
-        state.purpose,
-        currentEngineIdentity
-      ))
-    ) {
+    if (!(await completeSettledDeciderRun(env, runId, accounting.initialized, state.purpose))) {
       return;
     }
     console.log(

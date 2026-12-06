@@ -480,6 +480,16 @@ function caseResult(
     .get(runId, model, caseId);
 }
 
+/** A real catalog case whose answer grading needs no judge and no tool evidence. */
+function exactBenchCase(): { id: string; check: { kind: 'exact'; value: string } } {
+  const found = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION).find(candidate => {
+    if ('probe' in candidate || candidate.check.kind !== 'exact') return false;
+    return candidate.requiredToolCalls === undefined && candidate.id !== 'supp-agent-term-pwd-base';
+  });
+  if (!found || found.check.kind !== 'exact') throw new Error('need an exact case');
+  return { id: found.id, check: found.check };
+}
+
 function profile(model: string): Record<string, unknown> | undefined {
   return sqlite
     .prepare(
@@ -686,15 +696,10 @@ describe('settled scheduler lanes missing case results (production migrations)',
   });
 
   it('closes this run’s orphaned paid generation and grades its late output through recovery', async () => {
-    const cases = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION);
-    const caseIds = cases.map(benchCase => benchCase.id);
-    const benchCase = cases.find(candidate => {
-      if ('probe' in candidate || candidate.check.kind !== 'exact') return false;
-      return (
-        candidate.requiredToolCalls === undefined && candidate.id !== 'supp-agent-term-pwd-base'
-      );
-    });
-    if (!benchCase || benchCase.check.kind !== 'exact') throw new Error('need an exact case');
+    const caseIds = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION).map(
+      benchCase => benchCase.id
+    );
+    const benchCase = exactBenchCase();
     const runId = insertRun({ models: ['vendor/late'] });
     insertChunk(runId, 'vendor/late', 0, caseIds, 'completed');
     for (const caseId of caseIds) {
@@ -875,14 +880,15 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(emitted('benchmark_settled_lane_missing_results')).toEqual([]);
   });
 
-  it('leaves a recoverable pending generation to recovery instead of closing it', async () => {
+  it('keeps the run open until recovery grades its pending generation', async () => {
+    const benchCase = exactBenchCase();
     const runId = insertRun({ models: ['vendor/recoverable'] });
     insertChunk(runId, 'vendor/recoverable', 0, ['case-a'], 'completed');
-    insertChunk(runId, 'vendor/recoverable', 1, ['case-b'], 'completed');
+    insertChunk(runId, 'vendor/recoverable', 1, [benchCase.id], 'completed');
     insertCaseResult(runId, 'vendor/recoverable', 'case-a');
     insertCaseRun({
       model: 'vendor/recoverable',
-      caseId: 'case-b',
+      caseId: benchCase.id,
       generation: 2,
       executorRunId: runId,
       executorToken: 'tok-pending',
@@ -890,12 +896,12 @@ describe('settled scheduler lanes missing case results (production migrations)',
     insertPendingOutput({
       runId,
       model: 'vendor/recoverable',
-      caseId: 'case-b',
+      caseId: benchCase.id,
       payload: {
         result: {
-          text: '',
+          text: benchCase.check.value,
           exitCode: 0,
-          durationMs: 1,
+          latencyMs: 1,
           costUsd: 0,
           inputTokens: null,
           cachedInputTokens: null,
@@ -909,14 +915,14 @@ describe('settled scheduler lanes missing case results (production migrations)',
         retried: false,
       },
     });
-    insertPayer({ model: 'vendor/recoverable', caseId: 'case-b', generation: 2 });
+    insertPayer({ model: 'vendor/recoverable', caseId: benchCase.id, generation: 2 });
     insertRequest();
-    insertRequestCase({ model: 'vendor/recoverable', caseId: 'case-b', generation: 2 });
+    insertRequestCase({ model: 'vendor/recoverable', caseId: benchCase.id, generation: 2 });
 
     await dispatchScheduler(env);
 
-    // Recovery owns this generation: it stays open for its late grade.
-    expect(caseRun('vendor/recoverable', 'case-b')).toMatchObject({
+    // Recovery owns this generation, so the run must stay open for it.
+    expect(caseRun('vendor/recoverable', benchCase.id)).toMatchObject({
       status: 'running',
       executor_run_id: runId,
       result_usable: 0,
@@ -934,7 +940,26 @@ describe('settled scheduler lanes missing case results (production migrations)',
         .get()
     ).toEqual({ status: 'queued' });
     expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([]);
-    // A recoverable generation never blocks completion; recovery grades it afterwards.
+    expect(runStatus(runId)).toBe('running');
+
+    await processJob(env, {
+      runId,
+      kind: 'decider',
+      model: 'vendor/recoverable',
+      rep: 0,
+      caseIds: [benchCase.id],
+      recoverOutput: true,
+    });
+
+    // Recovery graded the durable output into the generation.
+    expect(caseRun('vendor/recoverable', benchCase.id)).toMatchObject({
+      status: 'settled',
+      result_usable: 1,
+    });
+    expect(pendingRows(runId)).toEqual([]);
+
+    // The next settled-run pass has no open generation left and completes the run.
+    await dispatchScheduler(env);
     expect(runStatus(runId)).toBe('completed');
   });
 
@@ -1009,6 +1034,87 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(
       sqlite
         .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/retired'`)
+        .get()
+    ).toEqual({ status: 'failed' });
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('keeps the run open across an engine rollover until the retired generation closes', async () => {
+    const benchCase = exactBenchCase();
+    const retiredEngine = 'retired-engine-v1';
+    const runId = insertRun({ models: ['vendor/rolled'] });
+    insertChunk(runId, 'vendor/rolled', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/rolled', 1, [benchCase.id], 'completed');
+    insertCaseResult(runId, 'vendor/rolled', 'case-a');
+    insertCaseRun({
+      model: 'vendor/rolled',
+      caseId: benchCase.id,
+      generation: 3,
+      executorRunId: runId,
+      executorToken: 'tok-rolled',
+    });
+    insertPendingOutput({
+      runId,
+      model: 'vendor/rolled',
+      caseId: benchCase.id,
+      payload: {
+        result: {
+          text: benchCase.check.value,
+          exitCode: 0,
+          latencyMs: 1,
+          costUsd: 0,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          eventCount: 0,
+          lastEventTypes: [],
+          timedOut: false,
+          stderrTail: '',
+        },
+        retried: false,
+      },
+    });
+    insertPayer({ model: 'vendor/rolled', caseId: benchCase.id, generation: 3 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/rolled', caseId: benchCase.id, generation: 3 });
+
+    await dispatchScheduler(env);
+
+    // Engine A: recovery still owns the generation, so the run stays open for it.
+    expect(caseRun('vendor/rolled', benchCase.id)).toMatchObject({ status: 'running' });
+    expect(runStatus(runId)).toBe('running');
+
+    // Engine B deploys before recovery runs: every persisted identity is now retired.
+    sqlite
+      .prepare('UPDATE benchmark_runs SET engine_identity = ? WHERE id = ?')
+      .run(retiredEngine, runId);
+    sqlite
+      .prepare('UPDATE benchmark_case_runs SET engine_identity = ? WHERE model = ?')
+      .run(retiredEngine, 'vendor/rolled');
+    sqlite
+      .prepare('UPDATE benchmark_case_payers SET engine_identity = ? WHERE model = ?')
+      .run(retiredEngine, 'vendor/rolled');
+    sqlite
+      .prepare('UPDATE paid_benchmark_request_cases SET engine_identity = ? WHERE model = ?')
+      .run(retiredEngine, 'vendor/rolled');
+
+    await dispatchScheduler(env);
+
+    // The sweep still sees the running run and closes the generation recovery would skip.
+    expect(caseRun('vendor/rolled', benchCase.id, retiredEngine)).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+      executor_run_id: runId,
+      executor_token: 'tok-rolled',
+      generation: 3,
+    });
+    expect(
+      sqlite.prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/rolled'`).get()
+    ).toEqual({ status: 'closed' });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/rolled'`)
         .get()
     ).toEqual({ status: 'failed' });
     expect(runStatus(runId)).toBe('completed');
@@ -1157,14 +1263,7 @@ describe('settled scheduler lanes missing case results (production migrations)',
   });
 
   it('closes the owned generation when recovery discards its only output', async () => {
-    const cases = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION);
-    const benchCase = cases.find(candidate => {
-      if ('probe' in candidate || candidate.check.kind !== 'exact') return false;
-      return (
-        candidate.requiredToolCalls === undefined && candidate.id !== 'supp-agent-term-pwd-base'
-      );
-    });
-    if (!benchCase || benchCase.check.kind !== 'exact') throw new Error('need an exact case');
+    const benchCase = exactBenchCase();
     const runId = insertRun({ models: ['vendor/throttle'] });
     insertChunk(runId, 'vendor/throttle', 0, ['case-a'], 'completed');
     insertChunk(runId, 'vendor/throttle', 1, [benchCase.id], 'completed');
@@ -1208,8 +1307,8 @@ describe('settled scheduler lanes missing case results (production migrations)',
 
     await dispatchScheduler(env);
 
-    // A recoverable generation keeps the run completable and still open for recovery.
-    expect(runStatus(runId)).toBe('completed');
+    // The durable output keeps the generation open, so the run stays open too.
+    expect(runStatus(runId)).toBe('running');
     expect(caseRun('vendor/throttle', benchCase.id)).toMatchObject({ status: 'running' });
 
     await processJob(env, {
@@ -1242,6 +1341,10 @@ describe('settled scheduler lanes missing case results (production migrations)',
         .get()
     ).toEqual({ status: 'failed' });
     expect(billingRows()).toEqual(before);
+
+    // With no open generation left, the next settled-run pass completes the run.
+    await dispatchScheduler(env);
+    expect(runStatus(runId)).toBe('completed');
   });
 
   it('recognizes a scheduled slot without a result when another case has a copied result', async () => {

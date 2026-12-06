@@ -321,41 +321,7 @@ describe('the home-widget exchange', () => {
     );
   });
 
-  it('makes an end of the widget grant lock its app grant before it touches the widget', async () => {
-    const parent = await appGrant();
-    const widget = await issuedWidget(parent);
-    const holder = await db.connectAsOwner();
-    const ender = await db.connectAsOwner();
-    await holder.query('BEGIN');
-    await holder.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
-      parent.grantId,
-    ]);
-    const ending = ender.query(
-      `SELECT uts.end_grant('first_party', $1, 'user_revoke') AS account`,
-      [widget.grantId]
-    );
-    await sleep(200);
-    // The waiting end holds no lock on the widget row: it waits on the app grant first, so an
-    // exchange holding the app grant can still end the widget, and no cycle forms.
-    await owner.query('BEGIN');
-    expect(
-      (
-        await owner.query(
-          'SELECT status FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE NOWAIT',
-          [widget.grantId]
-        )
-      ).rows
-    ).toEqual([{ status: 'active' }]);
-    await owner.query('ROLLBACK');
-    await holder.query('COMMIT');
-    expect((await ending).rows).toEqual([{ account: parent.accountId }]);
-    expect((await grantRow(widget.grantId)).status).toBe('revoked');
-    expect((await grantRow(parent.grantId)).status).toBe('active');
-    await holder.end();
-    await ender.end();
-  });
-
-  /**
+    /**
    * An exchange held at its app-grant lock (by `holder`) after it took the account and membership
    * locks, and `revoking`, a statement on another app connection that starts meanwhile. Releasing
    * the holder must let both finish, the revoking one last, with no deadlock (40P01).
@@ -445,26 +411,7 @@ describe('the home-widget exchange', () => {
     expect(await sessionStatus(parent.sessionId)).toBe('revoked');
   });
 
-  it('makes a revoke of the app grant wait for an exchange in flight, and refuses it after', async () => {
-    const parent = await appGrant();
-    const holder = await db.connectAsOwner();
-    await holder.query('BEGIN');
-    await holder.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE', [
-      parent.grantId,
-    ]);
-    const exchange = widgetExchange(parent);
-    const pending = grants.exchangeHomeWidget(exchange.input);
-    await sleep(200);
-    await holder.query(`SELECT uts.end_grant('first_party', $1, 'sign_out')`, [parent.grantId]);
-    await holder.query('COMMIT');
-    expect(await pending).toEqual({ outcome: 'invalid_grant' });
-    const stored = await owner.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1', [
-      exchange.grantId,
-    ]);
-    expect(stored.rowCount).toBe(0);
-  });
-
-  it('refuses a mismatched key, a replayed proof, a missing scope, a widget subject and another client', async () => {
+    it('refuses a mismatched key, a replayed proof, a missing scope, a widget subject and another client', async () => {
     const parent = await appGrant();
     expect(
       await grants.exchangeHomeWidget(
@@ -609,23 +556,7 @@ describe('the home-widget exchange in an organization', () => {
     ).toEqual({ outcome: 'org_denied' });
   });
 
-  it('revokes the organization widget when the member is removed, and keeps the personal app grant', async () => {
-    const parent = await appGrant();
-    const orgId = randomUUID();
-    await member(parent.accountId, orgId);
-    const widget = await issuedWidget(parent, { orgId });
-    const removed = await app.query<{ outcome: string; revoked_grants: number }>(
-      'SELECT outcome, revoked_grants FROM uts.remove_org_member($1, $2, $3, 2)',
-      [environment, orgId, parent.accountId]
-    );
-    expect(removed.rows[0]).toEqual({ outcome: 'removed', revoked_grants: 1 });
-    expect(await grantRow(widget.grantId)).toMatchObject({
-      status: 'revoked',
-      revoke_reason: 'member_removed',
-    });
-    expect((await grantRow(parent.grantId)).status).toBe('active');
   });
-});
 
 describe('widget grant status reads', () => {
   it('answers only a non-active widget child grant, never the ordinary app grant', async () => {

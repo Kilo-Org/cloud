@@ -2795,9 +2795,58 @@ export const CodeReviewAgentConfigSchema = z.object({
   gate_threshold: z.enum(GATE_THRESHOLDS).optional(),
   review_memory_enabled: z.boolean().optional(),
   review_analytics_enabled: z.boolean().optional(),
+  // Default-off: resolve Kilo's own inline review threads when a later automatic
+  // review confirms the reported problem is fixed at the reviewed head. Absent or
+  // non-boolean values mean off. Repository selection and branch exclusions are
+  // honored before a review binds resolution candidates, and the completion
+  // callback rechecks the live thread, head and opt-in before any write.
+  auto_resolve_fixed_threads: z.boolean().optional(),
 });
 
 export type CodeReviewAgentConfig = z.infer<typeof CodeReviewAgentConfigSchema>;
+
+/**
+ * One prior Kilo review thread a follow-up review may resolve. Thread and root
+ * identifiers are provider values stored server-side only; the model sees the
+ * root comment id, never the thread id or the mutation.
+ */
+export type CodeReviewThreadResolutionCandidate = {
+  /** Opaque provider thread id (GitHub review thread node id, GitLab discussion id). */
+  threadId: string;
+  /** Provider comment id of the thread root, the only target the model may name. */
+  rootCommentId: string;
+  path: string;
+  /** Anchor line at dispatch, shown to the model beside the comment id. */
+  line: number | null;
+  /** First line of the finding, bounded; provider text treated as untrusted data. */
+  issueExcerpt: string;
+  /** Root comment update time at dispatch; an edit invalidates the candidate. */
+  rootUpdatedAt: string;
+  /** Head of the review that created the root; fix evidence is compared from it. */
+  reviewedHeadSha: string;
+};
+
+/**
+ * Dispatch-time binding for automatic fixed-thread resolution. It is written to
+ * the review attempt and pins every identity the completion callback needs, so
+ * a moving pull-request ref or a retargeted review row cannot widen the target.
+ */
+export type CodeReviewThreadResolutionBinding = {
+  version: 1;
+  platform: 'github' | 'gitlab';
+  /** Review owner at dispatch, rechecked against the live review row. */
+  ownerType: 'user' | 'org';
+  ownerId: string;
+  integrationId: string;
+  providerRepositoryId: string;
+  repoFullName: string;
+  prNumber: number;
+  /** Head of the last completed Kilo review whose threads are candidates. */
+  previousHeadSha: string;
+  /** Head this attempt reviews, pinned when the payload is prepared. */
+  pinnedHeadSha: string;
+  candidates: CodeReviewThreadResolutionCandidate[];
+};
 
 export const ManualCodeReviewConfigSchema = z
   .object({

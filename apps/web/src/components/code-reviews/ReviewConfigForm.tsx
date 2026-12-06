@@ -29,6 +29,7 @@ import Link from 'next/link';
 import {
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
+  supportsAutoResolveFixedThreads,
   type ReviewFocusArea,
   type ReviewStyle,
 } from '@kilocode/app-shared/code-review';
@@ -311,6 +312,8 @@ export function ReviewConfigForm({
   const [guidelineSourcesError, setGuidelineSourcesError] = useState('');
   // Feature-level guardrail; defaults to skipping bot PRs (matches the server default).
   const [skipBotPullRequests, setSkipBotPullRequests] = useState(true);
+  // Default off. Only offered on a platform whose adapter can prove thread ownership.
+  const [autoResolveFixedThreads, setAutoResolveFixedThreads] = useState(false);
   // GitLab-specific: auto-configure webhooks
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
   // Webhook sync result from last save or explicit setup
@@ -513,6 +516,7 @@ export function ReviewConfigForm({
       setUseReviewMd(!(configData.disableReviewMd ?? false));
       setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
       setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
+      setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
     }
   }, [configData, isGitLab]);
 
@@ -910,6 +914,7 @@ export function ReviewConfigForm({
       ...(showCustomInstructions ? { customInstructions: customInstructions.trim() } : {}),
       ...(guidelineSources !== null ? { reviewGuidelineSourceRepositories: guidelineSources } : {}),
       ...(!isGitLab ? { skipBotPullRequests } : {}),
+      ...(supportsAutoResolveFixedThreads(platform) ? { autoResolveFixedThreads } : {}),
       ...(councilAvailableForOwner
         ? {
             council: councilPayload,
@@ -1499,6 +1504,32 @@ export function ReviewConfigForm({
                   id="skip-bot-prs"
                   checked={skipBotPullRequests}
                   onCheckedChange={setSkipBotPullRequests}
+                  disabled={
+                    orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled
+                  }
+                />
+              </div>
+            )}
+
+            {/* Offered only where the review adapter can resolve its own threads with
+                the integration credential. Bitbucket workspace tokens carry no
+                immutable user identity, so it is not shown there. */}
+            {supportsAutoResolveFixedThreads(platform) && (
+              <div className="flex items-center justify-between rounded-lg border p-4">
+                <div className="space-y-0.5">
+                  <Label htmlFor="auto-resolve-fixed-threads" className="text-base font-semibold">
+                    Resolve fixed review threads
+                  </Label>
+                  <p className="text-muted-foreground text-sm">
+                    When a later automatic review confirms an earlier Kilo finding is fixed, resolve
+                    that review thread. Threads with replies, threads from other authors, and
+                    findings without certain evidence stay open.
+                  </p>
+                </div>
+                <Switch
+                  id="auto-resolve-fixed-threads"
+                  checked={autoResolveFixedThreads}
+                  onCheckedChange={setAutoResolveFixedThreads}
                   disabled={
                     orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled
                   }

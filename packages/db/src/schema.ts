@@ -212,6 +212,7 @@ import type {
   GatewayApiKind,
   RoutingCandidate,
 } from '@kilocode/usage-contracts';
+import type { CodeReviewThreadResolutionBinding } from './schema-types';
 import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
@@ -7183,6 +7184,16 @@ export const cloud_agent_code_review_attempts = pgTable(
     started_at: timestamp({ withTimezone: true, mode: 'string' }),
     completed_at: timestamp({ withTimezone: true, mode: 'string' }),
     publication_status: text(),
+    /**
+     * Dispatch-time binding for the default-off "resolve fixed review threads"
+     * feature. It pins the review's integration, immutable repository identity,
+     * pull/merge request, prior reviewed head and this attempt's head, plus the
+     * bounded shortlist of prior Kilo thread roots. The completion callback may
+     * resolve only a thread named in this list, and only after live rechecks.
+     * Null when the owner has the setting off, the review is manual, or the
+     * platform does not support resolution.
+     */
+    thread_resolution: jsonb('thread_resolution').$type<CodeReviewThreadResolutionBinding>(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

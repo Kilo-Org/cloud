@@ -150,6 +150,15 @@ function configForAtomicUpdate(
           END`,
         ]
       : []),
+    ...(configRecord.auto_resolve_fixed_threads === undefined
+      ? [
+          sql<CodeReviewAgentConfig | Record<string, unknown>>`CASE
+            WHEN jsonb_typeof(${agent_configs.config}->'auto_resolve_fixed_threads') = 'boolean'
+              THEN jsonb_build_object('auto_resolve_fixed_threads', ${agent_configs.config}->'auto_resolve_fixed_threads')
+            ELSE '{}'::jsonb
+          END`,
+        ]
+      : []),
   ];
 
   let merged = withFeatureSettings;

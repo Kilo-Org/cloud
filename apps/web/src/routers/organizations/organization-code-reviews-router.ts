@@ -168,6 +168,8 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // Feature-level guardrail: skip automated reviews of bot-authored PRs. Defaults to true.
   skipBotPullRequests: z.boolean().optional(),
+  // Default off. Offered only on a platform whose adapter can prove ownership.
+  autoResolveFixedThreads: z.boolean().optional(),
   gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   // Org-level council config (specialists + governance), shared by every council-enabled repo.
   // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
@@ -218,6 +220,8 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
   // the stored value (field-merge); mobile exposes this toggle.
   skipBotPullRequests: z.boolean().optional(),
+  // Default off. Omission preserves the stored value (field-merge).
+  autoResolveFixedThreads: z.boolean().optional(),
   gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
@@ -661,6 +665,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           disableReviewMd: true,
           reviewGuidelineSourceRepositories: [],
           skipBotPullRequests: true,
+          autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
           actionRequired: null,
         };
@@ -705,6 +710,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         disableReviewMd: isBitbucket ? true : (cfg.disable_review_md ?? true),
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
+        autoResolveFixedThreads: isBitbucket
+          ? false
+          : typeof cfg.auto_resolve_fixed_threads === 'boolean'
+            ? cfg.auto_resolve_fixed_threads
+            : false,
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
@@ -819,6 +829,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             disable_review_md: isBitbucket ? true : (input.disableReviewMd ?? true),
             review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
             skip_bot_pull_requests: input.skipBotPullRequests ?? true,
+            // A client that does not know this setting must not reset it. The
+            // upsert preserves the stored value when the key is absent.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: input.autoResolveFixedThreads }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },
@@ -1032,6 +1047,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           disableReviewMd: isBitbucket ? true : (prevCfg.disable_review_md ?? true),
           reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
           skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
+          autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
           manuallyAddedRepositories: isBitbucket ? [] : prevCfg.manually_added_repositories || [],
           // Council is org-only and Bitbucket never carries one; preserve as-is
           // otherwise. The patch input accepts `null` to clear and an object
@@ -1193,6 +1209,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             // patch schema now accepts it; a patch that omits it keeps the
             // stored value (field-merge), never the bare default.
             skip_bot_pull_requests: merged.skipBotPullRequests ?? true,
+            // Omission preserves the stored value atomically in the upsert, so a
+            // PATCH built from an earlier read cannot turn the setting back on.
+            ...(input.autoResolveFixedThreads !== undefined
+              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
+              : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
           },

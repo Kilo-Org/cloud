@@ -2012,6 +2012,38 @@ export async function getMRDiffRefs(
 }
 
 /**
+ * Best common ancestor of two commits, or null when GitLab reports none.
+ *
+ * A reviewed head that is not the merge base is not an ancestor of the listed
+ * head, so a force-pushed branch cannot be treated as a fast-forward for fix
+ * evidence. The compare endpoint itself reports a diff either way.
+ */
+export async function fetchGitLabMergeBaseSha(params: {
+  accessToken: string;
+  projectPath: string;
+  fromSha: string;
+  toSha: string;
+  instanceUrl?: string;
+}): Promise<string | null> {
+  const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+  const encodedProjectId = encodeURIComponent(params.projectPath);
+  const baseUrl = buildGitLabUrl(
+    instanceUrl,
+    `/api/v4/projects/${encodedProjectId}/repository/merge_base`
+  );
+  const url = `${baseUrl}?refs%5B%5D=${encodeURIComponent(params.fromSha)}&refs%5B%5D=${encodeURIComponent(params.toSha)}`;
+  const response = await fetchGitLab(url, {
+    headers: { Authorization: `Bearer ${params.accessToken}` },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`GitLab merge base fetch failed: ${response.status}`);
+  }
+  const data = await readGitLabObject<{ id: string }>(response, 'merge base fetch');
+  return data.id;
+}
+
+/**
  * Used to show that Kilo is reviewing an MR (e.g., 👀 eyes reaction).
  */
 export async function addReactionToMR(

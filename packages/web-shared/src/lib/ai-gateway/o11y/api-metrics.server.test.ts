@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import type * as ApiMetricsSender from './api-metrics-sender';
 import { after } from 'next/server';
 import type {
   GatewayMessagesRequest,
@@ -21,7 +22,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   STS_URL: '',
 }));
 jest.mock('./api-metrics-sender', () => {
-  const actual = jest.requireActual<typeof import('./api-metrics-sender')>('./api-metrics-sender');
+  const actual = jest.requireActual<typeof ApiMetricsSender>('./api-metrics-sender');
   return {
     ...actual,
     resolveApiMetricsSender: (config: Parameters<typeof actual.resolveApiMetricsSender>[0]) =>

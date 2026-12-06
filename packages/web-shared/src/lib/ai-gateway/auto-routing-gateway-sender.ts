@@ -59,7 +59,6 @@ export type GatewaySenderFailure =
 
 /** One switch, resolved once when the sender is built. */
 type GatewayEdge =
-  | { kind: 'legacy' }
   | {
       kind: 'sts';
       /** The receiver origin set: production, or the local Worker on loopback. */
@@ -67,11 +66,17 @@ type GatewayEdge =
       /** The STS issuer this deployment mints from. */
       issuer: string;
     }
-  | { kind: 'refused'; reason: GatewaySenderFailure };
+  | { kind: 'unavailable'; reason: GatewaySenderFailure };
 
 function resolveEdge(url: string, runtime: VercelRuntime): GatewayEdge {
   const sender = resolveServiceSenderAuth({ auth: 'sts', url, runtime });
-  if (sender.kind !== 'sts') return sender;
+  // `auth: 'sts'` never resolves the legacy credential, so anything else is a refusal.
+  if (sender.kind !== 'sts') {
+    return {
+      kind: 'unavailable',
+      reason: sender.kind === 'refused' ? sender.reason : 'invalid_auth',
+    };
+  }
   // Literal `process.env` access, so Next inlines the value `apps/ai-gateway/next.config.mjs`
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') {
@@ -124,10 +129,9 @@ export function createGatewayAutoRoutingSender(
   };
   return async (route, { url, signal }) => {
     const edgeName = GATEWAY_EDGES[route];
-    if (edgeName === undefined) return { kind: 'legacy' };
+    if (edgeName === undefined) return { kind: 'unavailable', reason: 'misconfigured' };
     const edge = edges[edgeName];
-    if (edge.kind === 'legacy') return edge;
-    if (edge.kind === 'refused') return unavailable(edgeName, edge.reason);
+    if (edge.kind === 'unavailable') return unavailable(edgeName, edge.reason);
     if (!isAutoRoutingReceiverOrigin(route, url, edge.environment)) {
       return unavailable(edgeName, 'origin_mismatch');
     }

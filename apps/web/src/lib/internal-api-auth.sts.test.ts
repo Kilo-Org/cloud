@@ -175,7 +175,6 @@ const PRODUCTION_STRICT_SELECTORS = [
 ] as const;
 const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
-  'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'INTERNAL_BOT_TOKEN_MINT_ISSUER',
@@ -1195,7 +1194,6 @@ describe('the /api/internal protected-resource metadata', () => {
 
   it('drops the bot mint scopes off production once the issuer switch is on', async () => {
     process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = 'uts';
-    process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
 
     const document = (await (await internalResourceMetadata()).json()) as {
       scopes_supported: string[];
@@ -1205,16 +1203,14 @@ describe('the /api/internal protected-resource metadata', () => {
     expect(document.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
   });
 
-  it('keeps the bot mint scopes off production until the issuer switch retires them', async () => {
-    process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
-
+  it('keeps the Watch bot mint scope until the issuer switch retires it', async () => {
     const document = (await (await internalResourceMetadata()).json()) as {
       scopes_supported: string[];
     };
 
-    expect(document.scopes_supported).toEqual(
-      expect.arrayContaining(['web:bot-token.watch.mint', 'web:bot-token.benchmark.mint'])
-    );
+    expect(document.scopes_supported).toContain('web:bot-token.watch.mint');
+    // The Benchmark-only mint arm retired with its receiver edge, so its scope never appears.
+    expect(document.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
   });
 
   it('is a 404 without an STS deployment', async () => {

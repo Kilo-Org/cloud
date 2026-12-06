@@ -294,7 +294,7 @@ describe('sts-only', () => {
     expect(stsLines()).toEqual([]);
   });
 
-  it('admits the local driver workload only against the loopback development issuer', async () => {
+  it('adds the local driver workload to the deployed senders against the loopback issuer', async () => {
     const localIssuer = 'http://localhost:8825';
     const localOrigin = 'http://localhost:8804';
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
@@ -332,10 +332,10 @@ describe('sts-only', () => {
     const driverRequest = request({ authorization: `Bearer ${driver}` });
     expect(await r.admitSts(driverRequest, local, route, options)).toBeNull();
 
-    // Locally, the deployed sender is not admitted...
+    // Locally, the deployed sender is still admitted...
     const web = await token({ iss: localIssuer });
     const webRequest = request({ authorization: `Bearer ${web}` });
-    expect((await r.admitSts(webRequest, local, route, options))?.status).toBe(403);
+    expect(await r.admitSts(webRequest, local, route, options)).toBeNull();
 
     // ...and a deployed receiver never admits the local driver.
     const deployedWeb = await token();

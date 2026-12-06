@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 
 const mockConfig = { WEBHOOK_AGENT_URL: 'https://webhook-agent.test' };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   get WEBHOOK_AGENT_URL() {
     return mockConfig.WEBHOOK_AGENT_URL;
   },
@@ -564,10 +565,34 @@ describe('webhook agent client credential in Vercel production', () => {
     mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.example.test';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
-    const { getWorkerTrigger: get } = await import('./webhook-agent-client');
+    const { getWorkerTrigger: get, isWebhookAgentConfigured: configured } = await import(
+      './webhook-agent-client'
+    );
     const fetchSpy = jest.spyOn(global, 'fetch');
 
-    await expect(get(undefined, 'org-id', 'trigger-1')).rejects.toThrow();
+    // Not a destination: the validated base is null, so nothing is sent or advertised.
+    expect(configured()).toBe(false);
+    await expect(get(undefined, 'org-id', 'trigger-1')).resolves.toEqual({
+      found: 'error',
+      error: 'Webhook agent worker is not configured',
+      status: 503,
+    });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('advertises only the production origin in confirmed production', async () => {
+    jest.resetModules();
+    mockConfig.WEBHOOK_AGENT_URL = 'https://hooks.kilosessions.ai';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const {
+      buildInboundUrl: inbound,
+      isWebhookAgentConfigured: configured,
+    } = await import('./webhook-agent-client');
+
+    expect(configured()).toBe(true);
+    expect(inbound('user-1', undefined, 'trigger')).toBe(
+      'https://hooks.kilosessions.ai/inbound/user/user-1/trigger'
+    );
   });
 });

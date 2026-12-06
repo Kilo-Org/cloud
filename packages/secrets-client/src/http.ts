@@ -51,6 +51,8 @@ export type HttpSecretsOptions = {
  * request already replaced one, the same attempt asks once more with a different one. Both tries
  * share one request deadline; a retry the source confirmed but the deadline cut short is a
  * retryable timeout, never a denial, and a refusal of the second token reaches `invalidate` too.
+ * A source that never answers, or confirms it dropped the second token as well, makes both
+ * refusals a retryable pending denial: only a source that keeps the second token ends the denial.
  * An `invalidate` that does not settle before the deadline is a retryable failure as well: the
  * source may still finish dropping the token, so its refusal is never cached as a denial.
  */
@@ -78,8 +80,10 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
       if (second.status === 'denied' && second.reason === 'identity_rejected') {
-        // A source that never answers may still drop this token: the refusal stays provisional.
-        if ((await invalidateBefore(identity, fresh, deadline)) === INVALIDATION_TIMED_OUT) {
+        // A source that dropped the first token and still confirms dropping this one has nothing
+        // left STS would accept, and one that never answers may still drop it: the refusal stays
+        // provisional. Only a source that keeps this token ends the denial.
+        if ((await invalidateBefore(identity, fresh, deadline)) !== false) {
           throw new PendingIdentityDenialError();
         }
       }

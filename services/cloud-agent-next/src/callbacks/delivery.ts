@@ -141,10 +141,11 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  if (
-    env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS !== 'binding' ||
-    !env.SECURITY_AUTO_ANALYSIS
-  ) {
+  // Production pins the binding, like every other receiver switch, so a missing or stale var can
+  // never refuse the typed target at delivery.
+  const configured =
+    env.ENVIRONMENT === 'production' ? 'binding' : env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
+  if (configured !== 'binding' || !env.SECURITY_AUTO_ANALYSIS) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {

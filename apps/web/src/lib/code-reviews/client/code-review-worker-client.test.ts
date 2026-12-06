@@ -31,7 +31,6 @@ const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const LOCAL = {};
 const WORKER_URL = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 const LOCAL_URL = 'http://localhost:8789';
-const SECRET = 'legacy-code-review-worker-token';
 const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';
 
@@ -60,12 +59,7 @@ async function credentialFailure(outcome: Promise<unknown>) {
 }
 
 type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
-const runtimeNames = [
-  'VERCEL_ENV',
-  'VERCEL_TARGET_ENV',
-  'CODE_REVIEW_WORKER_URL',
-  'CODE_REVIEW_WORKER_AUTH_TOKEN',
-] as const;
+const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'CODE_REVIEW_WORKER_URL'] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 let mockFetch: jest.SpiedFunction<typeof fetch>;
 
@@ -75,7 +69,7 @@ function setEnv(name: (typeof runtimeNames)[number], value: string | undefined):
 }
 
 /** A fresh client module: it resolves its switch from configuration when it loads. */
-async function loadClient(config: { secret?: string; url?: string; runtime?: Runtime }): Promise<{
+async function loadClient(config: { url?: string; runtime?: Runtime }): Promise<{
   client: typeof WorkerClientModule;
   ServiceTokenError: typeof ServiceTokenErrorClass;
 }> {
@@ -83,7 +77,6 @@ async function loadClient(config: { secret?: string; url?: string; runtime?: Run
   setEnv('VERCEL_ENV', runtime.VERCEL_ENV);
   setEnv('VERCEL_TARGET_ENV', runtime.VERCEL_TARGET_ENV);
   setEnv('CODE_REVIEW_WORKER_URL', config.url ?? WORKER_URL);
-  setEnv('CODE_REVIEW_WORKER_AUTH_TOKEN', config.secret ?? SECRET);
   jest.resetModules();
   const client = await import('./code-review-worker-client');
   const { ServiceTokenError } = await import('@kilocode/service-token-client');
@@ -160,7 +153,6 @@ describe('code review worker client, credential', () => {
     const [url, init] = mockFetch.mock.calls[0] ?? [];
     expect(url).toBe(ACTIONS.statusRead.url);
     expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
-    expect(JSON.stringify(init)).not.toContain(SECRET);
     expect(init?.redirect).toBe('error');
   });
 
@@ -177,7 +169,9 @@ describe('code review worker client, credential', () => {
   test('replaces a worker fetch error without retaining its cause', async () => {
     const { client } = await loadClient({});
     mockTokenGet.mockResolvedValue(TOKEN);
-    mockFetch.mockRejectedValue(new TypeError(SECRET, { cause: new Error(SECRET) }));
+    mockFetch.mockRejectedValue(
+      new TypeError('synthetic-fetch-error', { cause: new Error('synthetic-fetch-error') })
+    );
     const error = await client.codeReviewWorkerClient
       .getReviewStatus(REVIEW_ID)
       .catch((e: unknown) => e);
@@ -257,7 +251,7 @@ describe('code review worker client, responses', () => {
 
 describe('code review worker client, sts', () => {
   test.each(ACTION_NAMES)(
-    '%s under sts sends only its own scope from production STS, never the worker token',
+    '%s under sts sends only its own scope from production STS',
     async action => {
       answer(action);
       mockTokenGet.mockResolvedValue(TOKEN);
@@ -273,7 +267,6 @@ describe('code review worker client, sts', () => {
       const [url, init] = mockFetch.mock.calls[0] ?? [];
       expect(url).toBe(ACTIONS[action].url);
       expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
-      expect(JSON.stringify(init)).not.toContain(SECRET);
       expect(init?.redirect).toBe('error');
     }
   );

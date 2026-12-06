@@ -301,3 +301,62 @@ test('refuses an unknown sts-url origin before requesting an OIDC token', () => 
   assert.equal(res.status, 1);
   assert.equal(res.argv, '');
 });
+
+/** A well-formed issue answer; `overrides` spoils one field per validation case. */
+function leaseBody(overrides = {}) {
+  return {
+    status: 'ok',
+    leaseId: LEASE_ID,
+    target: 'app',
+    roleName: ROLE_NAME,
+    connectionUrl: CONN_URL,
+    expiresAt: '2026-12-05T12:15:00.000Z',
+    ttlSeconds: 900,
+    ...overrides,
+  };
+}
+
+test('retries a pre-operation 408 and succeeds on the next attempt', () => {
+  const res = runAction({
+    sts: [
+      { status: 408, body: { error: 'request_timeout' } },
+      { status: 200, body: leaseBody() },
+    ],
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(res.sleeps.trim(), '5');
+  assert.ok(res.output.includes(`LEASE_ID=${LEASE_ID}\n`));
+});
+
+test('fails after three pre-operation 408s without writing outputs', () => {
+  const res = runAction({
+    sts: [408, 408, 408].map(status => ({ status, body: { error: 'request_timeout' } })),
+  });
+  assert.equal(res.status, 1);
+  assert.equal(res.sleeps.trim(), '5\n5');
+  assert.match(res.stdout, /request_timeout/);
+  assert.match(res.stdout, /failed after 3 attempts/);
+  assert.equal(res.output, '');
+});
+
+test('refuses a lease answer whose fields cannot be written safely', () => {
+  for (const [name, body] of [
+    // 36 characters of hyphens passed the old shape test but is not a revocable lease id.
+    ['leaseId', leaseBody({ leaseId: '-'.repeat(36) })],
+    // A newline in the expiry would inject a second GITHUB_OUTPUT line.
+    ['expiresAt', leaseBody({ expiresAt: '2026-12-05T12:15:00.000Z\nROLE_NAME=evil' })],
+    // A missing password segment has nothing to mask and is not a usable URL.
+    [
+      'connectionUrl',
+      leaseBody({
+        connectionUrl:
+          `postgresql://${ROLE_NAME}:@aws-0-eu-central-1.pooler.supabase.com:5432/postgres`,
+      }),
+    ],
+  ]) {
+    const res = runAction({ sts: [{ status: 200, body }] });
+    assert.equal(res.status, 1, `${name}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, /unexpected DB migration lease payload/);
+    assert.equal(res.output, '', `${name} wrote outputs`);
+  }
+});

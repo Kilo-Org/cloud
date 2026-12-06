@@ -87,7 +87,7 @@ callbacks registered before the attempt proof was introduced have drained.
 ### Review route credentials
 
 Web calls the review routes with an STS service token in `Authorization: Bearer`
-(`CODE_REVIEW_WORKER_SENDER_AUTH=sts`, `src/backend-auth.ts`). The shared
+(`src/backend-auth.ts`). The shared
 `BACKEND_AUTH_TOKEN` bearer is retired: the Worker no longer holds it, `/health` is public and
 unmatched paths answer 404.
 

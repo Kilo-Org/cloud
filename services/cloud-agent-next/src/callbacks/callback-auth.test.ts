@@ -152,6 +152,47 @@ describe('callbackAuth', () => {
     }
   );
 
+  it.each([undefined, 'legacy'])(
+    'pins a production webhook job to STS under receiver switch %j',
+    async CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST => {
+      const STS = mintBinding();
+      const target = {
+        url: WEBHOOK_URL,
+        headers: {
+          'X-Callback-Token': 'derived',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
+        },
+      };
+      const pinned = selectWebhookCallbackAuth('sts', target);
+      expect(pinned).toBe('sts');
+
+      expect(
+        await callbackAuth(
+          { ENVIRONMENT: 'production', STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST },
+          target,
+          undefined,
+          pinned
+        )
+      ).toEqual({
+        kind: 'headers',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          Authorization: `Bearer ${MINTED}`,
+        },
+      });
+      expect(STS.mintTokens).toHaveBeenCalledWith({
+        tokens: [
+          {
+            audience: 'webhook-agent-ingest',
+            scope: 'webhook-agent-ingest:execution.callback',
+          },
+        ],
+      });
+    }
+  );
+
   it('does not switch webhook delivery to STS with only the Web switch enabled', async () => {
     const STS = mintBinding();
     const headers = {

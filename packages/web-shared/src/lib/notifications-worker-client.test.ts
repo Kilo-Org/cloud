@@ -645,19 +645,22 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(options.redirect).toBeUndefined();
   });
 
-  it('refuses the web edge for an ai-gateway build without a low-balance override', async () => {
-    delete process.env.VERCEL_ENV;
-    delete process.env.VERCEL_TARGET_ENV;
-    const client = await load(undefined, 'sts');
-    await client.dispatchLowBalancePush(lowBalanceInput);
+  it.each([undefined, ''])(
+    'refuses the web edge for an ai-gateway build without a low-balance override (%j)',
+    async flag => {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+      const client = await load(flag, 'sts');
+      await client.dispatchLowBalancePush(lowBalanceInput);
 
-    expect(mint).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
-      variable: 'NOTIFICATIONS_SENDER_AUTH',
-      reason: 'not_web_workload',
-    });
-  });
+      expect(mint).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        reason: 'not_web_workload',
+      });
+    }
+  );
 
   it('keeps the web scope when a gateway override is set in the web build', async () => {
     delete process.env.KILO_STS_WORKLOAD;

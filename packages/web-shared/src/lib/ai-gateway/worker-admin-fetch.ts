@@ -1,4 +1,3 @@
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import * as z from 'zod';
 import { autoRoutingCredential, type AutoRoutingSenderRoute } from './auto-routing-sender';
@@ -28,15 +27,15 @@ export type WorkerAdminCredential =
       /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
       redirect?: 'error';
     }
-  /** No secret (or an unreadable one) under `legacy`, or a refused `sts` configuration. */
+  /** A refused `sts` configuration. */
   | { kind: 'unconfigured' }
   /** `sts` without a token before `signal` aborted, or STS gave none. */
   | { kind: 'token_unavailable' };
 
 /**
- * The `Authorization` header of one admin request to `endpoint` in route family `route`: the
- * internal secret while the app's switch for the route is `legacy`, or an STS token under `sts`
- * (`auto-routing-sender.ts`). Nothing is sent without one, and `sts` never falls back to the secret.
+ * The `Authorization` header of one admin request to `endpoint` in route family `route`: an STS
+ * token (`auto-routing-sender.ts`). Nothing is sent without one, and it never falls back to the
+ * secret.
  */
 export async function workerAdminCredential(
   endpoint: URL,
@@ -45,14 +44,6 @@ export async function workerAdminCredential(
 ): Promise<WorkerAdminCredential> {
   const sender = await autoRoutingCredential(route, { url: endpoint, signal });
   switch (sender.kind) {
-    case 'legacy': {
-      // A secret that cannot be read sends nothing and answers like a missing one, without its
-      // reason.
-      const secret = await readInternalApiSecret().catch(() => '');
-      return secret
-        ? { kind: 'ready', authorization: `Bearer ${secret}` }
-        : { kind: 'unconfigured' };
-    }
     case 'sts':
       return { kind: 'ready', authorization: sender.authorization, redirect: 'error' };
     case 'unavailable':

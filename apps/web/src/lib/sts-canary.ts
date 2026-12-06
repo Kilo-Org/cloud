@@ -14,12 +14,17 @@ import {
   stsCanaryPassed,
   type StsCanaryCheck,
   type StsCanaryReport,
+  type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokens } from '@kilocode/service-token-client';
 import { failureResponse, type Verifier } from '@kilocode/verify';
-import { stsPublishTarget } from '@kilocode/web-shared/lib/ai-gateway/usage-publish-credential';
+import {
+  stsPublishTarget,
+  type PublishEnvironment,
+} from '@kilocode/web-shared/lib/ai-gateway/usage-publish-credential';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { z } from 'zod';
+import { resolveStsCanaryDiscovery } from './sts-canary-metadata';
 
 /**
  * The usage-ingest verify endpoint this deployment's canary calls: the STS publish origin of its
@@ -27,13 +32,53 @@ import { z } from 'zod';
  * environment's `/usage` URL character for character names another environment or host, and yields
  * `null`, so the canary never mints for a destination production does not pin. Local development
  * has no STS environment and answers `null` too.
+ *
+ * The resolved STS publish environment travels with the URL: the route must refuse a discovery
+ * whose environment disagrees (a production deployment configured with the staging `STS_URL`).
  */
-export function stsCanaryVerifyUrl(
+export type StsCanaryVerifyTarget = {
+  url: string;
+  environment: PublishEnvironment;
+};
+
+export function stsCanaryVerifyTarget(
   runtime: VercelRuntime,
   usageIngestUrl: string | undefined
-): string | null {
+): StsCanaryVerifyTarget | null {
   const target = stsPublishTarget(runtime, usageIngestUrl);
-  return target === null ? null : `${target.origin}${STS_CANARY_VERIFY_PATH}`;
+  return target === null
+    ? null
+    : { url: `${target.origin}${STS_CANARY_VERIFY_PATH}`, environment: target.environment };
+}
+
+export type StsCanaryConfiguration = {
+  environment: StsEnvironment;
+  metadataUrl: string;
+  verifyUrl: string;
+};
+
+/**
+ * The canary's discovery and verify destination together, or `null` when this deployment must not
+ * run it. Both sides must name the same STS environment: a production deployment configured with
+ * the staging `STS_URL` would otherwise verify staging tokens and probe production, and the reverse
+ * likewise.
+ */
+export function stsCanaryConfiguration(
+  runtime: VercelRuntime,
+  appUrl: string,
+  stsUrl: string,
+  usageIngestUrl: string | undefined
+): StsCanaryConfiguration | null {
+  const verify = stsCanaryVerifyTarget(runtime, usageIngestUrl);
+  const discovery = resolveStsCanaryDiscovery(appUrl, stsUrl);
+  if (verify === null || discovery === null || discovery.environment !== verify.environment) {
+    return null;
+  }
+  return {
+    environment: discovery.environment,
+    metadataUrl: discovery.metadataUrl,
+    verifyUrl: verify.url,
+  };
 }
 
 /**

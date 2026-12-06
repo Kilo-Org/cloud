@@ -45,8 +45,14 @@ app.get('/.well-known/oauth-protected-resource', c => {
     return c.json(resError('Not found'), 404);
   }
   // The callback's scope is advertised beside the internal API's only while its route admits STS;
-  // a legacy-only deployment names the one resource it actually accepts.
-  const scopes = callbackAcceptsSts ? DISCOVERY_SCOPES : [DISCOVERY_SCOPES[0]];
+  // a legacy-only deployment names the one resource it actually accepts. The development control
+  // API keeps its legacy key, so development advertises the callback's scope alone.
+  const scopes =
+    c.env.ENVIRONMENT === 'development'
+      ? [DISCOVERY_SCOPES[1]]
+      : callbackAcceptsSts
+        ? DISCOVERY_SCOPES
+        : [DISCOVERY_SCOPES[0]];
   return (
     internalReceiver.stsProtectedResourceMetadata(c.env, { scopes }) ??
     c.json(resError('Not found'), 404)

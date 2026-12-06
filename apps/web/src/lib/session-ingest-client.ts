@@ -30,6 +30,10 @@ import {
 } from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
 import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
+import {
   kiloSdkMessageHistorySchema,
   sessionDiffReadSchema,
   sessionShareOptionsSchema,
@@ -81,22 +85,8 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 export type SessionMessage = SessionSnapshot['messages'][number];
 
 /**
- * The STS audience and scope of Session Ingest's service-only
- * `POST /internal/session-access/invalidate`, in `STS_SCOPE_REGISTRY` and
- * granted to the `web` workload alone. The UTS user scopes under the same
- * audience (`session-ingest:sessions.*`) are a separate registry and never
- * verify on this route.
- */
-export const SESSION_INGEST_INVALIDATE_SCOPE = {
-  audience: 'session-ingest',
-  scope: 'session-ingest:session-access.invalidate',
-} as const;
-
-const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
-
-/**
  * The credential of web's service-only calls to Session Ingest. The invalidate
- * route admits only a `SESSION_INGEST_INVALIDATE_SCOPE` token in every
+ * route admits only a `STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE` token in every
  * environment, so this sender always resolves `sts`: production mints from
  * production STS for its own origin only, and a local development run from the
  * loopback STS to the loopback Worker.
@@ -848,7 +838,7 @@ export async function invalidateOrganizationSessionAccess(
       sender: sessionIngestSender,
       variable: 'session ingest invalidate sender',
       label: 'session ingest invalidate',
-      request: SESSION_INGEST_INVALIDATE_SCOPE,
+      request: STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
       // Unreachable: the invalidate route is `admitSts`-only and has no legacy arm.
       legacyHeaders: async () => ({}),
     }),

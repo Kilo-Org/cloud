@@ -107,9 +107,10 @@ export type InternalRouteContract = {
   /** STS policy grants the scope only to these workloads; the receiver repeats the check. */
   workloads: readonly string[];
   /**
-   * Workloads the scope admits when the receiver runs against the loopback STS of a local
-   * development run (the issuer `sts-local` serves), instead of `workloads`: the local driver's
-   * workload names differ from the deployed senders'. Production always checks `workloads`.
+   * Workloads the scope additionally admits when the receiver runs against the loopback STS of a
+   * local development run (the issuer `sts-local` serves): the local driver's workload names
+   * differ from the deployed senders', so a local run admits both. Production checks only
+   * `workloads`.
    */
   localWorkloads?: readonly string[];
   /** The header the legacy check reads, so a request carrying both is refused. */
@@ -430,9 +431,11 @@ export function createInternalServiceReceiver(
       return refused(route, failureResponse(result), result.reason, options);
     }
     const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    // A local development run answers to its own driver workload; every deployed environment,
+    // A local development run also answers to its own driver workload; every deployed environment,
     // production included, checks only the route's deployed senders.
-    const allowed = sts.local ? (route.localWorkloads ?? route.workloads) : route.workloads;
+    const allowed = sts.local
+      ? [...route.workloads, ...(route.localWorkloads ?? [])]
+      : route.workloads;
     if (workload === null || !allowed.includes(workload)) {
       return refused(
         route,

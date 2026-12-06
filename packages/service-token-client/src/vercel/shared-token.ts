@@ -309,14 +309,20 @@ export class SharedExchangedToken {
   /** Per-key invalidation epoch; a cache read started before a drop never restores an old token. */
   private readonly keyVersion = new Map<string, number>();
 
-  private remember(key: string, entry: Entry, ttlSeconds: number, shared: boolean): void {
+  private remember(key: string, entry: Entry, shared: boolean): void {
     if (this.refusedTokens.has(entry.token)) return;
     const now = this.clock.now();
     for (const [stored, value] of this.memory) {
       if (value.untilMs <= now) this.memory.delete(stored);
     }
     if (this.dropped.get(key)?.token !== entry.token) this.dropped.delete(key);
-    this.memory.set(key, { ...entry, untilMs: now + ttlSeconds * 1000, shared });
+    // The same absolute deadline `cacheTtlSeconds` counts to, so the memory copy and the cache
+    // entry stop serving together instead of up to 999 ms later.
+    this.memory.set(key, {
+      ...entry,
+      untilMs: (entry.exp - MIN_REMAINING_SECONDS) * 1000,
+      shared,
+    });
   }
 
   private async readRefusedMarker(key: string): Promise<boolean> {
@@ -528,7 +534,7 @@ export class SharedExchangedToken {
       // token inside the 60 s STS refuses, and that is a miss, not a token to present.
       const ttl = cacheTtlSeconds(found.entry.exp, nowSeconds());
       if (ttl === null) return null;
-      this.remember(key, found.entry, ttl, true);
+      this.remember(key, found.entry, true);
       return finish(source, found.entry);
     };
     // A token this request exchanged: checked like a cached one, then kept in memory and, unless
@@ -543,12 +549,14 @@ export class SharedExchangedToken {
       }
       const ttl = cacheTtlSeconds(exchanged.exp, nowSeconds());
       if (ttl === null) return fail('the exchanged token expires within 60 seconds');
-      this.remember(key, exchanged, ttl, false);
+      this.remember(key, exchanged, false);
       // The write ends at the deadline at the latest; the token in hand is valid either way.
       if (!memoryOnly) await write(key, exchanged, ttl);
       // The awaited write may have consumed the last of the margin: answer a retryable identity
-      // failure instead of presenting an attestation STS refuses.
+      // failure instead of presenting an attestation STS refuses, and drop the memory copy too, so
+      // a read inside the final second before its deadline cannot serve it.
       if (cacheTtlSeconds(exchanged.exp, nowSeconds()) === null) {
+        if (this.memory.get(key)?.token === exchanged.token) this.memory.delete(key);
         return fail('the exchanged token expires within 60 seconds');
       }
       return finish('exchanged', exchanged);

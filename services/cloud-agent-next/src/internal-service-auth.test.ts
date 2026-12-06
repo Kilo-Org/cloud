@@ -252,6 +252,34 @@ describe('verifyServiceToken', () => {
       `Bearer error="insufficient_scope", scope="${BALANCE_BYPASS.scope}", resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal"`
     );
   });
+
+  it('admits a local security-auto-analysis token to prepareSession under the loopback issuer', async () => {
+    // A resource origin no earlier case used, so this receiver starts with an empty key-set cache.
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`
+        ? Response.json(signer.jwks)
+        : new Response('unavailable', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const env = {
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8794',
+    };
+    const verdict = await createServiceTokenVerifier()(
+      env,
+      await serviceToken(signer, {
+        iss: LOCAL_STS_ISSUER,
+        env: 'staging',
+        workload: 'security-auto-analysis',
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+      }),
+      INTERNAL_PROCEDURES.prepareSession,
+      undefined
+    );
+    expect(verdict).toEqual({ ok: true, workload: 'security-auto-analysis' });
+  });
 });
 
 describe('decideBalanceBypass', () => {

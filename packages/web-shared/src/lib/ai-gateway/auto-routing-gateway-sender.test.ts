@@ -252,6 +252,22 @@ describe('the gateway sender', () => {
     expect(sentAuthorization()).toBe('Bearer minted-token-1');
   });
 
+  it('accepts the local Worker at any worktree offset port', async () => {
+    mockWorkerUrls.AUTO_ROUTING_WORKER_URL = 'http://127.0.0.1:9910';
+    await loadGateway({});
+    const { fetchEfficientAutoDecision } = await import('./auto-routing-decision');
+
+    await expect(
+      fetchEfficientAutoDecision(params, {
+        workerUrl: 'http://127.0.0.1:9910',
+        onError: () => {},
+      })
+    ).resolves.not.toBeNull();
+    expect(mintCalls()).toHaveLength(1);
+    expect(mintCalls()[0]?.[0]).toBe(LOCAL_MINT_URL);
+    expect(workerCalls()[0]?.[0]).toBe('http://127.0.0.1:9910/decide');
+  });
+
   it('refuses any https host other than the receiver origin', async () => {
     await loadGateway();
     const { fetchEfficientAutoDecision } = await import('./auto-routing-decision');

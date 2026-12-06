@@ -1515,6 +1515,7 @@ describe('writer destination pin', () => {
     ['the staging origin in production', 'https://staging-app.kilo.ai/api/internal/usage/record'],
     ['an origin with userinfo', 'https://user:pass@app.kilo.ai/api/internal/usage/record'],
     ['the documented path with a suffix', 'https://app.kilo.ai/api/internal/usage/record/extra'],
+    ['a loopback writer in production', 'http://127.0.0.1:8799/api/internal/usage/record'],
   ])('refuses %s without minting or writing', async (_label, url) => {
     const { fetch, processingLogs } = setup();
     const mintTokens = vi.fn();

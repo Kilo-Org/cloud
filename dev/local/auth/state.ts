@@ -140,7 +140,13 @@ function localAppSecrets(): Record<string, string | undefined> {
     // STS bundle must serve the same value those callers sign with, not a synthetic one.
     NEXTAUTH_SECRET: resolveSharedSecret('NEXTAUTH_SECRET', vars, process.env),
     INTERNAL_API_SECRET: resolveSharedSecret('INTERNAL_API_SECRET', vars, process.env),
-    BOT_TOKEN_MINT_SECRET: resolveSharedSecret('BOT_TOKEN_MINT_SECRET', vars, process.env),
+    // The web app's code-review status route verifies the derived callback token with its
+    // `CALLBACK_TOKEN_SECRET`, so the local bundle serves that same value.
+    CODE_REVIEW_CALLBACK_TOKEN_SECRET: resolveSharedSecret(
+      'CALLBACK_TOKEN_SECRET',
+      vars,
+      process.env
+    ),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
   };

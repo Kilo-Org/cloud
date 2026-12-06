@@ -9,6 +9,7 @@ import {
   requeueBenchmarkRegistry,
   registerOwnerBenchmarkProfiles,
 } from './auto-routing-benchmark-admin-client';
+import { installAutoRoutingSender } from './auto-routing-sender';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark-worker.example.com',
@@ -51,14 +52,16 @@ const runsResponse = {
 
 describe('auto routing benchmark admin client', () => {
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      INTERNAL_API_SECRET: 'test-internal-secret',
-    });
+    // The receiver admits only its scoped STS token, so the sender supplies one.
+    installAutoRoutingSender(async () => ({
+      kind: 'sts',
+      authorization: 'Bearer admin-test-sts',
+    }));
     mockFetch.mockReset();
   });
 
   afterEach(() => {
+    globalThis.__kilocodeAutoRoutingSender = undefined;
     jest.restoreAllMocks();
   });
 
@@ -90,7 +93,7 @@ describe('auto routing benchmark admin client', () => {
         method: 'PUT',
         signal: expect.any(AbortSignal),
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
           'x-updated-by': 'admin@kilocode.ai',
         },
@@ -129,7 +132,7 @@ describe('auto routing benchmark admin client', () => {
         method: 'GET',
         signal: expect.any(AbortSignal),
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
         },
       }
     );
@@ -222,7 +225,7 @@ describe('auto routing benchmark admin client', () => {
         method: 'POST',
         signal: expect.any(AbortSignal),
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
         },
         body: JSON.stringify({
@@ -259,7 +262,7 @@ describe('auto routing benchmark admin client', () => {
         method: 'POST',
         signal: expect.any(AbortSignal),
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ kind: 'decider', force: false, queue: 'both', router: 'efficient' }),
@@ -291,7 +294,7 @@ describe('auto routing benchmark admin client', () => {
         method: 'GET',
         signal: expect.any(AbortSignal),
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
         },
       }
     );

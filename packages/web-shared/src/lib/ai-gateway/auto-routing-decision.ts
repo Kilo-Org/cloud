@@ -16,7 +16,6 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { ClassifierApiKind, MirrorPayload } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -64,7 +63,6 @@ export type EfficientDecisionParams = {
 
 type FetchEfficientDecisionOptions = {
   workerUrl?: string;
-  authToken?: string;
   timeoutMs?: number;
   onError?: (message: string, data: { error: string }) => void;
 };
@@ -123,22 +121,6 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
   };
 }
 
-/**
- * The legacy bearer: the caller's token, else the internal API secret. A secret that cannot be
- * read is reported through `onError` and leaves the worker uncalled, like an unset one.
- */
-async function workerAuthToken(options: FetchEfficientDecisionOptions): Promise<string> {
-  if (options.authToken !== undefined) return options.authToken;
-  try {
-    return await readInternalApiSecret();
-  } catch (error) {
-    (options.onError ?? warnExceptInTest)('Efficient auto decision secret unavailable', {
-      error: error instanceof Error ? error.name : String(error),
-    });
-    return '';
-  }
-}
-
 type DecideCredential = {
   authorization: string;
   /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
@@ -161,10 +143,6 @@ async function decideCredential(
 ): Promise<DecideCredential | null> {
   const sender = await autoRoutingCredential('decide', { url: workerUrl, signal });
   switch (sender.kind) {
-    case 'legacy': {
-      const authToken = await workerAuthToken(options);
-      return authToken ? { authorization: `Bearer ${authToken}` } : null;
-    }
     case 'sts':
       return { authorization: sender.authorization, redirect: 'error' };
     case 'unavailable':

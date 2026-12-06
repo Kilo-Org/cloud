@@ -75,6 +75,8 @@ it.each([
           compatibility_flags: service.compatibility_flags,
           vars: {
             ...service.vars,
+            // The loopback writer of the `sts` case is a local destination.
+            STS_ENVIRONMENT: 'staging',
             USAGE_WRITER_URL:
               missing === 'url' ? undefined : 'http://127.0.0.1:1/api/internal/usage/record',
           },

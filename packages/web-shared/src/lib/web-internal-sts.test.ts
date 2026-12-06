@@ -6,6 +6,9 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get WEB_INTERNAL_SENDER_AUTH() {
     return mockSenderAuth.value;
   },
+  get STS_URL() {
+    return mockStsUrl.value;
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
@@ -27,7 +30,7 @@ jest.mock('@sentry/nextjs', () => ({
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { ServiceTokenError } from '@kilocode/service-token-client';
-import { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
+import { STS_WEB_USAGE_RECORD_REGION_HANDOFF, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage-contracts';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
@@ -41,6 +44,7 @@ import {
 
 const STAGING_WEB_ORIGIN = 'https://staging-app.kilo.ai';
 const mockSenderAuth: { value: string | undefined } = { value: undefined };
+const mockStsUrl: { value: string } = { value: '' };
 const mintedToken = jest.mocked(stsServiceToken);
 const mintedWithin = jest.mocked(stsServiceTokenWithin);
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
@@ -106,6 +110,7 @@ function sentHeaders(): Headers {
 
 beforeEach(() => {
   mockSenderAuth.value = undefined;
+  mockStsUrl.value = '';
   mintedToken.mockReset();
   mintedWithin.mockReset().mockImplementation(withinMock);
   fetchMock.mockReset();
@@ -542,6 +547,48 @@ describe('the handoff origin pin', () => {
       ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
     }
     expect(mintedToken).not.toHaveBeenCalled();
+  });
+
+  it('mints from the loopback issuer for a loopback web app outside Vercel', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockStsUrl.value = LOCAL_STS_ISSUER;
+    mintedToken.mockResolvedValue('sts-token');
+    await expect(
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+        legacySecret: secretRead,
+        auth: 'sts',
+        url: 'http://localhost:3000',
+        tokenWait: 1_000,
+      })
+    ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
+    // The loopback issuer `STS_URL` names, not the deployment's staging environment.
+    expect(mintedWithin).toHaveBeenCalledWith(LOCAL_STS_ISSUER, STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+      timeoutMs: 1_000,
+    });
+    expect(secretRead).not.toHaveBeenCalled();
+  });
+
+  it('never admits a loopback origin on a Vercel deployment', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockStsUrl.value = LOCAL_STS_ISSUER;
+    for (const env of [
+      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
+    ]) {
+      process.env.VERCEL_ENV = env.VERCEL_ENV;
+      process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
+      for (const url of ['http://localhost:3000', 'http://127.0.0.1:3000']) {
+        await expect(
+          webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+            legacySecret: secretRead,
+            auth: 'sts',
+            url,
+            tokenWait: 1_000,
+          })
+        ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+      }
+    }
+    expect(mintedWithin).not.toHaveBeenCalled();
   });
 });
 

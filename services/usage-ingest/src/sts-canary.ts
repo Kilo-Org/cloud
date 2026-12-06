@@ -123,7 +123,10 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
   const environment = stsVerifyConfig(env)?.environment;
   const canonical = environment === undefined ? undefined : CANONICAL_WEB_ORIGINS[environment];
   const loopback =
-    url.protocol === 'http:' && url.port !== '' && Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
+    env.STS_ENVIRONMENT !== 'production' &&
+    url.protocol === 'http:' &&
+    url.port !== '' &&
+    Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
   return url.origin === canonical || loopback ? `${url.origin}${WEB_CANARY_PATH}` : null;
 }
 

@@ -11,7 +11,12 @@ import {
   type MintResult,
   type StsCanaryReport,
 } from '@kilocode/sts-contracts';
-import { createStsCanaryHandler, stsCanaryVerifyUrl, type HeldTokenStore } from './sts-canary';
+import {
+  createStsCanaryHandler,
+  stsCanaryConfiguration,
+  stsCanaryVerifyTarget,
+  type HeldTokenStore,
+} from './sts-canary';
 
 // The canary handler against a real verifier on both sides: the STS key set is a local key, the
 // usage-ingest stand-in verifies with @kilocode/verify exactly as the Worker route does, and the
@@ -670,24 +675,26 @@ describe('STS canary route handler', () => {
   });
 });
 
-describe('stsCanaryVerifyUrl', () => {
+describe('stsCanaryVerifyTarget', () => {
   it.each([
     [
       'production',
       { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
       'https://usage-ingest.engineering-e11.workers.dev/usage',
+      'production',
       'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
     ],
     [
       'staging',
       { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
       'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
+      'staging',
       'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
     ],
   ] as const)(
     'pins the %s verify endpoint to the deployment own origin',
-    (_name, runtime, url, expected) => {
-      expect(stsCanaryVerifyUrl(runtime, url)).toBe(expected);
+    (_name, runtime, url, environment, expected) => {
+      expect(stsCanaryVerifyTarget(runtime, url)).toEqual({ url: expected, environment });
     }
   );
 
@@ -704,13 +711,73 @@ describe('stsCanaryVerifyUrl', () => {
     ['unset', undefined],
   ] as const)('builds no verify endpoint for %s', (_name, url) => {
     expect(
-      stsCanaryVerifyUrl({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, url)
+      stsCanaryVerifyTarget({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, url)
     ).toBeNull();
   });
 
   it('builds none outside Vercel, which has no STS publish environment', () => {
     expect(
-      stsCanaryVerifyUrl({}, 'https://usage-ingest.engineering-e11.workers.dev/usage')
+      stsCanaryVerifyTarget({}, 'https://usage-ingest.engineering-e11.workers.dev/usage')
+    ).toBeNull();
+  });
+});
+
+describe('stsCanaryConfiguration', () => {
+  const productionRuntime = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+  const stagingRuntime = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
+  const productionAppUrl = 'https://app.kilo.ai';
+  const productionStsUrl = 'https://sts.kiloapps.io';
+  const productionUsageUrl = 'https://usage-ingest.engineering-e11.workers.dev/usage';
+
+  it('pins discovery and verify to the same production environment', () => {
+    expect(
+      stsCanaryConfiguration(
+        productionRuntime,
+        productionAppUrl,
+        productionStsUrl,
+        productionUsageUrl
+      )
+    ).toEqual({
+      environment: 'production',
+      metadataUrl:
+        'https://app.kilo.ai/.well-known/oauth-protected-resource/api/internal/sts-canary',
+      verifyUrl: 'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
+    });
+  });
+
+  it('builds the staging pair for the staging custom environment', () => {
+    expect(
+      stsCanaryConfiguration(
+        stagingRuntime,
+        'https://staging-app.kilo.ai',
+        'https://sts-staging.kiloapps.io',
+        'https://usage-ingest-staging.engineering-e11.workers.dev/usage'
+      )
+    ).toEqual({
+      environment: 'staging',
+      metadataUrl:
+        'https://staging-app.kilo.ai/.well-known/oauth-protected-resource/api/internal/sts-canary',
+      verifyUrl: 'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
+    });
+  });
+
+  it('refuses a discovery whose environment disagrees with the publish target', () => {
+    // A production deployment with the staging STS_URL, and the reverse.
+    expect(
+      stsCanaryConfiguration(
+        productionRuntime,
+        productionAppUrl,
+        'https://sts-staging.kiloapps.io',
+        productionUsageUrl
+      )
+    ).toBeNull();
+    expect(
+      stsCanaryConfiguration(
+        stagingRuntime,
+        'https://staging-app.kilo.ai',
+        productionStsUrl,
+        'https://usage-ingest-staging.engineering-e11.workers.dev/usage'
+      )
     ).toBeNull();
   });
 });

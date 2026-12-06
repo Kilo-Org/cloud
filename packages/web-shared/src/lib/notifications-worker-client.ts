@@ -123,7 +123,7 @@ function resolveLowBalanceSender(): ServiceSenderAuth {
 
 const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge | undefined =
   process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
-  (NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH !== undefined || isConfirmedProductionRuntime())
+  (Boolean(NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH) || isConfirmedProductionRuntime())
     ? {
         sender: resolveLowBalanceSender(),
         variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',

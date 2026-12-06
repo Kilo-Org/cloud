@@ -235,6 +235,42 @@ describe('handleCliV2Sessions', () => {
     }
   );
 
+  it('normalizes a trailing slash on the production ingest origin', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      // The sender accepts the origin with a trailing slash; the request must not become `//`.
+      SESSION_INGEST_WORKER_URL_FOR_TEST: `${SESSION_INGEST_PRODUCTION_ORIGIN}/`,
+      SESSION_SYNC_WORKER_URL_FOR_TEST: SYNC_PRODUCTION_ORIGIN,
+    });
+    const user = await insertTestUser();
+    const sessionId = newSessionId('trailing-slash');
+    await insertSession(user.id, sessionId);
+    const mint = jest.mocked(stsCallerToken).mockReset();
+    mint.mockResolvedValue('synthetic-workload-assertion');
+    const fetchSpy = mockDeletionFetch(async () => {
+      await deleteSessionRow(user.id, sessionId);
+      return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
+    });
+
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/account-erasure/delete-leaf`,
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
   it('refuses a non-canonical ingest origin in confirmed production', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,

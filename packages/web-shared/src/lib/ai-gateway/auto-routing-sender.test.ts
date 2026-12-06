@@ -158,7 +158,7 @@ describe('every admin call names the route family its receiver governs', () => {
     let lastRoute: AutoRoutingSenderRoute | undefined;
     const { admin, benchmark } = await loadClients(async route => {
       lastRoute = route;
-      return { kind: 'legacy' };
+      return { kind: 'sts', authorization: 'Bearer admin-test-sts' };
     });
     const named: { method: string; url: URL; route: AutoRoutingSenderRoute | undefined }[] = [];
     fetchMock.mockImplementation(async (url, init) => {

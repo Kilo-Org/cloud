@@ -1,5 +1,5 @@
 import { timingSafeEqual } from '@kilocode/encryption';
-import { STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -85,6 +85,9 @@ const RECEIVER_ROUTES: Readonly<Record<PublishPath, InternalRouteContract>> = {
   '/exa-usage': publishRoute('/exa-usage'),
 };
 
+/** The local run's own origin, named by the receiver for the loopback issuer. */
+const PUBLISH_LOCAL_ORIGIN = 'http://localhost:8787';
+
 /**
  * The one strict STS receiver of the publish routes: its verifier cache, workload check and RFC
  * 9728 challenge are shared with every other Worker. The local run's own origin is fixed too; no
@@ -95,7 +98,7 @@ const publishReceiver = createInternalServiceReceiver({
   audience: STS_USAGE_PUBLISH.audience,
   routes: Object.values(RECEIVER_ROUTES),
   resourceOrigins: USAGE_INGEST_RESOURCE_ORIGINS,
-  localOrigin: 'http://localhost:8787',
+  localOrigin: PUBLISH_LOCAL_ORIGIN,
 });
 
 /** The receiver reads the loopback issuer under `STS_ISSUER`; this Worker's var is `STS_URL`. */
@@ -115,20 +118,31 @@ function errorResponse(error: string, status: number): Response {
 
 /**
  * The RFC 9728 metadata named by the publish routes' challenges, served whenever
- * STS admission is enabled and its issuer and environment are valid.
+ * STS admission is enabled and its issuer and environment are valid. The receiver that answers
+ * those challenges also owns the resource origin and issuer: the local issuer names the loopback
+ * origin, every deployed issuer its environment's fixed origin, so discovery can never advertise
+ * a different resource than the challenge it answers.
  */
 export function publishResourceMetadata(env: PublishAuthEnv): Response | null {
   const mode = publishAuthMode(env);
   if (mode !== 'dual' && mode !== 'sts') return null;
   const configured = stsVerifyConfig(env);
   if (configured === null) return null;
-  return Response.json({
-    resource: USAGE_INGEST_RESOURCE_ORIGINS[configured.environment],
-    authorization_servers: [configured.stsUrl],
-    scopes_supported: [STS_USAGE_PUBLISH.scope],
-    bearer_methods_supported: ['header'],
-    resource_name: 'Kilo usage ingest',
-  });
+  if (publishReceiver.stsProtectedResourceMetadata(receiverEnv(env)) === null) return null;
+  const resource =
+    configured.stsUrl === LOCAL_STS_ISSUER
+      ? PUBLISH_LOCAL_ORIGIN
+      : USAGE_INGEST_RESOURCE_ORIGINS[configured.environment];
+  return Response.json(
+    {
+      resource,
+      authorization_servers: [configured.stsUrl],
+      scopes_supported: [STS_USAGE_PUBLISH.scope],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo usage ingest',
+    },
+    { headers: { 'cache-control': 'public, max-age=300' } }
+  );
 }
 
 /**
@@ -173,6 +187,13 @@ export async function authorizePublish(
         ? errorResponse('Unauthorized', 401)
         : errorResponse('Service unavailable', 503);
     }
+  }
+
+  // Discovery refuses to name an issuer without `STS_URL`; admission must refuse the same
+  // configuration rather than fall back to the environment's canonical issuer.
+  if (env.STS_URL === undefined || env.STS_URL === '') {
+    logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_sts_unconfigured', path }));
+    return errorResponse('Service unavailable', 503);
   }
 
   const waitUntil = (promise: Promise<unknown>) => {

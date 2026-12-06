@@ -24,6 +24,16 @@ export function isConfirmedProductionRuntime(): boolean {
   });
 }
 
+/**
+ * A credential switch whose sender is live on STS in production and does NOT go through
+ * `resolveServiceSenderAuth`. In the confirmed Vercel production deployment it always resolves
+ * `sts`, so a stale or missing environment value cannot return it to the shared secret. Staging,
+ * previews and local development keep the configured switch, so they still exercise the rollback.
+ */
+function productionPinnedSenderAuth(value: string | undefined): string | undefined {
+  return isConfirmedVercelProduction(deploymentEnvironment) ? 'sts' : value;
+}
+
 // Config can load before instrumentation registers the secret reader. A confirmed production
 // Gateway reads every enrolled name from the bundle at request time, so its module-scope
 // fallbacks stay empty.
@@ -430,10 +440,12 @@ export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
 );
 
 // Auto routing benchmark worker
-// The Benchmark Worker's `/internal/case-admit` accepts only an STS `case-inference` token, so the
-// gateway's sender resolves `sts` everywhere (`resolveServiceSenderAuth` pins production).
-export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = getEnvVariable(
-  'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH'
+// The Benchmark Worker's `/internal/case-admit` accepts only an STS `case-inference` token in
+// production, so its sender pins `sts` there. It reads the switch directly
+// (`benchmark-case-admission.ts`) rather than through `resolveServiceSenderAuth`, so the
+// production pin lives in this export.
+export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH')
 );
 export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
   'https://auto-routing-benchmark.kiloapps.io';
@@ -450,9 +462,14 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
 
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-// o11y accepts only STS, so both switches resolve `sts` in Vercel production.
-export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
-export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
+// o11y accepts only STS. Both senders read these switches directly rather than through
+// `resolveServiceSenderAuth`, so this export carries the production pin itself.
+export const O11Y_API_METRICS_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('O11Y_API_METRICS_SENDER_AUTH')
+);
+export const O11Y_ALERTING_SENDER_AUTH = productionPinnedSenderAuth(
+  getEnvVariable('O11Y_ALERTING_SENDER_AUTH')
+);
 // The only proxy origin that may receive an STS service token. Unset or another origin
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');

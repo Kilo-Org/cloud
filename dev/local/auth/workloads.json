@@ -16,7 +16,6 @@
   "auto-routing-benchmark": {
     "secrets": [
       "BENCHMARK_CASE_CAPABILITY_SECRET",
-      "BOT_TOKEN_MINT_SECRET",
       "INTERNAL_API_SECRET",
       "OPENROUTER_API_KEY"
     ],
@@ -29,7 +28,7 @@
     ]
   },
   "kilo-code-review-worker": {
-    "secrets": [],
+    "secrets": ["INTERNAL_API_SECRET", "CODE_REVIEW_CALLBACK_TOKEN_SECRET"],
     "scopes": [
       "web:code-review.status-callback",
       "cloud-agent-next:session.prepare",
@@ -148,7 +147,12 @@
       "auto-routing:admin.read",
       "auto-routing:admin.write",
       "auto-routing-benchmark:admin.read",
-      "auto-routing-benchmark:admin.write"
+      "auto-routing-benchmark:admin.write",
+      "auto-routing-benchmark:routing-tables.read",
+      "code-review:review.dispatch",
+      "code-review:review.status-read",
+      "code-review:review.cancel",
+      "code-review:review.retry-fresh"
     ]
   },
   "ai-gateway": {
@@ -158,7 +162,8 @@
       "o11y:api-metrics.write",
       "auto-routing:decide",
       "auto-routing-benchmark:routing-tables.read",
-      "uts:bot-keys.lookup"
+      "uts:bot-keys.lookup",
+      "web:usage.region-handoff.record"
     ]
   },
   "dev-stack": {

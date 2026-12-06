@@ -8,7 +8,6 @@ import {
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_PAGES_AUTH_EXCHANGE,
@@ -356,11 +355,6 @@ const RECEIVER_EDGES = {
       },
     ],
   },
-  benchmark_bot_mint: {
-    nonProductionSwitch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
-    legacyHeaders: [],
-    grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
-  },
   auto_routing_pool_pins: {
     nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
@@ -499,18 +493,15 @@ const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
   UTS_SECURITY_PRINCIPAL_SCOPE,
 ];
 
-/** The Web bot mint's two STS scopes: the whole mint retires as one route, so both leave with it. */
-const RETIRED_BOT_MINT_SCOPES: readonly string[] = [
-  STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-];
+/** The Web bot mint's STS scope: the whole mint retires as one route, so it leaves with it. */
+const RETIRED_BOT_MINT_SCOPES: readonly string[] = [STS_WEB_WATCH_BOT_TOKEN_MINT.scope];
 
 /**
  * Whether the Web bot mint has retired. A Vercel production deployment always retires it,
- * whatever `INTERNAL_BOT_TOKEN_MINT_ISSUER` says: Bouncer Watch and Auto Routing Benchmark mint
- * at UTS in production, and `BOT_TOKEN_MINT_SECRET` is no longer enrolled, so a stale, missing or
- * invalid value cannot reach the shared secret. Staging, previews, tests and local development
- * keep the configured value, where unset is the rollback.
+ * whatever `INTERNAL_BOT_TOKEN_MINT_ISSUER` says: Bouncer Watch mints at UTS in production, and
+ * `BOT_TOKEN_MINT_SECRET` is no longer enrolled, so a stale, missing or invalid value cannot reach
+ * the shared secret. Staging, previews, tests and local development keep the configured value,
+ * where unset is the rollback.
  */
 export function botTokenMintRetired(): boolean {
   return (

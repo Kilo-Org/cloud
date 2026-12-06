@@ -241,7 +241,7 @@ it('keeps a list stored again while its eviction resolves the storage key', asyn
   await keySet().read([first]);
   await keySet().read([second]);
 
-  // Hold the eviction's digest for the oldest list. Storing the third list evicts the first.
+  // Hold the eviction's digest for the oldest list. Storing the third list starts the trim.
   const digest = crypto.subtle.digest.bind(crypto.subtle);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -257,26 +257,29 @@ it('keeps a list stored again while its eviction resolves the storage key', asyn
     return await digest(algorithm, data);
   });
 
-  const { lists } = await runInDurableObject(keySet(), async (instance, state) => {
+  const { lists, firstDocument } = await runInDurableObject(keySet(), async (instance, state) => {
     gate = true;
     const evicting = instance.read([third]);
     await entered.promise;
     // While the eviction resolves the key, a change note stores a new revision of the first
-    // list. That revision is the one storage must keep, never the one the eviction deletes.
+    // list. That revision is the one storage must keep, never the one the eviction deletes: the
+    // trim moves on to the next oldest list and still ends with `KEPT_LISTS` lists.
     await instance.invalidate(0);
     release.resolve();
     await evicting;
     await state.storage.deleteAlarm();
+    const documents = [
+      ...(await state.storage.list<{ revokedKids: string; stale: boolean }>({
+        prefix: DOCUMENT_PREFIX,
+      })).values(),
+    ];
     return {
-      lists: [
-        ...(
-          await state.storage.list<{ revokedKids: string }>({ prefix: DOCUMENT_PREFIX })
-        ).values(),
-      ]
-        .map(document => document.revokedKids)
-        .sort(),
+      lists: documents.map(document => document.revokedKids).sort(),
+      firstDocument: documents.find(document => document.revokedKids === first),
     };
   });
   expect(blocked).toBe(true);
-  expect(lists).toEqual([first, second, third].sort());
+  expect(lists).toEqual([first, third].sort());
+  // The surviving first-list document is the change note's revision, not the evicted one.
+  expect(firstDocument).toMatchObject({ stale: true });
 });

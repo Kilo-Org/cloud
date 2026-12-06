@@ -9,9 +9,8 @@
  * - `apps/web` installs `apps/web/src/lib/auto-routing-sender.ts`.
  * - `apps/ai-gateway` installs `auto-routing-gateway-sender.ts`.
  * Both receivers admit only their scoped STS token, so a route the installed sender serves gets
- * one. A route it does not serve keeps the internal secret exactly as before, and a process that
- * installs none (scripts, tests) sends nothing: only a sender can mint the token, and nothing
- * falls back to the secret.
+ * one. A route it does not serve is not sent at all, and a process that installs none (scripts,
+ * tests) sends nothing: only a sender can mint the token, and nothing falls back to the secret.
  */
 
 /**
@@ -27,38 +26,41 @@ export type AutoRoutingSenderRoute =
   | 'benchmarkAdminWrite';
 
 /**
- * Each receiver's origin in the STS environments it serves, its `RESOURCE_ORIGINS`
+ * Each receiver's production origin, its `RESOURCE_ORIGINS`
  * (`services/auto-routing/src/auth.ts`, `services/auto-routing-benchmark/src/auth.ts`): the only
- * places either app's sender sends an STS token. Neither has a staging Vercel deployment, so
- * staging STS serves only the local Worker on loopback.
+ * place either app's sender sends a production STS token. Neither has a staging Vercel deployment,
+ * so staging STS serves only the local Worker on loopback, whose dev-stack port carries the
+ * worktree's offset.
  */
-const RECEIVER_ORIGINS = {
-  'auto-routing': {
-    production: 'https://auto-routing.kiloapps.io',
-    staging: 'http://localhost:8810',
-  },
-  'auto-routing-benchmark': {
-    production: 'https://auto-routing-benchmark.kiloapps.io',
-    staging: 'http://localhost:8814',
-  },
+const RECEIVER_PRODUCTION_ORIGINS = {
+  'auto-routing': 'https://auto-routing.kiloapps.io',
+  'auto-routing-benchmark': 'https://auto-routing-benchmark.kiloapps.io',
 } as const;
 
 /** The STS environments the receivers serve. */
-export type AutoRoutingReceiverEnvironment = keyof (typeof RECEIVER_ORIGINS)['auto-routing'];
+export type AutoRoutingReceiverEnvironment = 'production' | 'staging';
 
-/** Whether `url` is the route's receiver origin in `environment`. */
+/** A loopback `http://localhost:<port>` / `http://127.0.0.1:<port>` origin, worktree offset included. */
+function isLoopbackOrigin(url: URL): boolean {
+  return (
+    url.protocol === 'http:' &&
+    url.port !== '' &&
+    (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
+  );
+}
+
+/** Whether `url` is a destination the route's receiver admits in `environment`. */
 export function isAutoRoutingReceiverOrigin(
   route: AutoRoutingSenderRoute,
   url: URL,
   environment: AutoRoutingReceiverEnvironment
 ): boolean {
+  if (environment === 'staging') return isLoopbackOrigin(url);
   const receiver = route.startsWith('benchmark') ? 'auto-routing-benchmark' : 'auto-routing';
-  return url.origin === RECEIVER_ORIGINS[receiver][environment];
+  return url.origin === RECEIVER_PRODUCTION_ORIGINS[receiver];
 }
 
 export type AutoRoutingCredential =
-  /** Send `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before the switch existed. */
-  | { kind: 'legacy' }
   /** `authorization` is the complete `Authorization` header value of an STS service token. */
   | { kind: 'sts'; authorization: string }
   /**

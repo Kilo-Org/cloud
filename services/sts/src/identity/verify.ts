@@ -66,12 +66,12 @@ const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
 
 /**
- * Whether an attestation's `exp` has passed by more than the clock tolerance `jwtVerify` allows:
- * a route that rechecks a verified token after an await refuses exactly when a new verification
- * would have failed.
+ * Whether an attestation's `exp` has reached the clock tolerance `jwtVerify` allows: `jose` refuses
+ * a claim when `exp <= now - tolerance`, so `now === exp + tolerance` is already expired. A route
+ * that rechecks a verified token after an await refuses exactly when a new verification would fail.
  */
 export function attestationExpired(attestationExp: number, nowSeconds: number): boolean {
-  return nowSeconds > attestationExp + CLOCK_TOLERANCE_SECONDS;
+  return nowSeconds >= attestationExp + CLOCK_TOLERANCE_SECONDS;
 }
 /** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
 const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;

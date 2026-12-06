@@ -488,19 +488,39 @@ export class TokenKeySetDO extends DurableObject<Env> {
     await this.ctx.storage.put(name, document);
   }
 
-  /** Deletes the documents of all but the `KEPT_LISTS` most recently stored lists. */
+  /**
+   * Deletes the documents of all but the `KEPT_LISTS` most recently stored lists, oldest first,
+   * until at most that many remain. A list whose revision a store or change note replaced while a
+   * digest was awaited keeps its newer revision; the trim then evicts the next oldest list.
+   */
   async #keepLatestLists(): Promise<void> {
-    const older = [...this.#documents.values()].slice(0, -KEPT_LISTS);
-    for (const document of older) {
+    /** Lists whose newer revision landed while this trim waited: their revision must survive. */
+    const replaced = new Set<string>();
+    for (;;) {
+      const oldest = this.#oldestEvictable(replaced);
+      if (oldest === undefined) return;
       // Resolve the key before touching the map: a store that lands while the digest is awaited
       // must not have the map entry it just wrote deleted under it.
-      const name = await documentName(document.revokedKids);
-      // That store replaced the evictable revision with a newer one: keep the newer document.
-      if (this.#documents.get(document.revokedKids) !== document) continue;
-      this.#documents.delete(document.revokedKids);
+      const name = await documentName(oldest.revokedKids);
+      // The awaits let a store replace this list's revision: keep the newer document and trim the
+      // next oldest list instead, so storage still ends with at most `KEPT_LISTS` lists.
+      if (this.#documents.get(oldest.revokedKids) !== oldest) {
+        replaced.add(oldest.revokedKids);
+        continue;
+      }
+      this.#documents.delete(oldest.revokedKids);
       // No await between the revision check and this call: the delete is enqueued before any
       // other work can replace the document, and storage applies writes in call order.
       await this.ctx.storage.delete(name);
     }
+  }
+
+  /** The oldest list this trim may delete, or none while `KEPT_LISTS` or fewer remain. */
+  #oldestEvictable(replaced: ReadonlySet<string>): KeySetDocument | undefined {
+    if (this.#documents.size <= KEPT_LISTS) return undefined;
+    for (const document of this.#documents.values()) {
+      if (!replaced.has(document.revokedKids)) return document;
+    }
+    return undefined;
   }
 }

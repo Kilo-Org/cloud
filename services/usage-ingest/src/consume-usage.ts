@@ -169,6 +169,7 @@ function writerEndpoints(env: Env): WriterEndpoints | null {
       ? CANONICAL_WRITER_ORIGINS[env.STS_ENVIRONMENT]
       : undefined;
   const loopback =
+    env.STS_ENVIRONMENT !== 'production' &&
     url.protocol === 'http:' &&
     url.port !== '' &&
     Object.hasOwn(LOOPBACK_WRITER_HOSTS, url.hostname);

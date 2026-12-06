@@ -416,6 +416,18 @@ describe('strict default without rollout configuration', () => {
     expect((await worker.fetch(publish(`Bearer ${SECRET}`), env)).status).toBe(500);
     expect(send).not.toHaveBeenCalled();
   });
+
+  it('refuses STS admission without an STS URL, as discovery does', async () => {
+    const fetch = stubKeySet();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { send, env } = setup({ STS_URL: undefined });
+    const refused = await worker.fetch(publish(await stsBearer()), env);
+    expect(refused.status).toBe(503);
+    await expect(refused.json()).resolves.toEqual({ error: 'Service unavailable' });
+    expect(refused.headers.get('www-authenticate')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('protected-resource metadata', () => {
@@ -478,6 +490,30 @@ describe('protected-resource metadata', () => {
       }
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('advertises the local run’s loopback origin and issuer, matching its challenge', async () => {
+    stubKeySet();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env } = setup({
+      USAGE_INGEST_PUBLISH_AUTH: 'sts',
+      STS_URL: LOCAL_STS_ISSUER,
+      STS_ENVIRONMENT: 'staging',
+    });
+    const challenge = (
+      await worker.fetch(publish(`Bearer ${SECRET}`), env)
+    ).headers.get('www-authenticate');
+    const named = /resource_metadata="([^"]+)"/.exec(challenge ?? '')?.[1];
+    expect(named).toBe(`http://localhost:8787${RESOURCE_METADATA_PATH}`);
+    const served = await worker.fetch(new Request(named ?? 'https://missing.test/'), env);
+    expect(served.status).toBe(200);
+    await expect(served.json()).resolves.toEqual({
+      resource: 'http://localhost:8787',
+      authorization_servers: [LOCAL_STS_ISSUER],
+      scopes_supported: ['usage-ingest:usage.publish'],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo usage ingest',
+    });
   });
 
   it('serves only GET on the exact path', async () => {

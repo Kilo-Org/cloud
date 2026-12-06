@@ -97,7 +97,8 @@ async function deleteLeafSession(
   credential: Record<string, string>,
   userId: string,
   sessionId: string,
-  scoped: boolean
+  scoped: boolean,
+  erasureBaseUrl: string
 ): Promise<LeafDeleteResult> {
   // Compatibility: the old path DELETEd first. Keep the null-first order so
   // share URLs die even if the later DELETE fails.
@@ -110,7 +111,7 @@ async function deleteLeafSession(
   const result = scoped
     ? await deletionFetch(
         context,
-        `${SESSION_INGEST_WORKER_URL}/internal/account-erasure/delete-leaf`,
+        `${erasureBaseUrl}/internal/account-erasure/delete-leaf`,
         {
           method: 'POST',
           redirect: 'error',
@@ -124,7 +125,7 @@ async function deleteLeafSession(
       )
     : await deletionFetch(
         context,
-        `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`,
+        `${erasureBaseUrl}/api/session/${encodeURIComponent(sessionId)}`,
         {
           method: 'DELETE',
           headers: credential,
@@ -207,17 +208,20 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     });
     return configurationMissing();
   }
-  // Confirmed Vercel production always sends only an STS token, whatever the switch says.
+  // Confirmed Vercel production always sends only an STS token: `resolveServiceSenderAuth` pins it.
   const leafErasureSender = resolveServiceSenderAuth({
-    auth:
-      process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'
-        ? 'sts'
-        : process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
+    auth: process.env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH,
     url: SESSION_INGEST_WORKER_URL,
     productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (leafErasureSender.kind === 'refused') return configurationMissing();
+  // The production sender accepts the origin with or without a trailing slash; the requests must
+  // still hit one path separator, so production uses the origin constant itself.
+  const leafErasureBaseUrl =
+    leafErasureSender.kind === 'sts' && leafErasureSender.environment === 'production'
+      ? SESSION_INGEST_PRODUCTION_ORIGIN
+      : SESSION_INGEST_WORKER_URL.replace(/\/+$/, '');
 
   let progress = step.progress_json;
   const stop = continueIfLowTime(context, progress);
@@ -298,7 +302,14 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     const batchCredential = credential;
     const results = await Promise.all(
       leaves.map(leaf =>
-        deleteLeafSession(context, batchCredential, userId, leaf.session_id, scoped)
+        deleteLeafSession(
+          context,
+          batchCredential,
+          userId,
+          leaf.session_id,
+          scoped,
+          leafErasureBaseUrl
+        )
       )
     );
 

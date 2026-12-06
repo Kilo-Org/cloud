@@ -141,12 +141,22 @@ async function webInternalStsCredential(
     (environment === 'production'
       ? isWebProductionOrigin(options.url)
       : STAGING_WEB_ORIGINS.includes(parsed.origin));
-  const local = STS_URL === LOCAL_STS_ISSUER && isLocalWebOrigin(options.url);
+  const local =
+    process.env.VERCEL_ENV === undefined &&
+    process.env.VERCEL_TARGET_ENV === undefined &&
+    STS_URL === LOCAL_STS_ISSUER &&
+    parsed !== null &&
+    parsed.search === '' &&
+    parsed.hash === '' &&
+    isLocalWebOrigin(options.url);
   if (!canonical && !local) return unavailable(target, 'origin_mismatch');
   const { stsServiceTokenWithin, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
   try {
-    const token = await stsServiceTokenWithin(environment, target, {
+    // A loopback destination mints from the loopback issuer `STS_URL` names; a deployed one mints
+    // from its own environment. `environment` is production only behind the confirmed production
+    // deployment check, and `local` cannot hold there.
+    const token = await stsServiceTokenWithin(local ? LOCAL_STS_ISSUER : environment, target, {
       timeoutMs: options.tokenWait,
     });
     return { kind: 'ready', header: 'authorization', value: `Bearer ${token}` };

@@ -23,7 +23,7 @@ import {
  * origin (`https://auto-routing.kiloapps.io` or `https://auto-routing-benchmark.kiloapps.io`), and
  * a local development run from the loopback STS to the local Worker on loopback (neither Worker
  * has a staging deployment). Any other destination sends nothing. The web app sends no
- * `POST /decide`, so that route keeps the shared secret and reports `legacy`.
+ * `POST /decide`, so that route is not sent.
  */
 type WebReceiver = 'auto-routing' | 'auto-routing-benchmark';
 
@@ -95,11 +95,14 @@ export function createWebAutoRoutingSender(
   };
   return async (route, { url, signal }) => {
     const receiver = WEB_ROUTES[route];
-    if (receiver === undefined) return { kind: 'legacy' };
+    if (receiver === undefined) return { kind: 'unavailable', reason: 'misconfigured' };
     const sender = senders[receiver];
-    if (sender.kind === 'legacy') return { kind: 'legacy' };
-    if (sender.kind === 'refused') {
-      return refusedOnce(receiver, sender.reason, `the ${receiver} receiver refuses the sender`);
+    if (sender.kind !== 'sts') {
+      return refusedOnce(
+        receiver,
+        sender.kind === 'refused' ? sender.reason : 'invalid_auth',
+        `the ${receiver} receiver refuses the sender`
+      );
     }
     // Local development reads staging STS, against the local Worker on loopback.
     const environment: AutoRoutingReceiverEnvironment =

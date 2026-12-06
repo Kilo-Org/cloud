@@ -245,7 +245,8 @@ while :; do
       fi
       problem="STS returned HTTP 429${detail:+ ($detail)}${raw_retry_after:+ (retryAfterSeconds=$raw_retry_after)}"
       wait_seconds=$(retry_wait_from_response)
-    elif [[ $status == 503 || $status =~ ^5[0-9][0-9]$ ]]; then
+    elif [[ $status == 408 || $status == 503 || $status =~ ^5[0-9][0-9]$ ]]; then
+      # 408 is STS's `request_timeout`: the body never finished, so nothing ran and a retry is safe.
       detail=$(refusal_detail)
       problem="STS returned HTTP $status${detail:+ ($detail)}"
       wait_seconds=$(retry_wait_from_response)
@@ -276,16 +277,18 @@ if [[ $mode == revoke ]]; then
 fi
 
 # Validate issue response and mask both the full connectionUrl and its password before output. The
-# answer must be one object, for the requested target, and carry the lease's own fields.
+# answer must be one object, for the requested target, and carry the lease's own fields: a UUID the
+# revoke path accepts, a single-line ISO-8601 expiry (GITHUB_OUTPUT takes one line), and a
+# connection URL with a non-empty password to mask.
 jq -s -e --arg expected_target "$target" '
   length == 1 and
   (.[0] | type == "object" and
     .status == "ok" and
     .target == $expected_target and
-    (.leaseId | type == "string" and test("^[0-9a-fA-F-]{36}$")) and
+    (.leaseId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
     (.roleName | type == "string" and test("^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$")) and
-    (.connectionUrl | type == "string" and test("^postgresql://[^\\s]+$")) and
-    (.expiresAt | type == "string" and length > 0))
+    (.connectionUrl | type == "string" and test("^postgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
+    (.expiresAt | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")))
 ' "$tmp/response.json" >/dev/null 2>&1 || fail "STS returned an unexpected DB migration lease payload"
 
 # Mask the connection URL and its password segment (escaping % for GitHub workflow commands).

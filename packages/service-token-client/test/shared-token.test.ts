@@ -148,6 +148,56 @@ describe('shared exchanged token (D10)', () => {
     });
   });
 
+  it('stops serving a remembered token exactly 60 seconds before exp', async () => {
+    // A start inside the second: a lifetime counted from `now` overshoots by its millisecond part.
+    let nowMs = Date.parse('2026-11-25T01:00:00.500Z');
+    const clock: Clock = { now: () => nowMs, sleep: async () => {}, random: () => 0 };
+    const now = Math.floor(nowMs / 1000);
+    const exp = now + 120;
+    const base = unsignedJwt({ ...DEPLOYMENT, iat: now, exp: now + 7_200 });
+    // Every cache call settles at once; the second exchange answers a token with a whole lifetime.
+    const cache: SharedCache = {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+    };
+    let exchanges = 0;
+    const exchange: Exchange = async () => {
+      exchanges += 1;
+      return {
+        kind: 'token',
+        token: unsignedJwt({
+          ...DEPLOYMENT,
+          exp: exchanges === 1 ? exp : exp + 3_600,
+          aud: AUDIENCE,
+          act: ACT,
+        }),
+      };
+    };
+    const instance = new SharedExchangedToken(cache, {
+      clock,
+      settings: { jitterMs: 0, settleMs: 0, claim: false, deadlineMs: 20_000 },
+    });
+
+    const first = await instance.get(base, AUDIENCE, exchange);
+    expect(first.report.source).toBe('exchanged');
+
+    // One millisecond before the deadline the memory copy still serves.
+    const marginEndsAt = (exp - 60) * 1000;
+    nowMs = marginEndsAt - 1;
+    expect((await instance.get(base, AUDIENCE, exchange)).report.source).toBe('memory');
+
+    // At the deadline it must not: the memory copy and the cache count to the same instant, and
+    // the token is inside the 60 s STS margin, so this is a retryable identity failure.
+    nowMs = marginEndsAt;
+    expect(await instance.get(base, AUDIENCE, exchange)).toMatchObject({
+      status: 'failed',
+      detail: 'the exchanged token expires within 60 seconds',
+      report: { exchangeAttempts: 1 },
+    });
+    expect(exchanges).toBe(2);
+  });
+
   it('serves a 2,500-instance cold wave with about one exchange and no 429', async () => {
     const { calls, exchange } = fakeExchange({ budget: 100 });
     const results = await coldWave(2_500, fakeCache(), exchange);

@@ -50,8 +50,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     vars: {
       WEB_INTERNAL_AUTH: 'sts',
-      BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
-      BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
       AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
     },
   },

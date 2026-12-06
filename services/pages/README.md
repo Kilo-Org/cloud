@@ -253,7 +253,10 @@ keep the Worker secrets set until a four-secret `nteract` release (`nteract#5512
 `services/pages/source.json` and its `/health` build id is verified live; only then delete the
 Worker secrets. Until that pin lands, the web app must keep
 `PAGES_AUTH_ACCEPT=legacy-and-sts`: the current build still exchanges a browser sign-in code with
-the shared secret, and `sts-only` would refuse it. Agent-token sign-in already works over STS.
+the shared secret, and `sts-only` would refuse it. `nteract` must also migrate
+`apps/pages/worker/kilo-token.ts` (`exchangeKiloToken`) to send an STS bearer token; keep
+`legacy-and-sts` active until all three scoped paths — browser exchange, member search and
+agent-token exchange — are verified on the deployed build.
 
 To rotate the exchange secret, set a new value in both `/workloads/pages-dev`
 and `PAGES_DEV_AUTH_SECRET` in `/workloads/web`. Until both match, sign-in fails

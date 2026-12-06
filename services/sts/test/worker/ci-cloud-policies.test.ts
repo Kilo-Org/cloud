@@ -465,6 +465,19 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     });
   });
 
+  it('requires the direct cloud-agent-e2e job to name its workflow file', async () => {
+    expect(policyIndex.get('production', 'ci-cloud-agent-e2e')?.identity).toMatchObject({
+      directWorkflow: true,
+    });
+    const { verify } = await fixture('production');
+    const { job_workflow_ref: _jobWorkflowRef, ...withoutJobWorkflow } = claims(
+      'cloud-agent-e2e',
+      'cloud-agent-e2e.yml',
+      'workflow_dispatch'
+    );
+    expect(await verify(withoutJobWorkflow)).toMatchObject({ status: 'denied' });
+  });
+
   it.each(cases)('refuses %s for %s on another ref', async (workload, file, event, policy) => {
     const { verify } = await fixture(policy.stsEnvironment);
     for (const ref of [

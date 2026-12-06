@@ -954,6 +954,8 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
   });
 
   test('legacy-and-sts falls through to STS when the legacy secret cannot be served', async () => {
+    // Mint the code first: its signing key is read through the same reader.
+    const code = await scopedCode();
     jest.mocked(readServerSecret).mockRejectedValueOnce(
       Object.assign(new Error('missing'), { name: 'SecretUnavailableError' })
     );
@@ -961,7 +963,7 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
 
     const response = await exchange(
       {
-        code: await scopedCode(),
+        code,
         audience: PAGES_DEV,
         state: STATE,
         origin: 'https://pages-dev.kiloapps.io',

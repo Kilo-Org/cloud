@@ -375,6 +375,7 @@ describe('auto routing benchmark admin client', () => {
       router: 'frontier',
       mode: 'refresh',
       entries: [{ model: 'vendor/model', variant: null }],
+      failedOnly: true,
     });
   });
 

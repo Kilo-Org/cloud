@@ -34,6 +34,10 @@ async function refreshProfiles(
     requestContext(c)
   );
   try {
+    // A readmit fallback that lands on this newer Worker must run the
+    // failed/unavailable-only transition, never a generic refresh.
+    const mode =
+      request.failedOnly === true && request.mode === 'refresh' ? 'readmit' : request.mode;
     return c.json(
       await refreshCurrentProfiles(
         c.env.BENCH_DB,
@@ -42,7 +46,7 @@ async function refreshProfiles(
           engineIdentity: computeEngineIdentity('decider', router),
           repetitions: resolveEffectivePolicy(config).deciderRepetitions,
           entries: request.entries,
-          mode: forcedMode ?? request.mode,
+          mode: forcedMode ?? mode,
         },
         catalog
       )

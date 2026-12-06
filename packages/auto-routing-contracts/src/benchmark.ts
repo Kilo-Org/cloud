@@ -583,6 +583,12 @@ export const ReadmitBenchmarkProfileRequestSchema = z.object({
 export const RefreshBenchmarkProfilesRequestSchema = z.object({
   router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
   mode: z.enum(['refresh', 'repair_unavailable', 'readmit']),
+  /**
+   * Set by the console's readmit fallback: a generic refresh must run the
+   * failed/unavailable-only transition, so a fallback that straddles a deploy
+   * boundary and lands on a newer Worker never refreshes a live row.
+   */
+  failedOnly: z.boolean().optional(),
   entries: z
     .array(
       BenchmarkPairSchema.refine(entry => !entry.model.startsWith('~'), {

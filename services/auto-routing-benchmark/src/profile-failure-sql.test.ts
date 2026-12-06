@@ -509,6 +509,40 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     ).toEqual({ count: 0 });
   });
 
+  it('clears a historical unavailable sibling on a generic refresh with no current row', async () => {
+    const historical = { model: 'vendor/historical', variant: null };
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', ?, '', ?, 3, 'unavailable', 'gone', 'catalog_absent', 1, ?, NULL,
+          ?, ?, 0, 1)`
+      )
+      .run(historical.model, current.engineIdentity, iso(T0), iso(T0), iso(T0));
+
+    // Repetition 1 has no row for this pair: the generic refresh has no current row to
+    // match, and its catalog-based sibling clear must still run.
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        { ...current, entries: [historical], mode: 'refresh' },
+        BenchmarkModelCatalogSchema.parse({ data: [{ id: historical.model }] }),
+        iso(T0 + HOUR)
+      )
+    ).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [historical],
+      refusals: [],
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_profiles WHERE model = ? AND repetitions = 3`)
+        .get(historical.model)
+    ).toEqual({ status: 'pending' });
+  });
+
   it('clears the unavailable sibling when this batch proves it re-admitted the row', async () => {
     seedSiblingRepetitions();
     await expect(readmitAt(3, T0 + HOUR)).resolves.toEqual({

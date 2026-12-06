@@ -2168,6 +2168,42 @@ describe('POST /admin/registry/requeue', () => {
 });
 
 describe('POST /admin/registry/readmit', () => {
+  it('routes a failedOnly refresh fallback to the readmit transition', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const engineIdentity = computeEngineIdentity('decider', 'efficient');
+    // A historical permanent row at a repetition count no current config selects. A
+    // generic refresh clears it from the catalog; readmit requires this batch's reset
+    // row, and a readmit with no current row inserts none.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'a/b', '', ?, 7, 'unavailable', 'gone', 'catalog_absent', 1,
+          't0', NULL, 't0', 't0', 0, 1)`
+      )
+      .run(engineIdentity);
+
+    const response = await authedPost('/admin/registry/refresh', {
+      entries: [{ model: 'a/b', variant: null }],
+      mode: 'refresh',
+      failedOnly: true,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [{ model: 'a/b', variant: null }],
+      refusals: [],
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_profiles WHERE model = 'a/b' AND repetitions = 7`)
+        .get()
+    ).toEqual({ status: 'unavailable' });
+  });
+
   it('pins the dedicated route to readmit even when the body asks for refresh', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     const engineIdentity = computeEngineIdentity('decider', 'efficient');

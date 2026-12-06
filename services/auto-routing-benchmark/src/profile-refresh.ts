@@ -167,6 +167,20 @@ export async function refreshCurrentProfiles(
       { sql: selectedSql, availableSql, bindings: selectionBindings }
     )
   );
+  // A readmit must prove this batch matched the current row before clearing a sibling;
+  // a generic refresh keeps its catalog-based clear even with no current repetition row.
+  const siblingProofSql =
+    input.mode === 'readmit'
+      ? `      AND EXISTS (
+        SELECT 1 FROM profile_attempt_history AS history
+        WHERE history.router = ?1 AND history.model = benchmark_profiles.model
+          AND history.variant = benchmark_profiles.variant
+          AND history.engine_identity = ?2
+          AND history.run_id = 'admit:' || ?5 || ':' || ?6 || ':' ||
+            benchmark_profiles.model || ':' || benchmark_profiles.variant
+          AND history.outcome = 'reset'
+      )`
+      : '';
   const batchResults = await db.batch([
     ...resetStatements,
     // The failure streak is scope (router, model, effort, engine) across repetition
@@ -198,22 +212,14 @@ export async function refreshCurrentProfiles(
           AND chunk.variant = benchmark_profiles.variant
           AND chunk.status IN ('queued', 'active')
       )
-      AND EXISTS (
-        SELECT 1 FROM profile_attempt_history AS history
-        WHERE history.router = ?1 AND history.model = benchmark_profiles.model
-          AND history.variant = benchmark_profiles.variant
-          AND history.engine_identity = ?2
-          AND history.run_id = 'admit:' || ?5 || ':' || ?6 || ':' ||
-            benchmark_profiles.model || ':' || benchmark_profiles.variant
-          AND history.outcome = 'reset'
-      )`)
+${siblingProofSql}`)
       .bind(
         input.router,
         input.engineIdentity,
         input.repetitions,
         JSON.stringify(readmitted),
         nowIso,
-        batchId
+        ...(input.mode === 'readmit' ? [batchId] : [])
       ),
     db
       .prepare(`UPDATE benchmark_profiles SET

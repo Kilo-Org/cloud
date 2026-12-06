@@ -236,7 +236,7 @@ export async function readmitBenchmarkProfile(
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ router, mode: 'refresh', entries: [entry] }),
+      body: JSON.stringify({ router, mode: 'refresh', entries: [entry], failedOnly: true }),
     },
     RefreshBenchmarkProfilesResponseSchema
   );

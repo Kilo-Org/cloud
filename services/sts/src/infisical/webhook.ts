@@ -166,10 +166,7 @@ export class WebhookGate {
    * failed load does too, so a refresher outage does not stop a webhook the current secret signs.
    * A failed reload is remembered for the bad-signature path, which only a refusal reads.
    */
-  private async currentKey(
-    now: number,
-    loadSecret: () => Promise<string>
-  ): Promise<CryptoKey> {
+  private async currentKey(now: number, loadSecret: () => Promise<string>): Promise<CryptoKey> {
     const loaded = this.loaded;
     if (loaded === null) return await this.firstKey(now, loadSecret);
     if (now - loaded.at < WEBHOOK_SECRET_TTL_MS || !this.mayReload(now)) return loaded.key;

@@ -675,11 +675,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // was created before that window and cannot be one.
     const provisionalUntil =
       row.createdAt + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_LEASE_QUERY_TIMEOUT_MS;
-    if (
-      dropped.status === 'gone' &&
-      row.state !== 'active' &&
-      dropStartedAt < provisionalUntil
-    ) {
+    if (dropped.status === 'gone' && row.state !== 'active' && dropStartedAt < provisionalUntil) {
       this.#db
         .update(schema.dbMigrationLease)
         .set({ dropCause: cause, dropRetryAt: provisionalUntil })

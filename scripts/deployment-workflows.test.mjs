@@ -2942,7 +2942,7 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
     first.if,
     "github.repository == 'Kilo-Org/cloud' && inputs.deploy_sts_first == 'true'"
   );
-  assert.equal(first.name, 'Deploy sts before dependent workers');
+  assert.equal(first.name, 'Deploy services/sts');
   assert.equal(first.environment, '${{ inputs.target_environment }}');
   assert.deepEqual(first.permissions, {
     contents: 'read',

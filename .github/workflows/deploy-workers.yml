@@ -1577,7 +1577,10 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    name: Deploy sts before dependent workers
+    # The name stays `Deploy services/sts`: scripts/sts-deployment-watch.mjs only recognizes an
+    # STS deploy job matching /(^|\/ )Deploy services\/sts$/, and any other name pages Slack as an
+    # unexpected deployment.
+    name: Deploy services/sts
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b

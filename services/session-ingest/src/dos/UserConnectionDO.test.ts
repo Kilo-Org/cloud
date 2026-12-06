@@ -7697,14 +7697,11 @@ describe('UserConnectionDO', () => {
 
       sendHeartbeat(doInstance, cliWs, [makeSession('ses_catch', 'idle', 'Old Title')]);
       await flushAsync();
+      // Unmarked entries carry no verified tenant or title, so they are deferred, not replayed.
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_catch',
-        title: 'New Title',
-      });
+      expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_catch')).toBe(true);
 
       cliWs.send.mockClear();
@@ -7740,11 +7737,7 @@ describe('UserConnectionDO', () => {
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_wu',
-        title: 'Catch Up Title',
-      });
+      expect(reEmits).toHaveLength(0);
     });
 
     it('prunes rename entries older than TTL and does not re-emit them', async () => {
@@ -7790,11 +7783,7 @@ describe('UserConnectionDO', () => {
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_fresh',
-        title: 'Within TTL',
-      });
+      expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_fresh')).toBe(true);
     });
   });

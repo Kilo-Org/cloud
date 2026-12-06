@@ -1319,16 +1319,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
-      // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
-      // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
-      // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
-      // pre-cutover rows reach this branch.
-
-      this.sendToCli(ws, {
-        type: 'system',
-        event: 'session.renamed',
-        data: { sessionId: session.id, title: entry.title },
-      });
+      // An unmarked entry carries no tenant or title policy of its own, so it is deferred to
+      // its TTL instead of replayed: a current row cannot establish the tenant it was queued for.
+      continue;
     }
   }
 

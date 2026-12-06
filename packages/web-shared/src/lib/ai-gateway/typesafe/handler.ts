@@ -263,7 +263,13 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const userByok = route.userByok;
   const isByok = !!userByok;
   // The owner of a key pays for its requests, so a zero balance does not block them.
-  const creditsBlocked = paidUsageRejection({ user, organizationId, account, exempt: isByok });
+  const creditsBlocked = paidUsageRejection({
+    user,
+    organizationId,
+    account,
+    exempt: isByok,
+    organizationBot,
+  });
   if (creditsBlocked) return await creditsBlocked();
 
   // Admit the request when the balance covers the cost bound: the schema bounds the bytes it can

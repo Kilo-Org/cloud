@@ -14,10 +14,8 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   AUTH_CLOCK_SKEW_SECONDS,
   authorizeUtsAccount,
-  sessionSyncUserGate,
   syncSigningKey,
   verifyGrant,
-  verifyUtsCredential,
   type Principal,
   type SyncCredential,
 } from '../auth';
@@ -192,25 +190,15 @@ export async function mintTicket(
   if (!env.ENVIRONMENT) {
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
-  // Native Remote still exchanges its UTS grant and mints these Worker tickets until the mobile
-  // client moves to issuer live tickets; the UTS one-use ticket path stays available beside it.
-  const credential =
-    userBearerFamily(token) === 'uts'
-      ? await verifyUtsCredential(token, env, ctx, sessionSyncUserGate)
-      : await verifyGrant(token, env, ctx).catch(() => {
-          throw new LiveTicketError(
-            503,
-            'auth_unavailable',
-            'Authentication is temporarily unavailable'
-          );
-        });
-  if (credential instanceof Response) {
-    throw new LiveTicketError(
-      credential.status >= 500 ? 503 : 401,
-      'invalid_grant',
-      'The sync grant is invalid or expired'
-    );
+  // A UTS grant mints its own one-use ticket at the issuer; a direct access token must never
+  // become a reusable Worker ticket. `POST /v1/auth/exchange` keeps returning the UTS credential
+  // unchanged until the mobile client moves to issuer live tickets.
+  if (userBearerFamily(token) === 'uts') {
+    throw new LiveTicketError(401, 'invalid_grant', 'A legacy sync grant is required');
   }
+  const credential = await verifyGrant(token, env, ctx).catch(() => {
+    throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  });
   const bound = principalSchema.safeParse(principal);
   if (
     !credential ||

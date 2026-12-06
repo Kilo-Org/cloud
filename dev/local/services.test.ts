@@ -566,7 +566,7 @@ test('starts the latency-ingest worker whenever the mobile stack starts', () => 
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/latency-ingest');
   assert.equal(worker.port, 8816 + portOffset);
-  assert.deepEqual(worker.dependsOn, []);
+  assert.deepEqual(worker.dependsOn, ['uts-feed']);
 });
 
 test('starts Storybook with Storybook v10 port flags', () => {

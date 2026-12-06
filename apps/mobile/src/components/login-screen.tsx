@@ -43,7 +43,7 @@ import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 type SignInPhase = 'idle' | 'starting' | 'failed';
 
 export function LoginScreen() {
-  const { isLoading, sessionEnded, signInWithUts, token } = useAuth();
+  const { isLoading, sessionEnded, signInWithUts, utsUserId } = useAuth();
   const pushOnce = useSinglePushRoute();
   const colors = useThemeColors();
   const insets = useScreenInsets();
@@ -62,10 +62,11 @@ export function LoginScreen() {
   const signedInRef = useRef(false);
   const signingIn = useRef(false);
 
-  // A native or browser sign-in publishes the token through the context, so a
-  // completed sign-in retires the drafts even when this screen did not start it.
+  // A native or browser sign-in publishes the account through the context, so a
+  // completed sign-in retires the drafts even when this screen did not start it. The
+  // grant holds no single bearer, so the account id is the transition to key on.
   useEffect(() => {
-    if (token != null) {
+    if (utsUserId != null) {
       signedInRef.current = true;
       // The attempt is complete: retire its persisted draft so the next signed-out mount starts
       // blank instead of restoring the address that just signed in.
@@ -77,7 +78,7 @@ export function LoginScreen() {
         }
       })();
     }
-  }, [token]);
+  }, [utsUserId]);
 
   const updatePendingLink = useCallback((offer: PendingLinkOffer | null) => {
     setPendingLinkOffer(offer);

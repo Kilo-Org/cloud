@@ -18,6 +18,15 @@ let refusedToken: string | null = null;
 /** The row a registration answered for one token: the exact version a delete may retire. */
 export type ObservedRegistration = { id: string; updatedAt: string };
 
+/**
+ * One Android device shares its push token across every session it follows, so a token names one
+ * row per session. The observation is keyed by both: a delete that retires one session's row must
+ * not speak for another session's.
+ */
+function observationKey(token: string, sessionId: string | undefined): string {
+  return `${token}\u0000${sessionId ?? ''}`;
+}
+
 const observedRegistrations = new Map<string, ObservedRegistration>();
 
 /**
@@ -26,10 +35,41 @@ const observedRegistrations = new Map<string, ObservedRegistration>();
  */
 export function noteObservedRegistration(
   token: string,
+  sessionId: string | undefined,
   registration: ObservedRegistration | undefined
 ): void {
   if (registration !== undefined) {
-    observedRegistrations.set(token, registration);
+    observedRegistrations.set(observationKey(token, sessionId), registration);
+  }
+}
+
+/** Every observed version of `token`: the session's own row, or all of them for a scope cleanup. */
+function observationsFor(token: string, sessionId: string | undefined): ObservedRegistration[] {
+  if (sessionId !== undefined) {
+    const exact = observedRegistrations.get(observationKey(token, sessionId));
+    return exact === undefined ? [] : [exact];
+  }
+  const prefix = `${token}\u0000`;
+  return [...observedRegistrations.entries()]
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([, registration]) => registration);
+}
+
+/** Forgets the versions a successful delete retired. */
+function forgetObservations(token: string, sessionId: string | undefined): void {
+  if (sessionId !== undefined) {
+    observedRegistrations.delete(observationKey(token, sessionId));
+    return;
+  }
+  const prefix = `${token}\u0000`;
+  const retired: string[] = [];
+  for (const key of observedRegistrations.keys()) {
+    if (key.startsWith(prefix)) {
+      retired.push(key);
+    }
+  }
+  for (const key of retired) {
+    observedRegistrations.delete(key);
   }
 }
 
@@ -82,11 +122,11 @@ export async function deleteActivityTokens(
   const results = await Promise.all(
     tokens.map(async token => {
       try {
-        const observed = observedRegistrations.get(token);
+        const observed = observationsFor(token, sessionId);
         await trpcClient.user.unregisterActivityToken.mutate(
-          observed === undefined ? { token, sessionId } : { registrations: [observed] }
+          observed.length === 0 ? { token, sessionId } : { registrations: observed }
         );
-        observedRegistrations.delete(token);
+        forgetObservations(token, sessionId);
         for (const record of records) {
           record.delete(token);
         }

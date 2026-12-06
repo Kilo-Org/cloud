@@ -185,20 +185,21 @@ export async function completeNativeSignIn(
     state,
   };
   const request = nativeTokenRequest(proof, challenge, common);
-  const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value =>
-    UtsNativeTokenResponseSchema.parse(value)
-  );
-  // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
-  if (signal.aborted) {
-    await discardWidgetSigner(signer);
-    return null;
-  }
   let session: MobileUtsSession | null = null;
   try {
+    // The issuer's refusal is answered inside the guarded region too: a token request it turns
+    // down must not leave the signing key it never bound on the device.
+    const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value =>
+      UtsNativeTokenResponseSchema.parse(value)
+    );
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
+    if (signal.aborted) {
+      return null;
+    }
     session = await exchangeNativeCode({ key, verifier, code, scopes: requestedScopes, signal });
     return session;
   } finally {
-    // A sign-in the caller never persists must not leave its signing key behind.
+    // A sign-in the caller never persists, or the issuer refused, must not leave its signing key.
     if (session === null) {
       await discardWidgetSigner(signer);
     }

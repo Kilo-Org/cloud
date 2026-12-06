@@ -66,6 +66,9 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     completeEmailLink: recorded('completeEmailLink', calls, implementation.completeEmailLink),
     finishResolvedEmail: recorded('finishResolvedEmail', calls, implementation.finishResolvedEmail),
     readEmailLink: recorded('readEmailLink', calls, implementation.readEmailLink),
+    beginSignUp: recorded('beginSignUp', calls, implementation.beginSignUp),
+    readSignUp: recorded('readSignUp', calls, implementation.readSignUp),
+    completeSignUp: recorded('completeSignUp', calls, implementation.completeSignUp),
   };
   return { store: work => work(store), calls };
 }

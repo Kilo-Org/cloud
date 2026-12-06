@@ -78,6 +78,8 @@ vi.mock('@/lib/auth/auth-context', () => ({
     isLoading: authState.isLoading,
     sessionEnded: authState.sessionEnded,
     signInWithUts: vi.fn(),
+    // The screen keys the completed sign-in on the account the grant publishes.
+    utsUserId: authState.token === undefined ? undefined : 'user-1',
     token: authState.token,
   }),
 }));

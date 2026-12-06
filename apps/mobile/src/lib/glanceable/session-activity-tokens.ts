@@ -97,7 +97,7 @@ async function registerToken(
         organizationId: registration.organizationId,
         sessionId: registration.sessionId,
       });
-      noteObservedRegistration(token, answer.registration);
+      noteObservedRegistration(token, registration.sessionId, answer.registration);
       registration.registeredToken = token;
       return previous;
     });

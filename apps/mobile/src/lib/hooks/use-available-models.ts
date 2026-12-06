@@ -280,9 +280,10 @@ async function fetchOrganizationModels(
   organizationId: string,
   audience: OrganizationModelAudience
 ): Promise<Response> {
-  const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
+  const { kiloApiOrganizationAccessToken } = await import('@/lib/auth/uts-api');
   const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
-  const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
+  // The route reads one organization's catalogue, and the receiver refuses a personal token there.
+  const token = await kiloApiOrganizationAccessToken(organizationId, ORGANIZATIONS_SCOPE);
   return fetch(`${WEB_BASE_URL}${organizationModelsPath(organizationId, audience)}`, {
     credentials: 'omit',
     redirect: 'error',

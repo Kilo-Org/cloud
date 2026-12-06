@@ -69,7 +69,10 @@ export async function verifyAssertion(
   challenge: string,
   passkey: Pick<StoredPasskey, 'publicKey' | 'signCount' | 'userHandle' | 'transports'>,
   deps: SignInDeps,
-  ceremony: 'sign_in' | 'step_up'
+  ceremony: 'sign_in' | 'step_up',
+  /* The origins this ceremony admits. A native Android assertion names the app's
+     `android:apk-key-hash:` identity; a browser ceremony must keep the Web origins only. */
+  expectedOrigins: readonly string[] = deps.config.relyingParty.origins
 ): Promise<{ newCount: bigint; backedUp: boolean } | null> {
   if (ceremony === 'sign_in') {
     const handle = response.response.userHandle;
@@ -82,7 +85,7 @@ export async function verifyAssertion(
     const verified = await verifyAuthenticationResponse({
       response: json,
       expectedChallenge: challenge,
-      expectedOrigin: [...deps.config.relyingParty.origins],
+      expectedOrigin: [...expectedOrigins],
       expectedRPID: deps.config.relyingParty.rpId,
       credential: {
         // The passkey was found by this id.
@@ -128,7 +131,8 @@ export async function signInWithPasskeyAssertion(
   deps: SignInDeps,
   store: SignInStore,
   network: Parameters<SignInStore['completeSignIn']>[0]['network'],
-  sessionTokenHash: Uint8Array
+  sessionTokenHash: Uint8Array,
+  expectedOrigins: readonly string[] = deps.config.relyingParty.origins
 ): Promise<PasskeySignInResult> {
   const challenge = await challengeHashOf(response.response.clientDataJSON);
   if (challenge === null) return { outcome: 'unknown_challenge' };
@@ -168,7 +172,14 @@ export async function signInWithPasskeyAssertion(
       transports: [],
     };
   }
-  const result = await verifyAssertion(response, challenge.challenge, proof, deps, 'sign_in');
+  const result = await verifyAssertion(
+    response,
+    challenge.challenge,
+    proof,
+    deps,
+    'sign_in',
+    expectedOrigins
+  );
   if (result === null) {
     if (local.outcome === 'ok') {
       await store.recordPasskeyFailure(

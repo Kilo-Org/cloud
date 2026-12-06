@@ -177,7 +177,7 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
       organizationId: scope.organizationId,
       sessionId: scope.sessionId,
     });
-    noteObservedRegistration(token, answer.registration);
+    noteObservedRegistration(token, scope.sessionId, answer.registration);
     // A release during the call already queued the row's delete behind this
     // upsert; claiming the row now would make a later re-follow skip its own
     // upsert and leave the session with no row.

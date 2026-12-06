@@ -28,10 +28,11 @@ export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
 
 /**
  * The procedures the receiver admits only for the organization their token is bound to
- * (`utsOrganizationBound` on the Web procedure): the organization Cloud Agent session surface and
- * its hosted repository picker. A personal token is refused there, so the link mints an
- * organization-bound token when every call in a batch is one of these and an organization is
- * selected. Kept in step with those procedures' `meta` in the Web routers.
+ * (`utsOrganizationBound` on the Web procedure): the organization Cloud Agent session surface.
+ * A personal token is refused there, so the link mints an organization-bound token when every call
+ * in a batch is one of these and an organization is selected. The hosted repository picker stays
+ * account-only: it authorizes the organization from its own input, so a personal token suffices.
+ * Kept in step with those procedures' `meta` in the Web routers.
  */
 const ORGANIZATION_BOUND_PROCEDURE_PATHS = {
   'organizations.cloudAgentNext.answerPermission': true,
@@ -46,7 +47,6 @@ const ORGANIZATION_BOUND_PROCEDURE_PATHS = {
   'organizations.cloudAgentNext.getWorktreeFile': true,
   'organizations.cloudAgentNext.initiateFromPreparedSession': true,
   'organizations.cloudAgentNext.interruptSession': true,
-  'organizations.cloudAgentNext.listGitHubRepositories': true,
   'organizations.cloudAgentNext.listPreviewServices': true,
   'organizations.cloudAgentNext.prepareSession': true,
   'organizations.cloudAgentNext.refreshWorktreeChanges': true,

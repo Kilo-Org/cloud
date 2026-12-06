@@ -35,6 +35,17 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
 
 /**
+ * A scope the sign-in does not ask the grant for even though the link routes it. The
+ * pending-interactions read is gated by its own server switch and is not granted in every
+ * deployment; asking for it in the baseline grant turns that missing grant into a failed sign-in
+ * for every scope. The link mints it on its own exchange, so a deployment that grants it admits
+ * the read and one that does not refuses only that call.
+ */
+const DEFERRED_SCOPES: ReadonlySet<string> = new Set([
+  'kilo-api:cloud-agent.pending-interactions.read',
+]);
+
+/**
  * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside
  * `/api/trpc`. One grant holds them all: the issuer admits a first-party client up to
  * `UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES`, and every scope is registered for `kilo-mobile`.
@@ -48,6 +59,11 @@ export const MOBILE_SCOPES: readonly string[] = [
     SESSION_SYNC_SCOPE,
   ]),
 ];
+
+/** The scopes the sign-in asks the grant for: the routed set without the switch-gated ones. */
+export const GRANT_SCOPES: readonly string[] = MOBILE_SCOPES.filter(
+  scope => !DEFERRED_SCOPES.has(scope)
+);
 
 /**
  * A development origin on the local network. A phone on the LAN reaches the dev server by its
@@ -80,7 +96,7 @@ function isLanDevelopmentOrigin(origin: string): boolean {
  * environment does not register stays refused at exchange (`mobileAccessToken`).
  */
 function scopesNameIssuerServices(): boolean {
-  return MOBILE_SCOPES.every(scope => {
+  return GRANT_SCOPES.every(scope => {
     try {
       resourceOfAudience(audienceOfScope(scope));
       return true;
@@ -100,14 +116,14 @@ export function mobileUtsConfig() {
   if (
     !environment ||
     !scopesNameIssuerServices() ||
-    MOBILE_SCOPES.length > UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES
+    GRANT_SCOPES.length > UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES
   ) {
     throw new Error('Mobile sign-in is unavailable for this API environment or scope set');
   }
   return {
     environment,
     issuer: UTS_ENDPOINTS[environment].issuer,
-    scopes: MOBILE_SCOPES,
+    scopes: GRANT_SCOPES,
     unattestedLoopback:
       __DEV__ &&
       environment === 'development' &&

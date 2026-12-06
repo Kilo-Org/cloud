@@ -59,6 +59,11 @@ const EnvVarsSchema = z
       .string()
       .transform(value => value.split(','))
       .pipe(z.array(OriginSchema).min(1).max(4)),
+    WEBAUTHN_NATIVE_ORIGINS: z
+      .string()
+      .transform(value => value.split(','))
+      .pipe(z.array(z.string().regex(/^android:apk-key-hash:[A-Za-z0-9_-]{43}$/u)).max(8))
+      .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
@@ -113,7 +118,17 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
  * the pages that run the ceremonies, the issuer origin in a deployed environment, which the
  * production app host lists as a WebAuthn related origin.
  */
-export type RelyingParty = { rpId: string; origins: readonly string[] };
+export type RelyingParty = {
+  rpId: string;
+  origins: readonly string[];
+  /**
+   * The native Android origins a Credential Manager ceremony asserts from
+   * (`android:apk-key-hash:<sha256 of the signing certificate>`). They are accepted for the
+   * native passkey sign-in only: a browser ceremony names a Web origin, and admitting these
+   * globally would let any page claim an app identity.
+   */
+  nativeOrigins?: readonly string[];
+};
 
 export type UtsConfig = {
   environment: UtsEnvironment;
@@ -214,6 +229,8 @@ export type Env = {
   IDENTITY_STORE_REPLICA?: Hyperdrive;
   WEBAUTHN_RP_ID: string;
   WEBAUTHN_ORIGINS: string;
+  /** Comma-separated `android:apk-key-hash:` origins the native passkey ceremony asserts. */
+  WEBAUTHN_NATIVE_ORIGINS?: string;
   /** Development only: origin of a stand-in secrets manager for the local end-to-end run. */
   MANAGER_BASE_URL?: string;
   /**
@@ -254,7 +271,11 @@ export function readConfig(env: Env): UtsConfig {
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     webBrowserSignIn: true,
     jurisdiction: vars.DO_JURISDICTION,
-    relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
+    relyingParty: {
+      rpId: vars.WEBAUTHN_RP_ID,
+      origins: vars.WEBAUTHN_ORIGINS,
+      nativeOrigins: vars.WEBAUTHN_NATIVE_ORIGINS ?? [],
+    },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),

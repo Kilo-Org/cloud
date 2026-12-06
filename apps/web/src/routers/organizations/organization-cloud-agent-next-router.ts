@@ -1791,7 +1791,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .meta({
       uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
       utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      utsOrganizationBound: true,
     })
     .input(ListGitHubRepositoriesInput)
     .output(

@@ -1,3 +1,5 @@
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { LATENCY_INGEST_URL } from '@/lib/config';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { type LatencyBatch } from '@/lib/telemetry/request-latency';
@@ -36,13 +38,19 @@ export async function postLatencyBatch(batch: LatencyBatch): Promise<void> {
     return;
   }
   try {
-    // The ingest endpoint takes an optional bearer, and no client scope names it yet, so the
-    // batch travels without one rather than minting a token the issuer does not register.
+    // The worker requires a bearer as the caller's session signal; it presence-checks the header
+    // and never verifies it. A signed-out device holds no grant, and a batch without the header
+    // would only be refused, so it is dropped.
+    const token = await kiloApiAccessToken(PROFILE_SCOPE).catch(() => null);
+    if (token === null) {
+      return;
+    }
     await fetch(resolveLatencyIngestUrl(LATENCY_INGEST_URL), {
       method: 'POST',
       headers: {
         ...buildClientMetadataHeaders(),
         'content-type': 'application/json',
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ samples: batch.samples }),
     });

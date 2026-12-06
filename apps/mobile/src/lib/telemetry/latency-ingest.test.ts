@@ -17,6 +17,12 @@ vi.mock('@/lib/config', () => ({
   },
 }));
 
+// The worker presence-checks a bearer; the suite supplies the grant's token and asserts the
+// header, so a batch without one is the signed-out case.
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('session-token'),
+}));
+vi.mock('@/lib/auth/uts-config', () => ({ PROFILE_SCOPE: 'kilo-api:profile.read' }));
 vi.mock('@/lib/auth/auth-header', () => ({
   buildAuthHeaders: (token: string | null) =>
     token === null ? {} : { Authorization: `Bearer ${token}` },
@@ -79,6 +85,7 @@ describe('postLatencyBatch', () => {
     expect(init.method).toBe('POST');
     expect(init.headers).toMatchObject({
       'content-type': 'application/json',
+      Authorization: 'Bearer session-token',
       'x-kilo-client': 'mobile',
       'x-kilo-app-platform': 'ios',
       'x-kilo-app-version': '1.2.3',

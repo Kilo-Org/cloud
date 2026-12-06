@@ -29,6 +29,9 @@ const recordSchema = z.discriminatedUnion('kind', [
     kind: z.literal('grant'),
     key: z.union([z.string().regex(/^[a-f0-9]{64}$/), nativeWidgetKeySchema]),
     refreshToken: refreshGrantSchema,
+    /* Written from the first verified exchange. A record from before this field restores its
+       identity offline with an empty id and adopts the issuer's on the next verified refresh. */
+    grantId: z.string().min(1).optional(),
   }),
   z.strictObject({
     kind: z.literal('revoking'),
@@ -184,6 +187,7 @@ export async function restoreMobileGrant(
       scope: PROFILE_SCOPE,
       organizationId: null,
     });
+    await rememberGrantId(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (
@@ -202,7 +206,12 @@ export async function restoreMobileGrant(
       // identity so cached screens stay signed in; tokens are minted again on reconnect.
       const userId = await readIdentityHint();
       if (userId !== undefined) {
-        return { key, refreshToken, subject: { userId, grantId: '' }, tokens: new Map() };
+        return {
+          key,
+          refreshToken,
+          subject: { userId, grantId: record.grantId ?? '' },
+          tokens: new Map(),
+        };
       }
     }
     throw error;
@@ -277,11 +286,39 @@ export async function persistMobileGrant(
   // The final native write cannot be interrupted. Once it starts, the auth
   // transition owns completion even if the form unmounts. A remount waits
   // for that transition before restoring the account.
+  const grantId = session.subject.grantId;
   await writeStoredValue(
     storeKey(),
-    JSON.stringify({ kind: 'grant', key, refreshToken }),
+    JSON.stringify({
+      kind: 'grant',
+      key,
+      refreshToken,
+      ...(grantId === '' ? {} : { grantId }),
+    }),
     storageOptions()
   );
+}
+
+/** Writes the issuer's grant id into the stored record when it is missing or has moved. */
+async function rememberGrantId(refreshToken: string, grantId: string): Promise<void> {
+  if (grantId === '') {
+    return;
+  }
+  const record = await readRecord().catch(() => null);
+  if (record?.kind !== 'grant') {
+    return;
+  }
+  if (record.refreshToken !== refreshToken) {
+    return;
+  }
+  if (record.grantId === grantId) {
+    return;
+  }
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({ ...record, grantId }),
+    storageOptions()
+  ).catch(() => undefined);
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
@@ -372,12 +409,19 @@ async function renewAccess(input: {
       throw new MobileUtsError('superseded');
     }
     const token = tokens.get(scope);
+    /* A record written before the grant id was persisted, or an offline restore without one,
+       learns the issuer's id from this first verified exchange; every later renewal must agree. */
+    const adopting = session.subject.grantId === '';
     if (
       !token ||
-      subject.grantId !== session.subject.grantId ||
-      subject.userId !== session.subject.userId
+      subject.userId !== session.subject.userId ||
+      (!adopting && subject.grantId !== session.subject.grantId)
     ) {
       throw new MobileUtsError('invalid_response');
+    }
+    if (adopting) {
+      session.subject = subject;
+      await rememberGrantId(session.refreshToken, subject.grantId);
     }
     session.tokens.set(cacheKey, token);
     return token.value;

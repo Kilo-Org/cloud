@@ -743,7 +743,10 @@ async function settleIdentity(
       { config: deps.config, signIn: deps.signIn, methods: deps.methods },
       store,
       network,
-      await sha256(sessionToken)
+      await sha256(sessionToken),
+      /* Native Android asserts from the app's registered apk key hash, which no Web ceremony may
+         claim: the extra origins are admitted on this native route only. */
+      [...deps.config.relyingParty.origins, ...(deps.config.relyingParty.nativeOrigins ?? [])]
     );
     if (result.outcome === 'temporarily_unavailable') return retryLater();
     if (result.outcome !== 'signed_in') return passkeyRefusal(result.outcome);

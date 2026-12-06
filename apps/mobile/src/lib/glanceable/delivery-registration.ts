@@ -116,7 +116,7 @@ async function registerToken(target: Registration, token: string): Promise<void>
         platform: target.kind === 'android_ongoing' ? 'android' : 'ios',
         organizationId: target.organizationId,
       });
-      noteObservedRegistration(token, answer.registration);
+      noteObservedRegistration(token, undefined, answer.registration);
       target.registeredToken = token;
     });
   } catch {

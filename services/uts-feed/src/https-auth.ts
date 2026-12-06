@@ -72,10 +72,8 @@ export async function admitFeedRequest(
   ctx: ExecutionContext
 ): Promise<FeedAdmission> {
   const { https } = config;
-  if (https.status !== 'on') {
-    if (https.status === 'unconfigured') {
-      console.warn(JSON.stringify({ event: 'uts_feed.https.unconfigured' }));
-    }
+  if (https.status === 'unconfigured') {
+    console.warn(JSON.stringify({ event: 'uts_feed.https.unconfigured' }));
     return refusal('temporarily_unavailable', 503, {
       'Retry-After': String(FEED_HTTPS_OFF_RETRY_SECONDS),
     });

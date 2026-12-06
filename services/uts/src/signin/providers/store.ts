@@ -2,6 +2,7 @@ import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import { and, eq } from 'drizzle-orm';
 import { signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import {
   completeEmailLink,
   finishEmailSignIn,
@@ -26,9 +27,11 @@ import {
 export type FlowProvider = UtsOAuthProvider | 'workos';
 
 export type FlowIntent =
-  | { kind: 'sign_in' }
+  | { kind: 'sign_in'; cliOrgSso?: CliOrgSsoSource }
   /** Adds the method to the session's account; consumes the session's tier A pass. */
   | { kind: 'link'; sessionTokenHash: Uint8Array; gatePassId: string };
+
+type CliOrgSsoSource = CliOrgSsoBinding & { sessionTokenHash: Uint8Array };
 
 export type StartFlowInput = {
   environment: UtsEnvironment;
@@ -100,6 +103,7 @@ export type CompleteFlowInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   expectedAccount?: string;
+  cliOrgSso?: CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null };
 };
 
 /** A sign-in that ended in a new browser session. */

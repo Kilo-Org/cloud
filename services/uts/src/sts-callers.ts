@@ -75,7 +75,7 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
 ]);
 const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
-/** The sandbox grant and runtime handle route scopes: Cloud Agent only, and only while on. */
+/** The sandbox grant and runtime handle route scopes: Cloud Agent only. */
 const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
@@ -88,9 +88,7 @@ function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
   routeScope: string,
-  tokenScope: string,
-  webAuthorityEnabled: boolean,
-  sandboxGrantsEnabled: boolean
+  tokenScope: string
 ): boolean {
   if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
@@ -136,7 +134,7 @@ function internalAdmission(
     );
   }
   if (SANDBOX_SCOPES.has(routeScope)) {
-    return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
   if (
     routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
@@ -152,8 +150,7 @@ function internalAdmission(
     environment === 'production' &&
     workload === PRODUCTION_WEB_WORKLOAD &&
     tokenScope === routeScope &&
-    (PRODUCTION_WEB_SCOPES.has(routeScope) ||
-      (webAuthorityEnabled && WEB_AUTHORITY_SCOPES.has(routeScope)))
+    (PRODUCTION_WEB_SCOPES.has(routeScope) || WEB_AUTHORITY_SCOPES.has(routeScope))
   );
 }
 
@@ -267,9 +264,7 @@ function retryAfterOf(failure: VerifyFailure): number {
 export function deployedStsCallers(
   config: UtsConfig,
   ctx: ExecutionContext,
-  jwks: (issuer: string) => JwksSource = httpJwksSource,
-  webAuthorityEnabled = false,
-  sandboxGrantsEnabled = false
+  jwks: (issuer: string) => JwksSource = httpJwksSource
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
@@ -305,14 +300,7 @@ export function deployedStsCallers(
     };
   return {
     serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(
-        config.environment,
-        workload,
-        routeScope,
-        tokenScope,
-        webAuthorityEnabled,
-        sandboxGrantsEnabled
-      )
+      internalAdmission(config.environment, workload, routeScope, tokenScope)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
     patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),

@@ -1,6 +1,7 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   KILO_API_AUDIENCE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   AuthorizationServerMetadataSchema,
@@ -820,6 +821,34 @@ describe('authorization endpoint', () => {
   const redirectOf = (response: Response) =>
     new URL(response.headers.get('Location') ?? 'about:blank');
 
+  it('distinguishes CLI organization ineligibility from explicit denial and preserves OAuth correlation', async () => {
+    const requested = authorizeUrl({
+      ...base,
+      org: crypto.randomUUID(),
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+    });
+    const grants = fakeGrants();
+    for (const [handoff, expected] of [
+      [{ status: 'refused', error: 'access_denied' }, 'account_cannot_authorize'],
+      [{ status: 'denied' }, null],
+    ] as const) {
+      const response = await call(
+        requested.clone(),
+        oauthDeps(grants.access, { handoff: async () => handoff })
+      );
+      const { searchParams } = redirectOf(response);
+      expect(searchParams.get('error')).toBe('access_denied');
+      expect(searchParams.get('error_description')).toBe(
+        expected === null ? 'the user denied the request' : 'the account cannot authorize'
+      );
+      expect(searchParams.get('error_reason')).toBe(expected);
+      expect(searchParams.get('state')).toBe(base.state);
+      expect(searchParams.get('iss')).toBe(config.endpoints.issuer);
+      expect(searchParams.has('code')).toBe(false);
+    }
+    expect(grants.calls).toEqual([]);
+  });
+
   it('issues a code bound to the DPoP key and returns it with state and iss', async () => {
     let pending: PendingAuthorization | undefined;
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
@@ -1053,7 +1082,7 @@ describe('authorization endpoint', () => {
         ...config,
         environment: 'production' as const,
         extensionReleaseClient: true,
-        ...(enabled ? { extensionSelectedOrg: true as const } : {}),
+        extensionSelectedOrg: enabled ? (true as const) : undefined,
       },
     });
     const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
@@ -1225,7 +1254,7 @@ describe('authorization endpoint', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
     });
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
-    // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
+    // The kilo-web authorization is served with the Web sign-in.
     const deps = oauthDeps(grants.access, {
       config: { ...config, webBrowserSignIn: true },
       handoff: inOrg,

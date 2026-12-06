@@ -426,13 +426,47 @@ export const EmailSyncRequestSchema = z.strictObject({
   move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
+export const MembershipRepairSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('missing') }),
+  z.strictObject({ kind: z.literal('role'), source_version: SourceVersionSchema }),
+]);
+export type MembershipRepair = z.infer<typeof MembershipRepairSchema>;
+
 /** A membership was added, changed (`role`) or removed (`role: null`). */
 export const MembershipSyncRequestSchema = z.strictObject({
   ...AuthorityCommon,
   subject: SubjectSchema,
   app_organization_id: z.uuid(),
   role: OrgRoleSchema.nullable(),
+  repair: MembershipRepairSchema.optional(),
 });
+
+export const UTS_MEMBERSHIP_PROJECTION_PATH = '/internal/authority/membership-projection';
+export const UTS_MEMBERSHIP_PROJECTION_LIMIT = 64;
+export const MembershipProjectionRequestSchema = z.strictObject({
+  subject: SubjectSchema,
+  organization_ids: z.array(z.uuid().toLowerCase()).min(1).max(UTS_MEMBERSHIP_PROJECTION_LIMIT),
+});
+export type MembershipProjectionRequest = z.infer<typeof MembershipProjectionRequestSchema>;
+
+export const MembershipProjectionAnswerSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('absent') }),
+  z.strictObject({ outcome: z.literal('inactive') }),
+  z.strictObject({
+    outcome: z.literal('active'),
+    memberships: z
+      .array(
+        z.strictObject({
+          organization_id: z.uuid(),
+          role: OrgRoleSchema,
+          status: z.enum(['active', 'removed']),
+          source_version: SourceVersionSchema,
+        })
+      )
+      .max(UTS_MEMBERSHIP_PROJECTION_LIMIT),
+  }),
+]);
+export type MembershipProjectionAnswer = z.infer<typeof MembershipProjectionAnswerSchema>;
 
 /** The exact legacy credential removed by Web. No replacement credential is accepted here. */
 export const CredentialRemovalRequestSchema = z.strictObject({

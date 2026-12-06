@@ -5,10 +5,16 @@ jest.mock('@/lib/user/next-auth-options', () => ({
 }));
 
 const mockGetBrowserSessionState = jest.fn();
+const mockReadBrowserAuthority = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
   getBrowserSessionState: () => mockGetBrowserSessionState(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
 import { NextRequest } from 'next/server';
@@ -28,6 +34,7 @@ beforeEach(() => {
   servingDeployment();
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
   mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out' });
+  mockReadBrowserAuthority.mockReset().mockResolvedValue({ kind: 'initial' });
 });
 
 afterEach(() => {
@@ -78,6 +85,78 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(response.status).toBe(405);
     expect(response.headers.get('Allow')).toBe('POST');
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['callback/email', ['callback', 'email']],
+    ['signin/email', ['signin', 'email']],
+  ])('a retired sign-up magic link at %s returns a JSON restart', async (path, nextauth) => {
+    const response = await POST(
+      new NextRequest(`https://app.kilo.ai/api/auth/${path}`, {
+        method: 'POST',
+        headers: { origin: 'https://app.kilo.ai' },
+        body: new URLSearchParams({
+          token: 'fixture-token',
+          callbackUrl: '/users/after-sign-in?signup=true',
+        }),
+      }),
+      context(nextauth)
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ url: '/users/sign_up' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('a retired sign-up magic link navigation redirects to the create entry', async () => {
+    const callbackUrl = encodeURIComponent('/users/after-sign-in?signup=true');
+    const response = await GET(
+      new NextRequest(
+        `https://app.kilo.ai/api/auth/callback/email?token=fixture-token&callbackUrl=${callbackUrl}`
+      ),
+      context(['callback', 'email'])
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe('/users/sign_up');
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      'an ended authority',
+      'ended',
+      'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
+    ],
+    ['an unbound orphan authority', 'unbound', 'kilo-web-authority-fixture=value'],
+  ])('a retired sign-up magic link restarts from %s', async (_case, kind, cookie) => {
+    mockReadBrowserAuthority.mockResolvedValue({ kind });
+    const callbackUrl = '/users/after-sign-in?signup=true';
+    for (const method of ['GET', 'POST'] as const) {
+      const request =
+        method === 'GET'
+          ? new NextRequest(
+              `https://app.kilo.ai/api/auth/callback/email?token=fixture-token&callbackUrl=${encodeURIComponent(callbackUrl)}`,
+              { headers: { cookie } }
+            )
+          : new NextRequest('https://app.kilo.ai/api/auth/callback/email', {
+              method: 'POST',
+              headers: { origin: 'https://app.kilo.ai', cookie },
+              body: new URLSearchParams({ token: 'fixture-token', callbackUrl }),
+            });
+      const response =
+        method === 'GET'
+          ? await GET(request, context(['callback', 'email']))
+          : await POST(request, context(['callback', 'email']));
+      if (method === 'GET') {
+        expect(response.status).toBe(303);
+        expect(response.headers.get('location')).toBe('/users/sign_up');
+      } else {
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ url: '/users/sign_up' });
+      }
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
   });
 
   test('an unscoped sign-in is sent to the UTS entry with its callback path', async () => {

@@ -379,18 +379,13 @@ async function main() {
 
   const vars = {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
+    // `on` runs the selected-organization scenario; the explicit `off` mode runs the same flow
+    // with the issuer gate rolled back. The base run leaves both unset.
     ...(MOBILE_SELECTED
-      ? {
-          UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: MOBILE_MODE === 'on' ? 'on' : 'off',
-          HOME_WIDGET_GRANT_ENABLED: 'true',
-        }
+      ? { UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: MOBILE_MODE === 'on' ? 'on' : 'off' }
       : {}),
-    ...(MCP_SELECTED
-      ? {
-          UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
-          DEV_STS_JWKS_URL: `${WORKOS}/sts-jwks`,
-        }
-      : {}),
+    ...(MCP_SELECTED ? { UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on' } : {}),
+    ...(MCP_SELECTED ? { DEV_STS_JWKS_URL: `${WORKOS}/sts-jwks` } : {}),
     SIGNIN_APPLE_ENABLED: 'true',
     SIGNIN_APPLE_CLIENT_ID: 'e2e-apple',
     SIGNIN_APPLE_TEAM_ID: 'E2ETEAM',

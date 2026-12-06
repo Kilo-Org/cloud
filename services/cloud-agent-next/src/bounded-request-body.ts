@@ -16,7 +16,7 @@ export async function readBoundedRequestBodyBytes(
   return consumeBoundedRequestBodyBytes(request.clone(), maxBytes, deadlineMs);
 }
 
-function parseDeclaredContentLength(request: Request): number | 'invalid' | undefined {
+export function parseDeclaredContentLength(request: Request): number | 'invalid' | undefined {
   const raw = request.headers.get('Content-Length');
   if (raw === null) return undefined;
   const trimmed = raw.trim();

@@ -2047,6 +2047,41 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(JSON.stringify(stableCall)).not.toContain('sensitive-write-detail');
     });
 
+    it('does not log a status update when GitLab accepts a duplicate', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        repo_full_name: 'invented-org/invented-repo',
+        pr_number: 4242,
+        head_sha: 'invented-sha-7b21',
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'running' }));
+      mockSetCommitStatus.mockResolvedValueOnce('already-running');
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        sha: 'invented-sha-7b21',
+      });
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      const serialized = JSON.stringify(logExceptInTest.mock.calls);
+      expect(serialized).not.toContain('invented-org/invented-repo');
+      expect(serialized).not.toContain('4242');
+    });
+
     it('posts running for a migrated merge-commit head after the old commit ran', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({

@@ -31,7 +31,7 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
-import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/logout-cleanup';
+import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {

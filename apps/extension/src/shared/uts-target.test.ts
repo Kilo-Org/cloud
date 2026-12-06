@@ -86,4 +86,15 @@ describe('build target', () => {
     const fresh = await import('./uts-target');
     expect(fresh.UTS_TARGETS.production.apiBaseUrl).toBe('https://app.kilo.ai');
   });
+
+  it('never reads the local override in a production build that inherits it', async () => {
+    vi.resetModules();
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    vi.stubEnv('VITE_UTS_ISSUER', 'http://localhost:8800');
+    vi.stubEnv('VITE_KILO_API_BASE_URL', 'https://gateway.example.test');
+    const fresh = await import('./uts-target');
+    expect(fresh.UTS_TARGETS.dev.apiBaseUrl).toBe('http://localhost:3000');
+    expect(fresh.UTS_TARGETS.production.apiBaseUrl).toBe('https://app.kilo.ai');
+  });
 });

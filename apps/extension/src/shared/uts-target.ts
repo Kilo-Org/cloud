@@ -43,6 +43,7 @@ function pinnedTarget(environment: UtsEnvironment): UtsTarget {
    */
   const localIssuer = import.meta.env.VITE_UTS_ISSUER;
   if (
+    import.meta.env.MODE === 'e2e' &&
     environment === 'development' &&
     import.meta.env.VITE_EXTENSION_LOCAL_E2E === '1' &&
     localIssuer !== undefined &&

@@ -2318,16 +2318,18 @@ export const LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL = `
         AND pending.variant = case_run.variant
         AND pending.rep = case_run.rep
         AND pending.case_id = case_run.case_id
+        AND case_run.engine_identity = ?2
         AND ${recoverablePendingOutputPayloadSql('pending')})
 `;
 
 export async function readOrphanedRunningCaseGenerations(
   db: D1Database,
-  runId: string
+  runId: string,
+  currentEngineIdentity: string
 ): Promise<OrphanedRunningCaseGenerationRow[]> {
   const rows = await db
     .prepare(LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL)
-    .bind(runId)
+    .bind(runId, currentEngineIdentity)
     .all<OrphanedRunningCaseGenerationRow>();
   return rows.results;
 }
@@ -2387,6 +2389,7 @@ export const CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL = `
           AND pending.variant = case_run.variant
           AND pending.rep = case_run.rep
           AND pending.case_id = case_run.case_id
+          AND case_run.engine_identity = ?6
           AND ${recoverablePendingOutputPayloadSql('pending')})
   )
     AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
@@ -2467,6 +2470,8 @@ export function closeOrphanedSettledCaseRunStatements(
     settlementId: string;
     reason: string;
     targets: readonly OrphanedSettledCaseRunTarget[];
+    /** The engine recovery would use now; a retired engine's pending output is not recoverable. */
+    currentEngineIdentity: string;
     now?: number;
   }
 ): D1PreparedStatement[] {
@@ -2485,7 +2490,14 @@ export function closeOrphanedSettledCaseRunStatements(
   return [
     db
       .prepare(CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL)
-      .bind(input.runId, at, input.settlementId, targets, input.reason),
+      .bind(
+        input.runId,
+        at,
+        input.settlementId,
+        targets,
+        input.reason,
+        input.currentEngineIdentity
+      ),
     db
       .prepare(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)
       .bind(input.runId, at, input.settlementId, targets),
@@ -2537,6 +2549,7 @@ export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
             AND pending.variant = orphan.variant
             AND pending.rep = orphan.rep
             AND pending.case_id = orphan.case_id
+            AND orphan.engine_identity = ?3
             AND ${recoverablePendingOutputPayloadSql('pending')}
         )
     )
@@ -2546,9 +2559,13 @@ export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
 export async function completeSettledSchedulerRun(
   db: D1Database,
   runId: string,
+  currentEngineIdentity: string,
   now: number = Date.now()
 ): Promise<boolean> {
-  const result = await db.prepare(COMPLETE_SETTLED_SCHEDULER_RUN_SQL).bind(iso(now), runId).run();
+  const result = await db
+    .prepare(COMPLETE_SETTLED_SCHEDULER_RUN_SQL)
+    .bind(iso(now), runId, currentEngineIdentity)
+    .run();
   return (result.meta.changes ?? 0) > 0;
 }
 

@@ -4801,9 +4801,14 @@ function eligibleAttemptHasValidRow(
 async function closeOrphanedSettledCaseRuns(
   env: Env,
   runId: string,
-  deadLaneKeys: ReadonlySet<string>
+  deadLaneKeys: ReadonlySet<string>,
+  currentEngineIdentity: string
 ): Promise<void> {
-  const orphans = await readOrphanedRunningCaseGenerations(env.BENCH_DB, runId);
+  const orphans = await readOrphanedRunningCaseGenerations(
+    env.BENCH_DB,
+    runId,
+    currentEngineIdentity
+  );
   const targets = orphans
     .filter(row => deadLaneKeys.has(laneKey(row.model, row.variant, row.rep)))
     .map(row => ({
@@ -4828,6 +4833,7 @@ async function closeOrphanedSettledCaseRuns(
         settlementId,
         reason,
         targets: targets.slice(index, index + 50),
+        currentEngineIdentity,
       })
     );
     closed += results[0]?.meta.changes ?? 0;
@@ -4853,13 +4859,14 @@ async function completeSettledDeciderRun(
   env: Env,
   runId: string,
   initialized: boolean,
-  purpose: BenchmarkRunPurpose
+  purpose: BenchmarkRunPurpose,
+  currentEngineIdentity: string
 ): Promise<boolean> {
   if (!initialized) {
     await markRunCompleted(env.BENCH_DB, runId);
     return true;
   }
-  if (await completeSettledSchedulerRun(env.BENCH_DB, runId)) return true;
+  if (await completeSettledSchedulerRun(env.BENCH_DB, runId, currentEngineIdentity)) return true;
   const current = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
     .bind(runId)
     .first<{ status: string }>();
@@ -4884,6 +4891,9 @@ export async function finalizeRunIfComplete(
 ): Promise<void> {
   const enqueuedModels = state.models.filter(m => m.enqueued);
   const caseCount = expectedCaseCount(kind, state.router, state.measurementRevision);
+  // Recovery only recovers the current engine's pending outputs, so a generation built by a
+  // retired engine must never be kept open by one.
+  const currentEngineIdentity = computeEngineIdentity('decider', state.router);
 
   // The run finalizes once every lane is accounted for, so one dead lane no
   // longer wedges the run until the stale sweep.
@@ -5183,9 +5193,17 @@ export async function finalizeRunIfComplete(
       }
       await releaseProfileClaimsForEntries(env.BENCH_DB, runId, releasedPairs);
       if (accounting.initialized && deadLanes.length > 0) {
-        await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys);
+        await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys, currentEngineIdentity);
       }
-      if (!(await completeSettledDeciderRun(env, runId, accounting.initialized, state.purpose))) {
+      if (
+        !(await completeSettledDeciderRun(
+          env,
+          runId,
+          accounting.initialized,
+          state.purpose,
+          currentEngineIdentity
+        ))
+      ) {
         return;
       }
       console.log(
@@ -5301,9 +5319,17 @@ export async function finalizeRunIfComplete(
       return;
     }
     if (accounting.initialized && deadLanes.length > 0) {
-      await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys);
+      await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys, currentEngineIdentity);
     }
-    if (!(await completeSettledDeciderRun(env, runId, accounting.initialized, state.purpose))) {
+    if (
+      !(await completeSettledDeciderRun(
+        env,
+        runId,
+        accounting.initialized,
+        state.purpose,
+        currentEngineIdentity
+      ))
+    ) {
       return;
     }
     console.log(

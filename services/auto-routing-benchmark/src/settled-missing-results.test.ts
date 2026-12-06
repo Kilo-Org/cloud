@@ -8,7 +8,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { COUNT_CASE_RESULTS_BY_LANE_SQL } from './db';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   CLOSE_DISCARDED_CASE_RUN_SQL,
@@ -82,9 +81,11 @@ function insertRun(options: {
   purpose?: 'platform' | 'user';
   models?: readonly string[];
   marker?: boolean;
+  engineIdentity?: string;
 }): string {
   const runId = options.runId ?? RUN_ID;
   const purpose = options.purpose ?? 'platform';
+  const engineIdentity = options.engineIdentity ?? ENGINE;
   sqlite
     .prepare(
       `INSERT INTO benchmark_runs (
@@ -93,7 +94,7 @@ function insertRun(options: {
         measurement_revision, admission_marker
       ) VALUES (?, 'efficient', 'decider', ?, 'running', ?, 0.7, 3, 4, 1, ?, 'bot', 'org', ?, ?)`
     )
-    .run(runId, purpose, NOW, ENGINE, ACTIVE_MEASUREMENT_REVISION, 'admitted:test');
+    .run(runId, purpose, NOW, engineIdentity, ACTIVE_MEASUREMENT_REVISION, 'admitted:test');
   for (const model of options.models ?? MODELS) {
     sqlite
       .prepare("INSERT INTO run_models (run_id, model, variant, enqueued) VALUES (?, ?, '', 1)")
@@ -107,7 +108,7 @@ function insertRun(options: {
       )
       .run(
         model,
-        ENGINE,
+        engineIdentity,
         runId,
         NOW,
         NOW,
@@ -221,6 +222,59 @@ function hookAfterQuery(base: D1Database, sqlText: string, hook: () => void): D1
 }
 
 /**
+ * Wraps one query: the first `all()` runs `hook` after returning its rows, every prepare of
+ * that exact text is counted, and so is the atomic snapshot batch (the batch that reads it
+ * without the reconciliation insert). Later prepares return the unwrapped statement so the
+ * batch keeps working.
+ */
+function hookAfterFirstCountedQuery(
+  base: D1Database,
+  sqlText: string,
+  hook: () => void
+): { db: D1Database; prepared: () => number; snapshotBatches: () => number } {
+  let prepared = 0;
+  let snapshotBatches = 0;
+  let fired = false;
+  const texts = new WeakMap<D1PreparedStatement, string>();
+  const prepare = (sql: string) => {
+    const statement = base.prepare(sql);
+    texts.set(statement, sql);
+    const bind = statement.bind.bind(statement);
+    statement.bind = (...values: unknown[]) => {
+      const bound = bind(...values);
+      texts.set(bound, sql);
+      if (sql !== sqlText) return bound;
+      prepared += 1;
+      if (fired) return bound;
+      return {
+        ...bound,
+        all: async (...args: unknown[]) => {
+          const result = await (bound.all as (...a: unknown[]) => Promise<unknown>)(...args);
+          if (!fired) {
+            fired = true;
+            hook();
+          }
+          return result;
+        },
+      } as D1PreparedStatement;
+    };
+    return statement;
+  };
+  const batch = async (statements: D1PreparedStatement[]) => {
+    const sqls = statements.map(statement => texts.get(statement));
+    if (sqls.includes(sqlText) && !sqls.includes(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)) {
+      snapshotBatches += 1;
+    }
+    return base.batch(statements);
+  };
+  return {
+    db: { ...base, prepare, batch } as D1Database,
+    prepared: () => prepared,
+    snapshotBatches: () => snapshotBatches,
+  };
+}
+
+/**
  * Wraps a D1 binding: the first `db.batch` after `sqlText` was prepared runs `hook` before
  * the batch executes, moving a concurrent write into the transaction's own window.
  */
@@ -254,6 +308,7 @@ function insertCaseRun(input: {
   generation: number;
   executorRunId: string;
   executorToken: string;
+  engineIdentity?: string;
 }): void {
   sqlite
     .prepare(
@@ -263,7 +318,7 @@ function insertCaseRun(input: {
       ) VALUES (?, ?, '', 0, ?, 'running', ?, ?, ?, 0, 0, ?, ?)`
     )
     .run(
-      ENGINE,
+      input.engineIdentity ?? ENGINE,
       input.model,
       input.caseId,
       input.generation,
@@ -274,7 +329,11 @@ function insertCaseRun(input: {
     );
 }
 
-function caseRun(model: string, caseId: string): Record<string, unknown> | undefined {
+function caseRun(
+  model: string,
+  caseId: string,
+  engineIdentity: string = ENGINE
+): Record<string, unknown> | undefined {
   return sqlite
     .prepare(
       `SELECT status, generation, executor_run_id, executor_token, result_usable,
@@ -282,10 +341,15 @@ function caseRun(model: string, caseId: string): Record<string, unknown> | undef
       FROM benchmark_case_runs WHERE engine_identity = ? AND model = ? AND variant = ''
         AND rep = 0 AND case_id = ?`
     )
-    .get(ENGINE, model, caseId);
+    .get(engineIdentity, model, caseId);
 }
 
-function insertPayer(input: { model: string; caseId: string; generation: number }): void {
+function insertPayer(input: {
+  model: string;
+  caseId: string;
+  generation: number;
+  engineIdentity?: string;
+}): void {
   sqlite
     .prepare(
       `INSERT INTO benchmark_case_payers (
@@ -293,7 +357,7 @@ function insertPayer(input: { model: string; caseId: string; generation: number 
         request_id, status, reason, created_at, updated_at
       ) VALUES (?, ?, '', 0, ?, ?, 'user', 'user-1', 'request-1', 'eligible', NULL, ?, ?)`
     )
-    .run(ENGINE, input.model, input.caseId, input.generation, NOW, NOW);
+    .run(input.engineIdentity ?? ENGINE, input.model, input.caseId, input.generation, NOW, NOW);
 }
 
 function insertRequest(): void {
@@ -309,7 +373,12 @@ function insertRequest(): void {
     .run(ENGINE, NOW, NOW, NOW);
 }
 
-function insertRequestCase(input: { model: string; caseId: string; generation: number }): void {
+function insertRequestCase(input: {
+  model: string;
+  caseId: string;
+  generation: number;
+  engineIdentity?: string;
+}): void {
   sqlite
     .prepare(
       `INSERT INTO paid_benchmark_request_cases (
@@ -317,10 +386,15 @@ function insertRequestCase(input: { model: string; caseId: string; generation: n
         covered_by_kilo, charged_microdollars, reason, updated_at
       ) VALUES ('request-1', ?, ?, '', 0, ?, 'queued', ?, 0, 0, NULL, ?)`
     )
-    .run(ENGINE, input.model, input.caseId, input.generation, NOW);
+    .run(input.engineIdentity ?? ENGINE, input.model, input.caseId, input.generation, NOW);
 }
 
-function insertModelRequest(input: { model: string; caseId: string; generation: number }): void {
+function insertModelRequest(input: {
+  model: string;
+  caseId: string;
+  generation: number;
+  engineIdentity?: string;
+}): void {
   sqlite
     .prepare(
       `INSERT INTO paid_model_requests (
@@ -328,7 +402,7 @@ function insertModelRequest(input: { model: string; caseId: string; generation: 
         platform_covered, created_at, updated_at
       ) VALUES ('mr-1', ?, ?, '', 0, ?, ?, 'used', 0, ?, ?)`
     )
-    .run(ENGINE, input.model, input.caseId, input.generation, NOW, NOW);
+    .run(input.engineIdentity ?? ENGINE, input.model, input.caseId, input.generation, NOW, NOW);
 }
 
 function insertAttemptUsage(input: { model: string; caseId: string; generation: number }): void {
@@ -537,14 +611,24 @@ describe('settled scheduler lanes missing case results (production migrations)',
     insertChunk(runId, 'vendor/racing', 0, ['case-a'], 'completed');
     insertChunk(runId, 'vendor/racing', 1, ['case-b'], 'completed');
     insertCaseResult(runId, 'vendor/racing', 'case-a');
-    // The plain accounting pass sees one row; the result lands right after that read and
-    // before the snapshot batch, exactly like a concurrent chunk completion.
-    env.BENCH_DB = hookAfterQuery(env.BENCH_DB, COUNT_CASE_RESULTS_BY_LANE_SQL, () => {
-      insertCaseResult(runId, 'vendor/racing', 'case-b');
-    });
+    // The plain accounting pass sees one missing scheduled slot; the late result lands right
+    // after that read and before the snapshot batch, exactly like a concurrent completion.
+    const hooked = hookAfterFirstCountedQuery(
+      env.BENCH_DB,
+      LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
+      () => {
+        insertCaseResult(runId, 'vendor/racing', 'case-b');
+      }
+    );
+    env.BENCH_DB = hooked.db;
 
     await dispatchScheduler(env);
 
+    // The load read one missing slot, then the atomic snapshot batch (no reconciliation
+    // insert) re-read it and saw zero: the snapshot really ran after the late result instead
+    // of trusting the stale accounting.
+    expect(hooked.snapshotBatches()).toBe(1);
+    expect(hooked.prepared()).toBeGreaterThanOrEqual(2);
     expect(profile('vendor/racing')).toMatchObject({ status: 'ready', run_id: runId });
     expect(laneFailures(runId)).toEqual([]);
     expect(emitted('benchmark_settled_lane_missing_results')).toEqual([]);
@@ -851,6 +935,82 @@ describe('settled scheduler lanes missing case results (production migrations)',
     ).toEqual({ status: 'queued' });
     expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([]);
     // A recoverable generation never blocks completion; recovery grades it afterwards.
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('closes a retired-engine generation whose pending output recovery would skip', async () => {
+    const retiredEngine = 'retired-engine-v1';
+    const runId = insertRun({ models: ['vendor/retired'], engineIdentity: retiredEngine });
+    insertChunk(runId, 'vendor/retired', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/retired', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/retired', 'case-a');
+    insertCaseRun({
+      model: 'vendor/retired',
+      caseId: 'case-b',
+      generation: 2,
+      executorRunId: runId,
+      executorToken: 'tok-retired',
+      engineIdentity: retiredEngine,
+    });
+    // Looks recoverable, but recovery only reads the current engine's pending outputs.
+    insertPendingOutput({
+      runId,
+      model: 'vendor/retired',
+      caseId: 'case-b',
+      payload: {
+        result: {
+          text: '',
+          exitCode: 0,
+          durationMs: 1,
+          costUsd: 0,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          eventCount: 0,
+          lastEventTypes: [],
+          timedOut: false,
+          stderrTail: '',
+        },
+        retried: false,
+      },
+    });
+    insertPayer({
+      model: 'vendor/retired',
+      caseId: 'case-b',
+      generation: 2,
+      engineIdentity: retiredEngine,
+    });
+    insertRequest();
+    insertRequestCase({
+      model: 'vendor/retired',
+      caseId: 'case-b',
+      generation: 2,
+      engineIdentity: retiredEngine,
+    });
+
+    await dispatchScheduler(env);
+
+    // The retired engine's pending output can never be graded, so the generation closes
+    // instead of stranding a `running` case run across the engine rollover.
+    expect(caseRun('vendor/retired', 'case-b', retiredEngine)).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+      executor_run_id: runId,
+      executor_token: 'tok-retired',
+      generation: 2,
+      result_usable: 0,
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/retired'`)
+        .get()
+    ).toEqual({ status: 'closed' });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/retired'`)
+        .get()
+    ).toEqual({ status: 'failed' });
     expect(runStatus(runId)).toBe('completed');
   });
 

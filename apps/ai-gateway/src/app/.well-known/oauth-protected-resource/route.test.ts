@@ -4,11 +4,6 @@ import {
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
 } from '@kilocode/uts-contracts';
 
-const discovery = {
-  KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
-  KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
-};
-
 const environments = [
   {
     name: 'production',
@@ -41,7 +36,6 @@ test.each(environments)(
   async ({ env, origin, issuer, stsUrl }) => {
     jest.replaceProperty(process, 'env', {
       NODE_ENV: 'test',
-      ...discovery,
       ...env,
       STS_URL: stsUrl,
     });
@@ -64,7 +58,6 @@ test.each(environments)(
   async ({ env, origin, issuer, stsUrl }) => {
     jest.replaceProperty(process, 'env', {
       NODE_ENV: 'test',
-      ...discovery,
       ...env,
       STS_URL: stsUrl,
     });
@@ -93,14 +86,12 @@ test.each(environments)(
   async ({ env, origin, stsUrl }) => {
     jest.replaceProperty(process, 'env', {
       NODE_ENV: 'test',
-      ...discovery,
       ...env,
       STS_URL: stsUrl,
     });
     await jest.isolateModulesAsync(async () => {
       const { GET } = await import('./[...resource]/route');
       for (const path of [
-        '/api/v1/systemone',
         '/api/v1/internal/benchmark/case-inference',
         '/api/v1/chat',
         '/api/v1/chat/completions/',
@@ -118,17 +109,11 @@ test.each(environments)(
 );
 
 test.each([
-  { name: 'discovery is unset', env: { KILO_GATEWAY_OAUTH_DISCOVERY: undefined } },
-  {
-    name: 'the gateway only accepts legacy tokens',
-    env: { KILO_GATEWAY_BEARER_ACCEPT: 'legacy-only' },
-  },
   { name: 'an unrecognized preview is serving', env: { VERCEL_TARGET_ENV: 'preview' } },
   { name: 'the STS issuer is wrong for staging', env: {}, stsUrl: 'https://sts.kiloapps.io' },
 ])('does not advertise OAuth when $name', async ({ env, stsUrl }) => {
   jest.replaceProperty(process, 'env', {
     NODE_ENV: 'test',
-    ...discovery,
     VERCEL: '1',
     VERCEL_ENV: 'preview',
     VERCEL_TARGET_ENV: 'staging',

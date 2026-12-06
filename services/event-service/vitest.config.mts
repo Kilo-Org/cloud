@@ -14,7 +14,7 @@ export default defineConfig({
         // Route tests run production, which reads NEXTAUTH_SECRET only through the STS binding;
         // a route test defines its own binding. Pin WORKER_ENV, since a local .dev.vars
         // (`development`) would otherwise override the wrangler var and read the Secrets Store.
-        bindings: { WORKER_ENV: 'production', USER_BEARER_ACCEPT: 'legacy-only' },
+        bindings: { WORKER_ENV: 'production' },
         serviceBindings: {
           EVENT_SERVICE_SELF: kCurrentWorker,
           // The wrangler config binds the deployed `sts`; tests resolve that name to the stub.

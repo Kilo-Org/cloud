@@ -112,7 +112,6 @@ async function app() {
 async function env(overrides: Partial<Env> = {}) {
   const feed = (await fixture).feed;
   return {
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: feed,
     HYPERDRIVE: { connectionString: 'postgres://fixture' },

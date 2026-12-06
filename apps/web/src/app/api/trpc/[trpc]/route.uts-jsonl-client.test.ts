@@ -38,10 +38,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { TRPCClientError, createTRPCClient, httpBatchStreamLink } from '@trpc/client';
 import { GET as trpcGet } from './route';
 import type { RootRouter } from '@/routers/root-router';
-import {
-  KILO_API_BEARER_ACCEPT_ENV,
-  KILO_API_UTS_SCOPES,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
   UTS_FIXTURE_ISSUER,
@@ -60,14 +57,12 @@ import type { User } from '@kilocode/db/schema';
 
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
 });
 
 beforeEach(() => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({
@@ -86,8 +81,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
   delete process.env.UTS_BROWSER_SESSIONS;
 });
 
@@ -216,31 +209,24 @@ function legacyTokenWithAudience(user: User, aud: string | string[]): string {
 }
 
 describe('a legacy token with an audience the route does not accept (JSONL)', () => {
-  describe.each([
-    ['the default mode', undefined],
-    ['legacy-and-uts', 'legacy-and-uts'],
-  ])('%s', (_label, mode) => {
-    test('answers HTTP 200 and streams a per-call UNAUTHORIZED with authRequired', async () => {
-      if (mode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-      else process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
-      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-      const token = legacyTokenWithAudience(user, 'kilo-gateway');
+  test('answers HTTP 200 and streams a per-call UNAUTHORIZED with authRequired', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const token = legacyTokenWithAudience(user, 'kilo-gateway');
 
-      const responses: Response[] = [];
-      const stream = client({ authorization: `Bearer ${token}` }, response => {
-        responses.push(response);
-      });
-      const error = await refusalOf(stream.user.getMe.query());
-
-      // The ordinary AuthContextError keeps the stream's 200; the refusal is the call's own 401.
-      expect(responses).toHaveLength(1);
-      expect(responses[0]?.status).toBe(200);
-      expect(responses[0]?.headers.get('www-authenticate')).toBeNull();
-      expect(error.data?.code).toBe('UNAUTHORIZED');
-      expect(error.data?.httpStatus).toBe(401);
-      expect(error.data?.authRequired).toBe(true);
-      expect(error.data?.bearerRefusal).toBeUndefined();
-      expect(mockVerifierState).not.toHaveBeenCalled();
+    const responses: Response[] = [];
+    const stream = client({ authorization: `Bearer ${token}` }, response => {
+      responses.push(response);
     });
+    const error = await refusalOf(stream.user.getMe.query());
+
+    // The ordinary AuthContextError keeps the stream's 200; the refusal is the call's own 401.
+    expect(responses).toHaveLength(1);
+    expect(responses[0]?.status).toBe(200);
+    expect(responses[0]?.headers.get('www-authenticate')).toBeNull();
+    expect(error.data?.code).toBe('UNAUTHORIZED');
+    expect(error.data?.httpStatus).toBe(401);
+    expect(error.data?.authRequired).toBe(true);
+    expect(error.data?.bearerRefusal).toBeUndefined();
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });

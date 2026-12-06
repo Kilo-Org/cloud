@@ -34,7 +34,6 @@ import { readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
-  userBearerAcceptance,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -108,7 +107,7 @@ type Authentication =
   | { status: 'refused'; response: Response };
 
 function userBearerEnv(env: ExportEnv): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
@@ -185,10 +184,8 @@ async function authenticatedUserId(
   const token = extractBearerToken(request.headers.get('authorization'));
 
   let userId: string | null;
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
   const decision =
-    legacyOnly || route === null
+    route === null
       ? ({ kind: 'legacy' } as const)
       : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
   if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
@@ -282,12 +279,8 @@ export default {
     if (request.method === 'GET' && url.pathname === '/health') {
       return Response.json({ ok: true, service: 'user-data-export' });
     }
-    // RFC 9728 metadata, named by every UTS 401 challenge; absent while the Worker admits no UTS.
-    if (
-      request.method === 'GET' &&
-      url.pathname === RESOURCE_METADATA_PATH &&
-      userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true
-    ) {
+    // RFC 9728 metadata, named by every UTS 401 challenge.
+    if (request.method === 'GET' && url.pathname === RESOURCE_METADATA_PATH) {
       return userDataExportGate.metadata(userBearerEnv(env));
     }
     if (request.method === 'GET' && url.pathname === serviceReceiver.metadataPath) {

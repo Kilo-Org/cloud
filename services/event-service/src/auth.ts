@@ -101,7 +101,6 @@ export async function authenticateToken(
 }
 
 export type BearerAuthEnv = AuthEnv & {
-  USER_BEARER_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
 };
 
@@ -114,9 +113,8 @@ export type BearerAuthResult =
   | { outcome: 'refused'; response: Response };
 
 /**
- * The bearer of `POST /connect-ticket`, by `USER_BEARER_ACCEPT` (default `legacy-only`): the legacy
- * Kilo JWT, or a UTS access token for `event-service:events.subscribe` whose account still exists
- * and is not blocked. A legacy failure stays `unauthorized` and a legacy dependency failure still
+ * The bearer of `POST /connect-ticket`: the legacy Kilo JWT, or a UTS access token for
+ * `event-service:events.subscribe` whose account still exists and is not blocked. A legacy failure stays `unauthorized` and a legacy dependency failure still
  * throws, as before.
  */
 export async function authenticateBearer(
@@ -132,7 +130,7 @@ export async function authenticateBearer(
   options.onStage?.('bearer_gate');
   const decision = await gate.decide(
     token,
-    { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED },
+    { environment: env.WORKER_ENV, feed: env.UTS_FEED },
     'connectTicket',
     promise => ctx?.waitUntil(promise)
   );

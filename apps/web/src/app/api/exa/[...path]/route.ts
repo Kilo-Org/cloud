@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import {
-  KILO_API_UTS_SCOPES,
-  kiloApiBearerAcceptance,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -128,8 +125,7 @@ type UtsAdmission = { requestHeaders: Headers; organizationId: string | undefine
  * bearer family is decided first, so a UTS bearer, even one this server cannot verify, never
  * reaches the legacy verifier under its gateway audience. A UTS bearer's own organization header
  * is removed here: the shared gate refuses it on a personal route, and this route applies the
- * legacy membership check to the verified subject instead. After that, any request the configured
- * mode refuses to the legacy family (or does not configure) takes the UTS gate.
+ * legacy membership check to the verified subject instead.
  */
 function utsAdmissionFor(
   request: NextRequest,
@@ -137,16 +133,11 @@ function utsAdmissionFor(
 ): UtsAdmission | null {
   if (exaPath !== UTS_ADMITTED_PATH) return null;
   const token = extractBearerToken(request.headers.get('authorization'));
-  if (token !== null && kiloApiBearerFamily(token) === 'uts') {
-    const requestHeaders = new Headers(request.headers);
-    const organizationId = requestHeaders.get(ORGANIZATION_ID_HEADER) ?? undefined;
-    requestHeaders.delete(ORGANIZATION_ID_HEADER);
-    return { requestHeaders, organizationId };
-  }
-  const acceptance = kiloApiBearerAcceptance();
-  return acceptance === null || !acceptance.legacy
-    ? { requestHeaders: new Headers(request.headers), organizationId: undefined }
-    : null;
+  if (token === null || kiloApiBearerFamily(token) !== 'uts') return null;
+  const requestHeaders = new Headers(request.headers);
+  const organizationId = requestHeaders.get(ORGANIZATION_ID_HEADER) ?? undefined;
+  requestHeaders.delete(ORGANIZATION_ID_HEADER);
+  return { requestHeaders, organizationId };
 }
 
 export async function POST(request: NextRequest) {
@@ -159,12 +150,7 @@ export async function POST(request: NextRequest) {
     organizationId: authOrganizationId,
   } = await getUserFromAuth(
     utsAdmission === null
-      ? {
-          adminOnly: false,
-          expectedAudience: KILO_GATEWAY_AUDIENCE,
-          ...(exaPath === UTS_ADMITTED_PATH &&
-            kiloApiBearerAcceptance()?.singleLegacyAudience && { singleLegacyAudience: true }),
-        }
+      ? { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }
       : {
           adminOnly: false,
           uts: {

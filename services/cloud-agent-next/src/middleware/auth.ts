@@ -15,7 +15,6 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
-  userBearerAcceptance,
   userBearerFamily,
   type UserBearerEnv,
   type UtsUserRoute,
@@ -333,7 +332,7 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
 }
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
@@ -461,9 +460,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.set('hostedTenant', hosted.tenant);
         return next();
       }
-      const mode = c.env.USER_BEARER_ACCEPT;
-      const acceptance = userBearerAcceptance(mode);
-      const utsEnabled = acceptance !== null && acceptance.uts;
+      // UTS admission is unconditional: the receiver-level acceptance switch is gone.
+      const utsEnabled = true;
       if (utsEnabled && authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }
@@ -727,18 +725,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
-        (acceptance === null || acceptance.uts) &&
-        (kiloApiRoute !== null ||
-          personalDelete !== null ||
-          scopedDelete ||
-          (c.req.method === 'GET' &&
-            (readRoute !== null ||
-              pendingInteractionsReadRoute ||
-              previewOptionsReadRoute ||
-              offersRead ||
-              messageResultRead ||
-              personalRoute !== null ||
-              environmentBuildRead !== undefined)))
+        kiloApiRoute !== null ||
+        personalDelete !== null ||
+        scopedDelete ||
+        (c.req.method === 'GET' &&
+          (readRoute !== null ||
+            pendingInteractionsReadRoute ||
+            previewOptionsReadRoute ||
+            offersRead ||
+            messageResultRead ||
+            personalRoute !== null ||
+            environmentBuildRead !== undefined))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -876,7 +873,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // Once this deployment accepts UTS, a UTS credential is accepted only by a route in the gate:
       // never read the legacy secret or run the legacy verifier for one. `uts-only` refuses every
       // other bearer the same way. `legacy-only` keeps its byte-identical legacy path.
-      if (acceptance !== null && ((acceptance.uts && family === 'uts') || !acceptance.legacy)) {
+      if (family === 'uts') {
         logger.withFields({ reason: 'not_admitted' }).warn('Scoped token refused');
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }

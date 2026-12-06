@@ -60,6 +60,14 @@ vi.mock('../../../notifications/src/lib/expo-push', async importOriginal => ({
   sendPushNotifications: vi.fn(),
 }));
 
+// The relay drains a queued CLI frame after a scheduler wait; tests deliver immediately.
+beforeEach(() => {
+  vi.stubGlobal('scheduler', { wait: async () => undefined });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 const sessionIngestMocks = vi.hoisted(() => ({
   resetAttentionStatusOnCliDisconnect: vi.fn(async () => undefined),
   claimSessionReadyPush: vi.fn(async () => undefined),
@@ -280,7 +288,15 @@ function getCorrelationId(cliWs: MockWS, callIndex = 0): string {
 function setup(env: Partial<Env> = {}) {
   const mockCtx = createMockCtx();
   const ctx = mockCtx.build();
-  const doInstance = new UserConnectionDO(ctx as never, env as Env);
+  // The relay fence is mocked at the module boundary, so a connection string satisfies the
+  // queued event path without a database.
+  const doInstance = new UserConnectionDO(
+    ctx as never,
+    {
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      ...env,
+    } as Env
+  );
   return { doInstance, ctx, mockCtx };
 }
 
@@ -295,7 +311,6 @@ describe('UTS CLI relay authorization', () => {
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
       WORKER_ENV: 'development',
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: fixture.feed,
     });
     const db = drizzle(async () => ({ rows: [] }));
@@ -553,8 +568,6 @@ describe('UTS CLI relay authorization', () => {
     vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     });
     const cli = createMockWs(['cli', 'uts-cli'], {
       role: 'cli',
@@ -979,7 +992,6 @@ describe('UserConnectionDO', () => {
     it('closes a revoked UTS viewer even without an incoming viewer frame', async () => {
       const fixture = await createUtsFixture();
       const { doInstance, mockCtx } = setup({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       });
@@ -1009,7 +1021,6 @@ describe('UserConnectionDO', () => {
     it('serves a UTS-scoped subscription socket frames but never commands, and ends it with its grant', async () => {
       const fixture = await createUtsFixture();
       const { doInstance, mockCtx } = setup({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       });
@@ -1079,7 +1090,6 @@ describe('UserConnectionDO', () => {
         const issuedAt = Math.floor(start / 1000);
         const expiresAt = issuedAt + expiresIn;
         const socket = setup({
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
           WORKER_ENV: 'production',
           UTS_FEED: fixture.feed,
         });
@@ -7687,14 +7697,11 @@ describe('UserConnectionDO', () => {
 
       sendHeartbeat(doInstance, cliWs, [makeSession('ses_catch', 'idle', 'Old Title')]);
       await flushAsync();
+      // Unmarked entries carry no verified tenant or title, so they are deferred, not replayed.
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_catch',
-        title: 'New Title',
-      });
+      expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_catch')).toBe(true);
 
       cliWs.send.mockClear();
@@ -7730,11 +7737,7 @@ describe('UserConnectionDO', () => {
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_wu',
-        title: 'Catch Up Title',
-      });
+      expect(reEmits).toHaveLength(0);
     });
 
     it('prunes rename entries older than TTL and does not re-emit them', async () => {
@@ -7780,11 +7783,7 @@ describe('UserConnectionDO', () => {
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_fresh',
-        title: 'Within TTL',
-      });
+      expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_fresh')).toBe(true);
     });
   });

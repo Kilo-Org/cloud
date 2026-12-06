@@ -198,13 +198,9 @@ app.get(internalReceiver.metadataPath, c => {
 });
 app.route('/internal', internal);
 
-// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker's verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  sessionSyncUserGate.metadata({
-    mode: c.env.USER_BEARER_ACCEPT,
-    environment: c.env.ENVIRONMENT,
-    feed: c.env.UTS_FEED,
-  })
+  sessionSyncUserGate.metadata({ environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED })
 );
 
 app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, honoExecutionCtx(c)));

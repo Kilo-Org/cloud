@@ -777,7 +777,6 @@ describe('POST /api/pages-auth/exchange', () => {
         },
       };
       mockUtsTransport.mockReturnValue(configured);
-      process.env.PAGES_DEV_UTS_AUTH = 'true';
     });
 
     function claims(overrides: Record<string, unknown> = {}) {
@@ -805,11 +804,8 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(mockedFindUserById).not.toHaveBeenCalled();
     }
 
-    test('is off when unset and requires the deployment secret before reaching the verifier', async () => {
+    test('requires the deployment secret before reaching the verifier', async () => {
       const token = await issuer.token(claims());
-      delete process.env.PAGES_DEV_UTS_AUTH;
-      await expectInvalidToken(await exchangeUts(token));
-      process.env.PAGES_DEV_UTS_AUTH = 'true';
       const response = await exchangeUts(token, SECRET);
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: 'invalid_client' });

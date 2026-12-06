@@ -20,6 +20,7 @@
  * via the store's `refuse` transition (never a permanent account detach).
  */
 import { withTimeout } from '@kilocode/worker-utils';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
@@ -894,7 +895,8 @@ export type CaseInferenceBindings = {
   KILO_WEB_API_BASE_URL: string;
   BENCHMARK_CASE_GATEWAY_AUTH?: string;
   STS?: NonNullable<Env['STS']>;
-};
+  STS_ENVIRONMENT?: string;
+} & WebInternalAuthEnv;
 
 function selectedModelRequest(
   results: D1Result<unknown>[] | undefined

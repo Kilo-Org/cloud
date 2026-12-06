@@ -34,10 +34,9 @@ export const kiloChatUserGate = createUtsUserGate({
 });
 
 /**
- * Public HTTP auth for kilo-chat — humans only. Which bearer families it takes is
- * `USER_BEARER_ACCEPT` (default `legacy-only`): a legacy Kilo JWT verified with NEXTAUTH_SECRET
- * against the account's current pepper, or a UTS access token for `kilo-chat:chat.use` from this
- * environment's issuer. A UTS caller must still name an existing, unblocked account; conversation
+ * Public HTTP auth for kilo-chat — humans only. It accepts both bearer families: a legacy Kilo
+ * JWT verified with NEXTAUTH_SECRET against the account's current pepper, or a UTS access token
+ * for `kilo-chat:chat.use` from this environment's issuer. A UTS caller must still name an existing, unblocked account; conversation
  * membership and sandbox ownership stay with the routes.
  *
  * Bots (kiloclaw sandboxes) reach the bot surface via this Worker's RPC
@@ -50,7 +49,7 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
     const ctx = honoExecutionCtx(c);
     const decision = await gate.decide(
       token,
-      { mode: c.env.USER_BEARER_ACCEPT, environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED },
+      { environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED },
       'chat',
       promise => ctx?.waitUntil(promise)
     );

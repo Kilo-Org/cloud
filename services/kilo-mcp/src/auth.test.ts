@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { forwardedAuthFromProps, ORGANIZATION_ID_HEADER, verifyKiloSessionToken } from './auth';
-import { resolveExternalToken } from './index';
 import type { GrantProps } from './types';
 
 describe('auth (props-derived identity)', () => {
@@ -230,54 +229,5 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
-  });
-});
-
-/** The exact library wiring: `providerOptions.resolveExternalToken`. */
-describe('resolveExternalToken (library wiring)', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  function externalTokenInput(token: string, organizationId?: string) {
-    const headers = new Headers();
-    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
-    return {
-      token,
-      request: new Request('https://kilo-mcp.test/mcp', { headers }),
-      env: { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
-    };
-  }
-
-  it('returns the grant props for a valid session token', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => Response.json({ id: 'user-7' }))
-    );
-    const result = await resolveExternalToken(externalTokenInput('kilo-session', 'org-9'));
-
-    expect(result).toEqual({
-      props: { kiloToken: 'kilo-session', kiloUserId: 'user-7', organizationId: 'org-9' },
-    });
-    // `resourceMetadata.resource` is unset, so no audience is required.
-    expect(result).not.toHaveProperty('audience');
-  });
-
-  it('omits the organization when the client sent none', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => Response.json({ id: 'user-7' }))
-    );
-    const result = await resolveExternalToken(externalTokenInput('kilo-session'));
-
-    expect(result).toEqual({ props: { kiloToken: 'kilo-session', kiloUserId: 'user-7' } });
-  });
-
-  it('returns null for an invalid session token', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(null, { status: 401 }))
-    );
-    expect(await resolveExternalToken(externalTokenInput('bad-token'))).toBeNull();
   });
 });

@@ -1,8 +1,7 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
-import { KILO_API_BEARER_ACCEPT_ENV } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
   UTS_FIXTURE_ISSUER,
@@ -130,14 +129,12 @@ let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 let user: User;
 let organization: { id: string };
-const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_INDEXING_SCOPES));
 });
 
 beforeEach(async () => {
-  process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   currentHeaders = new Headers();
   mockVerifierState.mockReset();
@@ -158,11 +155,6 @@ beforeEach(async () => {
   );
   for (const list of Object.values(mockStorageCalls)) list.length = 0;
   mockUploaded.clear();
-});
-
-afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
 });
 
 async function token(scope: string, org?: string): Promise<string> {
@@ -525,10 +517,8 @@ describe('code-indexing UTS admission', () => {
   });
 });
 
-describe('code-indexing UTS admission is off by default', () => {
-  test('legacy-only mode never verifies the indexing scopes', async () => {
-    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
-
+describe('code-indexing UTS admission with no selector', () => {
+  test('verifies the indexing scopes on the route', async () => {
     const response = await enabledGet(
       enabledRequest(
         `?organizationId=${organization.id}`,
@@ -536,7 +526,7 @@ describe('code-indexing UTS admission is off by default', () => {
       )
     );
 
-    expect(response.status).toBe(401);
-    expect(mockVerifierState).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(mockVerifierState).toHaveBeenCalled();
   });
 });

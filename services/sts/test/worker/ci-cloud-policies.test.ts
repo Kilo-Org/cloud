@@ -465,7 +465,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     });
   });
 
-  it('requires the direct cloud-agent-e2e job to name its workflow file', async () => {
+  it('accepts the direct cloud-agent-e2e job by its workflow file, not job_workflow_ref', async () => {
     expect(policyIndex.get('production', 'ci-cloud-agent-e2e')?.identity).toMatchObject({
       directWorkflow: true,
     });
@@ -475,7 +475,16 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
       'cloud-agent-e2e.yml',
       'workflow_dispatch'
     );
-    expect(await verify(withoutJobWorkflow)).toMatchObject({ status: 'denied' });
+    expect(await verify(withoutJobWorkflow)).toMatchObject({
+      status: 'verified',
+      workload: 'ci-cloud-agent-e2e',
+    });
+
+    const { workflow_ref: _workflowRef, ...withoutWorkflow } = withoutJobWorkflow;
+    expect(await verify(withoutWorkflow)).toMatchObject({ status: 'denied' });
+    expect(
+      await verify({ ...withoutJobWorkflow, workflow_ref: pinned('ci.yml') })
+    ).toMatchObject({ status: 'denied' });
   });
 
   it.each(cases)('refuses %s for %s on another ref', async (workload, file, event, policy) => {

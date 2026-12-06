@@ -35,11 +35,13 @@ export async function setCodeReviewEnabled(params: {
       'code_review',
       params.platform,
       params.isEnabled,
-      params.workGrantConsent
+      params.workGrantConsent,
+      { deferRetirements: params.platform === 'gitlab' }
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
       try {
         await enrollSelectedGitLabProjects(params.owner, params.createdBy);
+        await written.publishDeferredRetirements?.();
       } catch (error) {
         await settleFailedCodeReviewWrite({
           owner: params.owner,

@@ -409,6 +409,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           owner,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
             : undefined,
@@ -437,6 +438,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         if (platform === PLATFORM.GITLAB) {
           try {
             await enrollSelectedGitLabProjects(owner, ctx.user.id);
+            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,
@@ -669,6 +671,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           owner,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
             : undefined,
@@ -705,6 +708,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         ) {
           try {
             await enrollSelectedGitLabProjects(owner, ctx.user.id);
+            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner,

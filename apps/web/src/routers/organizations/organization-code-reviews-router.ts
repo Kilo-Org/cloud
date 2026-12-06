@@ -793,6 +793,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(
                 ctx,
@@ -832,6 +833,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               { type: 'org', id: input.organizationId },
               ctx.user.id
             );
+            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             await settleFailedCodeReviewWrite({
               owner: { type: 'org', id: input.organizationId },
@@ -1176,6 +1178,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          deferRetirements: platform === PLATFORM.GITLAB,
           workGrantConsent: authorizesScope
             ? reviewWorkGrantConsent(
                 ctx,
@@ -1217,6 +1220,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               { type: 'org', id: input.organizationId },
               ctx.user.id
             );
+            await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
             // Enrollment failed after the selection committed. Put the previous config and its
             // revision back, fenced by the exact revision this request wrote: a concurrent save

@@ -69,6 +69,11 @@ type AgentConfigUpsertOptions = {
   preserveCodeReviewFeatureSettings?: boolean;
   preserveCodeReviewRepositorySelection?: boolean;
   workGrantConsent?: ReviewWorkGrantConsent;
+  /**
+   * Hold the work-grant retirements this write produced. A GitLab settings/enable caller publishes
+   * them only after grant enrolment succeeds, so a failed enrolment never strands live grants.
+   */
+  deferRetirements?: boolean;
 };
 
 /**
@@ -214,14 +219,16 @@ export async function setAgentEnabled(
   agentType: string,
   platform: string,
   isEnabled: boolean,
-  workGrantConsent?: ReviewWorkGrantConsent
+  workGrantConsent?: ReviewWorkGrantConsent,
+  options: { deferRetirements?: boolean } = {}
 ) {
   return setAgentEnabledForOwner(
     { type: 'org', id: organizationId },
     agentType,
     platform,
     isEnabled,
-    workGrantConsent
+    workGrantConsent,
+    options
   );
 }
 
@@ -378,10 +385,17 @@ export async function upsertAgentConfigForOwner(
       predecessor,
     };
   });
-  await publishWorkGrantRetirements(written.retirements);
+  if (!data.deferRetirements) await publishWorkGrantRetirements(written.retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
-  return { ...written.row, predecessor: written.predecessor };
+  return {
+    ...written.row,
+    predecessor: written.predecessor,
+    /** Publish retirements held by `deferRetirements`, after the caller's enrolment succeeds. */
+    publishDeferredRetirements: async () => {
+      if (data.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+    },
+  };
 }
 
 /**
@@ -473,7 +487,8 @@ export async function setAgentEnabledForOwner(
   agentType: string,
   platform: string,
   isEnabled: boolean,
-  workGrantConsent?: ReviewWorkGrantConsent
+  workGrantConsent?: ReviewWorkGrantConsent,
+  options: { deferRetirements?: boolean } = {}
 ) {
   const written = await db.transaction(async tx => {
     await tx.execute(
@@ -506,8 +521,14 @@ export async function setAgentEnabledForOwner(
       .returning();
     return { retirements: await completeReviewConfigWrite(tx, row, apply), row, predecessor };
   });
-  await publishWorkGrantRetirements(written.retirements);
-  return { ...written.row, predecessor: written.predecessor };
+  if (!options.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+  return {
+    ...written.row,
+    predecessor: written.predecessor,
+    publishDeferredRetirements: async () => {
+      if (options.deferRetirements) await publishWorkGrantRetirements(written.retirements);
+    },
+  };
 }
 
 /**

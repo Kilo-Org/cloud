@@ -39,7 +39,7 @@ async function startRequest(kiloUserId: string): Promise<string> {
   const deviceSessionId = await insertNativeSession(kiloUserId);
   const started = await createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId } as const,
     operation: 'remove',
     ssoOrganizationId: ORGANIZATION_ID,
   });

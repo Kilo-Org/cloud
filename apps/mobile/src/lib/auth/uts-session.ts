@@ -181,7 +181,6 @@ export async function restoreMobileGrant(
       key,
       refreshToken,
       scope: PROFILE_SCOPE,
-      organizationId: null,
     });
     await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };

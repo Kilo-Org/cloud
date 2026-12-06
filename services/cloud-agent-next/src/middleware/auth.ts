@@ -415,9 +415,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? 'session.launch'
           : null;
     const botBearer =
-      botOperation &&
-      c.req.method === 'POST' &&
-      url.search === ''
+      botOperation && c.req.method === 'POST' && url.search === ''
         ? extractBearerToken(authHeader ?? null)
         : null;
     const isBotRouteUtsBearer = botBearer !== null && userBearerFamily(botBearer) === 'uts';
@@ -554,11 +552,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       }
       const readRoute = readRouteOf(pathname, requestOrg ?? undefined);
       const pendingInteractionsReadRoute = pathname === '/trpc/getPendingInteractions';
-      if (
-        pathname === '/trpc/getPendingInteractions' &&
-        family === 'uts' &&
-        token !== null
-      ) {
+      if (pathname === '/trpc/getPendingInteractions' && family === 'uts' && token !== null) {
         const routing = readRoutingClaims(token);
         if (routing?.audienceHint === 'kilo-api') {
           if (c.req.method !== 'GET' || url.searchParams.has('batch')) {

@@ -130,10 +130,7 @@ import {
   sandboxGrantRetryAt,
   sandboxGrantScope,
 } from '../../uts-sandbox-grant.js';
-import {
-  classifyRuntimeProxyFenceError,
-  readRuntimeProxyFence,
-} from './runtime-proxy-fence.js';
+import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import {
   SCOPE_BACKING_DENIED,
   type ScopeBackingAnswer,

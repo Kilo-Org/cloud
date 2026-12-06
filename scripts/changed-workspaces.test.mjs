@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { selectAffected } from './affected-workspaces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 

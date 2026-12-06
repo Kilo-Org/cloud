@@ -1,7 +1,4 @@
-import {
-  cloudAgentEntryTicketResource,
-  redeemUtsTicket,
-} from '@kilocode/worker-uts-auth/ticket';
+import { cloudAgentEntryTicketResource, redeemUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { STREAM_TICKET_AUDIENCE, TERMINAL_TICKET_AUDIENCE } from './auth.js';
 import type { Env } from './types.js';
 

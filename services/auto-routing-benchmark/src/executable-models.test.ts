@@ -4,10 +4,7 @@ import {
   DEFAULT_BENCHMARK_USER_ID,
   resolveBenchmarkIdentity,
 } from '@kilocode/auto-routing-contracts';
-import {
-  KILO_API_AUDIENCE,
-  KILO_API_BENCHMARK_CATALOG_SCOPE,
-} from '@kilocode/uts-contracts';
+import { KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import {

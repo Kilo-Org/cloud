@@ -1503,6 +1503,5 @@ describe('C5 sandbox grant through the Session DO', () => {
       expect(await messages()).toBe(before);
       expect(peer.deliverCalls).toHaveLength(0);
     });
-
   });
 });

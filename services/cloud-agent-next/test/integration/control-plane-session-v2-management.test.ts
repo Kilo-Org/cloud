@@ -391,8 +391,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       sandboxId: await generateSandboxId(sessionId),
       kiloSessionId: kiloSessionId(),
     });
-    const summary = await stub.getSessionMetadataSummary();
-    const snapshot = await stub.getSession();
+    const summary = stub.getSessionMetadataSummary();
+    const snapshot = stub.getSession();
     expect(summary.metadata).toEqual(await stub.getMetadata());
     expect(summary.snapshot.type).toBe('found');
     expect(snapshot.type).toBe('found');
@@ -403,7 +403,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(summary.currentMessage).toBeNull();
     expect(messages).toEqual([]);
     const missing = sessions.get(sessions.idFromName(newSessionId()));
-    expect(await missing.getSessionMetadataSummary()).toEqual({
+    expect(missing.getSessionMetadataSummary()).toEqual({
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,

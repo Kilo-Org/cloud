@@ -1,18 +1,12 @@
 import { BENCHMARK_CASE_INFERENCE_PATH } from '@kilocode/auto-routing-contracts';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_BENCHMARK_ORG_ID,
-} from '@kilocode/auto-routing-contracts';
+import { DEFAULT_BENCHMARK_ORG_ID } from '@kilocode/auto-routing-contracts';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
-import {
-  mintingStsBinding,
-  utsBotToken,
-  utsBotTokenAnswer,
-} from './test-support/uts-bot-token';
+import { mintingStsBinding, utsBotToken, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -58,7 +52,8 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as { audience: string; scope: string };
+      if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+      const body = JSON.parse(init.body) as { audience: string; scope: string };
       return Response.json(utsBotTokenAnswer(body.audience, body.scope));
     });
     sqlite = new DatabaseSync(':memory:');

@@ -1080,9 +1080,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       scope: 'kilo-api:cloud-agent.session-history.hydrate',
       client_id: 'kilo-mobile',
     });
-    expect(
-      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status
-    ).toBe(200);
+    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(200);
     // The passive read scope never selects the effectful hydrator.
     expect((await request(await mint(), { path: '/trpc/getSessionMessagesPage' })).status).toBe(
       403
@@ -1095,9 +1093,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       client_id: 'kilo-mobile',
       org: '22222222-2222-4222-8222-222222222222',
     });
-    expect(
-      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status
-    ).toBe(403);
+    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(403);
   });
 
   async function request(

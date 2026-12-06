@@ -16,10 +16,7 @@ import type {
   RuntimeTokenDestination,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { z } from 'zod';
-import {
-  requestUtsLocalCredential,
-  type UtsLocalCredentialsEnv,
-} from './uts-local-credentials.js';
+import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
 
 /**
  * The Cloud Agent side of the sandbox grant (contract C5). The Session DO records one UTS grant

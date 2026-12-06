@@ -5,10 +5,7 @@ import {
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_PATH,
 } from '@kilocode/uts-contracts';
-import {
-  requestUtsLocalCredential,
-  type UtsLocalCredentialsEnv,
-} from './uts-local-credentials.js';
+import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,

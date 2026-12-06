@@ -16,6 +16,13 @@ export type UtsMintFetch = Mock<typeof fetch>;
 export const UTS_TEST_ISSUER = 'http://localhost:8800';
 export const UTS_TEST_MINT_URL = `${UTS_TEST_ISSUER}${UTS_BOT_TOKEN_PATH}`;
 
+/** Reads the JSON string body of a fetch call; every fixture passes one. */
+function requestBody(init: RequestInit | undefined): string {
+  const body = init?.body;
+  if (typeof body !== 'string') throw new Error('expected a string request body');
+  return body;
+}
+
 /** The one STS request a benchmark mint makes before it calls UTS. */
 export const UTS_MINT_STS_REQUEST = {
   audience: 'uts',
@@ -89,18 +96,16 @@ export function mintingStsBinding(
 export function stubUtsBotTokenFetch(
   handle?: (url: URL, init: RequestInit) => Response | undefined
 ): UtsMintFetch {
-  const mintFetch = vi.fn<typeof fetch>(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.href === UTS_TEST_MINT_URL) {
-        const body = JSON.parse(String(init?.body)) as BotTokenRequest;
-        return Response.json(utsBotTokenAnswer(body.audience, body.scope));
-      }
-      const answer = handle?.(url, init ?? {});
-      if (answer) return answer;
-      throw new Error(`Unexpected fixture request: ${url.href}`);
+  const mintFetch = vi.fn<typeof fetch>(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.href === UTS_TEST_MINT_URL) {
+      const body = JSON.parse(requestBody(init)) as BotTokenRequest;
+      return Response.json(utsBotTokenAnswer(body.audience, body.scope));
     }
-  );
+    const answer = handle?.(url, init ?? {});
+    if (answer) return answer;
+    throw new Error(`Unexpected fixture request: ${url.href}`);
+  });
   vi.stubGlobal('fetch', mintFetch);
   return mintFetch;
 }
@@ -109,5 +114,5 @@ export function stubUtsBotTokenFetch(
 export function utsMintRequestBodies(fetch: UtsMintFetch): BotTokenRequest[] {
   return fetch.mock.calls
     .filter(([url]) => (url as URL).href === UTS_TEST_MINT_URL)
-    .map(([, init]) => JSON.parse(String((init as RequestInit | undefined)?.body)));
+    .map(([, init]) => JSON.parse(requestBody(init)) as BotTokenRequest);
 }

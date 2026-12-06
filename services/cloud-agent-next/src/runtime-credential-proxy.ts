@@ -8,10 +8,7 @@ import {
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
-import {
-  requestUtsLocalCredential,
-  type UtsLocalCredentialsEnv,
-} from './uts-local-credentials.js';
+import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -275,18 +272,16 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  const issuer = handleVerifier(env, value);
-  if (issuer === 'uts') {
+  if (isUtsRuntimeHandle(value)) {
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;
   }
-  if (issuer === null) return null;
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret || value.length > 4096) return null;
   try {
     const verified = jwt.verify(value, secret, { algorithms: ['HS256'], ignoreExpiration: true });
     const claims = sessionClaimsSchema.safeParse(verified);
-    if (issuer === 'bot' && claims.success && claims.data.runtime !== 'bot') return null;
+    if (claims.success && claims.data.runtime !== 'bot') return null;
     return claims.success ? claims.data.exp * 1000 : null;
   } catch {
     return null;

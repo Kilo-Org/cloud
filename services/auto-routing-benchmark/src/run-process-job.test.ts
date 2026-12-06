@@ -14,7 +14,6 @@ import {
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
 import {
-  UTS_MINT_STS_REQUEST,
   UTS_TEST_MINT_URL,
   mintingStsBinding,
   stubUtsBotTokenFetch,
@@ -540,9 +539,7 @@ beforeEach(async () => {
   stubUtsBotTokenFetch(url =>
     url.href.endsWith('/models')
       ? Response.json({
-          data: [
-            { id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } },
-          ],
+          data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
         })
       : undefined
   );
@@ -797,9 +794,9 @@ describe('processJob — scheduler-owned execution', () => {
     mockClaim();
 
     await processJob(env, deciderMessage());
-    expect(
-      vi.mocked(fetch).mock.calls.some(([u]) => (u as URL).href === UTS_TEST_MINT_URL)
-    ).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([u]) => (u as URL).href === UTS_TEST_MINT_URL)).toBe(
+      false
+    );
   });
 
   it('uses the stored exact pair, slot, repetition and input rather than message ownership', async () => {

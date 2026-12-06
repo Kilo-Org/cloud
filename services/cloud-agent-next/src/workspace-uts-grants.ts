@@ -81,10 +81,7 @@ export async function acceptSidebarParent(
   authorization: RuntimeAuthorization | undefined
 ): Promise<WorkspaceParentBinding | undefined> {
   if (admission === undefined || !isSidebarParentCandidate(metadata)) return undefined;
-  if (
-    !metadata.workspace?.worktreeId ||
-    authorization?.state !== 'active'
-  ) {
+  if (!metadata.workspace?.worktreeId || authorization?.state !== 'active') {
     throw new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
   }
   const hex = await sha256Hex(`workspace-sidebar:${authorization.resourceId}:${authorization.id}`);

@@ -72,7 +72,8 @@ describe('decider queue admission (production migrations and real SQLite)', () =
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.href === UTS_TEST_MINT_URL) {
-        const body = JSON.parse(String(init?.body)) as {
+        if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+        const body = JSON.parse(init.body) as {
           audience: string;
           scope: string;
         };

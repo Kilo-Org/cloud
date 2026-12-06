@@ -5,10 +5,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_API_BENCHMARK_CATALOG_SCOPE } from '@kilocode/uts-contracts';
-import {
-  mintingStsBinding,
-  utsBotTokenAnswer,
-} from './test-support/uts-bot-token';
+import { mintingStsBinding, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import type * as DbModule from './db';
 import type * as SchedulerModule from './scheduler';
 import { DECIDER_CASES } from './datasets/decider-cases';

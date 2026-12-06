@@ -387,7 +387,8 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
       if (url.pathname.endsWith('/api/openrouter/models'))
         return new Response(JSON.stringify(CATALOG), { status: 200 });
       if (url.pathname.endsWith('/internal/bot-tokens')) {
-        const body = JSON.parse(String((init as RequestInit | undefined)?.body)) as {
+        if (typeof init?.body !== 'string') throw new Error('expected a string request body');
+        const body = JSON.parse(init.body) as {
           audience: string;
           scope: string;
         };

@@ -16,10 +16,7 @@ export const authorizeWorkspaceSidebar = t.procedure
   )
   .mutation(async ({ input, ctx }) => {
     const authority = ctx.cloudAgentAuthority;
-    if (
-      !authority ||
-      ctx.userId !== authority.ownerId
-    ) {
+    if (!authority || ctx.userId !== authority.ownerId) {
       throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
     }
     if (input.operation.type === 'move') {

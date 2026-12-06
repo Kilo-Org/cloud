@@ -3106,11 +3106,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const claims = await verifyRuntimeCredentialProxyHandle(
-      this.env,
-      input.handle,
-      this.ctx
-    );
+    const claims = await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx);
     if (!claims) return { type: 'denied' };
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };

@@ -203,9 +203,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // it (and retire the legacy credential) so the next sign-in of that
         // account unregisters the row instead of receiving its notifications
         // on a signed-out device indefinitely.
-        void tombstoneLegacyUpgradePushRegistration(readCachedUserId(queryClient) ?? null).catch(
-          () => undefined
-        );
+        void (async () => {
+          try {
+            await tombstoneLegacyUpgradePushRegistration(readCachedUserId(queryClient) ?? null);
+          } catch {
+            // Best-effort upgrade cleanup: a failure leaves the row for the
+            // next sign-in's reconciliation.
+          }
+        })();
       }
       setCurrentDeepLinkUserId(session?.subject.userId ?? null);
       setUtsUserId(session?.subject.userId);

@@ -3,10 +3,10 @@ import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import {
   chainLogoutCleanupRecords,
   hasLogoutCleanupObligation,
+  type LogoutCleanupRecord,
   logoutCleanupRecordFor,
   uniqueTokens,
   upsertLogoutCleanupRecord,
-  type LogoutCleanupRecord,
 } from '@/lib/auth/logout-cleanup';
 import { WEB_BASE_URL } from '@/lib/config';
 import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';

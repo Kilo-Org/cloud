@@ -7,7 +7,10 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { captureException } from '@sentry/nextjs';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
+import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import { linkStackedPullRequestsFromWebhook } from './stack-linking';
 import { upsertCliSessionPullRequestsFromWebhook } from './upsert-cli-session-pull-requests';
 
@@ -17,6 +20,22 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
     expires_at: '2026-01-01T01:00:00.000Z',
   })),
 }));
+
+jest.mock('@sentry/nextjs', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@sentry/nextjs');
+  return { ...actual, captureException: jest.fn() };
+});
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@kilocode/web-shared/lib/utils.server'
+  );
+  return { ...actual, logExceptInTest: jest.fn() };
+});
+
+const mockCaptureException = jest.mocked(captureException);
+const mockLogExceptInTest = jest.mocked(logExceptInTest);
+const mockGenerateInstallationToken = jest.mocked(generateGitHubInstallationToken);
 
 const REPO = 'stack-link-tests/widgets';
 const GIT_URL = `https://github.com/${REPO}`;
@@ -870,5 +889,80 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stack_size: 2,
       pr_base_ref: 'feature/parent',
     });
+  });
+
+  it('logs an installation-token IP allow-list denial without reporting it as an error', async () => {
+    jest.clearAllMocks();
+    const worktree = unique('wt-ip-denied');
+    await seedWorktree({ worktreeId: worktree, userId: OWNER.userId });
+    await seedSession({
+      sessionId: unique('ses-ip-denied'),
+      worktreeId: worktree,
+      userId: OWNER.userId,
+      prNumber: 2201,
+      branch: 'feature/ip-denied',
+    });
+    await seedCache({ userId: OWNER.userId, prNumber: 2201, branch: 'feature/ip-denied' });
+
+    const denial = Object.assign(
+      new Error(
+        'Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'
+      ),
+      { status: 403 }
+    );
+    mockGenerateInstallationToken.mockRejectedValueOnce(denial);
+
+    const { fetchImpl, calls } = fetchSequence([]);
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 2201, headRef: 'feature/ip-denied' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"github.stack_linking_ip_allow_list_denied","reason":"github_ip_allow_list"}'],
+    ]);
+  });
+
+  it('still reports other installation-token failures as errors', async () => {
+    jest.clearAllMocks();
+    const worktree = unique('wt-token-failed');
+    await seedWorktree({ worktreeId: worktree, userId: OWNER.userId });
+    await seedSession({
+      sessionId: unique('ses-token-failed'),
+      worktreeId: worktree,
+      userId: OWNER.userId,
+      prNumber: 2202,
+      branch: 'feature/token-failed',
+    });
+    await seedCache({ userId: OWNER.userId, prNumber: 2202, branch: 'feature/token-failed' });
+
+    const failure = Object.assign(new Error('Bad credentials'), { status: 401 });
+    mockGenerateInstallationToken.mockRejectedValueOnce(failure);
+
+    const { fetchImpl } = fetchSequence([]);
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 2202, headRef: 'feature/token-failed' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(mockCaptureException).toHaveBeenCalledWith(failure, {
+      tags: { source: 'stack_linking' },
+      extra: { repo: GIT_URL, prNumber: 2202, ownerKind: 'user' },
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['stack link: failed', { repo: GIT_URL, pr_number: 2202, error: 'Bad credentials' }],
+    ]);
   });
 });

@@ -41,7 +41,12 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
+  const headersList = await headers();
+  const cookieHeader = headersList.get('cookie');
+  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
   if (params.signup === 'true') {
+    // The rollback surface keeps NextAuth's own create form and inline error recovery.
+    if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
     if (params.error === undefined) return SignUpPage({ searchParams });
     const error = typeof params.error === 'string' ? params.error : 'SIGN-IN-UNFINISHED';
     const stepUpMethods = params[SIGNUP_STEP_UP_METHODS_PARAM];
@@ -65,9 +70,6 @@ export default async function SignInPage({
       </AuthPageLayout>
     );
   }
-  const headersList = await headers();
-  const cookieHeader = headersList.get('cookie');
-  const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
   if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
 
   // The family binding chooses the UTS surface; only the live read may redirect a signed-in

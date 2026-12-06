@@ -276,18 +276,25 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     hasScopedBrowserAuthority(cookie) ||
     (hasBrowserBinding(cookie) &&
       (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
-  if (scoped && action === 'signout') {
-    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
-  }
   // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
   // at the create entry without settling anything. The client that exchanges it expects JSON `url`.
-  if (!scoped && provider === 'email' && (action === 'signin' || action === 'callback')) {
+  // The old signup bridge admitted an `ended` authority, so a browser holding one is signed out.
+  if (provider === 'email' && (action === 'signin' || action === 'callback')) {
     const retired = await retiredSignupEmailLink(request);
     if (retired !== null) {
-      return request.method === 'GET'
-        ? browserSessionResponse({ status: 303, location: retired })
-        : browserSessionResponse({ status: 200, json: { url: retired } });
+      const held = hasScopedBrowserAuthority(cookie) || hasBrowserBinding(cookie);
+      const selected = held
+        ? await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))
+        : null;
+      if (selected === null || selected.kind === 'initial' || selected.kind === 'ended') {
+        return request.method === 'GET'
+          ? browserSessionResponse({ status: 303, location: retired })
+          : browserSessionResponse({ status: 200, json: { url: retired } });
+      }
     }
+  }
+  if (scoped && action === 'signout') {
+    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
   if (request.method === 'GET') {
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.

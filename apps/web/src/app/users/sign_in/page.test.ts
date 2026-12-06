@@ -13,7 +13,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({ title }: { title: string }) => React.createElement('h1', null, title),
+  SignInForm: ({ title, error }: { title: string; error?: string }) =>
+    React.createElement(
+      'div',
+      null,
+      React.createElement('h1', null, title),
+      error === undefined ? null : React.createElement('p', null, `error:${error}`)
+    ),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -130,6 +136,19 @@ describe('SignInPage', () => {
     expect(html).toContain(
       'href="/users/sign_up?signup=true&amp;methods=google&amp;callbackPath=%2Fprofile"'
     );
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the NextAuth create form and its inline error on the rollback surface', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signup: 'true', error: 'DIFFERENT-OAUTH' }),
+      })
+    );
+    expect(html).toContain('<h1>Create your account</h1>');
+    expect(html).toContain('error:DIFFERENT-OAUTH');
+    expect(html).not.toContain('Your account is unchanged');
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 

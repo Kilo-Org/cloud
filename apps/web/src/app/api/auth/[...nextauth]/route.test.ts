@@ -5,10 +5,16 @@ jest.mock('@/lib/user/next-auth-options', () => ({
 }));
 
 const mockGetBrowserSessionState = jest.fn();
+const mockReadBrowserAuthority = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
   getBrowserSessionState: () => mockGetBrowserSessionState(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
 import { NextRequest } from 'next/server';
@@ -28,6 +34,7 @@ beforeEach(() => {
   servingDeployment();
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
   mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out' });
+  mockReadBrowserAuthority.mockReset().mockResolvedValue({ kind: 'initial' });
 });
 
 afterEach(() => {
@@ -111,6 +118,39 @@ describe('GET /api/auth/[...nextauth]', () => {
     );
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe('/users/sign_up');
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['GET', 'callback'],
+    ['POST', 'callback'],
+  ])('a retired sign-up magic link restarts from an ended browser (%s)', async (method, action) => {
+    mockReadBrowserAuthority.mockResolvedValue({ kind: 'ended' });
+    const callbackUrl = '/users/after-sign-in?signup=true';
+    const cookie = 'kilo-web-authority-fixture=value';
+    const request =
+      method === 'GET'
+        ? new NextRequest(
+            `https://app.kilo.ai/api/auth/${action}/email?token=fixture-token&callbackUrl=${encodeURIComponent(callbackUrl)}`,
+            { headers: { cookie } }
+          )
+        : new NextRequest(`https://app.kilo.ai/api/auth/${action}/email`, {
+            method: 'POST',
+            headers: { origin: 'https://app.kilo.ai', cookie },
+            body: new URLSearchParams({ token: 'fixture-token', callbackUrl }),
+          });
+    const response =
+      method === 'GET'
+        ? await GET(request, context([action, 'email']))
+        : await POST(request, context([action, 'email']));
+    if (method === 'GET') {
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe('/users/sign_up');
+    } else {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ url: '/users/sign_up' });
+    }
+    expect(response.headers.getSetCookie()).toEqual([]);
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 

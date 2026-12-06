@@ -511,8 +511,11 @@ try {
       'unknown Google identity reaches a terminal signup page',
       async (page, context) => {
         const identity = { ...google, subject: randomUUID(), email: email('new') };
-        assert.equal(await open(page, identity), 409);
+        assert.equal(await open(page, identity), 503);
         await page.getByRole('heading', { name: 'Create your Kilo account' }).waitFor();
+        await page
+          .getByText('New account sign-up is unavailable on this server right now.')
+          .waitFor();
         await noLink(context, identity, 0);
       }
     );

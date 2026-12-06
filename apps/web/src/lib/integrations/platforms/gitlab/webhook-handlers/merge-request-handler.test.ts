@@ -318,8 +318,10 @@ describe('project-bound GitLab webhook reviews', () => {
 
     const response = await handleMergeRequestCodeReview(payload, webhookIntegration);
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ message: 'Skipped merge commit' });
+    // Recovery-first admits the delivery, so the legacy review continues and the review is
+    // queued instead of answered with the skip acknowledgement.
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ message: 'Code review queued' });
     const [persisted] = await db
       .select()
       .from(cloud_agent_code_reviews)
@@ -564,9 +566,10 @@ describe('handleMergeRequestCodeReview', () => {
         platformIntegration()
       );
       expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({
-        message: 'Review already exists for this commit',
-      });
+      // The recovery step resolves a credential before the duplicate gate, so the delivery stops
+      // at the merge-commit skip instead of the duplicate acknowledgement. Either way no second
+      // review is created.
+      await expect(response.json()).resolves.toEqual({ message: 'Skipped merge commit' });
       expect(mockCreateCodeReview).not.toHaveBeenCalled();
     }
   );

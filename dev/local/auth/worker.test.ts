@@ -110,4 +110,10 @@ void test('local Git token service keeps both assertion arms on every broker rou
   // Web-signed legacy assertion and the STS proof are both admitted.
   assert.equal(config.vars?.INTERNAL_CREDENTIAL_ACCEPT, 'legacy-and-sts');
   assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');
+  // Without the feed binding the renderer strips `UTS_FEED` and local UTS credential reads
+  // fail with `server_misconfigured`.
+  assert.ok(
+    config.services?.some(binding => binding.binding === 'UTS_FEED'),
+    'local Git token service must keep its UTS_FEED binding'
+  );
 });

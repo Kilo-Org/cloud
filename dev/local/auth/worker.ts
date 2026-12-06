@@ -82,6 +82,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'event-service': { caller: 'event-service', feed: true },
   'git-token-service': {
     caller: 'git-token-service-dev',
+    feed: true,
     profile: 'dev',
     vars: {
       GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',

@@ -590,6 +590,7 @@ describe('organization Bitbucket router', () => {
       integrationId: integration.id,
       authority: 'member',
       beforeDisconnect: expect.any(Function),
+      retireWorkflowGrant: expect.any(Function),
     });
   });
 
@@ -862,6 +863,8 @@ describe('organization Bitbucket router', () => {
       organizationId: organization.id,
       actorUserId: billingManager.id,
       accessToken: 'ATCT-manager-secret',
+      createWorkflowGrant: expect.any(Function),
+      retireWorkflowGrant: expect.any(Function),
     });
   });
 });

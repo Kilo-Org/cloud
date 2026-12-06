@@ -3138,10 +3138,9 @@ export const cliSessionsV2Router = createTRPCRouter({
             sessionId: hostedCloudSessionId,
             kiloSessionId: session_id,
             operationKey:
-              input.operationKey ??
-              (ctx.userBearerFamily === 'uts' && session.organization_id === null
+              ctx.userBearerFamily === 'uts' && session.organization_id === null
                 ? hostedWorkspaceSessionDeleteOperationKey(session_id)
-                : randomUUID()),
+                : (input.operationKey ?? randomUUID()),
           });
           return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
         } catch (err) {

@@ -1066,16 +1066,16 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   });
 
-  it('admits the personal history hydrator only under its own signed scope', async () => {
+  it('admits a history page under its own hydration scope or the passive read grant', async () => {
+    const path = '/trpc/getSessionMessagesPage';
     const hydrate = await mint({
       scope: 'kilo-api:cloud-agent.session-history.hydrate',
       client_id: 'kilo-mobile',
     });
-    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(200);
-    // The passive read scope never selects the effectful hydrator.
-    expect((await request(await mint(), { path: '/trpc/getSessionMessagesPage' })).status).toBe(
-      403
-    );
+    expect((await request(hydrate, { path })).status).toBe(200);
+    // Web routes the organization history page under the passive read grant, so it selects the
+    // read route; the hydrator keeps its own scope and neither falls back to the other.
+    expect((await request(await mint(), { path })).status).toBe(200);
   });
 
   it('refuses an organization-bearing hydrate token', async () => {

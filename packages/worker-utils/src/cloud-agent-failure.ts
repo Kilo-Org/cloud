@@ -50,6 +50,7 @@ export const WORKSPACE_FAILURE_SUBTYPES = [
   'git_checkout_timeout',
   'commit_read_timeout',
   'git_authentication_failed',
+  'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
   'git_pack_corrupt',
@@ -104,6 +105,8 @@ const WORKSPACE_FAILURE_MESSAGES = {
   git_checkout_timeout: 'Repository checkout timed out',
   commit_read_timeout: 'Reading the repository commit timed out',
   git_authentication_failed: 'Repository authentication failed',
+  git_ip_allow_list_blocked:
+    "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
   git_rate_limited: 'Repository request was rate limited',
   git_network_failed: 'Repository network request failed',
   git_pack_corrupt: 'Repository data is corrupt',
@@ -355,6 +358,8 @@ function classifyWorkspaceFailure(
   switch (subtype) {
     case 'git_authentication_failed':
       return classified('user', 'source_control_authentication');
+    case 'git_ip_allow_list_blocked':
+      return classified('user', 'source_control_configuration');
     case 'git_checkout_conflict':
     case 'git_branch_missing':
     case 'base_branch_changed':

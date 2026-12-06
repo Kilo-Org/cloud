@@ -11,7 +11,9 @@ import {
 } from '@kilocode/service-token-client';
 import {
   resolveGitHubEgressInstallationRoute,
+  resolveGitHubEgressRouteForOrganization,
   type GitHubEgressInstallationDb,
+  type GitHubEgressResolution,
 } from '@kilocode/worker-utils/github-egress-route';
 
 /** The caller slug the egress path prefix and the STS scope use. */
@@ -73,6 +75,78 @@ export type GitHubEgressRoutesOptions = {
 
 function isBlank(value: string | undefined): boolean {
   return value === undefined || value.trim() === '';
+}
+
+/** The verified provenance of a capability redeem: its source and, when present, its organization. */
+export type GitHubCapabilityEgressProvenance = {
+  source: 'user' | 'installation';
+  organizationId: string | undefined;
+};
+
+/**
+ * The egress route a capability redeem carries to its caller. Only an installation-source
+ * capability with a verified organization can select the shared egress; a user token stays direct
+ * because GitHub App IP inheritance does not cover user-to-server tokens. A capability without an
+ * organization never selects the shared route.
+ */
+export function resolveGitHubCapabilityEgressRoute(
+  provenance: GitHubCapabilityEgressProvenance,
+  organizationIds: string | null | undefined
+): GitHubEgressResolution {
+  if (provenance.source !== 'installation' || provenance.organizationId === undefined) {
+    return { route: 'direct', organizationId: null };
+  }
+  return resolveGitHubEgressRouteForOrganization({
+    organizationId: provenance.organizationId,
+    organizationIds,
+  }) === 'shared'
+    ? { route: 'shared', organizationId: provenance.organizationId }
+    : { route: 'direct', organizationId: null };
+}
+
+/**
+ * A shared egress acts as the enrolled organization, so it may only carry an installation that the
+ * broker proved belongs to that organization. `denied` means the claim-derived shared route had no
+ * such proof; the caller must fail instead of sending the request direct.
+ */
+export type GitHubCapabilityEgressDecision = GitHubEgressResolution | { readonly route: 'denied' };
+
+/** The stable event for a redeem refused without proof that the installation belongs to the org. */
+export const GITHUB_EGRESS_INSTALLATION_DENIED_EVENT = 'github_egress_installation_denied';
+
+/**
+ * The route one capability redeem may use. The installation owner comes from the broker-verified
+ * lookup, never from the request. A personal installation proves no organization ownership, so an
+ * enrolled organization whose shared route lacks the proof is denied instead of sent direct.
+ */
+export function decideGitHubCapabilityEgressRoute(
+  provenance: GitHubCapabilityEgressProvenance & {
+    /** The organization that owns the authorized installation; null when a user owns it. */
+    installationOwnerOrganizationId: string | null;
+  },
+  organizationIds: string | null | undefined
+): GitHubCapabilityEgressDecision {
+  const route = resolveGitHubCapabilityEgressRoute(provenance, organizationIds);
+  if (route.route === 'direct') return route;
+  if (
+    provenance.source === 'installation' &&
+    provenance.organizationId !== undefined &&
+    provenance.installationOwnerOrganizationId === provenance.organizationId
+  ) {
+    return route;
+  }
+  return { route: 'denied' };
+}
+
+/** Record one refused redeem without the installation, organization, token or request. */
+export function logGitHubEgressInstallationDenied(): void {
+  console.log(
+    JSON.stringify({
+      event: GITHUB_EGRESS_INSTALLATION_DENIED_EVENT,
+      caller: GITHUB_EGRESS_CALLER,
+      code: 'egress_installation_not_owned',
+    })
+  );
 }
 
 /**

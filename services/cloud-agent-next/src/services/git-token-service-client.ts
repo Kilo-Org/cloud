@@ -192,6 +192,8 @@ export type ResolvedCloudAgentGitHubAuth = {
   appType: 'standard' | 'lite';
   accountLogin: string;
   source: 'user' | 'installation';
+  /** The owner organization of the resolved installation; null when personal or unproven. */
+  ownedByOrganizationId: string | null;
   gitAuthor?: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
   fallbackReason?: ManagedGitHubFallbackReason;
@@ -255,6 +257,8 @@ async function resolveLegacyInstallationAuthForRepo(
       appType: result.value.appType,
       accountLogin: result.value.accountLogin,
       source: 'installation',
+      // The legacy listing never proves the installation owner.
+      ownedByOrganizationId: null,
       gitAuthor: installationGitAuthorFromEnv(env, result.value.appType),
     },
   };
@@ -320,6 +324,7 @@ export async function resolveCloudAgentGitHubAuthForRepo(
         appType: result.appType,
         accountLogin: result.accountLogin,
         source: result.source,
+        ownedByOrganizationId: result.ownedByOrganizationId ?? null,
         gitAuthor: result.gitAuthor,
         ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),

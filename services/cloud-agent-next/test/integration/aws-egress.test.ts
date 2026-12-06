@@ -115,6 +115,31 @@ describe('AWS stack proxy requests through the sandbox DO', () => {
     );
   });
 
+  it('returns only the redeemed headers for a shared-route capability', async () => {
+    const h = await admittedSandbox();
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    h.fixture.redeem.mockResolvedValueOnce({
+      success: true,
+      authorization: 'Bearer upstream-secret',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+      egress: { route: 'shared', organizationId },
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const reply = await answerStackProxyRequest(h.workerEnv, h.grant, h.scm);
+
+    expect(reply).toEqual({
+      type: 'scm_result',
+      id: h.scm.id,
+      result: { kind: 'forward', headers: [['authorization', 'Bearer upstream-secret']] },
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
   it('denies a retired grant without redeeming', async () => {
     const h = await admittedSandbox();
     h.fixture.context.grants = [];

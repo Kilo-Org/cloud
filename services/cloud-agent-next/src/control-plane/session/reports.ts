@@ -42,6 +42,16 @@ export type ControlPlaneReportFacts = {
   gateResult?: 'pass' | 'fail';
 };
 
+/**
+ * Subtypes added after the public failure contract froze. The callback and public
+ * projection keep their specific message but name the legacy subtype, so an older
+ * strict reader still accepts the record.
+ */
+const PUBLIC_LEGACY_WORKSPACE_SUBTYPES = new Set<WorkspaceFailureSubtype>([
+  'commit_read_timeout',
+  'git_ip_allow_list_blocked',
+]);
+
 /** The message state vocabulary maps onto the report `run.status` (spec §10). */
 const REPORT_STATUS: Record<SessionMessage['state'], CloudAgentRunStateReport['run']['status']> = {
   queued: 'queued',
@@ -111,7 +121,7 @@ export function projectSettledMessageFailure(
     // Worker. The projected message keeps the specific cause, but the public
     // subtype stays the legacy value an older reader already accepts, so a
     // strict pre-upgrade reader still reads the whole failure record.
-    ...(projected?.subtype === 'commit_read_timeout'
+    ...(projected?.subtype !== undefined && PUBLIC_LEGACY_WORKSPACE_SUBTYPES.has(projected.subtype)
       ? { subtype: 'workspace_setup_unknown' as const }
       : {}),
     stage: classification.stage,

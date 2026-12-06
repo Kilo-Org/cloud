@@ -9,6 +9,10 @@ import {
   type ResolvedScmCapability,
 } from './scm-broker/authorization.js';
 import { getSafeRequestLogFields, logDiagnostic } from './scm-broker/diagnostics.js';
+import {
+  createGitHubEgressFetchForOrganization,
+  type GitHubEgressBindings,
+} from './scm-broker/github-egress.js';
 import { forwardResolvedScmCapability } from './scm-broker/managed-forwarding.js';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 
@@ -17,10 +21,16 @@ export { MANAGED_SCM_OUTBOUND_HANDLER } from './sandbox-id.js';
 const resolvedControlCredentialSchema = z.object({ credential: z.string().min(1) }).strict();
 
 type ManagedScmOutboundContext = { containerId: string };
+type ManagedScmOutboundEnv = Cloudflare.Env & GitHubEgressBindings;
+
+/** The egress builder every managed container request uses for a shared-route capability. */
+function githubEgressFor(env: ManagedScmOutboundEnv) {
+  return (organizationId: string) => createGitHubEgressFetchForOrganization(env, organizationId);
+}
 
 async function handleControlPlaneOutbound(
   request: Request,
-  env: Cloudflare.Env,
+  env: ManagedScmOutboundEnv,
   capability: ResolvedScmCapability,
   ctx: ManagedScmOutboundContext
 ): Promise<Response> {
@@ -56,7 +66,8 @@ async function handleControlPlaneOutbound(
       request,
       env.GIT_TOKEN_SERVICE,
       { provider: capability.provider, capability: credential },
-      ctx.containerId
+      ctx.containerId,
+      githubEgressFor(env)
     );
   } catch {
     return new Response('SCM authorization unavailable', { status: 502 });
@@ -65,7 +76,7 @@ async function handleControlPlaneOutbound(
 
 export function handleManagedScmOutbound(
   request: Request,
-  env: Cloudflare.Env,
+  env: ManagedScmOutboundEnv,
   ctx: ManagedScmOutboundContext
 ): Promise<Response> {
   const authorization = classifyScmAuthorization({
@@ -92,5 +103,11 @@ export function handleManagedScmOutbound(
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);
   }
-  return forwardResolvedScmCapability(request, env.GIT_TOKEN_SERVICE, capability, ctx.containerId);
+  return forwardResolvedScmCapability(
+    request,
+    env.GIT_TOKEN_SERVICE,
+    capability,
+    ctx.containerId,
+    githubEgressFor(env)
+  );
 }

@@ -122,36 +122,41 @@ describe('GET /api/auth/[...nextauth]', () => {
   });
 
   test.each([
-    ['GET', 'callback'],
-    ['POST', 'callback'],
-  ])('a retired sign-up magic link restarts from an ended browser (%s)', async (method, action) => {
-    mockReadBrowserAuthority.mockResolvedValue({ kind: 'ended' });
+    [
+      'an ended authority',
+      'ended',
+      'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
+    ],
+    ['an unbound orphan authority', 'unbound', 'kilo-web-authority-fixture=value'],
+  ])('a retired sign-up magic link restarts from %s', async (_case, kind, cookie) => {
+    mockReadBrowserAuthority.mockResolvedValue({ kind });
     const callbackUrl = '/users/after-sign-in?signup=true';
-    const cookie = 'kilo-web-authority-fixture=value';
-    const request =
-      method === 'GET'
-        ? new NextRequest(
-            `https://app.kilo.ai/api/auth/${action}/email?token=fixture-token&callbackUrl=${encodeURIComponent(callbackUrl)}`,
-            { headers: { cookie } }
-          )
-        : new NextRequest(`https://app.kilo.ai/api/auth/${action}/email`, {
-            method: 'POST',
-            headers: { origin: 'https://app.kilo.ai', cookie },
-            body: new URLSearchParams({ token: 'fixture-token', callbackUrl }),
-          });
-    const response =
-      method === 'GET'
-        ? await GET(request, context([action, 'email']))
-        : await POST(request, context([action, 'email']));
-    if (method === 'GET') {
-      expect(response.status).toBe(303);
-      expect(response.headers.get('location')).toBe('/users/sign_up');
-    } else {
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ url: '/users/sign_up' });
+    for (const method of ['GET', 'POST'] as const) {
+      const request =
+        method === 'GET'
+          ? new NextRequest(
+              `https://app.kilo.ai/api/auth/callback/email?token=fixture-token&callbackUrl=${encodeURIComponent(callbackUrl)}`,
+              { headers: { cookie } }
+            )
+          : new NextRequest('https://app.kilo.ai/api/auth/callback/email', {
+              method: 'POST',
+              headers: { origin: 'https://app.kilo.ai', cookie },
+              body: new URLSearchParams({ token: 'fixture-token', callbackUrl }),
+            });
+      const response =
+        method === 'GET'
+          ? await GET(request, context(['callback', 'email']))
+          : await POST(request, context(['callback', 'email']));
+      if (method === 'GET') {
+        expect(response.status).toBe(303);
+        expect(response.headers.get('location')).toBe('/users/sign_up');
+      } else {
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ url: '/users/sign_up' });
+      }
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
     }
-    expect(response.headers.getSetCookie()).toEqual([]);
-    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
   test('an unscoped sign-in is sent to the UTS entry with its callback path', async () => {

@@ -278,7 +278,8 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
   // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
   // at the create entry without settling anything. The client that exchanges it expects JSON `url`.
-  // The old signup bridge admitted an `ended` authority, so a browser holding one is signed out.
+  // The old signup bridge admitted an `ended` authority, and an orphan authority cookie reads as
+  // `unbound`; both are signed out, like no authority at all.
   if (provider === 'email' && (action === 'signin' || action === 'callback')) {
     const retired = await retiredSignupEmailLink(request);
     if (retired !== null) {
@@ -286,7 +287,12 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       const selected = held
         ? await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))
         : null;
-      if (selected === null || selected.kind === 'initial' || selected.kind === 'ended') {
+      if (
+        selected === null ||
+        selected.kind === 'initial' ||
+        selected.kind === 'ended' ||
+        selected.kind === 'unbound'
+      ) {
         return request.method === 'GET'
           ? browserSessionResponse({ status: 303, location: retired })
           : browserSessionResponse({ status: 200, json: { url: retired } });

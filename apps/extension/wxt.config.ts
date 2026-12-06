@@ -23,7 +23,11 @@ export default defineConfig({
           optional: ['technicalAndInteraction'],
           required: ['personallyIdentifyingInfo'],
         },
-        id: 'browser-agent@kilo.ai',
+        // A separate dev id keeps `wxt -b firefox` off the store identity and its callback family.
+        id:
+          process.env['NODE_ENV'] === 'development'
+            ? 'browser-agent-dev@kilo.ai'
+            : 'browser-agent@kilo.ai',
       },
     },
     commands: {

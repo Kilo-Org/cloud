@@ -14,11 +14,16 @@ import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { readSession, utsSessionStore, writeSession } from './uts-session-store';
 
 /*
- * Sign-in and the stored-grant check need the account's email, nothing else. One mint carries at
- * most eight scopes, so the grant is created with every authorized scope and each receiver's
- * token is minted on demand by `utsAccessToken`.
+ * The product scopes an admitted grant must reach. Sign-in and the stored-grant check mint only
+ * these, so an older opt-in grant that cannot reach the history hydration or Cloud Agent scope is
+ * refused at admission and asks for a new grant instead of mounting a broken panel. One mint
+ * carries at most eight scopes; every other receiver's token is minted on demand.
  */
-const CHECK_IN_SCOPES = [EXTENSION_UTS_SCOPES.profileRead] as const;
+export const UTS_CHECK_IN_SCOPES = [
+  EXTENSION_UTS_SCOPES.cloudAgentHistoryHydrate,
+  EXTENSION_UTS_SCOPES.cloudAgentRead,
+  EXTENSION_UTS_SCOPES.profileRead,
+] as const;
 
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
@@ -68,7 +73,7 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
   try {
     const minted = await mintTokens(target, keys, {
       fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
-      scopes: CHECK_IN_SCOPES,
+      scopes: UTS_CHECK_IN_SCOPES,
     });
     if (
       minted.account.grantId !== current.account.grantId ||
@@ -137,7 +142,7 @@ export function signInUts(
       // Let the bounded exchange finish so we can revoke a grant the issuer already created.
       const minted = await mintTokens(target, keys, {
         fields: { grant_type: 'authorization_code', ...code },
-        scopes: CHECK_IN_SCOPES,
+        scopes: UTS_CHECK_IN_SCOPES,
       });
       const { account, refreshToken } = minted;
       if (refreshToken === undefined) {

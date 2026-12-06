@@ -69,6 +69,8 @@ vi.mock('./account-state', () => ({
 }));
 
 vi.mock('@/src/shared/account-storage', () => ({
+  LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
+  clearAccountStorage: () => Promise.resolve(),
   migrateAccountStorage: () => state.migrate(),
 }));
 
@@ -100,6 +102,7 @@ vi.mock('./auth-views', () => ({
 vi.mock('./auth-shell', () => ({
   Shell: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   ShellHeader: () => null,
+  SignedOutHeaderActions: () => null,
 }));
 
 if (navigator.locks === undefined) {
@@ -273,9 +276,8 @@ describe('UTS panel account lifecycle', () => {
 
     renderApp();
 
-    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
-    expect(state.clearAccountScopedState.mock.calls.at(-1)?.[1]).toBe('subject-2');
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.clearAccountScopedState.mock.calls.at(-1)?.[1]).toBe('subject-2');
     expect(state.storageValues.has('local:kiloAccountOwner')).toBe(true);
   });
 

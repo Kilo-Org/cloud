@@ -55,6 +55,7 @@ const main = () => {
     ...resolveE2ePorts(payload, process.env),
     EXTENSION_LOCAL_BACKEND_E2E: '1',
     NODE_ENV: 'production',
+    VITE_EXTENSION_LOCAL_E2E: '1',
   };
 
   run('./node_modules/.bin/wxt', ['build', '--mode', 'e2e'], env);

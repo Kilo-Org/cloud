@@ -1,13 +1,16 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useState } from 'react';
 import type { JSX } from 'react';
-import { RETIRED_AUTH_STORAGE_KEY } from '@/src/shared/account-storage';
+import { LEGACY_ACCOUNT_FENCE_KEY, RETIRED_AUTH_STORAGE_KEY } from '@/src/shared/account-storage';
 import { readSession } from '@/src/shared/uts-session-store';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
 import { UtsApp } from './uts-app';
 
-type Entry = { readonly kind: 'checking' } | { readonly kind: 'unreadable' } | { readonly kind: 'next' };
+type Entry =
+  | { readonly kind: 'checking' }
+  | { readonly kind: 'unreadable' }
+  | { readonly kind: 'next' };
 
 const retryButtonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
@@ -21,7 +24,16 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
 
   const evaluate = useCallback(
     async (active: { current: boolean }): Promise<void> => {
-      /* The device-code credential of an older build is removed, never read. */
+      /*
+       * The device-code credential of an older build is removed, never read. Its unkeyed stores
+       * belong to an account UTS cannot name, so admission must clear them rather than adopt them.
+       */
+      const retired = await Promise.resolve(
+        storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY)
+      ).catch(() => null);
+      if (retired !== null && retired !== undefined) {
+        await Promise.resolve(storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true)).catch(() => {});
+      }
       await Promise.resolve(storage.removeItem(RETIRED_AUTH_STORAGE_KEY)).catch(() => {});
       const session = await readSession(target.environment).then(
         (stored): boolean | 'unreadable' => stored !== undefined,

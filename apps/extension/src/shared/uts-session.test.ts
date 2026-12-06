@@ -7,7 +7,13 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';
-import { checkUtsSession, signInUts, signOutUts, utsAccessToken } from './uts-session';
+import {
+  UTS_CHECK_IN_SCOPES,
+  checkUtsSession,
+  signInUts,
+  signOutUts,
+  utsAccessToken,
+} from './uts-session';
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
 import type { readSession, writeSession } from './uts-session-store';
@@ -63,15 +69,13 @@ function tokenResponse(
   refreshToken: string | undefined,
   sid: string = crypto.randomUUID()
 ): Response {
-  const issued = [
-    {
-      access_token: accessToken('development', sid, scope),
-      audience: scope.slice(0, scope.indexOf(':')),
-      expires_in: 600,
-      scope,
-      token_type: 'Bearer' as const,
-    },
-  ];
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
+    access_token: accessToken('development', sid, tokenScope),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+    expires_in: 600,
+    scope: tokenScope,
+    token_type: 'Bearer' as const,
+  }));
   const [first] = issued;
   if (first === undefined) {
     throw new Error('the extension requests at least one scope');

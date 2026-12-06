@@ -415,16 +415,19 @@ test('analytics sign-out event fires with expired reason on mid-session expiry',
 
     const baseline = posthogRequests.length;
 
-    // Registered after mockKiloApi so this handler takes precedence.
-    await context.route('https://app.kilo.ai/api/user', route =>
+    // Registered after the seed so this refusal takes precedence: the token call now expires.
+    await context.route('https://uts.kiloapps.io/token', route =>
       route.fulfill({
-        json: { error: 'unauthorized' },
-        status: 401,
+        json: { error: 'invalid_grant' },
+        status: 400,
       })
     );
-
-    await context.setOffline(true);
-    await context.setOffline(false);
+    await sidePanel.evaluate(() => {
+      const channel = new BroadcastChannel('kilo-uts-account-production');
+      // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin
+      channel.postMessage('recheck');
+      channel.close();
+    });
 
     await expect
       .poll(

@@ -31,9 +31,7 @@ function sourceFiles(...roots: readonly string[]): string[] {
   return out;
 }
 
-const SOURCE = sourceFiles('src', 'entrypoints').filter(
-  path => !/\.test\.(?:ts|tsx)$/u.test(path)
-);
+const SOURCE = sourceFiles('src', 'entrypoints').filter(path => !/\.test\.(?:ts|tsx)$/u.test(path));
 
 /** Every tRPC procedure the extension calls, with the organization variant where it has one. */
 const CALLED_PROCEDURES = [
@@ -109,15 +107,16 @@ describe('every product call runs on a UTS token', () => {
 });
 
 describe('no legacy device-code sign-in remains', () => {
-  it.each([`/api/${'device'}-${'auth'}`, `VITE_EXTENSION_${'UTS_TARGET'}`, 'uts-target-selector'])(
-    'sources never mention %s',
-    token => {
-      const offenders = SOURCE.filter(path => readFileSync(path, 'utf8').includes(token)).map(
-        path => relative(ROOT, path)
-      );
-      expect(offenders).toStrictEqual([]);
-    }
-  );
+  it.each([
+    ['/api/device-', 'auth'].join(''),
+    ['VITE_EXTENSION_', 'UTS_TARGET'].join(''),
+    'uts-target-selector',
+  ])('sources never mention %s', token => {
+    const offenders = SOURCE.filter(path => readFileSync(path, 'utf8').includes(token)).map(path =>
+      relative(ROOT, path)
+    );
+    expect(offenders).toStrictEqual([]);
+  });
 
   it('no source reads the retired account endpoint', () => {
     const offenders = SOURCE.filter(path =>

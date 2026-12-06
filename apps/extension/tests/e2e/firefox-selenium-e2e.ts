@@ -324,6 +324,41 @@ const sendSse = (response: ServerResponse, events: unknown[]): void => {
   response.end(chatCompletionStreamResponse(events));
 };
 
+const readFormBody = async (request: IncomingMessage): Promise<string> => {
+  const chunks: string[] = [];
+
+  for await (const chunk of request) {
+    chunks.push(String(chunk));
+  }
+
+  return chunks.join('');
+};
+
+/**
+ * One claim-valid UTS access token for the fixture origin. The extension checks the claims and
+ * reads the profile; nothing verifies the signature locally.
+ */
+const fixtureAccessToken = (origin: string, scope: string): string => {
+  const now = Math.floor(Date.now() / 1000);
+  const grantId = '6f9619ff-8b86-4d01-b42d-00cf4fc964ff';
+  const header = Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'at+jwt' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      aud: scope.slice(0, scope.indexOf(':')),
+      client_id: 'kilo-extension',
+      env: 'production',
+      exp: now + 3600,
+      iat: now,
+      iss: origin,
+      jti: grantId,
+      scope,
+      sid: grantId,
+      sub: 'user-1',
+    })
+  ).toString('base64url');
+  return `${header}.${payload}.signature`;
+};
+
 const startKiloApiServer = async (): Promise<KiloApiHandle> => {
   let options: KiloApiOptions = {};
   let chatCompletionCalls = 0;
@@ -345,6 +380,49 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         if (request.method === 'OPTIONS') {
           response.writeHead(204);
           response.end();
+          return;
+        }
+
+        const origin = `http://${request.headers.host ?? '127.0.0.1'}`;
+
+        if (request.method === 'POST' && request.url === '/token') {
+          const fields = new URLSearchParams(await readFormBody(request));
+          const scopes = (fields.get('scope') ?? '').split(' ').filter(Boolean);
+          const issued = scopes.map(scope => ({
+            access_token: fixtureAccessToken(origin, scope),
+            audience: scope.slice(0, scope.indexOf(':')),
+            expires_in: 3600,
+            scope,
+            token_type: 'Bearer',
+          }));
+          const [first] = issued;
+
+          if (first !== undefined) {
+            sendJson(response, {
+              access_token: first.access_token,
+              expires_in: 3600,
+              issued_tokens: issued,
+              ...(fields.get('grant_type') === 'authorization_code'
+                ? {
+                    refresh_token: `kilo_rt_${'A'.repeat(21)}A${'A'.repeat(42)}A`,
+                    refresh_token_expires_in: 3600,
+                  }
+                : {}),
+              scope: first.scope,
+              token_type: 'Bearer',
+            });
+            return;
+          }
+        }
+
+        if (request.method === 'POST' && request.url === '/revoke') {
+          response.writeHead(200);
+          response.end();
+          return;
+        }
+
+        if (request.url === '/api/profile') {
+          sendJson(response, { user: { email: 'user@kilo.ai', id: 'user-1' } });
           return;
         }
 
@@ -582,29 +660,72 @@ const findManifestUrl = async (driver: WebDriver): Promise<string> => {
   return manifestMatch[1];
 };
 
+/* The same active grant the Chrome harness seeds: an account, a device key pair, a refresh token. */
 const seedFirefoxAuth = async (driver: WebDriver): Promise<void> => {
   const result = await driver.executeAsyncScript((done: (value: unknown) => void) => {
-    const browserApi = (
-      globalThis as typeof globalThis & {
-        browser?: {
-          storage?: {
-            local?: {
-              set: (items: Record<string, unknown>) => Promise<void>;
-            };
-          };
-        };
-      }
-    ).browser;
+    const grantId = '6f9619ff-8b86-4d01-b42d-00cf4fc964ff';
+    const refreshToken = `kilo_rt_${'A'.repeat(21)}A${'A'.repeat(42)}A`;
 
-    browserApi?.storage?.local
-      ?.set({ kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' } })
-      .then(() => {
-        done('ok');
-        return null;
-      })
-      .catch((error: unknown) => {
-        done(error instanceof Error ? error.message : String(error));
-      });
+    void (async () => {
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+        'sign',
+        'verify',
+      ]);
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const request = indexedDB.open('kilo-uts-account-production', 1);
+      request.addEventListener(
+        'upgradeneeded',
+        () => {
+          request.result.createObjectStore('session');
+        },
+        { once: true }
+      );
+      request.addEventListener(
+        'error',
+        () => {
+          opened.reject(request.error);
+        },
+        { once: true }
+      );
+      request.addEventListener(
+        'success',
+        () => {
+          opened.resolve(request.result);
+        },
+        { once: true }
+      );
+      const database = await opened.promise;
+      const written = Promise.withResolvers<void>();
+      const transaction = database.transaction('session', 'readwrite');
+      transaction.addEventListener(
+        'complete',
+        () => {
+          written.resolve();
+        },
+        { once: true }
+      );
+      transaction.addEventListener(
+        'error',
+        () => {
+          written.reject(transaction.error);
+        },
+        { once: true }
+      );
+      transaction.objectStore('session').put(
+        {
+          account: { grantId, subject: 'user-1' },
+          keys,
+          kind: 'active',
+          refreshToken,
+        },
+        'account'
+      );
+      await written.promise;
+      database.close();
+      done('ok');
+    })().catch((error: unknown) => {
+      done(error instanceof Error ? error.message : String(error));
+    });
   });
 
   assert.equal(result, 'ok');
@@ -3273,7 +3394,9 @@ const main = async (): Promise<void> => {
       ['zip', '-b', 'firefox', '--mv3', '--mode', 'e2e'],
       {
         NODE_ENV: 'production',
+        VITE_EXTENSION_LOCAL_E2E: '1',
         VITE_KILO_API_BASE_URL: api.url,
+        VITE_UTS_ISSUER: api.url,
       }
     );
 

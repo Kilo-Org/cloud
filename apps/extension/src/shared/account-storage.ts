@@ -37,6 +37,12 @@ const LIFECYCLE_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
 export const RETIRED_AUTH_STORAGE_KEY: LocalStorageKey = 'local:kiloAuth';
 
 /*
+ * Set when the entry found the retired credential. Its unkeyed stores belong to that unknown
+ * account, so the first UTS admission clears them instead of handing them to the next subject.
+ */
+export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccountFence';
+
+/*
  * Every `local:` key of the account being cleaned is removed: its scoped stores and the unkeyed
  * stores it migrated from. Other accounts' scoped stores stay.
  */

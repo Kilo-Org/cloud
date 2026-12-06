@@ -8,14 +8,20 @@ import { ProductionEntry } from './production-entry';
 
 const state = vi.hoisted(() => ({
   removed: [] as string[],
+  retired: undefined as unknown,
   session: undefined as unknown,
   sessionError: undefined as Error | undefined,
+  written: {} as Record<string, unknown>,
 }));
 
 vi.mock('#imports', () => ({
   storage: {
+    getItem: async () => state.retired,
     removeItem: async (key: string) => {
       state.removed.push(key);
+    },
+    setItem: async (key: string, value: unknown) => {
+      state.written[key] = value;
     },
   },
 }));
@@ -40,8 +46,10 @@ vi.mock('./uts-app', () => ({
 
 beforeEach(() => {
   state.removed = [];
+  state.retired = undefined;
   state.session = undefined;
   state.sessionError = undefined;
+  state.written = {};
 });
 
 describe('side-panel entry', () => {
@@ -49,6 +57,17 @@ describe('side-panel entry', () => {
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('UTS panel')).toBeTruthy();
+    expect(state.removed).toStrictEqual(['local:kiloAuth']);
+    expect(state.written).toStrictEqual({});
+  });
+
+  it('fences an older device-code account before removing its credential', async () => {
+    state.retired = { token: 'token-1' };
+
+    render(<ProductionEntry target={UTS_TARGETS.production} />);
+
+    expect(await screen.findByText('UTS panel')).toBeTruthy();
+    expect(state.written).toStrictEqual({ 'local:kiloLegacyAccountFence': true });
     expect(state.removed).toStrictEqual(['local:kiloAuth']);
   });
 

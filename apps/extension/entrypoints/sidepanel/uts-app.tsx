@@ -20,14 +20,20 @@ import type {
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
 import { setAccountScope } from '@/src/shared/account-scope';
-import { migrateAccountStorage } from '@/src/shared/account-storage';
+import {
+  LEGACY_ACCOUNT_FENCE_KEY,
+  clearAccountStorage,
+  migrateAccountStorage,
+} from '@/src/shared/account-storage';
+import { resetAnalyticsUser } from '@/src/shared/analytics';
 import { readSession, sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { clearAccountScopedState } from './account-state';
-import { Shell, ShellHeader } from './auth-shell';
+import { Shell, ShellHeader, SignedOutHeaderActions } from './auth-shell';
 import { SignedInView } from './auth-views';
+import { useAnalyticsIdentity } from './use-analytics-identity';
 
 type Operation = 'authorizing' | 'checking';
 type ViewState = AccountState | { kind: Operation } | { kind: 'signingOut' };
@@ -278,6 +284,15 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     return { email: state.email, identity: `uts:${state.grant.grantId}` };
   }, [state]);
 
+  /* Analytics follows the confirmed transitions, never a pending view state. */
+  const signInSource = useRef<'stored_session'>('stored_session');
+  useAnalyticsIdentity({
+    email: state.kind === 'signedIn' ? state.email : undefined,
+    signInSource,
+    status: state.kind,
+    storageArea: storage,
+  });
+
   /*
    * One cross-document lock covers cleanup, the owner marker and admission: two panels can never
    * sweep each other's stores or claim the same unkeyed data twice.
@@ -397,10 +412,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               await runBarrier(pending, null);
               return;
             }
-            if (grantId === null) {
-              update({ grant: null, kind: 'revocationPending' });
-              return;
-            }
+            /* `null` still retries a stored revoking record; it never touches an active grant. */
             const revoked = await signOutUts(target, grantId).catch(() => null);
             setAccountScope(null);
             if (revoked !== null && revoked.kind === 'signedOut') {
@@ -422,6 +434,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   /* One transition from a confirmed status; every branch either keeps a grant or runs the barrier. */
   const commit = useCallback(
     async (status: UtsSessionStatus): Promise<void> => {
+      if (status.kind === 'signedOut' && status.reason === 'expired') {
+        void resetAnalyticsUser({ reason: 'expired' });
+      }
       const previous = stateRef.current;
       const previousGrant = previous.kind === 'signedIn' ? previous.grant : null;
 
@@ -475,7 +490,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
             return;
           }
-          const owner = ownerRead.owner;
+          const { owner } = ownerRead;
           if (owner !== null && owner.grantId !== grant.grantId) {
             /* A different account's stores: remove them before this grant's panel may mount. */
             await runBarrier(
@@ -488,8 +503,21 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             );
             return;
           }
+          const legacyFence = await storage
+            .getItem<boolean>(LEGACY_ACCOUNT_FENCE_KEY)
+            .catch(() => 'unreadable' as const);
+          if (legacyFence === 'unreadable') {
+            update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
+            return;
+          }
           try {
-            await migrateAccountStorage(storage, grant.subject);
+            if (legacyFence === true) {
+              /* Unowned data of the device-code account: clear it, never adopt it. */
+              await clearAccountStorage(storage, null);
+              await storage.removeItem(LEGACY_ACCOUNT_FENCE_KEY);
+            } else {
+              await migrateAccountStorage(storage, grant.subject);
+            }
             await claimGrant(storage, grant);
           } catch {
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
@@ -624,7 +652,8 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           operation.current = null;
         }
       }
-      if (proceed) {
+      /* A fenced replay already settled the panel; re-checking would clean another account. */
+      if (proceed && stateRef.current.kind !== 'signedOut') {
         run('checking');
       }
     })();
@@ -638,14 +667,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       }
       const capture = new AbortController();
       operation.current = capture;
+      void resetAnalyticsUser({ reason: 'explicit' });
       update({ kind: 'signingOut' });
       void (async () => {
         try {
           await withStoresLock(() =>
-            runBarrier(
-              { grant: grant.grantId, reason: 'signout', subject: grant.subject },
-              null
-            )
+            runBarrier({ grant: grant.grantId, reason: 'signout', subject: grant.subject }, null)
           );
         } finally {
           if (operation.current === capture) {
@@ -753,7 +780,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   });
   return (
     <Shell>
-      <ShellHeader />
+      <ShellHeader>
+        <SignedOutHeaderActions />
+      </ShellHeader>
       <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-4 px-4 py-6">
         <h1 className="type-heading text-foreground">{heading}</h1>
         {detail === undefined ? null : (

@@ -825,7 +825,13 @@ test('conversation remount loads current storage instead of cached query history
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect
-      .poll(() => getExtensionStorage(sidePanel, ['kiloAgentConversations', 'kiloLogoutSentinel']))
+      .poll(() =>
+        getExtensionStorage(sidePanel, [
+          'kiloAgentConversations',
+          'kiloAgentConversations:user-1',
+          'kiloLogoutSentinel',
+        ])
+      )
       .toStrictEqual({});
     await setExtensionStorage(sidePanel, {
       kiloAgentConversations: conversationStoreWithTitle('Fresh stored conversation'),

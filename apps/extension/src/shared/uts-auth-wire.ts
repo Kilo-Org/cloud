@@ -265,10 +265,15 @@ export async function mintTokens(
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const refusal = OAuthErrorSchema.safeParse(body);
+    /*
+     * A refresh refused for its scopes names an older, narrower opt-in grant: it cannot reach the
+     * product scopes this build needs, so it must be authorized again rather than failing in the
+     * mounted panel with `invalid_scope`.
+     */
     throw new UtsAuthError(
       fields.grant_type === 'refresh_token' &&
         refusal.success &&
-        refusal.data.error === 'invalid_grant'
+        (refusal.data.error === 'invalid_grant' || refusal.data.error === 'invalid_scope')
         ? 'expired'
         : 'issuer'
     );

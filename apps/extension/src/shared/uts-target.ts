@@ -17,6 +17,28 @@ export interface UtsTarget {
 }
 
 function pinnedTarget(environment: UtsEnvironment): UtsTarget {
+  /*
+   * A local-backend harness that cannot intercept requests (the Firefox driver) names its own
+   * fixture origin. Both values are required, so a half-configured build cannot sign in anywhere
+   * real by accident.
+   */
+  const localIssuer = import.meta.env.VITE_UTS_ISSUER;
+  const localResource = import.meta.env.VITE_KILO_API_BASE_URL;
+  if (
+    environment === 'development' &&
+    import.meta.env.VITE_EXTENSION_LOCAL_E2E === '1' &&
+    localIssuer !== undefined &&
+    localIssuer.length > 0 &&
+    localResource !== undefined &&
+    localResource.length > 0
+  ) {
+    return {
+      environment,
+      gatewayResource: localResource,
+      issuer: localIssuer,
+      resource: localResource,
+    };
+  }
   const resource = resourceOriginOf(environment, KILO_API_AUDIENCE);
   const gatewayResource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   if (resource === null || gatewayResource === null) {
@@ -37,7 +59,11 @@ export const UTS_TARGETS = {
  * every request) sign in with production UTS: there is no switch and no legacy alternative.
  */
 export function isLocalBuild(): boolean {
-  return import.meta.env.MODE !== 'production' && import.meta.env.MODE !== 'e2e';
+  // The local backend E2E build sets this so its unpacked Chrome/Firefox callback is accepted.
+  return (
+    import.meta.env.VITE_EXTENSION_LOCAL_E2E === '1' ||
+    (import.meta.env.MODE !== 'production' && import.meta.env.MODE !== 'e2e')
+  );
 }
 
 /** The UTS target this build signs in with. */

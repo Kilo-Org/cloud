@@ -295,6 +295,11 @@ export const DEFAULT_UTS_IDENTITY: ExtensionUtsIdentity = {
 
 /* A refresh credential of the shape `FirstPartyRefreshTokenSchema` accepts. Nothing rotates it. */
 const SEEDED_REFRESH_TOKEN = `kilo_rt_${'A'.repeat(21)}A${'A'.repeat(42)}A`;
+/*
+ * One expiry per test process: tokens stay identical across mints so a spec can key its fixture
+ * by bearer, and the remaining lifetime stays inside the signed 32-bit timer range.
+ */
+const SEEDED_EXPIRY_SECONDS = Math.floor((Date.now() + 3_600_000) / 1000);
 
 /**
  * One claim-valid UTS access token for an identity and scope. Fixed claims make the token stable
@@ -308,7 +313,7 @@ export const extensionUtsAccessToken = (identity: ExtensionUtsIdentity, scope: s
         aud: scope.slice(0, scope.indexOf(':')),
         client_id: EXTENSION_CLIENT_ID,
         env: 'production',
-        exp: 4_102_444_800,
+        exp: SEEDED_EXPIRY_SECONDS,
         iat: 1,
         iss: UTS_PRODUCTION_ORIGIN,
         jti: identity.grantId,
@@ -674,21 +679,29 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
                 return;
               }
 
-              storage.get(['kiloAgentConversation', 'kiloAgentConversations'], items => {
-                const message = runtime.lastError?.message;
+              storage.get(
+                [
+                  'kiloAgentConversation',
+                  'kiloAgentConversations',
+                  'kiloAgentConversations:user-1',
+                ],
+                items => {
+                  const message = runtime.lastError?.message;
 
-                if (message !== undefined && message !== '') {
-                  reject(new Error(message));
-                  return;
+                  if (message !== undefined && message !== '') {
+                    reject(new Error(message));
+                    return;
+                  }
+
+                  resolve(
+                    JSON.stringify({
+                      conversations: items['kiloAgentConversations'] ?? null,
+                      legacyConversation: items['kiloAgentConversation'] ?? null,
+                      scopedConversations: items['kiloAgentConversations:user-1'] ?? null,
+                    }).includes(expectedText)
+                  );
                 }
-
-                resolve(
-                  JSON.stringify({
-                    conversations: items['kiloAgentConversations'] ?? null,
-                    legacyConversation: items['kiloAgentConversation'] ?? null,
-                  }).includes(expectedText)
-                );
-              });
+              );
             }),
           text
         ),

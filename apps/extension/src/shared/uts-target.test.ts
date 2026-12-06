@@ -36,6 +36,12 @@ describe('build target', () => {
     expect(extensionUtsTarget()).toBe(UTS_TARGETS.production);
   });
 
+  it('signs in with the local UTS in the local-backend E2E build', () => {
+    vi.stubEnv('MODE', 'e2e');
+    vi.stubEnv('VITE_EXTENSION_LOCAL_E2E', '1');
+    expect(extensionUtsTarget()).toBe(UTS_TARGETS.dev);
+  });
+
   it('signs in with the local UTS in a local build, whatever the shell exports', () => {
     for (const mode of ['development', 'serve', '']) {
       vi.stubEnv('MODE', mode);

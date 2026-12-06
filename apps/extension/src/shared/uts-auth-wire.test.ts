@@ -324,6 +324,24 @@ describe('token exchange per environment', () => {
     ).rejects.toMatchObject({ reason: 'issuer' });
   });
 
+  it('treats a stored grant that cannot reach the requested scopes as expired', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json(
+          { error: 'invalid_scope', error_description: 'a requested scope is not granted' },
+          { status: 400 }
+        )
+      )
+    );
+
+    await expect(
+      mintTokens(production, await generateDeviceKey(), {
+        fields: { grant_type: 'refresh_token', refresh_token: canonical },
+        scopes: REQUESTED_SCOPES,
+      })
+    ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
   it('refreshes and revokes against the target environment only', async () => {
     const issuer = installIssuer();
     await mintTokens(production, await generateDeviceKey(), {
@@ -338,7 +356,7 @@ describe('token exchange per environment', () => {
       `${dev.issuer}/revoke`,
     ]);
     expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([
-      ...targetResources(production, EXTENSION_UTS_SCOPE_LIST),
+      ...targetResources(production, REQUESTED_SCOPES),
     ]);
   });
 });

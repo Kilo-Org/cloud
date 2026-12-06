@@ -73,6 +73,14 @@
           "simple": { "limit": 120, "period": 60 },
         },
       ],
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "latency-ingest-local" },
+        },
+      ],
     },
   },
 }

@@ -1887,7 +1887,12 @@ api.post(
       if (tenant === undefined) {
         return c.json({ success: false, error: 'session_not_found' }, 404);
       }
-      if (declaredOrganizationId !== tenant.organizationId) {
+      // Only a sender that names its tenant is held to it; a legacy title-only payload keeps
+      // working, and the row's tenant is the one admission and delivery use.
+      if (
+        declaredOrganizationId !== undefined &&
+        declaredOrganizationId !== tenant.organizationId
+      ) {
         return c.json({ success: false, error: 'tenant_changed' }, 409);
       }
       const accessible = await resolveAccessibleKiloSession(c.env, {

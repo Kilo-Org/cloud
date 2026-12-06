@@ -3,7 +3,10 @@ import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import {
+  resolveOrganizationDefaultModelDecision,
+  resolveOrganizationMemberModelDecision,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   credentialUnreadableResponse,
   extractHeaderAndLimitLength,
@@ -13,6 +16,7 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
@@ -205,7 +209,14 @@ export async function handleSystemOneRequest(request: NextRequest) {
 
   // Unlike `readGatewayBalance`, System One funds free models from usage and
   // blocks them at a zero balance too.
-  const account = await getBalanceAndOrgSettings(organizationId, user, readDb, 'usage');
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const account = await getBalanceAndOrgSettings(
+    organizationId,
+    user,
+    readDb,
+    'usage',
+    organizationBot
+  );
   const { balance, settings, plan, payer } = account;
   const gatewaySettings = await resolveOrganizationGatewaySettings({
     organizationId,
@@ -214,15 +225,20 @@ export async function handleSystemOneRequest(request: NextRequest) {
   });
   // The member's provider routes decide which of the owner's keys may serve the request.
   const organizationDecision = organizationId
-    ? (
-        await resolveOrganizationMemberModelDecision({
+    ? organizationBot
+      ? await resolveOrganizationDefaultModelDecision({
           organizationId,
-          kiloUserId: user.id,
           modelId: resolvedModel,
-          providerLookup: getProviderSlugsForModel,
-          fromDb: readDb,
         })
-      ).decision
+      : (
+          await resolveOrganizationMemberModelDecision({
+            organizationId,
+            kiloUserId: user.id,
+            modelId: resolvedModel,
+            providerLookup: getProviderSlugsForModel,
+            fromDb: readDb,
+          })
+        ).decision
     : undefined;
   // System One is served by OpenRouter, and by the Vercel AI Gateway when the owner's key or the
   // organization's gateway settings route it there. Models only Vercel serves are not supported.

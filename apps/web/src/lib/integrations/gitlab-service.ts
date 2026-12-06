@@ -1356,9 +1356,9 @@ async function provisionGitLabProjectAccessToken(
       });
     }
 
-    assertLeaseOwned?.();
     let createdVersion: { credentialId: string; credentialVersion: number };
     try {
+      assertLeaseOwned?.();
       createdVersion = await updateStoredProjectAccessToken(
         integration,
         projectIdStr,

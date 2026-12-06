@@ -42,26 +42,12 @@ export async function setCodeReviewEnabled(params: {
       { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
     );
     if (params.platform === 'gitlab' && params.isEnabled) {
-      try {
-        await enrollSelectedGitLabProjects(params.owner, params.createdBy);
-      } catch (error) {
-        await settleFailedCodeReviewWrite({
-          owner: params.owner,
-          platform: params.platform,
-          previousConfig: written?.predecessor ?? existingConfig,
-          writtenConfigRevision: written?.config_revision,
-          writtenUpdatedAt: written?.updated_at,
-          inserted: false,
-          // A failed enable restores only the flag: the rest of the row is this toggle's own
-          // write and must not be rolled back with it.
-          restore: 'is_enabled',
-        });
-        throw error;
-      }
-      // A failed deferred settlement leaves `runtime_state` matching the previous enable
-      // state with no retry record. Restore only the flag under the same fence as an
-      // enrolment failure and fail retryably, so toggling again re-runs enrolment and
-      // settlement from the previous state instead of reporting a success that stranded
+      // Settle the reviewer work grants before enrolment replaces the durable forge
+      // binding. A failed deferred settlement leaves `runtime_state` matching the
+      // previous enable state with no retry record. Restore only the flag under the
+      // same fence as an enrolment failure and fail retryably: the forge binding still
+      // names the previous revision, so toggling again re-runs settlement and
+      // enrolment from the previous state instead of reporting a success that stranded
       // stale work grants.
       try {
         await written.publishDeferredRetirements?.();
@@ -82,6 +68,22 @@ export async function setCodeReviewEnabled(params: {
               message: 'Code review could not finish enabling. Try again.',
               cause: error,
             });
+      }
+      try {
+        await enrollSelectedGitLabProjects(params.owner, params.createdBy);
+      } catch (error) {
+        await settleFailedCodeReviewWrite({
+          owner: params.owner,
+          platform: params.platform,
+          previousConfig: written?.predecessor ?? existingConfig,
+          writtenConfigRevision: written?.config_revision,
+          writtenUpdatedAt: written?.updated_at,
+          inserted: false,
+          // A failed enable restores only the flag: the rest of the row is this toggle's own
+          // write and must not be rolled back with it.
+          restore: 'is_enabled',
+        });
+        throw error;
       }
     }
     return { changed: existingConfig.is_enabled !== params.isEnabled };

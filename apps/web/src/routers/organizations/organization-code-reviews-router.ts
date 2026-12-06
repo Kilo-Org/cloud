@@ -828,29 +828,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          try {
-            await enrollSelectedGitLabProjects(
-              { type: 'org', id: input.organizationId },
-              ctx.user.id
-            );
-          } catch (error) {
-            await settleFailedCodeReviewWrite({
-              owner: { type: 'org', id: input.organizationId },
-              platform,
-              previousConfig: writtenConfigRow?.predecessor ?? null,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
-              inserted: writtenConfigRow?.inserted ?? false,
-            });
-            throw error;
-          }
-          // Enrolment already replaced the forge binding: publish only after it succeeded. The
-          // deferred settlement swaps `runtime_state` and stages retirements in its own
-          // transaction, so a failure leaves the work grants matching the previous config
-          // with no retry record — and a repeat save of this selection would short-circuit
-          // consent and never recompute them. Roll this write back to the previous config
-          // (the same fence as an enrolment failure) and fail retryably, so saving again
-          // re-runs enrolment and settlement from the previous state.
+          // Settle the reviewer work grants before enrolment replaces the durable forge
+          // binding. The deferred settlement swaps `runtime_state` and stages retirements
+          // in its own transaction, so a failure leaves the work grants matching the
+          // previous config with no retry record — and a repeat save of this selection
+          // would short-circuit consent and never recompute them. Roll this write back to
+          // the previous config and fail retryably: the forge binding still names that
+          // previous revision, so `agent_configs` and `platform_integrations` stay in
+          // step, and saving again re-runs settlement and enrolment from there.
           try {
             await writtenConfigRow?.publishDeferredRetirements();
           } catch (error) {
@@ -869,6 +854,22 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                   message: 'Code review settings could not finish applying. Try saving again.',
                   cause: error,
                 });
+          }
+          try {
+            await enrollSelectedGitLabProjects(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id
+            );
+          } catch (error) {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error;
           }
         }
 
@@ -1240,6 +1241,32 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (isGitLab) {
+          // Settle the reviewer work grants before enrolment replaces the durable forge
+          // binding. A failed deferred settlement leaves `runtime_state` matching the
+          // previous config with no retry record, and a repeat save of this selection
+          // would short-circuit consent and never recompute it. Roll this write back
+          // under the same fence and fail retryably: the forge binding still names the
+          // previous revision, so saving again re-runs settlement and enrolment from
+          // the previous state.
+          try {
+            await writtenConfigRow?.publishDeferredRetirements();
+          } catch (error) {
+            await settleFailedCodeReviewWrite({
+              owner: { type: 'org', id: input.organizationId },
+              platform,
+              previousConfig: writtenConfigRow?.predecessor ?? null,
+              writtenConfigRevision: writtenConfigRow?.config_revision,
+              writtenUpdatedAt: writtenConfigRow?.updated_at,
+              inserted: writtenConfigRow?.inserted ?? false,
+            });
+            throw error instanceof TRPCError
+              ? error
+              : new TRPCError({
+                  code: 'INTERNAL_SERVER_ERROR',
+                  message: 'Code review settings could not finish applying. Try saving again.',
+                  cause: error,
+                });
+          }
           if (patchesSelection) {
             try {
               await enrollSelectedGitLabProjects(
@@ -1260,31 +1287,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               });
               throw error;
             }
-          }
-          // Enrolment already replaced the forge binding: publish only after it succeeded, never
-          // inside the rollback scope. A failed deferred settlement leaves `runtime_state`
-          // matching the previous config with no retry record, and a repeat save of this
-          // selection would short-circuit consent and never recompute it. Roll this write
-          // back under the same fence and fail retryably, so saving again re-runs enrolment
-          // and settlement from the previous state.
-          try {
-            await writtenConfigRow?.publishDeferredRetirements();
-          } catch (error) {
-            await settleFailedCodeReviewWrite({
-              owner: { type: 'org', id: input.organizationId },
-              platform,
-              previousConfig: writtenConfigRow?.predecessor ?? null,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
-              inserted: writtenConfigRow?.inserted ?? false,
-            });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
           }
         }
 

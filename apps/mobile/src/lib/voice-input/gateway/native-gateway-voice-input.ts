@@ -115,7 +115,13 @@ export const gatewayVoiceInputNative = createGatewayVoiceInputEngine({
     };
   },
   readModelId: resolveGatewayTranscriptionModelId,
-  readAuthToken: () => gatewayAccessToken().catch(() => null),
+  readAuthToken: async () => {
+    try {
+      return await gatewayAccessToken();
+    } catch {
+      return null;
+    }
+  },
   readOrganizationId: readStoredOrganizationId,
   deleteRecording: (uri: string) => {
     // `release()` frees the native object, not the file: delete the recording

@@ -1,9 +1,6 @@
 /* eslint-disable max-lines -- the hook owns the Apple, Google, passkey, and email-OTP paths in one place so they share the busy guard and the error mapping */
 import * as AppleAuthentication from 'expo-apple-authentication';
-import {
-  GoogleSignin,
-  type SignInResponse,
-} from '@react-native-google-signin/google-signin';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { useCallback, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { toast } from 'sonner-native';
@@ -12,11 +9,8 @@ import { z } from 'zod';
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useAuth } from '@/lib/auth/auth-context';
-import {
-  type AuthErrorMessageKey,
-  type PendingLinkOffer,
-  mapErrorKey,
-} from '@/lib/auth/native-auth-contract';
+import { type AuthErrorMessageKey, mapErrorKey } from '@/lib/auth/auth-error-messages';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { authenticateWithPasskey } from '@/lib/auth/passkey-client';
 import { type SsoRecovery, useSsoRecovery } from '@/lib/auth/use-sso-recovery';
 import {
@@ -65,7 +59,7 @@ type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
 
 type EmailErrorKey = 'login.pleaseEnterEmail' | AuthErrorMessageKey;
 
-type PendingLinkFailure = { message: string; errorCode?: string };
+type PendingLinkFailure = { message: string; retryable: boolean };
 
 export type NativeAuthResult = {
   busy: BusyAction;
@@ -90,8 +84,12 @@ type PendingLinkBinding = {
   onPendingLinkResolved: () => void;
 };
 
-function hasStringCode(error: unknown): error is { code: string } {
-  return typeof error === 'object' && error !== null && 'code' in error;
+/** The platform's cancellation code, parsed from an unknown rejection at the boundary. */
+const platformErrorSchema = z.looseObject({ code: z.string() });
+
+function platformErrorCode(error: unknown): string | undefined {
+  const parsed = platformErrorSchema.safeParse(error);
+  return parsed.success ? parsed.data.code : undefined;
 }
 
 /** The message for a UTS native refusal, in the active language. */
@@ -147,9 +145,9 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     Boolean(GOOGLE_WEB_CLIENT_ID) && (Platform.OS !== 'ios' || Boolean(GOOGLE_IOS_CLIENT_ID));
 
   const reportFailure = useCallback(
-    (message: string, errorCode?: string) => {
+    (message: string) => {
       if (pendingLink) {
-        setLinkFailure({ message, ...(errorCode === undefined ? {} : { errorCode }) });
+        setLinkFailure({ message, retryable: true });
         return;
       }
       toast.error(message);
@@ -201,7 +199,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       await signInWithUtsSession(session, controller.signal);
       announceSignedIn();
     } catch (error) {
-      if (hasStringCode(error) && error.code === 'ERR_REQUEST_CANCELED') {
+      if (platformErrorCode(error) === 'ERR_REQUEST_CANCELED') {
         return;
       }
       if (error instanceof MobileUtsError && error.code === 'sso_required') {
@@ -212,7 +210,14 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     } finally {
       finishAction('apple');
     }
-  }, [announceSignedIn, finishAction, handleSsoError, reportFailure, signInWithUtsSession, startAction]);
+  }, [
+    announceSignedIn,
+    finishAction,
+    handleSsoError,
+    reportFailure,
+    signInWithUtsSession,
+    startAction,
+  ]);
 
   const signInWithGoogle = useCallback(async () => {
     if (!startAction('google')) {
@@ -230,7 +235,7 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       if (response.type === 'cancelled') {
         return;
       }
-      const idToken = (response as SignInResponse).data.idToken;
+      const idToken = response.data.idToken;
       if (!idToken) {
         reportFailure(i18n.t('login.couldNotCompleteSignIn'));
         return;
@@ -254,7 +259,14 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     } finally {
       finishAction('google');
     }
-  }, [announceSignedIn, finishAction, handleSsoError, reportFailure, signInWithUtsSession, startAction]);
+  }, [
+    announceSignedIn,
+    finishAction,
+    handleSsoError,
+    reportFailure,
+    signInWithUtsSession,
+    startAction,
+  ]);
 
   const signInWithPasskey = useCallback(async () => {
     if (!startAction('passkey')) {
@@ -289,7 +301,14 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     } finally {
       finishAction('passkey');
     }
-  }, [announceSignedIn, finishAction, handleSsoError, reportFailure, signInWithUtsSession, startAction]);
+  }, [
+    announceSignedIn,
+    finishAction,
+    handleSsoError,
+    reportFailure,
+    signInWithUtsSession,
+    startAction,
+  ]);
 
   const requestEmailCode = useCallback(
     async (rawEmail: string) => {

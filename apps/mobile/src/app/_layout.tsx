@@ -295,8 +295,7 @@ function RootLayoutNav({
     authenticatedOwner.authEpoch,
     authenticatedOwner.restored
   );
-  const offlineUserId =
-    userId === undefined && userIdUnreachable ? restoredUserId : null;
+  const offlineUserId = userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);

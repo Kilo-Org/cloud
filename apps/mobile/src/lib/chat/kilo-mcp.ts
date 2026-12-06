@@ -80,11 +80,9 @@ function kiloServer(url: string): RemoteMcpServer {
  */
 const kiloToken = (): Effect.Effect<string, RemoteMcpError> =>
   Effect.tryPromise({
-    try: async () => {
-      // The Kilo tools server verifies a UTS token of the same account. The profile token is the
-      // grant's own identity bearer; the server's catalog scope admits the app's grant.
-      return await kiloApiAccessToken(PROFILE_SCOPE);
-    },
+    // The Kilo tools server verifies a UTS token of the same account. The profile token is the
+    // grant's own identity bearer; the server's catalog scope admits the app's grant.
+    try: () => kiloApiAccessToken(PROFILE_SCOPE),
     catch: cause =>
       new RemoteMcpError({ serverId: KILO_MCP_SERVER_ID, kind: 'unauthorized', cause }),
   });

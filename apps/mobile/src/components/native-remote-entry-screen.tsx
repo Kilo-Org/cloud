@@ -116,7 +116,7 @@ export function NativeRemoteEntryScreen() {
       key={authEpoch}
       epoch={authEpoch}
       baseUrl={SESSION_SYNC_URL}
-      organizationID={organizationId ?? undefined}
+      organizationID={undefined}
     />
   );
 }

@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- sign-out teardown ordering, stale sign-in fencing, and the consent-outcome clear are kept together with the provider mount */
-import { z } from 'zod';
 import {
   createContext,
   type ReactNode,
@@ -36,11 +35,10 @@ import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   clearActiveToken,
+  isSignOutTeardownActive,
   setSignOutTeardownActive,
 } from '@/lib/auth/token-owner';
-import {
-  deleteStoredValueWithRetry,
-} from '@/lib/auth/secure-store-value';
+import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
@@ -91,7 +89,7 @@ import {
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/context-scope';
 
 type AuthContextValue = {
@@ -196,9 +194,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setUtsUserId(session?.subject.userId);
       if (session) {
         // Offline identity: a cold start with no network names the restored account.
-        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(
-          () => undefined
-        );
+        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
       }
     } catch {
       if (sequence !== restoreSequence.current) {
@@ -286,9 +282,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         utsStore.publishMobileGrant(session, epoch);
         setCurrentDeepLinkUserId(session.subject.userId);
         setUtsUserId(session.subject.userId);
-        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(
-          () => undefined
-        );
+        await setAccountMetadata(ACTIVE_USER_ID_KEY, session.subject.userId).catch(() => undefined);
         setSignOutTeardownActive(false);
         setBlockedAccountExplanation(null);
         setSignOutActive(false);

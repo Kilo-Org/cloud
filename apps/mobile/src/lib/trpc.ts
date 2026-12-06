@@ -45,6 +45,10 @@ const UNBATCHED_PROCEDURE_PATHS = [
   'user.revokeCurrentDeviceSession',
   'user.unregisterPushToken',
   'user.unregisterActivityToken',
+  // An organization-bound read: the receiver refuses a personal token there, so a batch that
+  // mixed it with a personal call would fail the whole request, the read included. Its own
+  // request mints the organization-bound token instead.
+  'organizations.cloudAgentNext.getPendingInteractions',
 ] as const;
 
 type UnbatchedProcedure = (typeof UNBATCHED_PROCEDURE_PATHS)[number];
@@ -287,7 +291,10 @@ export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
     };
 }
 
-const trpcLinks = [createDispatchSessionLink(), createMobileUtsTrpcLink(linkFetch)];
+const trpcLinks = [
+  createDispatchSessionLink(),
+  createMobileUtsTrpcLink(linkFetch, UNBATCHED_PROCEDURES),
+];
 
 export const trpcClient = createTRPCClient<MobileRouter>({
   links: trpcLinks,

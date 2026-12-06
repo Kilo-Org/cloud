@@ -33,6 +33,7 @@ const announcingWarning = vi.hoisted(() => vi.fn());
 const authState = vi.hoisted(() => ({
   sessionEnded: false,
   token: undefined as string | undefined,
+  isLoading: false,
 }));
 // Per-test safe-area insets: the header row reserves the top inset, so the
 // mounted test drives it to a non-zero status bar instead of the zero default.
@@ -74,6 +75,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
+    isLoading: authState.isLoading,
     sessionEnded: authState.sessionEnded,
     signInWithUts: vi.fn(),
     token: authState.token,
@@ -108,19 +110,6 @@ function findByType(
   type: string
 ): TestRenderer.ReactTestInstance[] {
   return root.findAll(node => typeof node.type === 'string' && (node.type as string) === type);
-}
-
-function findButtonByLabel(
-  root: TestRenderer.ReactTestInstance,
-  label: string
-): TestRenderer.ReactTestInstance {
-  const control = findByType(root, 'Button').find(
-    button => button.props.accessibilityLabel === label
-  );
-  if (!control) {
-    throw new Error(`button ${label} not found`);
-  }
-  return control;
 }
 
 async function mountLoginScreen(): Promise<TestRenderer.ReactTestRenderer> {
@@ -210,6 +199,7 @@ describe('login-screen language globe', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     authState.token = undefined;
+    authState.isLoading = false;
     push.mockClear();
     setLanguagePickerBridge.mockClear();
   });
@@ -267,7 +257,7 @@ describe('login-screen language globe', () => {
   });
 
   it('disables the globe during pending auth', async () => {
-
+    authState.isLoading = true;
     const renderer = await mountLoginScreen();
     const globe = findGlobe(renderer.root);
 
@@ -349,6 +339,7 @@ describe('login-screen idle form', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     authState.token = undefined;
+    authState.isLoading = false;
     vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
     vi.mocked(persistLoginDrafts).mockClear();
   });

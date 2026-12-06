@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one checked-in table of procedure paths and their narrow scope */
 /**
  * Every `/api/trpc` procedure path the mobile app calls, with the one narrow scope that
  * routes it. Kept in step with the Web receiver's procedure metadata (`uts` on each
@@ -8,7 +9,7 @@
  * `organizations.securityAgent`) are `pathFilter()` targets, not procedures: they never
  * reach the wire, and exist here so the coverage scanner's prefix filters are routed too.
  */
-export const MOBILE_UTS_PROCEDURE_SCOPES: Readonly<Record<string, string>> = {
+export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:account-security.read
   'moderation.getReportReceipt': 'kilo-api:account-security.read',
   'moderation.getTermsStatus': 'kilo-api:account-security.read',
@@ -130,18 +131,21 @@ export const MOBILE_UTS_PROCEDURE_SCOPES: Readonly<Record<string, string>> = {
   'byok.update': 'kilo-api:byok.write',
   // kilo-api:cloud-agent.pending-interactions.read
   'cloudAgentNext.getPendingInteractions': 'kilo-api:cloud-agent.pending-interactions.read',
-  'organizations.cloudAgentNext.getPendingInteractions': 'kilo-api:cloud-agent.pending-interactions.read',
+  'organizations.cloudAgentNext.getPendingInteractions':
+    'kilo-api:cloud-agent.pending-interactions.read',
   // kilo-api:cloud-agent.repositories.read
   'cloudAgentNext.listGitHubRepositories': 'kilo-api:cloud-agent.repositories.read',
   'cloudAgentNext.listGitLabRepositories': 'kilo-api:cloud-agent.repositories.read',
   'cloudAgentNext.listRepositoryBranches': 'kilo-api:cloud-agent.repositories.read',
-  'organizations.cloudAgentNext.listBitbucketRepositories': 'kilo-api:cloud-agent.repositories.read',
+  'organizations.cloudAgentNext.listBitbucketRepositories':
+    'kilo-api:cloud-agent.repositories.read',
   'organizations.cloudAgentNext.listGitHubRepositories': 'kilo-api:cloud-agent.repositories.read',
   'organizations.cloudAgentNext.listGitLabRepositories': 'kilo-api:cloud-agent.repositories.read',
   'organizations.cloudAgentNext.listRepositoryBranches': 'kilo-api:cloud-agent.repositories.read',
   // kilo-api:cloud-agent.session-history.hydrate
   'cloudAgentNext.getSessionMessagesPage': 'kilo-api:cloud-agent.session-history.hydrate',
-  'organizations.cloudAgentNext.getSessionMessagesPage': 'kilo-api:cloud-agent.session-history.hydrate',
+  'organizations.cloudAgentNext.getSessionMessagesPage':
+    'kilo-api:cloud-agent.session-history.hydrate',
   // kilo-api:cloud-agent.sessions.read
   'activeSessions.list': 'kilo-api:cloud-agent.sessions.read',
   'activeSessions.listInstances': 'kilo-api:cloud-agent.sessions.read',

@@ -33,12 +33,13 @@ export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
  * organization-bound token when every call in a batch is one of these and an organization is
  * selected. Kept in step with those procedures' `meta` in the Web routers.
  */
-export const MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES: Readonly<Record<string, true>> = {
+const ORGANIZATION_BOUND_PROCEDURE_PATHS = {
   'organizations.cloudAgentNext.answerPermission': true,
   'organizations.cloudAgentNext.answerQuestion': true,
   'organizations.cloudAgentNext.cancelQueuedMessage': true,
   'organizations.cloudAgentNext.createPreview': true,
   'organizations.cloudAgentNext.getAttachmentUploadUrl': true,
+  'organizations.cloudAgentNext.getPendingInteractions': true,
   'organizations.cloudAgentNext.getSession': true,
   'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery': true,
   'organizations.cloudAgentNext.getWorktreeChanges': true,
@@ -54,5 +55,10 @@ export const MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES: Readonly<Record<string, t
   'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,
   'organizations.cloudAgentNext.sendMessage': true,
 };
+
+/** The same set as a lookup, for the link's per-request token decision. */
+export const MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES: ReadonlySet<string> = new Set(
+  Object.keys(ORGANIZATION_BOUND_PROCEDURE_PATHS)
+);
 
 export { MOBILE_UTS_PROCEDURE_SCOPES };

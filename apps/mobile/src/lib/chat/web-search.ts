@@ -247,9 +247,7 @@ async function readToken(): Promise<TokenRead> {
   try {
     return { kind: 'token', token: await kiloApiAccessToken(EXA_SCOPE) };
   } catch (error: unknown) {
-    return error instanceof MobileUtsError
-      ? { kind: 'signed-out' }
-      : { kind: 'failed', error };
+    return error instanceof MobileUtsError ? { kind: 'signed-out' } : { kind: 'failed', error };
   }
 }
 

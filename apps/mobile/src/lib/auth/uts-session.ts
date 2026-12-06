@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- the one UTS grant store keeps persistence, refresh, renewals, and revocation on the active owner */
 import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
@@ -65,7 +66,7 @@ function storeKey(): string {
  * a Live Activity.
  */
 export async function hasStoredMobileGrant(): Promise<boolean | undefined> {
-  let raw: string | null;
+  let raw: string | null = null;
   try {
     raw = await readStoredValue(storeKey(), storageOptions);
   } catch {
@@ -110,12 +111,13 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<v
   await deleteStoredValue(storeKey(), storageOptions);
 }
 
-async function refresh(
-  key: string,
-  refreshToken: string,
-  scope: string,
-  organizationId: string | null
-) {
+async function refresh(input: {
+  key: string;
+  refreshToken: string;
+  scope: string;
+  organizationId: string | null;
+}) {
+  const { key, refreshToken, scope, organizationId } = input;
   const params = tokenSelection([scope]);
   // A target-bound organization procedure needs the `org` claim; every other scope is personal
   // and must not carry one, because the receiver refuses a bound token on a personal route.
@@ -155,7 +157,12 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE, null);
+    const { subject, tokens } = await refresh({
+      key,
+      refreshToken,
+      scope: PROFILE_SCOPE,
+      organizationId: null,
+    });
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (
@@ -284,20 +291,21 @@ export function issueMobileWidgetGrant(
   });
 }
 
-async function renewAccess(
-  owner: Active,
-  scope: string,
-  cacheKey: string,
-  organizationId: string | null
-): Promise<string> {
+async function renewAccess(input: {
+  owner: Active;
+  scope: string;
+  cacheKey: string;
+  organizationId: string | null;
+}): Promise<string> {
+  const { owner, scope, cacheKey, organizationId } = input;
   const { session, epoch } = owner;
   try {
-    const { subject, tokens } = await refresh(
-      session.key,
-      session.refreshToken,
+    const { subject, tokens } = await refresh({
+      key: session.key,
+      refreshToken: session.refreshToken,
       scope,
-      organizationId
-    );
+      organizationId,
+    });
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
     }
@@ -332,6 +340,7 @@ async function renewAccess(
  * organization: the receiver refuses a bound token on a personal route, so the two are cached and
  * renewed apart.
  */
+// oxlint-disable-next-line max-params -- the link passes scope, origin, epoch, and organization positionally
 export async function mobileAccessToken(
   scope: string,
   origin: string,
@@ -357,7 +366,7 @@ export async function mobileAccessToken(
   }
   let promise = owner.renewals.get(cacheKey);
   if (promise === undefined) {
-    promise = renewAccess(owner, scope, cacheKey, organizationId);
+    promise = renewAccess({ owner, scope, cacheKey, organizationId });
     owner.renewals.set(cacheKey, promise);
   }
   const token = await promise;

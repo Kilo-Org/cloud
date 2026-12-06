@@ -1,4 +1,8 @@
-import { KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 
 import { currentAuthEpoch } from './auth-epoch';
 import { GATEWAY_SCOPE, mobileUtsConfig } from './uts-config';

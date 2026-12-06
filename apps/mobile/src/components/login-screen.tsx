@@ -5,13 +5,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import { ActivityIndicator } from '@/components/ui/activity-indicator';
 
 import logo from '@/../assets/images/logo.png';
 import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
-import { CenteredState } from '@/components/centered-state';
 import { IdleAuth } from '@/components/login/idle-auth';
-import { resolveBottomChromePadding, resolveFieldActionReserve } from '@/components/login-screen-state';
+import {
+  resolveBottomChromePadding,
+  resolveFieldActionReserve,
+} from '@/components/login-screen-state';
 import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
@@ -21,8 +22,12 @@ import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
-import { announcePendingLinkOutcome, takePendingLinkOutcome } from '@/lib/auth/pending-link';
-import { readPendingLinkOffer, setPendingLinkOffer } from '@/lib/auth/pending-link-state';
+import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
+import {
+  readPendingLinkOffer,
+  setPendingLinkOffer,
+  takePendingLinkOutcome,
+} from '@/lib/auth/pending-link-state';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -33,7 +38,7 @@ import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 type SignInPhase = 'idle' | 'starting' | 'failed';
 
 export function LoginScreen() {
-  const { sessionEnded, signInWithUts } = useAuth();
+  const { isLoading, sessionEnded, signInWithUts, token } = useAuth();
   const pushOnce = useSinglePushRoute();
   const colors = useThemeColors();
   const insets = useScreenInsets();
@@ -51,6 +56,14 @@ export function LoginScreen() {
   const [phase, setPhase] = useState<SignInPhase>('idle');
   const signedInRef = useRef(false);
   const signingIn = useRef(false);
+
+  // A native or browser sign-in publishes the token through the context, so a
+  // completed sign-in retires the drafts even when this screen did not start it.
+  useEffect(() => {
+    if (token != null) {
+      signedInRef.current = true;
+    }
+  }, [token]);
 
   const updatePendingLink = useCallback((offer: PendingLinkOffer | null) => {
     setPendingLinkOffer(offer);
@@ -100,10 +113,12 @@ export function LoginScreen() {
     void (async () => {
       try {
         const restored = await restoreLoginDrafts();
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read resolves
         if (!cancelled) {
           setDraft(restored);
         }
       } catch {
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the cleanup sets this flag after the read settles
         if (!cancelled) {
           setDraft({ email: '', ssoRecovery: null });
         }
@@ -114,7 +129,13 @@ export function LoginScreen() {
       if (signedInRef.current) {
         return;
       }
-      void persistLoginDrafts().catch(() => undefined);
+      void (async () => {
+        try {
+          await persistLoginDrafts();
+        } catch {
+          // Drafts are best-effort: a failed save must not surface from a cleanup.
+        }
+      })();
     };
   }, []);
 
@@ -123,7 +144,7 @@ export function LoginScreen() {
   }
 
   const bottomPadding = resolveBottomChromePadding({ bottomInset: insets.bottom });
-  const globeDisabled = authFormBusy;
+  const globeDisabled = isLoading || authFormBusy;
   const headerRowStyle = { paddingTop: insets.top + 8, paddingEnd: 16 } as const;
   const restoredDraft = draft !== null && (draft.email !== '' || draft.ssoRecovery !== null);
 
@@ -179,11 +200,15 @@ export function LoginScreen() {
             initialSsoRecovery={draft?.ssoRecovery ?? null}
             onBusyChange={setAuthFormBusy}
             onBelowFieldHeightChange={setBelowFieldHeight}
-            onSignInStart={() => setPhase('idle')}
+            onSignInStart={() => {
+              setPhase('idle');
+            }}
             pendingLink={pendingLink}
             pendingLinkRefused={false}
             onPendingLink={updatePendingLink}
-            onClearPendingLink={() => updatePendingLink(null)}
+            onClearPendingLink={() => {
+              updatePendingLink(null);
+            }}
           />
 
           <Button

@@ -2,11 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
-import {
-  CLOUD_AGENT_SESSIONS_READ_SCOPE,
-  ORGANIZATIONS_SCOPE,
-  PROFILE_SCOPE,
-} from './uts-config';
+import { CLOUD_AGENT_SESSIONS_READ_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
@@ -62,11 +58,7 @@ const STAGES = {
   production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
 } as const;
 
-function issued(
-  scope: string,
-  environment: keyof typeof STAGES = 'development',
-  org?: string
-) {
+function issued(scope: string, environment: keyof typeof STAGES = 'development', org?: string) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     sub: subject.userId,

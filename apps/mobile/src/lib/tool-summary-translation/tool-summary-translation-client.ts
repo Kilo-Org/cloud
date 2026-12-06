@@ -130,10 +130,8 @@ export async function requestToolSummaryTranslations({
   if (!scope.isCurrent()) {
     return nullResults(texts.length);
   }
-  let token: string;
-  try {
-    token = await gatewayAccessToken();
-  } catch {
+  const token = await gatewayAccessToken().catch(() => null);
+  if (token === null) {
     return nullResults(texts.length);
   }
   // The organization scope the translation is attributed to; null is personal.

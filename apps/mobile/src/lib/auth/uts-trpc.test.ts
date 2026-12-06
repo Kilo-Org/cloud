@@ -18,7 +18,7 @@ vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({})
 
 it('never batches different scopes or dispatches unsupported tRPC procedures', async () => {
   const client = createTRPCClient<MobileRouter>({
-    links: [createMobileUtsTrpcLink(deps.fetch)],
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
   deps.getStoredValue.mockResolvedValue(null);
   deps.fetch.mockImplementation(async () => {
@@ -86,7 +86,7 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
 
 it('mints an organization-bound token for a batch of organization-bound procedures', async () => {
   const client = createTRPCClient<MobileRouter>({
-    links: [createMobileUtsTrpcLink(deps.fetch)],
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
   deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
   deps.mobileAccessToken.mockResolvedValue('organization-credential');
@@ -94,7 +94,7 @@ it('mints an organization-bound token for a batch of organization-bound procedur
   const epoch = currentAuthEpoch();
 
   await client.organizations.cloudAgentNext.getSession.query(
-    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' } as never,
+    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' },
     { context: { mobileAuthEpoch: epoch } }
   );
 
@@ -109,7 +109,7 @@ it('mints an organization-bound token for a batch of organization-bound procedur
 
 it('mints a personal token for a policy procedure outside the organization-bound set', async () => {
   const client = createTRPCClient<MobileRouter>({
-    links: [createMobileUtsTrpcLink(deps.fetch)],
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
   deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
   deps.mobileAccessToken.mockResolvedValue('personal-credential');
@@ -117,7 +117,7 @@ it('mints a personal token for a policy procedure outside the organization-bound
   const epoch = currentAuthEpoch();
 
   await client.organizations.cloudAgentNext.getSandboxStatus.query(
-    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' } as never,
+    { organizationId: 'organization-1', cloudAgentSessionId: 'session-1' },
     { context: { mobileAuthEpoch: epoch } }
   );
 
@@ -131,7 +131,7 @@ it('mints a personal token for a policy procedure outside the organization-bound
 
 it('mints a personal token when no organization is selected', async () => {
   const client = createTRPCClient<MobileRouter>({
-    links: [createMobileUtsTrpcLink(deps.fetch)],
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
   });
   deps.fetch.mockResolvedValue(Response.json([{ result: { data: {} } }]));
   deps.mobileAccessToken.mockResolvedValue('personal-credential');
@@ -139,7 +139,12 @@ it('mints a personal token when no organization is selected', async () => {
   const epoch = currentAuthEpoch();
 
   await client.organizations.cloudAgentNext.answerPermission.mutate(
-    { organizationId: 'organization-1', sessionId: 'session-1', permissionId: 'p', response: 'once' } as never,
+    {
+      organizationId: 'organization-1',
+      sessionId: 'session-1',
+      permissionId: 'p',
+      response: 'once',
+    },
     { context: { mobileAuthEpoch: epoch } }
   );
 

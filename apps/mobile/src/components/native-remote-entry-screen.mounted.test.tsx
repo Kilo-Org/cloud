@@ -118,7 +118,7 @@ describe('native remote entry', () => {
     });
   });
 
-  it('waits for restored scope and forwards the selected organization without replacing credentials', () => {
+  it('waits for restored scope and refuses an organization session instead of replacing credentials', () => {
     mocks.isLoaded = false;
     const renderer = mount();
     expect(mocks.client).not.toHaveBeenCalled();
@@ -127,10 +127,10 @@ describe('native remote entry', () => {
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));
     });
-    expect(mocks.demo).toHaveBeenLastCalledWith(
-      expect.objectContaining({ organizationID: 'org-owned' }),
-      undefined
-    );
+    // The hosted credential is personal: an organization grant is refused
+    // rather than exchanged for this session's personal token.
+    expect(mocks.demo).not.toHaveBeenCalled();
+    expect(mocks.redirect).toHaveBeenCalled();
     mocks.organizationId = null;
     act(() => {
       renderer.update(createElement(NativeRemoteEntryScreen));

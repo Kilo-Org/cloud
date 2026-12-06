@@ -330,7 +330,7 @@ export type PasskeyRegistrationOptions = {
  * `/signin/native/challenge`, return the assertion the native endpoints accept.
  * A cancelled sheet resolves to null; a platform refusal throws so the caller can classify it.
  */
-export async function authenticateWithPasskey(
+export function authenticateWithPasskey(
   options: CeremonyOptions,
   api: PasskeysApi | null = loadPasskeys()
 ): Promise<CredentialResponse | null> {

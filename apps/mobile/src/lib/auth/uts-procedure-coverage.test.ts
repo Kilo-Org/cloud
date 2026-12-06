@@ -289,9 +289,9 @@ describe('mobile UTS procedure coverage', () => {
 
   it('routes every organization-bound procedure the link can mint a bound token for', () => {
     const routed = mobileUtsRoutedProcedures();
-    expect(Object.keys(MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES).filter(path => !routed.has(path))).toEqual(
-      []
-    );
+    expect(
+      Object.keys(MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES).filter(path => !routed.has(path))
+    ).toEqual([]);
   });
 
   it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {

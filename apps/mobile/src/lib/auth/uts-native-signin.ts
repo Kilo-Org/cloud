@@ -1,19 +1,20 @@
 import {
   KILO_MOBILE_CLIENT_ID,
+  UTS_GRANT_TYPES,
+  UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
   UTS_TOKEN_PATH,
-  UTS_GRANT_TYPES,
-  UTS_MAX_TOKENS_PER_CALL,
-  UtsNativeChallengeResponseSchema,
   type UtsNativeChallengeResponse,
+  UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartResponseSchema,
   UtsNativeSignInErrorBodySchema,
-  UtsNativeTokenResponseSchema,
   type UtsNativeTokenRequest,
+  UtsNativeTokenResponseSchema,
 } from '@kilocode/uts-contracts';
 import { Platform } from 'react-native';
+import { z } from 'zod';
 
 import { addUtsAttestation } from './uts-attestation';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
@@ -34,13 +35,15 @@ export type NativeSignInProof =
   | { method: 'email_otp'; email: string; code: string }
   | { method: 'passkey'; response: Record<string, unknown> };
 
+/**
+ * The platform's `AuthenticationResponseJSON`. The issuer requires the credential id, so the
+ * boundary parses it from the ceremony result instead of trusting the untyped platform shape.
+ */
+const passkeyResponseSchema = z.looseObject({ id: z.string().min(1) });
+
 const endpointDeadlineMs = 15_000;
 
-async function postJson<T>(
-  path: string,
-  body: unknown,
-  parse: (value: unknown) => T
-): Promise<T> {
+async function postJson<T>(path: string, body: unknown, parse: (value: unknown) => T): Promise<T> {
   const { issuer } = mobileUtsConfig();
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -68,10 +71,8 @@ async function postJson<T>(
 
 /** `POST /signin/native/email/start`: send the six-digit sign-in code to an address. */
 export async function startNativeEmailSignIn(email: string): Promise<void> {
-  await postJson(
-    UTS_NATIVE_EMAIL_START_PATH,
-    { client_id: KILO_MOBILE_CLIENT_ID, email },
-    value => UtsNativeEmailStartResponseSchema.parse(value)
+  await postJson(UTS_NATIVE_EMAIL_START_PATH, { client_id: KILO_MOBILE_CLIENT_ID, email }, value =>
+    UtsNativeEmailStartResponseSchema.parse(value)
   );
 }
 
@@ -99,7 +100,15 @@ function initialScopes(scopes: readonly string[]): string[] {
   ];
 }
 
-function authorizationBody(method: NativeSignInProof['method']) {
+type NativeAuthorizationBody = {
+  method: NativeSignInProof['method'];
+  client_id: typeof KILO_MOBILE_CLIENT_ID;
+  redirect_uri: string;
+  scope: string[];
+  resource: string[];
+};
+
+function authorizationBody(method: NativeSignInProof['method']): NativeAuthorizationBody {
   const { scopes } = mobileUtsConfig();
   // The widget scope is part of the grant when the device can hold its key; the widget exchange
   // names it explicitly later, so the sign-in only needs the app's own scopes.
@@ -130,6 +139,7 @@ export async function completeNativeSignIn(
   signal: AbortSignal
 ): Promise<MobileUtsSession | null> {
   const { scopes } = mobileUtsConfig();
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts while the prior step awaits
   if (signal.aborted) {
     return null;
   }
@@ -145,40 +155,92 @@ export async function completeNativeSignIn(
     dpop_jkt: jkt,
     state,
   };
-  const request: UtsNativeTokenRequest =
-    proof.method === 'passkey'
-      ? {
-          ...common,
-          method: 'passkey',
-          response: proof.response,
-        }
-      : proof.method === 'email_otp'
-        ? {
-            ...common,
-            method: 'email_otp',
-            email: proof.email,
-            code: proof.code,
-          }
-        : {
-            ...common,
-            method: proof.method,
-            challenge_id:
-              challenge?.method === proof.method ? challenge.challenge_id : missingChallenge(),
-            challenge:
-              challenge?.method === proof.method ? challenge.challenge : missingChallenge(),
-            id_token: proof.idToken,
-          };
+  const request = nativeTokenRequest(proof, challenge, common);
   const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value =>
     UtsNativeTokenResponseSchema.parse(value)
   );
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
   if (signal.aborted) {
     return null;
   }
   return exchangeNativeCode({ key, verifier, code, scopes, signal });
 }
 
+/**
+ * The `POST /signin/native/token` body one settled platform proof sends. The issuer's schema
+ * discriminates on the method, so each proof shape carries only its own credentials.
+ */
+function nativeTokenRequest(
+  proof: NativeSignInProof,
+  challenge: UtsNativeChallengeResponse | undefined,
+  common: ReturnType<typeof authorizationBody> & {
+    code_challenge: string;
+    dpop_jkt: string;
+    state: string;
+  }
+): UtsNativeTokenRequest {
+  if (proof.method === 'passkey') {
+    return {
+      ...common,
+      method: 'passkey',
+      response: passkeyResponseSchema.parse(proof.response),
+    };
+  }
+  if (proof.method === 'email_otp') {
+    return {
+      ...common,
+      method: 'email_otp',
+      email: proof.email,
+      code: proof.code,
+    };
+  }
+  if (challenge === undefined || challenge.method !== proof.method) {
+    missingChallenge();
+  }
+  return {
+    ...common,
+    method: proof.method,
+    challenge_id: challenge.challenge_id,
+    challenge: challenge.challenge,
+    id_token: proof.idToken,
+  };
+}
+
 function missingChallenge(): never {
   throw new MobileUtsError('invalid_request');
+}
+
+/**
+ * Exchange one attested code, re-attesting once when the issuer names the stored Apple key
+ * unusable. A signal that aborts during the second attestation ends the exchange.
+ */
+async function requestTokensAfterAttestation(input: {
+  key: string;
+  form: URLSearchParams;
+  code: string;
+  attestation: 'assertion' | 'other';
+  signal: AbortSignal;
+}) {
+  const { key, form, code, attestation, signal } = input;
+  try {
+    const response = await requestUtsTokens(key, form);
+    return response;
+  } catch (error) {
+    if (
+      !(error instanceof MobileUtsError) ||
+      error.code !== 'attestation_required' ||
+      attestation !== 'assertion'
+    ) {
+      throw error;
+    }
+    await addUtsAttestation(form, code, true);
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited attestation
+    if (signal.aborted) {
+      return null;
+    }
+    const retried = await requestUtsTokens(key, form);
+    return retried;
+  }
 }
 
 /** Exchange one native authorization code at `POST /token`, attested and DPoP-bound. */
@@ -197,25 +259,19 @@ export async function exchangeNativeCode(input: {
   form.set('code_verifier', input.verifier);
   form.set('device_platform', Platform.OS);
   const attestation = await addUtsAttestation(form, input.code);
+  // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited attestation
   if (input.signal.aborted) {
     return null;
   }
-  let response;
-  try {
-    response = await requestUtsTokens(input.key, form);
-  } catch (error) {
-    if (
-      !(error instanceof MobileUtsError) ||
-      error.code !== 'attestation_required' ||
-      attestation !== 'assertion'
-    ) {
-      throw error;
-    }
-    await addUtsAttestation(form, input.code, true);
-    if (input.signal.aborted) {
-      return null;
-    }
-    response = await requestUtsTokens(input.key, form);
+  const response = await requestTokensAfterAttestation({
+    key: input.key,
+    form,
+    code: input.code,
+    attestation,
+    signal: input.signal,
+  });
+  if (response === null) {
+    return null;
   }
   const refreshToken = refreshGrantSchema.parse(response.refresh_token);
   try {

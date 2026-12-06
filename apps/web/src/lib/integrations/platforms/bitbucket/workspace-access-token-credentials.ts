@@ -457,7 +457,10 @@ export async function rotateBitbucketWorkspaceAccessToken(
         displayName: validation.workspace.displayName,
         ...(createdWorkflowGrantId === undefined
           ? {}
-          : { workflowGrantId: createdWorkflowGrantId }),
+          : {
+              workflowGrantId: createdWorkflowGrantId,
+              workflowGrantSubjectId: input.actorUserId,
+            }),
       });
 
       const [updatedCredential] = await tx
@@ -605,7 +608,12 @@ export async function connectBitbucketWorkspaceAccessToken(
     createdWorkflowGrantId = await input.createWorkflowGrant?.(organizationId);
     const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
       displayName: validation.workspace.displayName,
-      ...(createdWorkflowGrantId === undefined ? {} : { workflowGrantId: createdWorkflowGrantId }),
+      ...(createdWorkflowGrantId === undefined
+        ? {}
+        : {
+            workflowGrantId: createdWorkflowGrantId,
+            workflowGrantSubjectId: input.actorUserId,
+          }),
     });
 
     await tx.insert(platform_integrations).values({

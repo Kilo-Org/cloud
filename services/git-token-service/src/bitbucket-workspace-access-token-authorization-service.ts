@@ -29,7 +29,10 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
 /** Only the grant id is read from the integration metadata the Web app writes at connect. */
-const WorkflowGrantMetadataSchema = z.object({ workflowGrantId: z.uuid() });
+const WorkflowGrantMetadataSchema = z.object({
+  workflowGrantId: z.uuid(),
+  workflowGrantSubjectId: z.string().min(1).optional(),
+});
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   integrationId: string;
@@ -47,6 +50,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   createdByUserId: string | null;
   /** The `git-forge` workflow grant stored on the row at connect, when there is one. */
   workflowGrantId: string | null;
+  workflowGrantSubjectId: string | null;
   tokenEncrypted: string;
   providerCredentialType: string;
   providerScopes: string[];
@@ -354,6 +358,9 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       createdByUserId: candidate.createdByUserId,
       workflowGrantId:
         WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantId ?? null,
+      workflowGrantSubjectId:
+        WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantSubjectId ??
+        null,
       tokenEncrypted: credential.data.token_encrypted,
       providerCredentialType: credential.data.provider_credential_type,
       providerScopes: credential.data.provider_scopes,
@@ -456,7 +463,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       workflow &&
       (workflow.grantId === null ||
         candidate.workflowGrantId !== workflow.grantId ||
-        candidate.createdByUserId !== input.userId ||
+        (candidate.workflowGrantSubjectId ?? candidate.createdByUserId) !== input.userId ||
         candidate.integrationId !== workflow.integrationId ||
         candidate.accountId !== workflow.workspaceUuid ||
         candidate.accountLogin !== workflow.workspaceSlug)

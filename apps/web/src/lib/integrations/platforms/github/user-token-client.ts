@@ -70,12 +70,8 @@ export type GitHubUserAccessTokenResult =
   | { status: 'disconnected'; reason: 'not_connected' | 'revoked' }
   | { status: 'temporarily_unavailable' };
 
-const CACHE_REFRESH_HEADROOM_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-type CachedCredential = { credential: GitHubUserAccessTokenConnected; validUntil: number };
-
-const cache = new Map<string, CachedCredential>();
 const queue = new Map<string, Promise<unknown>>();
 
 async function enqueueForUser<T>(userId: string, op: () => Promise<T>): Promise<T> {
@@ -99,39 +95,6 @@ async function enqueueForUser<T>(userId: string, op: () => Promise<T>): Promise<
       queue.delete(userId);
     }
   }
-}
-
-function readCache(userId: string): GitHubUserAccessTokenConnected | undefined {
-  const entry = cache.get(userId);
-  if (!entry) return undefined;
-  if (entry.validUntil <= Date.now()) {
-    cache.delete(userId);
-    return undefined;
-  }
-  return entry.credential;
-}
-
-/**
- * An expired entry is otherwise removed only when the same user fetches again,
- * so a user who never returns would keep a live token in memory indefinitely.
- */
-function sweepExpiredCacheEntries(now: number): void {
-  for (const [userId, entry] of cache) {
-    if (entry.validUntil <= now) cache.delete(userId);
-  }
-}
-
-function cacheForUser(userId: string, credential: GitHubUserAccessTokenConnected | null): void {
-  if (credential === null) {
-    cache.delete(userId);
-    return;
-  }
-  sweepExpiredCacheEntries(Date.now());
-  const validUntil =
-    credential.credentialSource === 'provided_token'
-      ? Math.min(Date.now() + 60_000, credential.expiresAtEpochMs ?? Infinity)
-      : (credential.expiresAtEpochMs ?? 0) - CACHE_REFRESH_HEADROOM_MS;
-  cache.set(userId, { credential, validUntil });
 }
 
 async function callTokenService(
@@ -216,111 +179,25 @@ async function callTokenService(
   return { status: 'disconnected', reason: parsed.data.reason };
 }
 
-/**
- * A cached credential is served only while the account still holds the bound `git-forge` grant.
- * A revoked, ended or unbound grant drops the entry and answers `revoked`, so caching can never
- * outlive the authorization that minted it.
- */
-async function cachedCredentialWithLiveGrant(
-  kiloUserId: string
-): Promise<GitHubUserAccessTokenResult | null> {
-  const cached = readCache(kiloUserId);
-  if (!cached) return null;
-  const grantId = await boundGitHubForgeGrant(kiloUserId).catch(() => undefined);
-  if (grantId === undefined) return { status: 'temporarily_unavailable' };
-  if (grantId === null) {
-    cacheForUser(kiloUserId, null);
-    return { status: 'disconnected', reason: 'revoked' };
-  }
-  return { status: 'connected', credential: cached };
-}
-
 export async function getGitHubUserAccessToken(
   kiloUserId: string,
   op: GitHubUserAccessTokenOp
 ): Promise<GitHubUserAccessTokenResult> {
-  if (op.op === 'fetch') {
-    const cached = await cachedCredentialWithLiveGrant(kiloUserId);
-    if (cached !== null) return cached;
-    return enqueueForUser(kiloUserId, async () => {
-      // Re-check cache after acquiring the queue slot in case a previous
-      // operation populated it while we were waiting.
-      const cachedAfterWait = await cachedCredentialWithLiveGrant(kiloUserId);
-      if (cachedAfterWait !== null) return cachedAfterWait;
-      const result = await callTokenService(kiloUserId, op);
-      if (result.status === 'connected') {
-        cacheForUser(kiloUserId, result.credential);
-      }
-      return result;
-    });
-  }
-
-  if (op.op === 'rotate') {
-    return enqueueForUser(kiloUserId, async () => {
-      const result = await callTokenService(kiloUserId, op);
-      if (result.status === 'connected') {
-        cacheForUser(kiloUserId, result.credential);
-      } else {
-        // Rotate failed or returned disconnected/revoked: evict any prior
-        // cached entry — the stale credential is no longer trustworthy.
-        cacheForUser(kiloUserId, null);
-      }
-      return result;
-    });
-  }
-
-  // reportRejected
-  return enqueueForUser(kiloUserId, async () => {
-    const result = await callTokenService(kiloUserId, op);
-    // Always evict the matching generation so future fetches refresh.
-    const cached = readCache(kiloUserId);
-    if (
-      cached &&
-      cached.authorizationId === op.authorizationId &&
-      cached.credentialVersion <= op.credentialVersion
-    ) {
-      cacheForUser(kiloUserId, null);
-    }
-    return result;
-  });
+  // Every operation reaches the token service: the grant, not a process cache, is the
+  // authority, so a revocation in UTS takes effect on the next call.
+  return enqueueForUser(kiloUserId, () => callTokenService(kiloUserId, op));
 }
 
 /**
- * Drop the cached credential for a Kilo user so the next fetch re-consults the
- * token service. Call it whenever the authoritative authorization for that user
- * changes: disconnect, revocation, or a newly stored grant.
+ * Test-only helper: drain the per-user queue. NOT exported via the module's
+ * public API surface — only consumed by jest tests in the same package.
  *
- * The delete is synchronous so a fetch that starts after this call cannot be
- * served from the cache fast path, and so webhook callers never wait on another
- * in-flight token-service call for the same user. An operation that was already
- * enqueued for the user can still write the credential when it settles, so the
- * delete is also queued behind it.
- */
-export function evictGitHubUserAccessTokenCache(kiloUserId: string): void {
-  cache.delete(kiloUserId);
-  void enqueueForUser(kiloUserId, async () => {
-    cache.delete(kiloUserId);
-  });
-}
-
-/**
- * Test-only helper: reset the in-process cache and per-user queue. NOT exported
- * via the module's public API surface — only consumed by jest tests in the
- * same package.
- *
- * Queued work is settled before the reset clears. An operation a test started —
- * a fetch that writes the cache, or a queued eviction — therefore cannot run
- * after the reset and reach the next test's state.
+ * Queued work is settled before the reset returns, so an operation a test
+ * started cannot run during the next test.
  */
 export async function __resetGitHubUserAccessTokenClientForTests(): Promise<void> {
   while (queue.size > 0) {
     await Promise.allSettled([...queue.values()]);
   }
-  cache.clear();
   queue.clear();
-}
-
-/** Test-only helper: the Kilo user ids that currently hold a cache entry. */
-export function __cachedGitHubUserIdsForTests(): string[] {
-  return [...cache.keys()];
 }

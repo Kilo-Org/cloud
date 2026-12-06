@@ -1,6 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import {
   agent_configs,
   kilocode_users,
@@ -186,27 +186,19 @@ describe('GitLab encrypted credential persistence', () => {
       .select()
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
-    const env = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      GITLAB_CREDENTIAL_TOKEN_ISSUER: 'uts',
-    });
     mockFetchGitLabCredential.mockClear();
     mockFetchGitLabCredential.mockResolvedValueOnce({ status: 'reconnect_required' });
-    try {
-      await expect(
-        getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
-      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      expect(mockFetchGitLabCredential.mock.calls).toEqual([
-        [
-          { userId: user.id },
-          { credential: 'project-exact', integrationId: integration.id, projectId: '42' },
-        ],
-      ]);
-      expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
-      expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
-    } finally {
-      env.restore();
-    }
+    await expect(
+      getValidGitLabProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockFetchGitLabCredential.mock.calls).toEqual([
+      [
+        { userId: user.id },
+        { credential: 'project-exact', integrationId: integration.id, projectId: '42' },
+      ],
+    ]);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+    expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
   });
 
   it('stores a new personal PAT only in its encrypted row with supplier evidence', async () => {
@@ -1732,6 +1724,21 @@ describe('GitLab encrypted credential persistence', () => {
       ...(integrationWithProject.metadata as Record<string, unknown>),
     };
     delete scrubbedMetadata.project_tokens;
+    scrubbedMetadata.uts_forge_grant = {
+      grant_id: randomUUID(),
+      subject_user_id: user.id,
+      organization_id: null,
+      provider_account_id: '123',
+      config_id: randomUUID(),
+      config_revision: 1,
+      projects: {
+        '42': {
+          credential_id: initialCredential.id,
+          credential_version: 1,
+          token_digest: createHash('sha256').update('glpat-fixture01').digest('hex'),
+        },
+      },
+    };
     await db
       .update(platform_integrations)
       .set({ metadata: scrubbedMetadata })
@@ -1782,6 +1789,21 @@ describe('GitLab encrypted credential persistence', () => {
       )
     ).toBe('glpat-fixture04');
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
+    // The grant binding moves with the rotation in the same transaction, or the broker would
+    // keep refusing the new credential version and digest.
+    expect(
+      (updatedIntegration.metadata as Record<string, Record<string, unknown>>).uts_forge_grant
+    ).toEqual(
+      expect.objectContaining({
+        projects: {
+          '42': {
+            credential_id: credential.id,
+            credential_version: 2,
+            token_digest: createHash('sha256').update('glpat-fixture04').digest('hex'),
+          },
+        },
+      })
+    );
   });
 
   it('deletes only the invalid project credential before replacement', async () => {

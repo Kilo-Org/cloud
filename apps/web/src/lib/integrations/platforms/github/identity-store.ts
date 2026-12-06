@@ -7,7 +7,6 @@ import {
   lockGitHubIdentity,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { evictGitHubUserAccessTokenCache } from './user-token-client';
 import {
   bindGitHubForgeGrant,
   retireGitHubForgeGrants,
@@ -77,7 +76,6 @@ export async function storeGitHubIdentity(
     } as const;
   });
   if (stored.status === 'connected') {
-    evictGitHubUserAccessTokenCache(values.kilo_user_id);
     await retireGitHubForgeGrants(stored.authorizationId);
   }
   return stored;

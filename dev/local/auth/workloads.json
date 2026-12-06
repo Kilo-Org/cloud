@@ -100,7 +100,7 @@
     "scopes": ["web:uts-sign-in.resolve", "web:uts-sign-in.create"]
   },
   "web": {
-    "secrets": ["UTS_KILO_WEB_CLIENT_KEY"],
+    "secrets": ["UTS_KILO_WEB_CLIENT_KEY", "GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY"],
     "scopes": [
       "uts-feed:revocation.read",
       "uts:accounts.import",

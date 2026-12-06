@@ -21,7 +21,6 @@ import { fetchBitbucketRepositoriesFromTokenService } from './integrations/platf
 import { disconnectStoredGitHubUserAuthorization } from './integrations/platforms/github/user-authorization-client';
 import {
   __resetGitHubUserAccessTokenClientForTests,
-  evictGitHubUserAccessTokenCache,
   getGitHubUserAccessToken,
 } from './integrations/platforms/github/user-token-client';
 import { fetchGitLabCredential } from './integrations/platforms/gitlab/credential-broker-client';
@@ -968,9 +967,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   expect(mockReadSecret).not.toHaveBeenCalled();
   expect(nextAuthGet).not.toHaveBeenCalled();
 
-  // The service no longer finds the grant bound to the connection. The sender caches a live
-  // credential for its own short window, so the fixture drops it first.
-  evictGitHubUserAccessTokenCache(userId);
+  // The service no longer finds the grant bound to the connection.
   mockGitHub.mockResolvedValueOnce('grant_not_bound');
   await expect(fetchCredential()).resolves.toEqual({ status: 'disconnected', reason: 'revoked' });
   expect(sent.at(-1)?.status).toBe(403);

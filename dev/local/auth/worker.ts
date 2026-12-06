@@ -7,7 +7,13 @@ import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
-import { localGitEnvelopeVars, localIdentityFiles, localWebJwk, privateFile } from './state';
+import {
+  localGitAssertionJwks,
+  localGitEnvelopeVars,
+  localIdentityFiles,
+  localWebJwk,
+  privateFile,
+} from './state';
 import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -58,22 +64,17 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
       CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
-      // Production sends an STS proof for the Web mint; local rewrites the mint URL to
-      // loopback, which that sender refuses, so the dropped switch falls back to the
-      // shared secret.
-      BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
+      // Production sends an STS proof for the Web mint, and local does the same.
+      BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
       // Production sends the Gateway's paid case-inference credential from STS; the local
       // STS grant carries only the Web scopes, so the dropped switch keeps the shared
       // capability secret.
       BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
-      // Production mints catalog bot tokens at UTS; the local STS grant has no
-      // `uts:bot-token.mint` scope, so local runs keep the Web mint (its sender above is
-      // legacy too).
-      BENCHMARK_BOT_TOKEN_SOURCE: 'legacy',
-      // Production retires the single unsplit debug key; the local STS grant has no UTS
-      // mint scopes, so local runs keep the legacy unsplit Web credential (the source above
-      // is legacy too).
-      BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER: 'legacy',
+      // Production mints catalog bot tokens at UTS; the local STS grant carries
+      // `uts:bot-token.mint` (dev/local/auth/workloads.json), so local does the same.
+      BENCHMARK_BOT_TOKEN_SOURCE: 'uts',
+      // Production retires the single unsplit debug key in favour of the UTS bot token.
+      BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER: 'uts',
     },
   },
   'code-review-infra': {
@@ -96,7 +97,13 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'git-token-service': {
     caller: 'git-token-service-dev',
     profile: 'dev',
-    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
+    // The broker's UTS receiver needs the issuer feed, and its Web receiver admits the STS
+    // service token and the legacy assertion the local Web signs with the shared JWKS below.
+    feed: true,
+    vars: {
+      GIT_TOKEN_DEV_SECRET_BINDINGS: 'false',
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    },
   },
   'kilo-chat': {
     caller: 'kilo-chat-local',
@@ -269,7 +276,10 @@ export function renderLocalWorker(
     vars.UTS_EXTENSION_REDIRECT_URIS =
       'https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.chromiumapp.org/kilo-account';
   }
-  if (service === 'git-token-service') Object.assign(vars, localGitEnvelopeVars(false));
+  if (service === 'git-token-service') {
+    Object.assign(vars, localGitEnvelopeVars(false));
+    vars.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = localGitAssertionJwks();
+  }
   if (!isAuthWorker) {
     vars.WORKER_ENV = 'development';
     vars.STS_ENVIRONMENT = 'staging';

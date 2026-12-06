@@ -227,9 +227,9 @@ type MemberPolicyClient = {
 async function legacyOrganizationBearer(email: string, organizationId: string): Promise<string> {
   const secret = process.env.NEXTAUTH_SECRET;
   if (!secret) throw new Error('NEXTAUTH_SECRET is required to sign an e2e organization bearer');
-  const connectionString = process.env.DATABASE_URL;
+  const connectionString = process.env.POSTGRES_URL;
   if (!connectionString)
-    throw new Error('DATABASE_URL is required to sign an e2e organization bearer');
+    throw new Error('POSTGRES_URL is required to sign an e2e organization bearer');
   const { db, pool } = createDrizzleClient({
     connectionString,
     poolConfig: { max: 1 },

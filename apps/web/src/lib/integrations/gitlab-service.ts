@@ -42,7 +42,7 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   DEFAULT_GITLAB_INSTANCE_URL,
@@ -88,6 +88,7 @@ import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   GitLabPersonalAccessTokenMetadataSchema,
   GitLabProjectAccessTokenMetadataSchema,
+  readGitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import {
   fetchGitLabCredential,
@@ -1005,6 +1006,11 @@ async function validateStoredProjectAccessToken(
  * @param projectId - GitLab project ID
  * @returns The Project Access Token to use for API calls
  */
+/**
+ * Returns the project's bot credential, provisioning or rotating it with the integration's own
+ * credential when the project has none. A caller that holds a live `git-forge` grant should read
+ * through `getValidGitLabProjectAccessToken` instead: that path never mints.
+ */
 export function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
@@ -1278,6 +1284,30 @@ async function provisionGitLabProjectAccessToken(
 }
 
 /**
+ * Keeps the integration's durable `git-forge` grant binding in step with a project credential the
+ * same transaction just wrote. The grant names a credential version and token digest per project;
+ * a rotation that changed either must move them together, or the broker refuses every read.
+ */
+async function syncGitLabForgeGrantProjectCredential(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  integrationId: string,
+  projectId: string,
+  entry: { credential_id: string; credential_version: number; token_digest: string }
+): Promise<void> {
+  const metadata = await readGitLabMetadataInTransaction(tx, integrationId);
+  const binding = readGitLabForgeGrantBinding(metadata);
+  if (!binding || binding.projects[projectId] === undefined) return;
+  await mutateGitLabMetadataInTransaction(tx, integrationId, {
+    set: {
+      [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+        ...binding,
+        projects: { ...binding.projects, [projectId]: entry },
+      },
+    },
+  });
+}
+
+/**
  * Stores only the exact encrypted project credential.
  */
 async function updateStoredProjectAccessToken(
@@ -1385,6 +1415,11 @@ async function updateStoredProjectAccessToken(
       if (updatedCredential.length !== 1) {
         throw new Error('GitLab project access token was replaced concurrently');
       }
+      await syncGitLabForgeGrantProjectCredential(tx, integration.id, projectId, {
+        credential_id: credentialId,
+        credential_version: credentialVersion,
+        token_digest: createHash('sha256').update(token).digest('hex'),
+      });
       return;
     }
 
@@ -1402,6 +1437,12 @@ async function updateStoredProjectAccessToken(
       provider_verified_at: validatedAt,
       credential_version: credentialVersion,
       last_validated_at: validatedAt,
+    });
+
+    await syncGitLabForgeGrantProjectCredential(tx, integration.id, projectId, {
+      credential_id: credentialId,
+      credential_version: credentialVersion,
+      token_digest: createHash('sha256').update(token).digest('hex'),
     });
   });
 }

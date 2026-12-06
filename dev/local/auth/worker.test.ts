@@ -38,6 +38,7 @@ void test('local Benchmark mints its bot tokens at UTS', () => {
     undefined,
     'there is no Web-mint selector left to pin'
   );
+  assert.equal(config.vars?.KILO_CLI_API_URL, 'http://localhost:3000');
   assert.equal(
     config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER,
     undefined,
@@ -50,6 +51,8 @@ void test('local Benchmark mints its bot tokens at UTS', () => {
     workloads['auto-routing-benchmark']?.scopes.includes('uts:bot-token.mint'),
     'the local grant must let every environment mint at UTS'
   );
+  const offset = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 7);
+  assert.equal(offset.vars?.KILO_CLI_API_URL, 'http://localhost:3007');
 });
 
 void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {

@@ -776,7 +776,7 @@ describe('UTS session-reader admission', () => {
       userId: 'legacy',
       token: 'legacy',
     });
-    const { response, secret } = await request('legacy', {
+    const { response } = await request('legacy', {
       overrides: { USER_BEARER_ACCEPT: 'uts-only' },
     });
     expect(response.status).toBe(200);

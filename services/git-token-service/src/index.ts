@@ -24,6 +24,7 @@ import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
   type GitHubBrokerRejectionProvenance,
   type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
@@ -253,7 +254,8 @@ export type IssueGitHubSessionCapabilityResult =
         | 'repository_permissions_unavailable'
         | GitHubUserAuthorizationFailure
         | GitHubTaskResourceFailure
-        | typeof GITHUB_INSTALLATION_TOKEN_REJECTED;
+        | typeof GITHUB_INSTALLATION_TOKEN_REJECTED
+        | typeof GITHUB_IP_ALLOW_LIST;
     };
 
 export type RedeemGitHubSessionCapabilityParams = {
@@ -1069,14 +1071,22 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               });
       } catch (error) {
         // The provider answered the installation-token request, so this is a
-        // bounded credential denial, not an RPC failure. A named reason and a
+        // bounded credential denial, not an RPC failure. The token service
+        // already classified the provider message; only the capability result
+        // carries the narrower IP allow-list decision. A named reason and a
         // non-403 status keep their existing handling.
         if (
           error instanceof GitHubTokenGenerationError &&
           error.status === 403 &&
           error.reason === undefined
         )
-          return { success: false, reason: GITHUB_INSTALLATION_TOKEN_REJECTED };
+          return {
+            success: false,
+            reason:
+              error.causeCode === 'ip_allow_list'
+                ? GITHUB_IP_ALLOW_LIST
+                : GITHUB_INSTALLATION_TOKEN_REJECTED,
+          };
         throw error;
       }
       if (!auth.success) return auth;

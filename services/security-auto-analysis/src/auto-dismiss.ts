@@ -18,6 +18,7 @@ import {
 } from '@kilocode/worker-utils/security-finding-audit';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getSecurityAgentConfigForOwner, type SecurityFindingRecord } from './db/queries.js';
+import { gitHubEgressFetchForOrganization } from './github-egress';
 import { logger } from './logger.js';
 import type { QueueOwner, SecurityFindingAnalysis } from './types.js';
 
@@ -121,7 +122,11 @@ async function writeBackDependabotDismissal(params: {
     const alertPath = repositoryId
       ? `repositories/${repositoryId}`
       : `repos/${target.repoOwner}/${target.repoName}`;
-    const response = await fetch(
+    const githubFetch = gitHubEgressFetchForOrganization(
+      params.env,
+      owner.type === 'org' ? owner.id : null
+    );
+    const response = await (githubFetch ?? fetch)(
       `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
       {
         method: 'PATCH',

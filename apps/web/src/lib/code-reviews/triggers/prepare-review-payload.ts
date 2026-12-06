@@ -24,6 +24,8 @@ import {
   fetchGitHubRepositorySize,
 } from '@/lib/integrations/platforms/github/adapter';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import type {
   ReviewAgentSelection,
   ReviewAgentsConfig,
@@ -442,6 +444,7 @@ export async function prepareReviewPayload(
         );
         const installationToken = tokenData.token;
         githubToken = installationToken;
+        const egress = await gitHubEgressFetchForInstallation(installationId);
         const [repoOwner, repoName] = review.repo_full_name.split('/');
 
         try {
@@ -449,6 +452,7 @@ export async function prepareReviewPayload(
             token: installationToken,
             owner: repoOwner,
             repo: repoName,
+            egress,
           });
           logExceptInTest('[prepareReviewPayload] Repository size lookup complete', {
             platform,
@@ -472,6 +476,7 @@ export async function prepareReviewPayload(
                 baseRef: review.base_ref,
                 allowedRepositories: guidelineSources,
                 githubToken: installationToken,
+                githubEgress: egress,
                 fetchInstructions: () =>
                   fetchGitHubRootTextFileAtRef({
                     token: installationToken,
@@ -479,6 +484,7 @@ export async function prepareReviewPayload(
                     repo: repoName,
                     path: REVIEW_INSTRUCTIONS_FILE,
                     ref: review.base_ref,
+                    egress,
                   }),
               })
             : undefined;
@@ -1051,6 +1057,8 @@ async function fetchRepositoryReviewInstructions(params: {
   fetchInstructions: () => Promise<string | null>;
   allowedRepositories?: readonly string[];
   githubToken?: string;
+  /** Sends imported guideline reads through the shared egress; absent keeps the direct path. */
+  githubEgress?: GitHubEgressFetch | null;
 }): Promise<RepositoryReviewInstructionsLookup> {
   try {
     const rawInstructions = await params.fetchInstructions();
@@ -1061,6 +1069,7 @@ async function fetchRepositoryReviewInstructions(params: {
       baseRef: params.baseRef,
       allowedRepositories: params.allowedRepositories ?? [],
       githubToken: params.githubToken,
+      ...(params.githubEgress === undefined ? {} : { githubFetch: params.githubEgress }),
     });
 
     logExceptInTest('[prepareReviewPayload] REVIEW.md lookup complete', {

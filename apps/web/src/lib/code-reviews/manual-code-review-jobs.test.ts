@@ -1,3 +1,4 @@
+import { GitHubEgressError } from '@kilocode/github-egress-client';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 
@@ -14,6 +15,8 @@ const mockGetAllIntegrationsForOwner = jest.fn();
 const mockGetIntegrationForOwner = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
+const mockGenerateGitHubInstallationToken = jest.fn();
+const mockGitHubEgressFetchForInstallation = jest.fn();
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getAllIntegrationsForOwner: (...args: unknown[]) => mockGetAllIntegrationsForOwner(...args),
@@ -34,6 +37,16 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: () => mockIsLocalCodeReviewDevelopmentEnabled(),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  generateGitHubInstallationToken: (...args: unknown[]) =>
+    mockGenerateGitHubInstallationToken(...args),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/egress', () => ({
+  gitHubEgressFetchForInstallation: (...args: unknown[]) =>
+    mockGitHubEgressFetchForInstallation(...args),
 }));
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
@@ -222,6 +235,82 @@ describe('createManualCodeReviewJob provider failures', () => {
     expect((error as TRPCError).code).toBe('BAD_GATEWAY');
     expect((error as TRPCError).message).toContain('unexpected response');
     expect((error as TRPCError).message).not.toContain('rate-limited');
+  });
+});
+
+describe('createManualCodeReviewJob connected GitHub source', () => {
+  const integration = {
+    id: 'github-integration-1',
+    platform: 'github',
+    integration_status: 'active',
+    github_connection_role: 'workflow',
+    github_app_type: 'standard',
+    platform_installation_id: 'installation-1',
+    suspended_at: null,
+    owned_by_user_id: OWNER.id,
+    owned_by_organization_id: null,
+  };
+
+  beforeEach(() => {
+    mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
+    mockGetAllIntegrationsForOwner.mockResolvedValue([integration]);
+    mockGenerateGitHubInstallationToken.mockResolvedValue({ token: 'ghs-token' });
+    mockGitHubEgressFetchForInstallation.mockResolvedValue(null);
+    mockCreateCodeReview.mockResolvedValue('review-github');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reports an egress refusal after the token mint as a temporary failure, not NOT_FOUND', async () => {
+    const egressError = new GitHubEgressError({
+      reason: 'egress_unavailable',
+      status: 503,
+      requestId: 'request-1',
+      caller: 'web',
+      host: 'api.github.com',
+    });
+    mockGitHubEgressFetchForInstallation.mockResolvedValue(async () => {
+      throw egressError;
+    });
+
+    const error = await captureError();
+
+    expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('SERVICE_UNAVAILABLE');
+    expect((error as TRPCError).message).toContain('temporarily unavailable');
+    expect((error as TRPCError).cause).toBe(egressError);
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('reports an egress resolution refusal after the token mint as a temporary failure', async () => {
+    const egressError = new GitHubEgressError({
+      reason: 'egress_auth_rejected',
+      status: 403,
+      requestId: 'request-2',
+      caller: 'web',
+      host: 'api.github.com',
+    });
+    mockGitHubEgressFetchForInstallation.mockRejectedValue(egressError);
+
+    const error = await captureError();
+
+    expect(mockGenerateGitHubInstallationToken).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it('keeps a real GitHub 404 as NOT_FOUND', async () => {
+    mockGitHubEgressFetchForInstallation.mockResolvedValue(null);
+    jest.spyOn(global, 'fetch').mockResolvedValue(providerResponse(404, { message: 'Not Found' }));
+
+    const error = await captureError();
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('NOT_FOUND');
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 });
 

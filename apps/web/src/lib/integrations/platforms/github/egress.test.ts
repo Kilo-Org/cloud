@@ -1,0 +1,199 @@
+import type { ServiceTokens } from '@kilocode/service-token-client';
+import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
+import { createGitHubEgressWeb, GITHUB_EGRESS_ROUTE_FAILED_EVENT } from './egress';
+
+const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
+const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
+const ORIGIN = 'https://egress.example.com';
+const STS_TOKEN = 'synthetic-sts-token';
+const GITHUB_TOKEN = 'synthetic-installation-token';
+
+function fakeDb(
+  rows: () => { organizationId: string | null }[],
+  onSelect: () => void = () => {}
+): GitHubEgressInstallationDb {
+  return {
+    select: () => {
+      onSelect();
+      return { from: () => ({ where: async () => rows() }) };
+    },
+  } as unknown as GitHubEgressInstallationDb;
+}
+
+function fakeTokens(): ServiceTokens {
+  return { get: jest.fn(async () => STS_TOKEN) };
+}
+
+function env(overrides: Record<string, string | undefined> = {}) {
+  return { GITHUB_EGRESS_ORG_IDS: ORGANIZATION, GITHUB_EGRESS_ORIGIN: ORIGIN, ...overrides };
+}
+
+let logSpy: jest.SpyInstance;
+
+beforeEach(() => {
+  logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+function loggedLines(): Record<string, unknown>[] {
+  return logSpy.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+}
+
+describe('createGitHubEgressWeb', () => {
+  it('keeps every installation direct without an enrollment and never reads the database', async () => {
+    let reads = 0;
+    const egress = createGitHubEgressWeb({
+      env: env({ GITHUB_EGRESS_ORG_IDS: undefined }),
+      db: fakeDb(
+        () => {
+          reads += 1;
+          return [];
+        },
+        () => {
+          reads += 1;
+        }
+      ),
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(egress.forInstallation('123')).resolves.toBeNull();
+    expect(reads).toBe(0);
+  });
+
+  it('keeps an installation of an unlisted organization direct', async () => {
+    const egress = createGitHubEgressWeb({
+      env: env(),
+      db: fakeDb(() => [{ organizationId: OTHER_ORGANIZATION }]),
+      serviceTokens: fakeTokens(),
+      transport: jest.fn(),
+    });
+
+    await expect(egress.forInstallation('201')).resolves.toBeNull();
+  });
+
+  it('sends an enrolled installation through the egress with its organization and web scope', async () => {
+    const transport = jest.fn(async () => Response.json({ id: 101 }));
+    const egress = createGitHubEgressWeb({
+      env: env(),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      serviceTokens: fakeTokens(),
+      transport,
+    });
+
+    const githubFetch = await egress.forInstallation('202');
+    if (githubFetch === null) throw new Error('Expected the shared route');
+
+    const response = await githubFetch('https://api.github.com/repos/o/r', {
+      headers: { Authorization: `Bearer ${GITHUB_TOKEN}` },
+    });
+    expect(response.status).toBe(200);
+
+    const [request] = transport.mock.calls[0] as unknown as [Request, RequestInit];
+    expect(request.url).toBe(`${ORIGIN}/web/api.github.com/repos/o/r`);
+    expect(request.headers.get('X-Kilo-Org')).toBe(ORGANIZATION);
+    expect(request.headers.get('Kilo-Egress-Authorization')).toBe(`Bearer ${STS_TOKEN}`);
+    expect(request.headers.get('Authorization')).toBe(`Bearer ${GITHUB_TOKEN}`);
+    expect(loggedLines()).toContainEqual(
+      expect.objectContaining({
+        event: 'github_egress_request',
+        caller: 'web',
+        host: 'api.github.com',
+        status: 200,
+      })
+    );
+  });
+
+  it('fails closed for an enrolled installation with no origin', async () => {
+    const egress = createGitHubEgressWeb({
+      env: env({ GITHUB_EGRESS_ORIGIN: '' }),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(egress.forInstallation('203')).rejects.toThrow(TypeError);
+    expect(loggedLines()).toContainEqual(
+      expect.objectContaining({
+        event: 'github_egress_client_failed',
+        code: 'egress_invalid_configuration',
+      })
+    );
+  });
+
+  it('fails closed when the deployment has no usable STS issuer', async () => {
+    const egress = createGitHubEgressWeb({
+      env: env({ STS_URL: '' }),
+      runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+    });
+
+    await expect(egress.forInstallation('207')).rejects.toThrow('STS_URL');
+    expect(loggedLines()).toContainEqual({
+      event: GITHUB_EGRESS_ROUTE_FAILED_EVENT,
+      caller: 'web',
+      code: 'egress_route_invalid_configuration',
+    });
+  });
+
+  it('logs one closed code when the enrollment lookup fails', async () => {
+    const failure = new Error('synthetic enrollment query detail');
+    const egress = createGitHubEgressWeb({
+      env: env(),
+      db: {
+        select: () => {
+          throw failure;
+        },
+      } as unknown as GitHubEgressInstallationDb,
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(egress.forInstallation('204')).rejects.toBe(failure);
+    expect(loggedLines()).toContainEqual({
+      event: GITHUB_EGRESS_ROUTE_FAILED_EVENT,
+      caller: 'web',
+      code: 'egress_route_source_unavailable',
+    });
+    expect(JSON.stringify(loggedLines())).not.toContain('synthetic enrollment query detail');
+  });
+
+  it('logs a refusal with a closed reason and never the token or path', async () => {
+    const transport = jest.fn(
+      async () =>
+        new Response(null, {
+          status: 401,
+          headers: { 'Kilo-Egress-Refusal': 'egress_auth_rejected' },
+        })
+    );
+    const egress = createGitHubEgressWeb({
+      env: env(),
+      db: fakeDb(() => [{ organizationId: ORGANIZATION }]),
+      serviceTokens: fakeTokens(),
+      transport,
+    });
+    const githubFetch = await egress.forInstallation('205');
+    if (githubFetch === null) throw new Error('Expected the shared route');
+
+    await expect(
+      githubFetch('https://api.github.com/repos/o/r', {
+        headers: { Authorization: `Bearer ${GITHUB_TOKEN}` },
+      })
+    ).rejects.toMatchObject({ reason: 'egress_auth_rejected' });
+
+    const lines = loggedLines();
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        event: 'github_egress_denied',
+        reason: 'egress_auth_rejected',
+        caller: 'web',
+        host: 'api.github.com',
+        status: 401,
+      })
+    );
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain(STS_TOKEN);
+    expect(serialized).not.toContain(GITHUB_TOKEN);
+    expect(serialized).not.toContain('/repos/o/r');
+  });
+});

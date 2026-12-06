@@ -1675,7 +1675,7 @@ describe('/api/trpc without any credential', () => {
   });
 
   test('a procedure that did not opt in keeps the 401 without a challenge', async () => {
-    const response = await trpcBatch(['user.getProfileLinks'], null);
+    const response = await trpcBatch(['user.getPaidCreditPolicy'], null);
 
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toBeNull();

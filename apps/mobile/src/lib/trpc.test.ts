@@ -237,8 +237,7 @@ describe('scoped request headers', () => {
     expect(result).toMatchObject({ Authorization: 'Bearer test-token' });
   });
 
-  it('mints an organization-bound credential for a single-request pending-interactions read', async () => {
-    utsMocks.getStoredValue.mockResolvedValue('organization-1');
+  it('mints a personal credential for a single-request pending-interactions read', async () => {
     const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
     const epoch = currentAuthEpoch();
     const { headers } = singleOptionsFor('organizations.cloudAgentNext.getPendingInteractions');
@@ -253,12 +252,11 @@ describe('scoped request headers', () => {
       },
     });
 
-    expect(utsMocks.getStoredValue).toHaveBeenCalledWith('selected-organization');
+    expect(utsMocks.getStoredValue).not.toHaveBeenCalled();
     expect(utsMocks.mobileAccessToken).toHaveBeenCalledWith(
       'kilo-api:cloud-agent.pending-interactions.read',
       'https://api.example.com',
-      epoch,
-      'organization-1'
+      epoch
     );
   });
 

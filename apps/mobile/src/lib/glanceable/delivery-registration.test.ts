@@ -17,7 +17,17 @@ const expoWidgetsMock = vi.hoisted(() => ({
 const trpcMock = vi.hoisted(() => ({
   registerActivityToken: { mutate: vi.fn() },
   unregisterActivityToken: { mutate: vi.fn() },
+  lookupDeliveryRegistrations: { query: vi.fn() },
 }));
+
+/** The tokens one unregister call names, in either wire form. */
+function unregisteredTokens(input: {
+  token?: string;
+  registrations?: { id: string }[];
+}): string[] {
+  if (input.token !== undefined) return [input.token];
+  return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
+}
 
 const activityMock = vi.hoisted(() => ({
   getPushToken: vi.fn(),
@@ -46,6 +56,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       registerActivityToken: trpcMock.registerActivityToken,
       unregisterActivityToken: trpcMock.unregisterActivityToken,
+      lookupDeliveryRegistrations: trpcMock.lookupDeliveryRegistrations,
     },
   },
 }));
@@ -126,9 +137,9 @@ function trackRemoteTokens(): Map<string, string | null> {
       return { success: true };
     }
   );
-  trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token: string }) => {
+  trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token?: string; registrations?: { id: string }[] }) => {
     await Promise.resolve(undefined);
-    rows.delete(input.token);
+    for (const token of unregisteredTokens(input)) rows.delete(token);
     return { success: true };
   });
   return rows;
@@ -173,6 +184,28 @@ describe('delivery registerTokens', () => {
     );
     trpcMock.registerActivityToken.mutate.mockResolvedValue({ success: true });
     trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+      async ({ activityTokens }: { activityTokens: string[] }) => {
+        await Promise.resolve();
+        return {
+          expo: null,
+          activity: activityTokens.flatMap(token => {
+            const registered = trpcMock.registerActivityToken.mutate.mock.calls
+              .map(([input]) => input as { token: string; sessionId?: string })
+              .filter(input => input.token === token);
+            if (registered.length === 0) {
+              return [{ id: `reg:${token}:`, updatedAt: '1', token, sessionId: null }];
+            }
+            return registered.map(input => ({
+              id: `reg:${token}:${input.sessionId ?? ''}`,
+              updatedAt: '1',
+              token,
+              sessionId: input.sessionId ?? null,
+            }));
+          }),
+        };
+      }
+    );
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
@@ -297,10 +330,10 @@ describe('delivery registerTokens', () => {
     /* The other account's token cannot be deleted with this account's
        credentials, so it is not sent and its identity stays able to name it. */
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      token: 'ExponentPushToken[mine]',
+      registrations: [{ id: 'reg:ExponentPushToken[mine]:', updatedAt: '1' }],
     });
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalledWith({
-      token: 'ExponentPushToken[theirs]',
+      registrations: [{ id: 'reg:ExponentPushToken[theirs]:', updatedAt: '1' }],
     });
     expect(await readSessionTokenIdentities('session-mine', null)).toEqual([]);
     expect(await readSessionTokenIdentities('session-theirs', null)).toEqual([
@@ -353,9 +386,9 @@ describe('delivery registerTokens', () => {
     await vi.waitFor(() => {
       expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalled();
     });
-    trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token: string }) => {
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token?: string; registrations?: { id: string }[] }) => {
       await Promise.resolve();
-      if (input.token === 'ExponentPushToken[failed-row]') {
+      if (unregisteredTokens(input).includes('ExponentPushToken[failed-row]')) {
         throw new Error('Request timed out');
       }
       return { success: true };
@@ -364,10 +397,10 @@ describe('delivery registerTokens', () => {
     const result = await getGlanceableDelivery().unregisterTokens('scope');
 
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      token: 'ExponentPushToken[kept-row]',
+      registrations: [{ id: 'reg:ExponentPushToken[kept-row]:', updatedAt: '1' }],
     });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      token: 'ExponentPushToken[failed-row]',
+      registrations: [{ id: 'reg:ExponentPushToken[failed-row]:', updatedAt: '1' }],
     });
     expect(result.ok).toBe(false);
     /* The deleted row's identity is retired; the one whose delete failed still
@@ -390,7 +423,7 @@ describe('delivery registerTokens', () => {
     const result = await getGlanceableDelivery().unregisterTokens();
     expect(result).toEqual({ ok: true, tokens: ['android-token-1'] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      token: 'android-token-1',
+      registrations: [{ id: 'reg:android-token-1:', updatedAt: '1' }],
     });
 
     // A second unregister has nothing recorded to attempt.
@@ -416,7 +449,7 @@ describe('delivery registerTokens', () => {
     const retry = await getGlanceableDelivery().unregisterTokens();
     expect(retry).toEqual({ ok: true, tokens: ['android-token-1'] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenLastCalledWith({
-      token: 'android-token-1',
+      registrations: [{ id: 'reg:android-token-1:', updatedAt: '1' }],
     });
   });
 
@@ -443,7 +476,7 @@ describe('delivery registerTokens', () => {
     setActiveToken('access-2', null);
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ token: 'token-1' });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ registrations: [{ id: 'reg:token-1:', updatedAt: '1' }] });
     expect(rows.size).toBe(0);
   });
 
@@ -639,9 +672,9 @@ describe('delivery registerTokens', () => {
     });
 
     const deleteGate = Promise.withResolvers<undefined>();
-    trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token: string }) => {
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(async (input: { token?: string; registrations?: { id: string }[] }) => {
       await deleteGate.promise;
-      rows.delete(input.token);
+      for (const token of unregisteredTokens(input)) rows.delete(token);
       return { success: true };
     });
     const cleanup = getGlanceableDelivery().unregisterTokens();
@@ -932,10 +965,10 @@ describe('delivery registerTokens', () => {
     const deleting = Promise.withResolvers<undefined>();
     const deleteGate = Promise.withResolvers<undefined>();
     trpcMock.unregisterActivityToken.mutate.mockImplementationOnce(
-      async (input: { token: string }) => {
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
         deleting.resolve(undefined);
         await deleteGate.promise;
-        rows.delete(input.token);
+        for (const token of unregisteredTokens(input)) rows.delete(token);
         return { success: true };
       }
     );
@@ -1179,6 +1212,28 @@ describe('delivery session card tokens', () => {
     sessionCardsMock.instances = [];
     trpcMock.registerActivityToken.mutate.mockResolvedValue({ success: true });
     trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+      async ({ activityTokens }: { activityTokens: string[] }) => {
+        await Promise.resolve();
+        return {
+          expo: null,
+          activity: activityTokens.flatMap(token => {
+            const registered = trpcMock.registerActivityToken.mutate.mock.calls
+              .map(([input]) => input as { token: string; sessionId?: string })
+              .filter(input => input.token === token);
+            if (registered.length === 0) {
+              return [{ id: `reg:${token}:`, updatedAt: '1', token, sessionId: null }];
+            }
+            return registered.map(input => ({
+              id: `reg:${token}:${input.sessionId ?? ''}`,
+              updatedAt: '1',
+              token,
+              sessionId: input.sessionId ?? null,
+            }));
+          }),
+        };
+      }
+    );
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
@@ -1206,10 +1261,10 @@ describe('delivery session card tokens', () => {
       }),
     ]);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      token: 'session-token-a',
+      registrations: [{ id: 'reg:session-token-a:session-1', updatedAt: '1' }],
     });
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalledWith({
-      token: 'session-token-b',
+      registrations: [{ id: 'reg:session-token-b:', updatedAt: '1' }],
     });
   });
 
@@ -1224,12 +1279,11 @@ describe('delivery session card tokens', () => {
     const result = await getGlanceableDelivery().unregisterTokens('scope');
 
     expect(result.ok).toBe(true);
-    const deleted = trpcMock.unregisterActivityToken.mutate.mock.calls.map(([input]) => input);
+    const deleted = trpcMock.unregisterActivityToken.mutate.mock.calls.flatMap(([input]) =>
+      unregisteredTokens(input as { registrations?: { id: string }[] })
+    );
     expect(deleted).toEqual(
-      expect.arrayContaining([
-        { token: 'session-token-observed' },
-        { token: 'session-token-native' },
-      ])
+      expect.arrayContaining(['session-token-observed', 'session-token-native'])
     );
   });
 
@@ -1240,8 +1294,10 @@ describe('delivery session card tokens', () => {
 
     await getGlanceableDelivery().unregisterTokens('session', Promise.resolve('session-token-own'));
 
-    expect(trpcMock.unregisterActivityToken.mutate.mock.calls).toEqual([
-      [{ token: 'session-token-own' }],
-    ]);
+    expect(
+      trpcMock.unregisterActivityToken.mutate.mock.calls.flatMap(([input]) =>
+        unregisteredTokens(input as { registrations?: { id: string }[] })
+      )
+    ).toEqual(['session-token-own']);
   });
 });

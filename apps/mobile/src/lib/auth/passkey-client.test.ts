@@ -413,7 +413,7 @@ describe('registerPasskey', () => {
 
     await registerPasskey(authorization, api);
 
-    expect(kiloApiAccessToken).toHaveBeenCalledWith('kilo-api:profile.read');
+    expect(kiloApiAccessToken).toHaveBeenCalledWith('kilo-api:account-security.write');
     expect(mockPostAuth).toHaveBeenNthCalledWith(
       1,
       '/api/auth/passkey/register',

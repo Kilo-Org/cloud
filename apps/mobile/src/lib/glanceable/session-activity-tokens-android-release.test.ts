@@ -26,6 +26,7 @@ import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  lookup: vi.fn(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
@@ -34,6 +35,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       registerActivityToken: { mutate: mocks.register },
       unregisterActivityToken: { mutate: mocks.unregister },
+      lookupDeliveryRegistrations: { query: mocks.lookup },
     },
   },
 }));
@@ -66,6 +68,23 @@ beforeEach(() => {
   mocks.deviceToken = 'ExponentPushToken[device]';
   mocks.register.mockResolvedValue({ success: true });
   mocks.unregister.mockResolvedValue({ success: true });
+  mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+    await Promise.resolve();
+    return {
+      expo: null,
+      activity: activityTokens.flatMap(token =>
+        mocks.register.mock.calls
+          .map(([input]) => input)
+          .filter(input => input.token === token)
+          .map(input => ({
+            id: `reg:${token}:${String(input.sessionId ?? '')}`,
+            updatedAt: '1',
+            token,
+            sessionId: (input.sessionId as string | undefined) ?? null,
+          }))
+      ),
+    };
+  });
   stored.clear();
   stored.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
   _resetAndroidSessionTokensForTests();
@@ -94,8 +113,7 @@ describe('releasing a row written by an earlier process', () => {
     await releaseAndroidSessionToken('session-1');
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
   });
 
@@ -116,7 +134,9 @@ describe('releasing a row written by an earlier process', () => {
 
     await releaseAndroidSessionToken('session-1');
 
-    const deleted = mocks.unregister.mock.calls.map(call => call[0].token);
+    const deleted = mocks.unregister.mock.calls.flatMap(call =>
+      (call[0].registrations as { id: string }[]).map(row => row.id.slice(4, row.id.lastIndexOf(':')))
+    );
     expect(deleted).toHaveLength(2);
     expect(deleted).toEqual(
       expect.arrayContaining(['ExponentPushToken[device]', 'ExponentPushToken[rotated]'])
@@ -153,8 +173,12 @@ describe('releasing a row written by an earlier process', () => {
 
     await releaseAndroidSessionToken('session-1');
 
-    expect(mocks.unregister.mock.calls.map(call => call[0].token)).toContain(
-      'ExponentPushToken[second]'
-    );
+    expect(
+      mocks.unregister.mock.calls.flatMap(call =>
+        (call[0].registrations as { id: string }[]).map(row =>
+          row.id.slice(4, row.id.lastIndexOf(':'))
+        )
+      )
+    ).toContain('ExponentPushToken[second]');
   });
 });

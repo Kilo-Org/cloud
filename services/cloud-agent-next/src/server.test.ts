@@ -7,6 +7,7 @@ import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
 } from './sandbox-control/sandbox-transfer-grant.js';
+import { CONTROL_LOG_STORE_FAILED } from './sandbox-control/log-routes.js';
 import { mintSandboxLaunchCredential } from './sandbox-control/credential.js';
 import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from './shared/workspace-artifacts.js';
 import { previewLabel } from './preview/host.js';
@@ -33,6 +34,7 @@ const {
   loggerWarnMock,
   loggerErrorMock,
   loggerWithFieldsMock,
+  loggerWithTagsMock,
 } = vi.hoisted(() => ({
   getRunningTerminalClientMock: vi.fn(),
   consumeCloudAgentReportBatchMock: vi.fn().mockResolvedValue(undefined),
@@ -46,10 +48,11 @@ const {
   loggerWarnMock: vi.fn(),
   loggerErrorMock: vi.fn(),
   loggerWithFieldsMock: vi.fn(),
+  loggerWithTagsMock: vi.fn(),
 }));
 
 vi.mock('./logger.js', () => {
-  const withTags = vi.fn();
+  const withTags = loggerWithTagsMock;
   const logger = {
     setTags: vi.fn(),
     info: loggerInfoMock,
@@ -295,6 +298,7 @@ beforeEach(() => {
   loggerWarnMock.mockClear();
   loggerErrorMock.mockClear();
   loggerWithFieldsMock.mockClear();
+  loggerWithTagsMock.mockClear();
   getPgDbMock.mockReset();
   requireCurrentSessionAccessMock.mockReset().mockResolvedValue({
     kiloSessionId: 'ses_12345678901234567890123456',
@@ -3268,7 +3272,7 @@ describe('server control log routes', () => {
     expect(loggerWithFieldsMock).not.toHaveBeenCalled();
   });
 
-  it('does not project board diagnostics if storage fails', async () => {
+  it('does not project board diagnostics if storage fails and counts one failure', async () => {
     const put = vi.fn().mockRejectedValue(new Error('Storage unavailable'));
     expect(
       (
@@ -3285,7 +3289,60 @@ describe('server control log routes', () => {
       ).status
     ).toBe(503);
     expect(put).toHaveBeenCalledOnce();
-    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ logTag: 'agent_board_startup' })
+    );
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      kind: 'batch',
+      bytes: expect.any(Number),
+      elapsedMs: expect.any(Number),
+      putMs: expect.any(Number),
+      clientAborted: false,
+      reason: 'unclassified',
+    });
+    expect(
+      loggerErrorMock.mock.calls.filter(([event]) => event === CONTROL_LOG_STORE_FAILED)
+    ).toHaveLength(1);
+  });
+
+  it('classifies a documented R2 error and does not copy the message', async () => {
+    const put = vi
+      .fn()
+      .mockRejectedValue(
+        new Error('put: We encountered an internal error. Please try again. (10001)')
+      );
+    const body = new Uint8Array([1, 2, 3, 4]);
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/files.tar.gz`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+            'Content-Type': 'application/gzip',
+            'Content-Length': String(body.byteLength),
+          },
+          body,
+        }
+      ),
+      Object.assign(createEnv(), { R2_BUCKET: { put } })
+    );
+
+    expect(response.status).toBe(503);
+    expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithTagsMock).toHaveBeenCalledWith({ path: 'control-log-upload' });
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      kind: 'archive',
+      bytes: body.byteLength,
+      elapsedMs: expect.any(Number),
+      putMs: expect.any(Number),
+      clientAborted: false,
+      reason: 'r2_10001',
+      errorCode: 10001,
+    });
+    expect(
+      loggerErrorMock.mock.calls.filter(([event]) => event === CONTROL_LOG_STORE_FAILED)
+    ).toHaveLength(1);
   });
 
   it('projects only valid terminal failure fields after first storage', async () => {
@@ -3338,7 +3395,7 @@ describe('server control log routes', () => {
         ([event]) => event === 'cloud_agent_terminal_wrapper_failure'
       )
     ).toHaveLength(1);
-    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
       code: 'snapshot_failed',
       statusCode: 503,
     });

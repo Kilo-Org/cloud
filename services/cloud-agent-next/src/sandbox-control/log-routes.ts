@@ -20,6 +20,50 @@ import {
   readBoundedBytes,
 } from './sandbox-transfer-http.js';
 
+/**
+ * Stable Axiom event for a control-log write that did not reach R2. The wrapper
+ * retries archives and batches, so one occurrence is not data loss; the fields
+ * separate a slow request body from a slow or failing R2 write.
+ */
+export const CONTROL_LOG_STORE_FAILED = 'cloud_agent_control_log_store_failed';
+
+type ControlLogKind = 'archive' | 'batch';
+
+type StorageFailureFields = {
+  bytes: number;
+  elapsedMs: number;
+  putMs: number;
+  clientAborted: boolean;
+};
+
+/**
+ * The Workers R2 binding reports a numeric R2 error code as a parenthesised
+ * suffix on the message (for example `put: ... (10001)`) and does not set
+ * `code`. Argument-validation errors carry no code. Return a fixed
+ * classification and never copy the message, which can contain object keys.
+ */
+function describeStorageError(error: unknown): { reason: string; errorCode?: number } {
+  if (!(error instanceof Error)) return { reason: 'unclassified' };
+  const code = /\((\d{3,6})\)$/.exec(error.message.trimEnd())?.[1];
+  if (code === undefined) return { reason: 'unclassified' };
+  return { reason: `r2_${code}`, errorCode: Number(code) };
+}
+
+function reportStorageFailure(
+  kind: ControlLogKind,
+  error: unknown,
+  fields: StorageFailureFields
+): void {
+  logger
+    .withTags({ path: 'control-log-upload' })
+    .withFields({
+      kind,
+      ...fields,
+      ...describeStorageError(error),
+    })
+    .error(CONTROL_LOG_STORE_FAILED);
+}
+
 function reportUnreapedOwnedProcessCleanup(
   identity: ControlLogIdentity,
   batch: ControlLogBatch
@@ -74,6 +118,7 @@ function reportAgentBoardStartup(identity: ControlLogIdentity, batch: ControlLog
 
 function registerAt(app: Hono<HonoContext>, base: string, identityPath: string): void {
   app.put(`${base}${identityPath}/${CONTROL_LOG_ARCHIVE_NAME}`, async c => {
+    const startedAt = Date.now();
     const authorized = await authorizeTransfer(c, 'logs', { allowLegacyControlLogGrant: true });
     if (authorized instanceof Response) return authorized;
     if (mediaType(c.req.header('Content-Type')) !== 'application/gzip') {
@@ -89,19 +134,27 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     const body = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_ARCHIVE_BYTES);
     if (body === undefined) return c.text('Body too large', 413);
     if (body.byteLength === 0) return c.text('Missing request body', 400);
+    const putStartedAt = Date.now();
     try {
       await c.env.R2_BUCKET.put(
         `${archivePrefix(authorized.identity)}${CONTROL_LOG_ARCHIVE_NAME}`,
         body,
         { httpMetadata: { contentType: 'application/gzip' } }
       );
-    } catch {
+    } catch (error) {
+      reportStorageFailure('archive', error, {
+        bytes: body.byteLength,
+        elapsedMs: Date.now() - startedAt,
+        putMs: Date.now() - putStartedAt,
+        clientAborted: c.req.raw.signal.aborted,
+      });
       return c.text('Log storage unavailable', 503);
     }
     return c.body(null, 204);
   });
 
   app.put(`${base}${identityPath}/:batchId`, async c => {
+    const startedAt = Date.now();
     const authorized = await authorizeTransfer(c, 'logs', { allowLegacyControlLogGrant: true });
     if (authorized instanceof Response) return authorized;
     const batchId = controlLogWrapperIdSchema.safeParse(c.req.param('batchId'));
@@ -119,9 +172,11 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     }
 
     let parsed: unknown;
+    let bodyBytes = 0;
     try {
       const bytes = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_BATCH_BYTES);
       if (bytes === undefined) return c.text('Body too large', 413);
+      bodyBytes = bytes.byteLength;
       parsed = JSON.parse(
         new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
       );
@@ -131,6 +186,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     const batch = controlLogBatchSchema.safeParse(parsed);
     if (!batch.success) return c.text('Invalid log batch', 400);
     let stored: unknown;
+    const putStartedAt = Date.now();
     try {
       stored = await c.env.R2_BUCKET.put(
         `${archivePrefix(authorized.identity)}${batchId.data}.json`,
@@ -141,7 +197,13 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
           customMetadata: { sequence: String(batch.data.sequence) },
         }
       );
-    } catch {
+    } catch (error) {
+      reportStorageFailure('batch', error, {
+        bytes: bodyBytes,
+        elapsedMs: Date.now() - startedAt,
+        putMs: Date.now() - putStartedAt,
+        clientAborted: c.req.raw.signal.aborted,
+      });
       return c.text('Log storage unavailable', 503);
     }
     if (stored) {

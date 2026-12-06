@@ -1152,11 +1152,25 @@ async function provisionGitLabProjectAccessToken(
           tokenId: storedCredential.tokenId,
           expiresAt: storedCredential.expiresAt,
         });
-        // The identity comes from the same broker response that released the token.
+        // The identity must come from the same broker response that released the token. Enrolment
+        // refuses rather than mixing a partial response with the local snapshot.
+        if (released.credentialId === undefined || released.credentialVersion === undefined) {
+          if (enrollment) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'GitLab credential identity is unavailable',
+            });
+          }
+          return {
+            token: projectToken,
+            credentialId: storedCredential.credentialId,
+            credentialVersion: storedCredential.credentialVersion,
+          };
+        }
         return {
           token: projectToken,
-          credentialId: released.credentialId ?? storedCredential.credentialId,
-          credentialVersion: released.credentialVersion ?? storedCredential.credentialVersion,
+          credentialId: released.credentialId,
+          credentialVersion: released.credentialVersion,
         };
       }
 

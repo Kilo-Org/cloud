@@ -131,6 +131,9 @@ export async function fetchGitLabCredential(
         Accept: 'application/json',
         ...headers,
         'Content-Type': 'application/json',
+        // Older receivers omit the identity fields; ask for them so the caller can bind the
+        // exact released credential.
+        'x-kilo-include-credential-identity': '1',
       },
       body,
       redirect: 'error',

@@ -2028,7 +2028,8 @@ export default {
           },
           parsed.data,
           ctx,
-          admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined
+          admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined,
+          { includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1' }
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {

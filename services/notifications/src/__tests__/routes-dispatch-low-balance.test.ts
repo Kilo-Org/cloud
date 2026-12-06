@@ -247,7 +247,7 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
       cache: null,
       contentType: 'application/json',
     });
-    const otherKind = await send(vars, { body: OTHER_KIND_BODY, credentials });
+    const otherKind = await sendRaw(vars, JSON.stringify(OTHER_KIND_BODY), credentials);
     expect(otherKind.status).toBe(403);
     expect(otherKind.headers.get('www-authenticate')).toBe(
       `Bearer error="insufficient_scope", scope="${INTERNAL_CALL_SCOPE}", resource_metadata="${ORIGIN}${METADATA_PATH}"`
@@ -479,7 +479,7 @@ describe('POST /internal/v1/dispatch with the gateway switch sts-only', () => {
   it('omits the scope hint when the Web edge admits no STS token', async () => {
     const nonProd = stsEnv({
       ...LOW_BALANCE_STS,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
+      INTERNAL_CREDENTIAL_ACCEPT: 'disabled',
     });
     const response = await sendRaw(nonProd, JSON.stringify(OTHER_KIND_BODY), {
       authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`,

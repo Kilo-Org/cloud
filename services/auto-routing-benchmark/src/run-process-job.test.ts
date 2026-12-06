@@ -1,17 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { stsBinding } from './test-support/sts-bundle';
-import { TAXONOMY_ROUTE_KEYS, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import {
-  LOCAL_STS_ISSUER,
-  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
-  type MintRequest,
-  type MintResult,
-} from '@kilocode/sts-contracts';
-import { createVerifier } from '@kilocode/verify';
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  TAXONOMY_ROUTE_KEYS,
+  benchmarkPairKey,
+} from '@kilocode/auto-routing-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  stubUtsBotTokenFetch,
+  utsBotToken,
+  utsMintRequestBodies,
+} from './test-support/uts-bot-token';
 import type * as CliRunnerModule from './cli-runner';
 import type * as DbModule from './db';
 import type * as PaidStoreModule from './paid-case-store';
@@ -22,7 +30,6 @@ import type * as ConfigModule from './config';
 import type * as SchedulerModule from './scheduler';
 import type * as SubscriptionsModule from './subscriptions';
 import type * as EligibilityModule from './probe/eligibility';
-import { serviceClaims, signToken, testSigner } from './test-support/sts-token-fixture';
 
 vi.mock('./subscriptions', () => ({
   PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
@@ -346,11 +353,9 @@ const successfulCliResult = {
 
 const env = {
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
-  BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
-  STS: stsBinding({
+  STS: mintingStsBinding({
     BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
     INTERNAL_API_SECRET: 'internal-secret',
-    BOT_TOKEN_MINT_SECRET: 'mint-secret',
   }),
   KILO_CLI_API_URL: 'http://host.docker.internal:3000',
   KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
@@ -423,8 +428,8 @@ function mockRunSnapshot(
       min_accuracy: 0.7,
       switch_cost_factor: 3,
       best_accuracy_switch_threshold: 0.05,
-      benchmark_user_id: 'benchmark-user',
-      benchmark_org_id: 'benchmark-org',
+      benchmark_user_id: DEFAULT_BENCHMARK_USER_ID,
+      benchmark_org_id: DEFAULT_BENCHMARK_ORG_ID,
       repetitions: 1,
       classifier_max_p95_latency_ms: null,
       started_at: '2026-06-16T00:00:00.000Z',
@@ -531,17 +536,12 @@ beforeEach(async () => {
   vi.mocked(getLiveContainerLanes).mockResolvedValue(0);
   tokenGet.mockResolvedValue('internal-secret');
   queueSendBatch.mockResolvedValue(undefined);
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async url =>
-      String(url).endsWith('/models')
-        ? Response.json({
-            data: [
-              { id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } },
-            ],
-          })
-        : Response.json({ token: 'kilo-user-token', expiresAt: '2026-06-16T01:00:00.000Z' })
-    )
+  stubUtsBotTokenFetch(url =>
+    url.href.endsWith('/models')
+      ? Response.json({
+          data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
+        })
+      : undefined
   );
   mockRunSnapshot();
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
@@ -695,32 +695,25 @@ function releasedUnbilledGeneration(): boolean {
     );
 }
 
-/** Answers each mint with a token named for the audience its body requests. */
+const gatewayCatalogToken = utsBotToken(
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
+);
+const apiCatalogToken = utsBotToken(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+
+/** Answers each mint with a token for the audience and scope its body names. */
 function stubAudienceMints() {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string | URL, init?: RequestInit) => {
-      if (String(url).endsWith('/models')) {
-        return Response.json({
+  return stubUtsBotTokenFetch(url =>
+    url.href.endsWith('/models')
+      ? Response.json({
           data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
-        });
-      }
-      const body = init?.body;
-      if (typeof body !== 'string') throw new Error('Expected a JSON mint request.');
-      const { audience } = JSON.parse(body) as { audience?: string };
-      return Response.json({
-        token: `token-for-${audience ?? 'unsplit'}`,
-        expiresAt: '2026-06-16T01:00:00.000Z',
-      });
-    })
+        })
+      : undefined
   );
 }
 
-function mintRequestBodies(): unknown[] {
-  return vi
-    .mocked(fetch)
-    .mock.calls.filter(([url]) => (url as URL).href.includes('/api/internal/bot-token'))
-    .map(([, init]) => JSON.parse(init?.body as string));
+function mintRequestBodies() {
+  return utsMintRequestBodies(vi.mocked(fetch));
 }
 
 afterEach(() => {
@@ -728,163 +721,29 @@ afterEach(() => {
 });
 
 describe('processJob — scheduler-owned execution', () => {
-  it('mints the CLI tokens as the run bot user and org with the dedicated mint secret', async () => {
+  it('mints the CLI tokens as the run bot user and org at UTS', async () => {
     mockClaim();
 
     await processJob(env, deciderMessage());
 
-    const mintCalls = vi
-      .mocked(fetch)
-      .mock.calls.filter(([url]) => (url as URL).href.includes('/api/internal/bot-token'));
-    expect(mintCalls).toHaveLength(2);
-    const identity = { userId: 'benchmark-user', organizationId: 'benchmark-org' };
-    expect(mintCalls.map(([, init]) => JSON.parse(init?.body as string))).toEqual([
-      { ...identity, audience: KILO_GATEWAY_AUDIENCE },
-      { ...identity, audience: KILO_API_AUDIENCE },
+    expect(mintRequestBodies()).toEqual([
+      {
+        account: DEFAULT_BENCHMARK_USER_ID,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      },
+      {
+        account: DEFAULT_BENCHMARK_USER_ID,
+        audience: KILO_API_AUDIENCE,
+        scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+      },
     ]);
-    for (const [url, init] of mintCalls) {
-      expect((url as URL).href).toBe(`${env.KILO_WEB_API_BASE_URL}/api/internal/bot-token`);
-      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer mint-secret');
+    for (const [, init] of vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => (url as URL).href === UTS_TEST_MINT_URL)) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer uts-sts-fixture');
     }
   });
-
-  it.each([true, false])(
-    'uses only the frozen pair when Web approval for it is %s',
-    async frozenApproved => {
-      const snapshot = await getRunWithModels(env.BENCH_DB, runId);
-      const current = await getBenchmarkConfig(env.BENCH_DB, 'efficient');
-      if (!snapshot || !current) throw new Error('Missing benchmark fixture');
-      const frozen = {
-        userId: 'bot-internal-fixture-frozen',
-        organizationId: '00000000-0000-4000-8000-000000000011',
-      };
-      const changed = {
-        userId: 'bot-internal-fixture-current',
-        organizationId: '00000000-0000-4000-8000-000000000012',
-      };
-      vi.mocked(getRunWithModels).mockResolvedValue({
-        ...snapshot,
-        run: {
-          ...snapshot.run,
-          benchmark_user_id: frozen.userId,
-          benchmark_org_id: frozen.organizationId,
-        },
-      });
-      vi.mocked(getBenchmarkConfig).mockResolvedValue({
-        ...current,
-        benchmarkUserId: changed.userId,
-        benchmarkOrgId: changed.organizationId,
-      });
-
-      const signer = await testSigner();
-      const target = STS_WEB_BENCHMARK_BOT_TOKEN_MINT;
-      const token = await signToken(
-        signer,
-        serviceClaims({
-          ...target,
-          issuer: LOCAL_STS_ISSUER,
-          workload: 'auto-routing-benchmark',
-          environment: 'staging',
-        })
-      );
-      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => {
-        expect(request).toEqual({ tokens: [target] });
-        return {
-          status: 'ok',
-          tokens: [
-            {
-              ...target,
-              status: 'issued',
-              token,
-              jti: 'fixture',
-              expiresAt: Math.floor(Date.now() / 1000) + 300,
-            },
-          ],
-        };
-      });
-      const verify = createVerifier({
-        audience: target.audience,
-        environment: 'staging',
-        resourceMetadataUrl:
-          'http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/internal',
-        sts: {
-          issuer: LOCAL_STS_ISSUER,
-          jwks: async () => ({ body: signer.jwks, age: null, oldestAge: null }),
-        },
-      });
-      const legacyGet = vi.fn(async () => 'fixture-legacy-key');
-      const queueEnv = {
-        ...env,
-        BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
-        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-        BOT_TOKEN_MINT_SECRET: { get: legacyGet },
-        STS: {
-          ...stsBinding({
-            BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
-            BOT_TOKEN_MINT_SECRET: 'mint-secret',
-          }),
-          mintTokens,
-        },
-      };
-      const approved = frozenApproved ? frozen : changed;
-      const observed: unknown[] = [];
-      vi.stubGlobal(
-        'fetch',
-        vi.fn<typeof fetch>(async (input, init) => {
-          const request = new Request(input, init);
-          expect(request.url).toBe('https://app.kilo.ai/api/internal/bot-token');
-          expect(request.headers.get('x-kilo-caller')).toBe('auto-routing-benchmark');
-          const result = await verify.verify(
-            request,
-            { issuer: 'sts', scope: target.scope },
-            { waitUntil: () => undefined }
-          );
-          expect(result).toMatchObject({
-            ok: true,
-            caller: { kind: 'service', workload: 'auto-routing-benchmark' },
-          });
-          const body = (await request.json()) as { userId: string; organizationId: string };
-          observed.push(body);
-          if (body.userId !== approved.userId || body.organizationId !== approved.organizationId) {
-            return new Response(null, { status: 403 });
-          }
-          return Response.json({
-            token: 'fixture-frozen-user-token',
-            expiresAt: '2026-06-16T01:00:00.000Z',
-          });
-        })
-      );
-      mockClaim();
-      await processJob(queueEnv, deciderMessage());
-
-      // A refused identity stops the launch at the first mint; an approved pair mints the
-      // gateway token and then the organization catalog token, both from the frozen pair.
-      expect(observed).toEqual(
-        frozenApproved
-          ? [
-              { ...frozen, audience: KILO_GATEWAY_AUDIENCE },
-              { ...frozen, audience: KILO_API_AUDIENCE },
-            ]
-          : [{ ...frozen, audience: KILO_GATEWAY_AUDIENCE }]
-      );
-      expect(legacyGet).not.toHaveBeenCalled();
-      // The STS service token is held after its first mint, so both launch mints share one
-      // broker call.
-      expect(mintTokens).toHaveBeenCalledTimes(1);
-      if (frozenApproved) {
-        expect(warmUpCliContainer).toHaveBeenCalledWith(
-          queueEnv,
-          expect.objectContaining({
-            orgId: frozen.organizationId,
-            kiloToken: 'fixture-frozen-user-token',
-          })
-        );
-      } else {
-        expect(warmUpCliContainer).not.toHaveBeenCalled();
-        expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
-      }
-    }
-  );
 
   it('gives the CLI container the gateway token and its proxy the organization catalog token', async () => {
     mockClaim();
@@ -892,25 +751,33 @@ describe('processJob — scheduler-owned execution', () => {
 
     await processJob(env, deciderMessage());
 
-    const identity = { userId: 'benchmark-user', organizationId: 'benchmark-org' };
+    const identity = { account: DEFAULT_BENCHMARK_USER_ID };
     expect(mintRequestBodies()).toEqual([
-      { ...identity, audience: KILO_GATEWAY_AUDIENCE },
-      { ...identity, audience: KILO_API_AUDIENCE },
+      {
+        ...identity,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      },
+      {
+        ...identity,
+        audience: KILO_API_AUDIENCE,
+        scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+      },
     ]);
     expect(warmUpCliContainer).toHaveBeenCalledWith(
       env,
-      expect.objectContaining({ kiloToken: 'token-for-kilo-gateway' })
+      expect.objectContaining({ kiloToken: gatewayCatalogToken })
     );
     expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
       env,
       expect.objectContaining({
-        kiloToken: 'token-for-kilo-gateway',
+        kiloToken: gatewayCatalogToken,
         inferenceProxy: expect.objectContaining({
           catalog: {
             url: env.KILO_CLI_API_URL,
-            authorization: 'Bearer token-for-kilo-gateway',
-            organizationId: 'benchmark-org',
-            organizationAuthorization: 'Bearer token-for-kilo-api',
+            authorization: `Bearer ${gatewayCatalogToken}`,
+            organizationId: DEFAULT_BENCHMARK_ORG_ID,
+            organizationAuthorization: `Bearer ${apiCatalogToken}`,
           },
         }),
       })
@@ -927,9 +794,9 @@ describe('processJob — scheduler-owned execution', () => {
     mockClaim();
 
     await processJob(env, deciderMessage());
-    expect(
-      vi.mocked(fetch).mock.calls.some(([u]) => (u as URL).href.includes('/api/internal/bot-token'))
-    ).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([u]) => (u as URL).href === UTS_TEST_MINT_URL)).toBe(
+      false
+    );
   });
 
   it('uses the stored exact pair, slot, repetition and input rather than message ownership', async () => {
@@ -956,7 +823,7 @@ describe('processJob — scheduler-owned execution', () => {
         instanceName: 'benchmark-slot:7',
         model,
         kiloApiUrl: env.KILO_CLI_API_URL,
-        orgId: 'benchmark-org',
+        orgId: DEFAULT_BENCHMARK_ORG_ID,
       })
     );
     expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
@@ -966,9 +833,9 @@ describe('processJob — scheduler-owned execution', () => {
         model,
         variant: 'low',
         benchCase,
-        kiloToken: 'kilo-user-token',
+        kiloToken: gatewayCatalogToken,
         kiloApiUrl: env.KILO_CLI_API_URL,
-        orgId: 'benchmark-org',
+        orgId: DEFAULT_BENCHMARK_ORG_ID,
         resultCallback: {
           url: env.BENCH_RESULT_URL,
           execution: expect.objectContaining({
@@ -1147,19 +1014,23 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(mintRequestBodies()).toEqual([
-        { userId: 'benchmark-user', organizationId: 'benchmark-org', audience: KILO_API_AUDIENCE },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+        },
       ]);
       const catalogCalls = vi
         .mocked(fetch)
         .mock.calls.filter(([url]) => (url as URL).href.endsWith('/models'));
       expect(catalogCalls).toHaveLength(1);
       expect(new Headers(catalogCalls[0]![1]?.headers).get('authorization')).toBe(
-        `Bearer ${'token-for-kilo-api'}`
+        `Bearer ${apiCatalogToken}`
       );
       const probe = vi.mocked(runCancellableProbeCase).mock.calls[0]![1];
       expect(probe).not.toHaveProperty('kiloToken');
       expect(probe.inference).not.toHaveProperty('catalog');
-      expect(JSON.stringify(probe)).not.toContain('token-for-');
+      expect(JSON.stringify(probe)).not.toContain(apiCatalogToken);
       expect(warmUpCliContainer).not.toHaveBeenCalled();
     });
 
@@ -1175,27 +1046,35 @@ describe('processJob — scheduler-owned execution', () => {
 
       await processJob(env, deciderMessage());
 
-      const identity = { userId: 'benchmark-user', organizationId: 'benchmark-org' };
+      const identity = { account: DEFAULT_BENCHMARK_USER_ID };
       const mints = mintRequestBodies();
       expect(mints).toHaveLength(2);
       expect(mints).toEqual(
         expect.arrayContaining([
-          { ...identity, audience: KILO_API_AUDIENCE },
-          { ...identity, audience: KILO_GATEWAY_AUDIENCE },
+          {
+            ...identity,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+          },
+          {
+            ...identity,
+            audience: KILO_GATEWAY_AUDIENCE,
+            scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+          },
         ])
       );
       const probe = vi.mocked(runCancellableProbeCase).mock.calls[0]![1];
-      expect(JSON.stringify(probe)).not.toContain('token-for-');
+      expect(JSON.stringify(probe)).not.toContain(apiCatalogToken);
       expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
         env,
         expect.objectContaining({
-          kiloToken: 'token-for-kilo-gateway',
+          kiloToken: gatewayCatalogToken,
           inferenceProxy: expect.objectContaining({
             catalog: {
               url: env.KILO_CLI_API_URL,
-              authorization: `Bearer ${'token-for-kilo-gateway'}`,
-              organizationId: 'benchmark-org',
-              organizationAuthorization: `Bearer ${'token-for-kilo-api'}`,
+              authorization: `Bearer ${gatewayCatalogToken}`,
+              organizationId: DEFAULT_BENCHMARK_ORG_ID,
+              organizationAuthorization: `Bearer ${apiCatalogToken}`,
             },
           }),
         })
@@ -1240,16 +1119,10 @@ describe('processJob — scheduler-owned execution', () => {
 
     it('defers a probe whose catalog fetch fails after the paid case started', async () => {
       mockClaim({ case_ids: JSON.stringify([probeCase.id]) });
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async url =>
-          String(url).endsWith('/models')
-            ? new Response('{"error":"unavailable"}', { status: 503 })
-            : Response.json({
-                token: 'kilo-user-token',
-                expiresAt: '2026-06-16T01:00:00.000Z',
-              })
-        )
+      stubUtsBotTokenFetch(url =>
+        url.href.endsWith('/models')
+          ? new Response('{"error":"unavailable"}', { status: 503 })
+          : undefined
       );
 
       await processJob(env, deciderMessage());
@@ -1919,7 +1792,7 @@ describe('processJob — scheduler-owned execution', () => {
             (id, kind, router, engine_identity, measurement_revision, status, started_at,
               min_accuracy, switch_cost_factor, max_concurrency, benchmark_user_id, repetitions,
               purpose, admission_marker)
-          VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bench-user', 1,
+          VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bot-internal-benchmark', 1,
             'platform', ?)`
         )
         .run(runId, computeEngineIdentity('decider', 'efficient'), at, at);
@@ -3071,13 +2944,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     // Both the initial call and the retry carry the organization catalog token in the case
     // proxy envelope, and each carries the gateway token as its own CLI credential.
     for (const invocation of [firstInvocation, retryInvocation]) {
-      expect(invocation?.[1].kiloToken).toBe('kilo-user-token');
+      expect(invocation?.[1].kiloToken).toBe(gatewayCatalogToken);
       expect(invocation?.[1].inferenceProxy).toEqual(
         expect.objectContaining({
           catalog: expect.objectContaining({
-            authorization: 'Bearer kilo-user-token',
-            organizationId: 'benchmark-org',
-            organizationAuthorization: 'Bearer kilo-user-token',
+            authorization: `Bearer ${gatewayCatalogToken}`,
+            organizationId: DEFAULT_BENCHMARK_ORG_ID,
+            organizationAuthorization: `Bearer ${apiCatalogToken}`,
           }),
         })
       );
@@ -3792,8 +3665,8 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
           (id, kind, router, engine_identity, measurement_revision, status, started_at,
             min_accuracy, switch_cost_factor, max_concurrency, benchmark_user_id,
             benchmark_org_id, repetitions, purpose, admission_marker)
-        VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bench-user',
-          'bench-org', 1, ?, ?)`
+        VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bot-internal-benchmark',
+          '9d278969-5453-4ae3-a51f-a8d2274a7b56', 1, ?, ?)`
       )
       .run(runId, engine, at, purpose, at);
     sqlite
@@ -3850,11 +3723,9 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
   function realEnv() {
     return {
       INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
-      BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
-      STS: stsBinding({
+      STS: mintingStsBinding({
         BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
         INTERNAL_API_SECRET: 'internal-secret',
-        BOT_TOKEN_MINT_SECRET: 'mint-secret',
       }),
       KILO_CLI_API_URL: 'http://host.docker.internal:3000',
       KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
@@ -3868,14 +3739,7 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
 
   /** The worker's own token mint, the only network call a claim needs before the CLI. */
   function stubMintOnly() {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string | URL) =>
-        String(input).includes('/api/internal/bot-token')
-          ? Response.json({ token: 'kilo-user-token', expiresAt: '2026-11-20T01:00:00.000Z' })
-          : Response.json({ data: [] })
-      )
-    );
+    stubUtsBotTokenFetch(() => Response.json({ data: [] }));
   }
 
   const deciderJob = {

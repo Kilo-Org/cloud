@@ -12,18 +12,21 @@ describe('cloud-agent-next wrangler.jsonc', () => {
     expect(unstable_readConfig({ config, env: 'dev' }).vars?.CLOUD_WAKEUP_ORG_IDS).toBe('');
   });
 
-  it('ships the worktree-chat UTS receiver off until its activation change', () => {
+  it('ships no UTS or credential rollback switch', () => {
     const production = unstable_readConfig({ config });
 
-    expect(production.vars?.UTS_WORKTREE_CHAT_ACCEPT).not.toBe('true');
-  });
-
-  it('sends Session Ingest calls over the binding in production only', () => {
-    const production = unstable_readConfig({ config });
-    const development = unstable_readConfig({ config, env: 'dev' });
-
-    expect(production.vars?.SESSION_INGEST_CALLER_AUTH).toBe('binding');
-    expect(development.vars?.SESSION_INGEST_CALLER_AUTH).toBeUndefined();
+    for (const name of [
+      'RUNTIME_TOKEN_AUDIENCE_MODE',
+      'SESSION_INGEST_CALLER_AUTH',
+      'UTS_WORKTREE_CHAT_ACCEPT',
+      'UTS_ENTRY_TICKET_ACCEPT',
+      'PREVIEW_SESSION_ISSUER',
+    ]) {
+      expect(production.vars, name).not.toHaveProperty(name);
+    }
+    // The handle and grant paths stay Worker-signed until the STS scopes and UTS routes deploy.
+    expect(production.vars?.RUNTIME_HANDLE_ISSUER).toBe('legacy');
+    expect(production.vars?.SANDBOX_GRANT_ISSUER).toBe('legacy');
   });
 
   it('sends code review status callbacks with STS and Security Auto Analysis over the binding', () => {

@@ -694,7 +694,7 @@ async function createDestinationRuntimeAuthorization(
         ...(organizationId ? { organizationId } : {}),
         environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
         ...runtimeAuthorizationLifetime(ctx.env),
-        audienceMode: runtimeTokenAudienceMode(ctx.env),
+        audienceMode: runtimeTokenAudienceMode(),
       });
       return {
         ...issuedRuntimeTokens(created.tokens),
@@ -721,7 +721,7 @@ async function createDestinationRuntimeAuthorization(
       resourceId: progress.cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
-      audienceMode: runtimeTokenAudienceMode(ctx.env),
+      audienceMode: runtimeTokenAudienceMode(),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(progress.cloudAgentSessionId, 'admission', reason),
       ...(organizationId ? { organizationId } : {}),

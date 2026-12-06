@@ -52,7 +52,8 @@ import {
 import type { HostedTenant } from './hosted-tenant.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { isControlSession } from './session-identity.js';
-import { redeemUtsEntryTicket, selectsUtsEntryTicket } from './uts-entry-ticket.js';
+import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
@@ -225,7 +226,7 @@ async function handleTerminalWebSocket(
     return new Response('Missing ticket', { status: 401 });
   }
 
-  if (selectsUtsEntryTicket(env, ticket)) {
+  if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
     const redeemed = await redeemUtsEntryTicket(env, ticket, {
       purpose: 'terminal',
@@ -893,30 +894,20 @@ async function forwardRuntimeCredentialProxy(
     const request = createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText);
     const response =
       scopedV2Headers !== null
-        ? await forwardCloudAgentSessionScopeV2Request(
-            request,
-            c.env,
-            {
-              authorization: `Bearer ${credential.token}`,
-              scopeHeaders: scopedV2Headers,
-              runtimeProxyAttestation: proof,
-            },
-            requestContext(c)
-          )
+        ? await forwardCloudAgentSessionScopeV2Request(request, c.env, {
+            authorization: `Bearer ${credential.token}`,
+            scopeHeaders: scopedV2Headers,
+            runtimeProxyAttestation: proof,
+          })
         : scopedV1
-          ? await forwardCloudAgentSessionScopeRequest(
-              request,
-              c.env,
-              {
-                authorization: `Bearer ${credential.token}`,
-                sessionIngestScope: {
-                  cloudAgentSessionId: claims.sessionId,
-                  rootKiloSessionId: claims.kiloSessionId,
-                },
-                runtimeProxyAttestation: proof,
+          ? await forwardCloudAgentSessionScopeRequest(request, c.env, {
+              authorization: `Bearer ${credential.token}`,
+              sessionIngestScope: {
+                cloudAgentSessionId: claims.sessionId,
+                rootKiloSessionId: claims.kiloSessionId,
               },
-              requestContext(c)
-            )
+              runtimeProxyAttestation: proof,
+            })
           : await fetch(request, { redirect: 'manual' });
     if (!response.ok) {
       logRuntimeProxyRequestFailed({
@@ -1016,7 +1007,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     return c.text('Missing ticket', 401);
   }
 
-  if (selectsUtsEntryTicket(c.env, ticket)) {
+  if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
     const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
       purpose: 'stream',
@@ -1046,7 +1037,6 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   }
 
   if (ticket.startsWith('ds1.')) {
-    if (c.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true') return c.text('Invalid ticket', 401);
     let target: DiscordStreamTarget | null;
     try {
       target = await redeemDiscordRunStream(c.env, requestContext(c), cloudAgentSessionId, ticket);

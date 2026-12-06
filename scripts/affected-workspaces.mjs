@@ -109,11 +109,6 @@ const EXTRA_INPUTS = [
   // The ai-gateway build copies these web app files (the build-ai-gateway job
   // in ci.yml).
   [/^apps\/web\/\.env(\.test)?$/, 'apps/ai-gateway'],
-  // The joined Benchmark proof runs in Benchmark's matrix row, not the filtered Web job.
-  [
-    /^apps\/web\/(?:src\/app\/api\/internal\/bot-token\/route\.ts|src\/lib\/internal-api-auth\.ts|proof\/benchmark-web-mint\.test\.ts|jest(?:\.benchmark-mint)?\.config\.ts|tsconfig(?:\.benchmark-mint)?\.json)$/,
-    'services/auto-routing-benchmark',
-  ],
   // The STS and UTS repository suites (services/sts/test/repo,
   // services/uts/test/repo) read every Worker config to check how each one
   // reaches STS, the audit relay and UTS, so a config change in any workspace

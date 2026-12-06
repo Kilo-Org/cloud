@@ -518,42 +518,12 @@ export type Env = {
   LOCAL_CLOUD_WAKEUPS?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
-  /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
-  UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
-  /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
-  UTS_KILO_API_WRITE_ACCEPT?: string;
-  /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
-  UTS_PREPARATION_READ_ACCEPT?: string;
-  UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
-  /** Opts only GET /trpc/getMessageResult into the personal message-result read. */
-  UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
-  /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
-  UTS_SESSION_HISTORY_HYDRATE_ACCEPT?: string;
-  UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
-  UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
-  /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
-  UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
-  UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
-  UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
-  UTS_BOT_WORK_GRANT_ACCEPT?: string;
-  UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
+  /** `uts` mints UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
+  RUNTIME_HANDLE_ISSUER?: string;
+  /** `uts` dispatches the C5 sandbox grant; unset or `legacy` keeps the backing token. */
+  SANDBOX_GRANT_ISSUER?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
-  UTS_DISCORD_RUN_STREAM_ACCEPT?: string;
-  /**
-   * `on`: a session whose runtime lease recorded a Session Ingest parent
-   * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
-   * backing session token. Unset or anything else changes nothing.
-   */
-  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
-  UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
-  UTS_SESSION_DELETE_ACCEPT?: string;
-  UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
-  UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
-  /** Opts only `POST /trpc/createWorktreeChat` into the exact browser worktree-chat scope. */
-  UTS_WORKTREE_CHAT_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
-  /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
-  UTS_ENTRY_TICKET_ACCEPT?: string;
   /** UTS `TicketRedeemer` entrypoint, `props.caller` = this Worker's name. */
   UTS_TICKET_REDEEMER?: UtsTicketRedeemerBinding;
   /**
@@ -568,10 +538,6 @@ export type Env = {
    * callbacks/callback-auth.ts). Absent until the deployment binds it.
    */
   STS?: BundleBinding & MintBinding;
-  RUNTIME_HANDLE_ISSUER?: string;
-  PREVIEW_SESSION_ISSUER?: string;
-  /** `uts` serves sandbox-scoped destinations from a UTS sandbox grant (contract C5). */
-  SANDBOX_GRANT_ISSUER?: string;
   /**
    * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
    * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and

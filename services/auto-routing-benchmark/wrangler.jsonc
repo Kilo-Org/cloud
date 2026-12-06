@@ -31,14 +31,10 @@
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     // Production pins `WEB_INTERNAL_AUTH=sts` on every web /api/internal/* call; the switch
     // governs local development only and is declared in dev/local/auth/worker.ts.
-    // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
-    // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
-    // auto-routing read grants and corresponding UTS receivers. Restore Web minting before
-    // rolling either selector back; see the README for activation order.
-    // The Web mint sends an STS proof for its dedicated scope and never reads
-    // BOT_TOKEN_MINT_SECRET. Unsetting this switch rolls back to the shared mint secret, which
-    // needs the Web mint restored and this policy's grant recreated and deployed first.
-    "BENCHMARK_BOT_MINT_SENDER_AUTH": "sts",
+    // Catalog and split-debug mints go directly to UTS over the Worker's
+    // `uts:bot-token.mint` STS token (`services/sts/policy/auto-routing-benchmark.yaml`),
+    // limited there to `bot-internal-benchmark` and the default organization. There is no
+    // Web-mint fallback and no switch left to roll back to one.
     // Paid case inference presents the AI Gateway a scoped
     // `ai-gateway:benchmark-case.inference` STS token instead of the shared capability
     // secret (services/sts/policy/auto-routing-benchmark.yaml). Production's Gateway
@@ -47,18 +43,6 @@
     // (dev/local/auth/worker.ts) keeps the shared secret because the local STS grant has
     // no ai-gateway scope.
     "BENCHMARK_CASE_GATEWAY_AUTH": "sts",
-    // Catalog and split-debug mints go directly to UTS over the Worker's
-    // `uts:bot-token.mint` STS token (`services/sts/policy/auto-routing-benchmark.yaml`),
-    // limited there to `bot-internal-benchmark` and the default organization. Local
-    // development pins `legacy` (the Web mint) in dev/local/auth/worker.ts because the
-    // local STS grant has no UTS scope. BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER below requires
-    // this value; see the README for rollback order.
-    "BENCHMARK_BOT_TOKEN_SOURCE": "uts",
-    // `/admin/debug-cli` mints one credential per destination instead of the retired unsplit
-    // key, and answers 503 `uts-source-required` unless BENCHMARK_BOT_TOKEN_SOURCE=uts.
-    // Local development pins `legacy` (the Web mint) in dev/local/auth/worker.ts. To roll
-    // back, restore the Web mint, then unset this before or with the source; see the README.
-    "BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER": "uts",
     // Gateway base URL injected into the benchmark container as the kilo
     // CLI's KILO_API_URL. Local dev overrides both vars via .dev.vars (see
     // .dev.vars.example) so the decider benchmark runs fully locally.

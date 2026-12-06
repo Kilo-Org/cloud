@@ -6,8 +6,8 @@ import { acceptSidebarParent, replaySidebarParent } from './workspace-uts-grants
 const sessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
 const worktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
 const now = new Date('2026-10-13T19:00:00Z');
-// Selector on and no STS binding: any attempt to register at UTS fails as unavailable.
-const env = { ENVIRONMENT: 'development', UTS_WORKSPACE_SIDEBAR_ACCEPT: 'true' } as const;
+// No STS binding: any attempt to register at UTS fails as unavailable.
+const env = { ENVIRONMENT: 'development' } as const;
 const ctx = { waitUntil() {} };
 const admission = 'fixture-parent-admission';
 const authorization: RuntimeAuthorization = {

@@ -163,7 +163,7 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     });
     await preflightRuntimeAuthorizationRecovery('workspace_a', ctx);
     expect(createRuntimeAuthorizationMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ audienceMode: 'combined' })
+      expect.objectContaining({ audienceMode: 'per-destination' })
     );
     expect(recoverExpiredRuntimeAuthorization).toHaveBeenCalledWith({
       ownerId: 'usr_1',

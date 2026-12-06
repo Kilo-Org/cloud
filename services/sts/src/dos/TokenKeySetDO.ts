@@ -510,7 +510,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
   async #keepLatestLists(): Promise<void> {
     const deletions: Promise<unknown>[] = [];
     while (this.#documents.size > KEPT_LISTS) {
-      let oldest: StoredKeySetDocument | undefined;
+      let oldest: KeySetDocument | undefined;
       for (const candidate of this.#documents.values()) {
         if (oldest === undefined || candidate.stored < oldest.stored) oldest = candidate;
       }

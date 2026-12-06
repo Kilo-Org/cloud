@@ -270,12 +270,18 @@ describe('createHttpSecrets', () => {
 
   it('recovers a cold read after an invalidation timeout, unlike a confirmed denial', async () => {
     let identities = 0;
+    let calls = 0;
+    let serve = false;
     const invalidate = vi.fn(async () => await new Promise<boolean>(() => {}));
     const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
-    const fetchFn = vi.fn<typeof fetch>();
-    fetchFn
-      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
-      .mockResolvedValueOnce(json(ok('fresh', ETAG_2)));
+    // The first attempt is refused while its invalidation hangs. Later retries inside the window
+    // fail at the transport, so none can succeed or register a denial that outlives the window.
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      if (serve) return json(ok('fresh', ETAG_2));
+      if (calls === 1) return json({ status: 'denied', reason: 'identity_rejected' }, 401);
+      throw new Error('STS unreachable');
+    });
     const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
 
     // The identity is refused while its source hangs: the read waits the first-load window out and
@@ -292,6 +298,7 @@ describe('createHttpSecrets', () => {
     expect(during).toMatchObject({ reason: 'unavailable', retryable: true });
 
     // After the backoff a read asks again with a fresh identity and gets the bundle.
+    serve = true;
     await advance(PENDING_DENIAL_RETRY_MS / 1000);
     expect(await secrets.get(SECRET)).toBe('fresh');
     expect(invalidate.mock.calls).toEqual([['identity-1']]);

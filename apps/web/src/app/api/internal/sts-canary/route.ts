@@ -62,7 +62,7 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
       }),
       tokens: createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),
       newTokens: () => createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),
-      verifyUrl: verify.url,
+      verifyUrl,
       held: { store: getCache({ namespace: 'sts-canary' }), key: heldTokensKey() },
       waitUntil,
     });

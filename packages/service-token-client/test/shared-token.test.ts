@@ -155,7 +155,8 @@ describe('shared exchanged token (D10)', () => {
     const now = Math.floor(nowMs / 1000);
     const exp = now + 120;
     const base = unsignedJwt({ ...DEPLOYMENT, iat: now, exp: now + 7_200 });
-    // Every cache call settles at once; the second exchange answers a token with a whole lifetime.
+    // Every cache call settles at once. Every exchange answers the same token, so the deadline read
+    // must exchange again and still fail: a memory hit would have answered without an exchange.
     const cache: SharedCache = {
       get: async () => null,
       set: async () => {},
@@ -166,12 +167,7 @@ describe('shared exchanged token (D10)', () => {
       exchanges += 1;
       return {
         kind: 'token',
-        token: unsignedJwt({
-          ...DEPLOYMENT,
-          exp: exchanges === 1 ? exp : exp + 3_600,
-          aud: AUDIENCE,
-          act: ACT,
-        }),
+        token: unsignedJwt({ ...DEPLOYMENT, exp, aud: AUDIENCE, act: ACT }),
       };
     };
     const instance = new SharedExchangedToken(cache, {

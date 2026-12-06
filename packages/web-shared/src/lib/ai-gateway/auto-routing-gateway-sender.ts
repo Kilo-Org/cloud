@@ -80,7 +80,7 @@ function resolveEdge(url: string, runtime: VercelRuntime): GatewayEdge {
   // Literal `process.env` access, so Next inlines the value `apps/ai-gateway/next.config.mjs`
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') {
-    return { kind: 'refused', reason: 'not_ai_gateway' };
+    return { kind: 'unavailable', reason: 'not_ai_gateway' };
   }
   if (sender.environment === 'production') {
     return { kind: 'sts', environment: 'production', issuer: STS_ISSUERS.production };

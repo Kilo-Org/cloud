@@ -184,7 +184,7 @@ const UNCONFIGURED_ERROR = 'Webhook agent worker is not configured';
  * every worker call answers 503, and no inbound URL is built.
  */
 export function isWebhookAgentConfigured(): boolean {
-  return webhookAgentBaseUrl !== null;
+  return webhookAgentBaseUrl() !== null;
 }
 
 /** What a trigger procedure throws when it refuses because the worker is not configured. */
@@ -217,13 +217,15 @@ const webhookAgentSender = resolveServiceSenderAuth({
  * The one destination of both control requests and advertised inbound URLs: a confirmed production
  * deployment sends only to the Worker's own origin, and only when the sender accepted it; elsewhere
  * the configured URL passes the internal-service rule. Anything else is unconfigured, so a
- * non-canonical production `WEBHOOK_AGENT_URL` is refused rather than advertised.
+ * non-canonical production `WEBHOOK_AGENT_URL` is refused rather than advertised. Read per call, so
+ * the resolved destination always names the configuration in force.
  */
-const webhookAgentBaseUrl: string | null = isConfirmedProductionRuntime()
-  ? webhookAgentSender.kind === 'sts'
-    ? WEBHOOK_AGENT_PRODUCTION_ORIGIN
-    : null
-  : (parseInternalServiceUrl(WEBHOOK_AGENT_URL)?.origin ?? null);
+function webhookAgentBaseUrl(): string | null {
+  if (!isConfirmedProductionRuntime()) {
+    return parseInternalServiceUrl(WEBHOOK_AGENT_URL)?.origin ?? null;
+  }
+  return webhookAgentSender.kind === 'sts' ? WEBHOOK_AGENT_PRODUCTION_ORIGIN : null;
+}
 
 /** An STS token is for the worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = webhookAgentSender.kind === 'sts' ? { redirect: 'error' } : {};
@@ -249,7 +251,7 @@ function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
 const INVOKE_TIMEOUT_MS = 30_000;
 
 async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<WorkerResponse<T>> {
-  const baseUrl = webhookAgentBaseUrl;
+  const baseUrl = webhookAgentBaseUrl();
   if (baseUrl === null) {
     return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
   }
@@ -431,7 +433,7 @@ export async function invokeWorkerScheduledTrigger(
 > {
   const namespace = buildNamespace(userId, organizationId);
   const path = `${buildTriggerPath(namespace, triggerId)}/invoke`;
-  const baseUrl = webhookAgentBaseUrl;
+  const baseUrl = webhookAgentBaseUrl();
   if (baseUrl === null) {
     return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
   }
@@ -533,7 +535,7 @@ export function buildInboundUrl(
   organizationId: string | undefined,
   triggerId: string
 ): string {
-  const baseUrl = webhookAgentBaseUrl;
+  const baseUrl = webhookAgentBaseUrl();
   if (baseUrl === null) throw webhookTriggersUnavailable();
   if (organizationId) {
     return `${baseUrl}/inbound/org/${organizationId}/${triggerId}`;

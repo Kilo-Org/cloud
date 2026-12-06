@@ -46,6 +46,7 @@ describe('createWorkerAdminFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('https://worker.example.com/admin/x', {
       method: 'GET',
       signal: expect.any(AbortSignal),
+      redirect: 'error',
       headers: { authorization: 'Bearer admin-test-sts' },
     });
   });
@@ -63,6 +64,7 @@ describe('createWorkerAdminFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('https://worker.example.com/admin/x', {
       method: 'GET',
       signal: expect.any(AbortSignal),
+      redirect: 'error',
       headers: { authorization: 'Bearer admin-test-sts' },
     });
   });
@@ -80,6 +82,7 @@ describe('createWorkerAdminFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('http://127.0.0.1:8799/admin/x', {
       method: 'GET',
       signal: expect.any(AbortSignal),
+      redirect: 'error',
       headers: { authorization: 'Bearer admin-test-sts' },
     });
   });

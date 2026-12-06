@@ -92,6 +92,7 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'PUT',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
           authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
@@ -131,6 +132,7 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'GET',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
           authorization: 'Bearer admin-test-sts',
         },
@@ -224,6 +226,7 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'POST',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
           authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
@@ -261,6 +264,7 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'POST',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
           authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
@@ -293,6 +297,7 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'GET',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
           authorization: 'Bearer admin-test-sts',
         },

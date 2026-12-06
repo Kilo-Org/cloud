@@ -669,7 +669,7 @@ describe('persisted runtime credential proxy RPC', () => {
     });
     expect(getSecret).toHaveBeenCalledOnce();
     expect(getSecret).toHaveBeenCalledBefore(readFence);
-    expect(getToken).toHaveBeenCalledExactlyOnceWith(secret, expect.any(Function));
+    expect(getToken).toHaveBeenCalledExactlyOnceWith(secret, expect.any(Function), 'legacy');
     expect(getToken).toHaveBeenCalledBefore(readFence);
     expect(readFence).toHaveBeenCalledOnce();
   });

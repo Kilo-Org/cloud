@@ -993,10 +993,11 @@ organization a request names against the subject itself.
   each access token its scope's registered maximum lifetime when shorter than 10 minutes (5
   minutes for the export and disconnect scopes).
 - First-party clients are `UTS_FIRST_PARTY_CLIENTS` in `@kilocode/uts-contracts`: `kilo-cli` (public
-  native, loopback `/callback`), `kilo-web`, the web BFF (confidential, `private_key_jwt`, redirect
-  URIs `<app origin>/api/auth/uts/callback` per environment), `kilo-mobile` (public native,
-  private-use redirect, device attestation required) and `kilo-extension` (public native whose
-  redirect is a browser-owned HTTPS URL). A development run admits only the exact callbacks the
+  native, loopback `/callback`), `kilo-pi` (public native, loopback `/callback`), `kilo-web`, the web
+  BFF (confidential, `private_key_jwt`, redirect URIs `<app origin>/api/auth/uts/callback` per
+  environment), `kilo-mobile` (public native, private-use redirect, device attestation required) and
+  `kilo-extension` (public native whose redirect is a browser-owned HTTPS URL). `kilo-cli` and
+  `kilo-pi` may sign in with the device grant. A development run admits only the exact callbacks the
   installed opt-in extension reports, enrolled with `UTS_EXTENSION_REDIRECT_URIS`; staging registers
   none. The released Chrome and Firefox callbacks pinned in `KILO_EXTENSION_RELEASE_REDIRECT_URIS`
   are registered in every environment, and a development run never admits them. `kilo-web` authenticates with a private-key

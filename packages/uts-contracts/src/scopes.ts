@@ -110,6 +110,7 @@ const BFF = 'kilo-web';
 const CLI = 'kilo-cli';
 const MOBILE = 'kilo-mobile';
 const EXTENSION = 'kilo-extension';
+const PI = 'kilo-pi';
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
 const SHORT_LIFETIME_SECONDS = 300;
@@ -521,7 +522,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI, MOBILE, EXTENSION],
+    allowedClients: [CLI, MOBILE, EXTENSION, PI],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
@@ -874,7 +875,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_GATEWAY_INFERENCE_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI, MOBILE, EXTENSION, BFF, THIRD_PARTY_CLIENTS],
+    allowedClients: [CLI, MOBILE, EXTENSION, BFF, PI, THIRD_PARTY_CLIENTS],
     subjects: { kind: 'any_user' },
     thirdPartySafe: true,
     stepUp: false,

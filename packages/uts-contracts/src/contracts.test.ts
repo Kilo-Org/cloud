@@ -94,7 +94,7 @@ import {
   KILO_GATEWAY_ENDPOINT_PATHS,
   resourceOriginOf,
 } from './oauth';
-import { isKiloWebLoopbackRedirect } from './clients';
+import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -1149,5 +1149,19 @@ describe('the Gateway CI bot workloads', () => {
     expect(InternalBotAccountInputSchema.safeParse({ bot: 'bouncer-watch' }).success).toBe(true);
     expect(InternalBotAccountInputSchema.safeParse({ bot: 'benchmark' }).success).toBe(true);
     expect(InternalBotAccountInputSchema.safeParse({ bot: 'ci' }).success).toBe(false);
+  });
+});
+
+describe('the first-party clients', () => {
+  it('register kilo-pi as a desktop device-grant client without attestation', () => {
+    expect(firstPartyClient(KILO_PI_CLIENT_ID)).toEqual({
+      kind: 'public_native',
+      clientId: 'kilo-pi',
+      name: 'Kilo Pi',
+      clientClass: 'desktop',
+      redirect: { kind: 'loopback', path: '/callback' },
+      deviceGrant: true,
+      attestation: 'none',
+    });
   });
 });

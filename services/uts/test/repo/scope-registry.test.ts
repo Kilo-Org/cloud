@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ORG_ROLES } from '../../src/db/enums';
-import { identifyClient } from '../../src/oauth/clients';
+import { FIRST_PARTY_CLIENTS, identifyClient } from '../../src/oauth/clients';
 import { audiencesOfResources, targetMismatch } from '../../src/oauth/params';
 import {
   DEVELOPMENT_FIXTURE_SCOPES,
@@ -943,6 +943,32 @@ describe('first-party clients', () => {
     expect(firstPartyClientProblems(UTS_FIRST_PARTY_CLIENTS)).toEqual([]);
   });
 
+  it('mirror every public native client between the Worker and the contracts', () => {
+    const worker = [...FIRST_PARTY_CLIENTS.values()];
+    const contracts = UTS_FIRST_PARTY_CLIENTS.filter(client => client.kind === 'public_native');
+    expect(worker.map(client => client.clientId).sort()).toEqual(
+      contracts.map(client => client.clientId).sort()
+    );
+    for (const client of contracts) {
+      expect(worker.find(entry => entry.clientId === client.clientId)).toMatchObject({
+        clientClass: client.clientClass,
+        redirect: client.redirect,
+        deviceGrant: client.deviceGrant,
+        attestation: client.attestation,
+      });
+    }
+  });
+
+  it('register kilo-pi for profile read and gateway inference only', () => {
+    expect(identifyClient('kilo-pi')).toMatchObject({
+      kind: 'first_party',
+      client: { clientClass: 'desktop', deviceGrant: true, attestation: 'none' },
+    });
+    for (const scope of [KILO_API_PROFILE_READ_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE]) {
+      expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-pi');
+    }
+  });
+
   it('register the web app as a confidential client with its exact BFF callbacks', () => {
     expect(firstPartyClient('kilo-web')).toEqual({
       kind: 'confidential_web',
@@ -966,6 +992,7 @@ describe('first-party clients', () => {
       name: 'Kilo mobile app',
       clientClass: 'mobile',
       redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
+      deviceGrant: false,
       attestation: 'required',
     });
   });
@@ -1010,6 +1037,7 @@ describe('first-party clients', () => {
       name: 'Kilo mobile app',
       clientClass: 'mobile',
       redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
+      deviceGrant: false,
       attestation: 'required',
       ...overrides,
     }) satisfies UtsFirstPartyClient;

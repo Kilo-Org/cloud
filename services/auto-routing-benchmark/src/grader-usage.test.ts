@@ -87,6 +87,7 @@ describe('writeGraderUsage', () => {
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
+          getBundle: vi.fn(),
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -126,6 +127,7 @@ describe('writeGraderUsage', () => {
         WEB_INTERNAL_AUTH: 'legacy',
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: vi.fn(),
           async mintTokens(request) {
             minted.push(request);
             return {

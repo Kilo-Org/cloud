@@ -65,7 +65,8 @@ async function withinMock(
   request: { audience: string; scope: string },
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<string> {
-  const mint = mintedToken(environment, request);
+  const env = environment === 'staging' ? 'staging' : 'production';
+  const mint = mintedToken(env, request);
   if (options.timeoutMs === undefined && options.signal === undefined) return mint;
   // A mint that loses the race keeps running in production; never let it reject unhandled.
   void mint.catch(() => undefined);

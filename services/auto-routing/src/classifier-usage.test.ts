@@ -388,6 +388,7 @@ describe('classifier usage delivery', () => {
         WEB_INTERNAL_AUTH: 'sts',
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: vi.fn(),
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -435,6 +436,7 @@ describe('classifier usage delivery', () => {
         WEB_INTERNAL_AUTH: 'legacy',
         INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS: {
+          getBundle: vi.fn(),
           async mintTokens(request) {
             minted.push(request);
             return {

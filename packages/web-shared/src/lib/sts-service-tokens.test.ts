@@ -145,9 +145,9 @@ describe('stsCallerToken', () => {
   }> {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({ STS_URL: stsUrl }));
-    const module = await import('./sts-service-tokens');
+    const mod = await import('./sts-service-tokens');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
-    return module;
+    return mod;
   }
 
   test.each([['unset', ''], ['production STS', STS_ISSUERS.production], ['staging STS', STS_ISSUERS.staging]])(

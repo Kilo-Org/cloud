@@ -8,7 +8,6 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
   getToolsAvailable,
   getToolsUsed,
 } from './api-metrics.server';

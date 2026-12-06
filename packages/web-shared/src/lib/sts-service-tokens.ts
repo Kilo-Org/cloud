@@ -111,13 +111,14 @@ export type StsServiceTokenWithinOptions = {
  * `StsTokenTimeoutError` and an aborted one with the client's `unavailable` error.
  */
 export async function stsServiceTokenWithin(
-  issuerOrEnvironment: StsEnvironment | string,
+  issuerOrEnvironment: string,
   request: ServiceTokenRequest,
   options: StsServiceTokenWithinOptions = {}
 ): Promise<string> {
-  const issuer = Object.hasOwn(STS_ISSUERS, issuerOrEnvironment)
-    ? STS_ISSUERS[issuerOrEnvironment as StsEnvironment]
-    : issuerOrEnvironment;
+  const issuer =
+    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'staging'
+      ? STS_ISSUERS[issuerOrEnvironment]
+      : issuerOrEnvironment;
   const { timeoutMs, signal } = options;
   const controller = new AbortController();
   let timedOut = false;

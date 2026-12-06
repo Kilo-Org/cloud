@@ -21,7 +21,6 @@ import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
-  SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
@@ -36,7 +35,6 @@ import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
 import { liveRosterEnabled } from '../services/live-roster';
-import { deleteScopeEnabled } from '../services/session-delete-policy';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
@@ -121,7 +119,6 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
   // Advertise each mutation scope exactly when its own route accepts the scoped bearer.
   const rosterEnabled = liveRosterEnabled(env);
   metadata.scopes_supported = metadata.scopes_supported.filter(scope => {
-    if (scope === SESSION_INGEST_DELETE_SCOPE) return deleteScopeEnabled(env);
     if (scope === SESSION_INGEST_RENAME_NOTIFY_SCOPE) return renameArm(env) === 'ready';
     if (
       scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
@@ -150,7 +147,6 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
   const method =
     route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'renameNotify') {
       if (renameArm(c.env) !== 'ready' || c.req.raw.method !== method) return next();
       // Only a UTS-family bearer is claimed here; the grandfathered callers keep the legacy
@@ -159,9 +155,6 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
       c.set('utsRoute', route);
       return next();
     }
-    if (route === 'title' && c.env.SESSION_INGEST_UTS_TITLE !== 'legacy-and-uts') return next();
-
-    if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();
     if (c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });

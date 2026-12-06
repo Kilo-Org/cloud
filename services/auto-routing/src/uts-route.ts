@@ -50,13 +50,17 @@ export const autoRoutingUserGate = createUtsUserGate({
 /** The bindings the custom-router routes read for UTS. */
 export type AutoRoutingUtsEnv = {
   WORKER_ENV?: string;
-  /** The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
-  UTS_FEED?: UtsFeedBinding;
+  /**
+   * The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name.
+   * `wrangler types` cannot type an RPC entrypoint, so it declares a plain `Service`; the
+   * contract is the `FeedReaderBinding` this Worker reads through it.
+   */
+  UTS_FEED?: UtsFeedBinding | Service;
 };
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: AutoRoutingUtsEnv): UserBearerEnv {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return { environment: env.WORKER_ENV, feed: env.UTS_FEED as UtsFeedBinding | undefined };
 }
 
 const MetadataSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });

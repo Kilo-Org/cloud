@@ -34,6 +34,7 @@
     },
   ],
   "vars": {
+    "WORKER_ENV": "production",
     "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
@@ -82,6 +83,14 @@
   // read; a shared-key rollback must restore the revoked INTERNAL_API_SECRET grant first.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },
+    // The custom-router UTS gate verifies a user bearer against the revocation feed this binding
+    // reads (`auto-routing`, admitted in services/uts-feed/src/reader.ts).
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "auto-routing" },
+    },
     {
       "binding": "STS",
       "service": "sts",

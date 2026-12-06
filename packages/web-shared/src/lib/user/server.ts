@@ -1723,7 +1723,7 @@ async function resolveKiloApiBearer(
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
-    if (uts.benchmarkBotOnly && user && !user.is_bot) {
+    if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
     }
     result = await validateUserAuthorization({

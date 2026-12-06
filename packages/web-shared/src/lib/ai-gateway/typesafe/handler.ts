@@ -51,6 +51,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { emitGatewayApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   systemOneRequestSchema,
@@ -150,15 +151,20 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const startedAt = performance.now();
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);
-  const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
-  if (accountRateLimited) return accountRateLimited;
+  // Resolve the bearer first: the limiter keys a verified UTS subject by account, not by address.
   const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const accountRateLimited = await gatewayAccountRateLimitRejection(
+    request,
+    ipAddress,
+    gatewayBearer
+  );
+  if (accountRateLimited) return accountRateLimited;
   const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
   const caller = resolveGatewayCaller(auth, {
     allowAnonymous: false,
     passThroughAuthFailure: true,
   });
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
 
   let body: unknown;

@@ -277,6 +277,13 @@ async function routeLatencyIngest(
     return { response: errorResponse(404), dimensions: null };
   }
 
+  // The trusted edge-IP bound runs before any credential, feed or secret read, so an
+  // unauthenticated flood costs one limiter call and no verifier work.
+  const { success } = await deps.rateLimiter.limit({ key: clientKey(request) });
+  if (!success) {
+    return { response: errorResponse(429), dimensions: null };
+  }
+
   const authFailure = await authenticateBearer(request, deps);
   if (authFailure !== null) {
     return { response: errorResponse(authFailure), dimensions: null };
@@ -298,11 +305,6 @@ async function routeLatencyIngest(
       platformHeader === 'ios' || platformHeader === 'android' ? platformHeader : UNKNOWN_PLATFORM,
     version,
   };
-
-  const { success } = await deps.rateLimiter.limit({ key: clientKey(request) });
-  if (!success) {
-    return { response: errorResponse(429), dimensions };
-  }
 
   const declaredLength = request.headers.get('content-length');
   if (declaredLength !== null && Number(declaredLength) > MAX_PAYLOAD_BYTES) {

@@ -60,6 +60,14 @@ vi.mock('../../../notifications/src/lib/expo-push', async importOriginal => ({
   sendPushNotifications: vi.fn(),
 }));
 
+// The relay drains a queued CLI frame after a scheduler wait; tests deliver immediately.
+beforeEach(() => {
+  vi.stubGlobal('scheduler', { wait: async () => undefined });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 const sessionIngestMocks = vi.hoisted(() => ({
   resetAttentionStatusOnCliDisconnect: vi.fn(async () => undefined),
   claimSessionReadyPush: vi.fn(async () => undefined),
@@ -280,7 +288,15 @@ function getCorrelationId(cliWs: MockWS, callIndex = 0): string {
 function setup(env: Partial<Env> = {}) {
   const mockCtx = createMockCtx();
   const ctx = mockCtx.build();
-  const doInstance = new UserConnectionDO(ctx as never, env as Env);
+  // The relay fence is mocked at the module boundary, so a connection string satisfies the
+  // queued event path without a database.
+  const doInstance = new UserConnectionDO(
+    ctx as never,
+    {
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      ...env,
+    } as Env
+  );
   return { doInstance, ctx, mockCtx };
 }
 
@@ -552,7 +568,6 @@ describe('UTS CLI relay authorization', () => {
     vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
     const { doInstance, mockCtx } = setup({
       ...databaseEnv(),
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     });
     const cli = createMockWs(['cli', 'uts-cli'], {
       role: 'cli',

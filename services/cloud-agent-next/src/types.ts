@@ -520,10 +520,8 @@ export type Env = {
   /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
   UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
   /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
-  UTS_KILO_API_WRITE_ACCEPT?: string;
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
-  UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getMessageResult into the personal message-result read. */
   UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
@@ -544,8 +542,6 @@ export type Env = {
    */
   CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
   UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
-  UTS_SESSION_DELETE_ACCEPT?: string;
-  UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
   /** Opts only `POST /trpc/createWorktreeChat` into the exact browser worktree-chat scope. */
   UTS_WORKTREE_CHAT_ACCEPT?: string;

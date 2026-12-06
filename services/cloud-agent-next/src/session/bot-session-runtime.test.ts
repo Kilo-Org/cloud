@@ -106,7 +106,6 @@ const env = {
   ENVIRONMENT: 'development',
   INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
   UTS_BOT_WORK_GRANT_ACCEPT: 'true',
-  UTS_KILO_API_WRITE_ACCEPT: 'true',
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',

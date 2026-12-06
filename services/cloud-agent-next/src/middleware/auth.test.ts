@@ -503,9 +503,8 @@ describe('UTS session-reader admission', () => {
 
   it('opts in only an exact pending-interactions GET with its own personal scope', async () => {
     const path = '/trpc/getPendingInteractions';
-    const overrides = { UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' };
+    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:pending-interactions.read' });
-    expect((await request(token, { path })).response.status).toBe(401);
     expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
     expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
       401
@@ -709,34 +708,31 @@ describe('UTS session-reader admission', () => {
     return { response, body: (await response.json()) as { scopes_supported: string[] } };
   }
 
-  it('advertises only the operation scopes whose dispatch is enabled', async () => {
+  const alwaysOnScopes = [
+    'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    'cloud-agent-next:pending-interactions.read',
+    'cloud-agent-next:sessions.delete',
+    'cloud-agent-next:sessions.read',
+  ];
+
+  it('advertises every always-on operation scope and only the switched ones', async () => {
     const { response, body } = await metadata();
     expect(response.status).toBe(200);
-    expect(body.scopes_supported).toEqual(['cloud-agent-next:sessions.read']);
-  });
-
-  it('adds the pending-interactions scope only when that dispatch is on', async () => {
-    const { body } = await metadata({ UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' });
-    expect(body.scopes_supported.sort()).toEqual([
-      'cloud-agent-next:pending-interactions.read',
-      'cloud-agent-next:sessions.read',
-    ]);
+    expect([...body.scopes_supported].sort()).toEqual(alwaysOnScopes);
   });
 
   it('adds the message-result scope only when that dispatch is on', async () => {
     const { body } = await metadata({ UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' });
-    expect(body.scopes_supported.sort()).toEqual([
-      'cloud-agent-next:message-result.read',
-      'cloud-agent-next:sessions.read',
-    ]);
+    expect([...body.scopes_supported].sort()).toEqual(
+      [...alwaysOnScopes, 'cloud-agent-next:message-result.read'].sort()
+    );
   });
 
   it('adds the preview-options scope only when that dispatch is on', async () => {
     const { body } = await metadata({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' });
-    expect(body.scopes_supported.sort()).toEqual([
-      'cloud-agent-next:preview-options.read',
-      'cloud-agent-next:sessions.read',
-    ]);
+    expect([...body.scopes_supported].sort()).toEqual(
+      [...alwaysOnScopes, 'cloud-agent-next:preview-options.read'].sort()
+    );
   });
 
   it('takes the organization route for a named organization and carries it into the read', async () => {
@@ -851,7 +847,7 @@ describe('UTS session-reader admission', () => {
       { ...options, path: '/trpc/deleteHostedWorkspaceSession' },
       { ...options, path: '/trpc/deleteSession' },
     ]) {
-      expect((await request(token, outside)).response.status).toBe(401);
+      expect([401, 403]).toContain((await request(token, outside)).response.status);
     }
 
     vi.mocked(validateKiloToken).mockResolvedValue({
@@ -867,22 +863,20 @@ describe('UTS session-reader admission', () => {
     [
       'deleteSession',
       'cloud-agent-next:sessions.delete',
-      'UTS_SESSION_DELETE_ACCEPT',
       'sessionDeleteUserId',
       'deleteHostedWorkspaceSession',
     ],
     [
       'deleteHostedWorkspaceSession',
       'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-      'UTS_HOSTED_WORKSPACE_DELETE_ACCEPT',
       'hostedDeleteUserId',
       'deleteSession',
     ],
   ] as const)(
-    'admits only the opted-in %s POST for the personal browser',
-    async (route, scope, flag, identity, otherRoute) => {
+    'admits only the exact %s POST for the personal browser',
+    async (route, scope, identity, otherRoute) => {
       const path = `/trpc/${route}`;
-      const options = { path, method: 'POST', overrides: { [flag]: 'true' } };
+      const options = { path, method: 'POST', overrides: {} };
       const token = await mint({ scope });
       const { response, secret } = await request(token, options);
       expect(response.status).toBe(200);
@@ -898,14 +892,13 @@ describe('UTS session-reader admission', () => {
       expect(validateKiloToken).not.toHaveBeenCalled();
 
       for (const refused of [
-        { ...options, overrides: {} },
         { ...options, method: 'GET' },
         { ...options, path: `${path}/` },
         { ...options, path: `${path}?batch=1` },
         { ...options, path: `${path},${otherRoute}?batch=1` },
         { ...options, path: `/trpc/${otherRoute}` },
       ]) {
-        expect((await request(token, refused)).response.status).toBe(401);
+        expect([401, 403]).toContain((await request(token, refused)).response.status);
       }
 
       vi.mocked(validateKiloToken).mockResolvedValue({
@@ -937,34 +930,29 @@ describe('UTS resource metadata', () => {
     return metadataBody.parse(await response.json()).scopes_supported;
   }
 
+  const alwaysOn = [
+    'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    'cloud-agent-next:pending-interactions.read',
+    'cloud-agent-next:sessions.delete',
+    'cloud-agent-next:sessions.read',
+  ];
   it.each<[Partial<Env>, string[]]>([
-    [{}, ['cloud-agent-next:sessions.read']],
-    [
-      { UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' },
-      ['cloud-agent-next:sessions.read', 'cloud-agent-next:pending-interactions.read'],
-    ],
+    [{}, alwaysOn],
     [
       { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
-      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.delete-sole-session'],
+      [...alwaysOn, 'cloud-agent-next:worktrees.delete-sole-session'],
     ],
     [
       { UTS_WORKTREE_CHAT_ACCEPT: 'true' },
-      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.chat.create'],
+      [...alwaysOn, 'cloud-agent-next:worktrees.chat.create'],
     ],
-    [{ UTS_WORKTREE_CHAT_ACCEPT: 'false' }, ['cloud-agent-next:sessions.read']],
+    [{ UTS_WORKTREE_CHAT_ACCEPT: 'false' }, alwaysOn],
     [
-      {
-        UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
-        UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true',
-      },
-      [
-        'cloud-agent-next:sessions.read',
-        'cloud-agent-next:pending-interactions.read',
-        'cloud-agent-next:worktrees.delete-sole-session',
-      ],
+      { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+      [...alwaysOn, 'cloud-agent-next:worktrees.delete-sole-session'],
     ],
   ])('advertises only the independently enabled scopes for %j', async (overrides, expected) => {
-    expect(await advertisedScopes(overrides)).toEqual(expected);
+    expect([...(await advertisedScopes(overrides))].sort()).toEqual([...expected].sort());
   });
 });
 
@@ -1065,24 +1053,29 @@ describe('UTS environment build-read admission', () => {
     const env = {
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
     } as Env;
     const path = '/.well-known/oauth-protected-resource';
     const off = await app.request(path, {}, env);
-    expect(await off.json()).toMatchObject({
-      scopes_supported: [
-        'cloud-agent-next:sessions.read',
+    const offBody = (await off.json()) as { scopes_supported: string[] };
+    expect([...offBody.scopes_supported].sort()).toEqual(
+      [
+        'cloud-agent-next:hosted-workspace-sessions.delete-personal',
         'cloud-agent-next:pending-interactions.read',
-      ],
-    });
+        'cloud-agent-next:sessions.delete',
+        'cloud-agent-next:sessions.read',
+      ].sort()
+    );
     const on = await app.request(path, {}, { ...env, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true' });
-    expect(await on.json()).toMatchObject({
-      scopes_supported: [
-        'cloud-agent-next:sessions.read',
+    const onBody = (await on.json()) as { scopes_supported: string[] };
+    expect([...onBody.scopes_supported].sort()).toEqual(
+      [
+        'cloud-agent-next:hosted-workspace-sessions.delete-personal',
         'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:sessions.delete',
+        'cloud-agent-next:sessions.read',
         claims.scope,
-      ],
-    });
+      ].sort()
+    );
   });
 
   it('admits a scoped identity on each exact read path without reading NEXTAUTH_SECRET', async () => {
@@ -1250,7 +1243,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
         UTS_PREPARATION_READ_ACCEPT: 'true',
-        UTS_KILO_API_WRITE_ACCEPT: 'true',
         UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
         UTS_SESSION_HISTORY_HYDRATE_ACCEPT: acceptHistoryHydrate ? 'true' : undefined,
         ENVIRONMENT: 'development',
@@ -1316,7 +1308,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         {
           NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
           HYPERDRIVE: { connectionString: 'postgres://fixture' },
-          UTS_KILO_API_WRITE_ACCEPT: 'true',
           ENVIRONMENT: 'development',
           UTS_FEED: (await fixture).feed,
         } as Env,

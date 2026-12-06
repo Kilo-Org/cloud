@@ -415,7 +415,6 @@ localConsentE2e(
       jest.replaceProperty(process, 'env', {
         ...process.env,
         KILO_API_BEARER_ACCEPT: 'legacy-and-uts-additive',
-        [PERMISSION_POLICY_UTS_AUTH_ENV]: 'true',
         UTS_WEB_AUTHORITY_OUTBOX: 'on',
         UTS_WEB_AUTHORITY_SCRUB: 'on',
         UTS_WEB_ACCOUNT_COPY: 'off',

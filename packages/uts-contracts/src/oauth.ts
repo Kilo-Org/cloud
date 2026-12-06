@@ -123,6 +123,7 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/embeddings',
   '/api/v1/audio/transcriptions',
   '/api/v1/fim/completions',
+  '/api/v1/systemone',
 ] as const;
 
 /** The resource origin of `audience` in `environment`, or null when the table names none. */

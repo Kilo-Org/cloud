@@ -120,12 +120,6 @@ it('stops forwarding transcript events to an existing subscription while physica
 
   const connection = env.USER_CONNECTION_DO.getByName(owner);
   await runInDurableObject(connection, async (relay, state) => {
-    const previous = {
-      SESSION_INGEST_UTS_DELETE: relay['env'].SESSION_INGEST_UTS_DELETE,
-    };
-    Object.assign(relay['env'], {
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
-    });
     const cli = new WebSocketPair();
     const viewer = new WebSocketPair();
     state.acceptWebSocket(cli[1], ['cli']);
@@ -206,7 +200,6 @@ it('stops forwarding transcript events to an existing subscription while physica
 });
 
 async function withRelayFixture(
-  enabled: boolean,
   run: (fixture: {
     emit(id: string, label: string, parent?: string, event?: string, body?: string): Promise<void>;
     viewer: WebSocket;
@@ -218,12 +211,6 @@ async function withRelayFixture(
 ) {
   const kiloUserId = `relay-${crypto.randomUUID()}`;
   await runInDurableObject(env.USER_CONNECTION_DO.getByName(kiloUserId), async (relay, state) => {
-    const previous = {
-      SESSION_INGEST_UTS_DELETE: relay['env'].SESSION_INGEST_UTS_DELETE,
-    };
-    Object.assign(relay['env'], {
-      SESSION_INGEST_UTS_DELETE: enabled ? 'legacy-and-uts' : undefined,
-    });
     const cli = new WebSocketPair();
     const web = new WebSocketPair();
     state.acceptWebSocket(cli[1], ['cli']);
@@ -331,7 +318,7 @@ async function withRelayFixture(
 }
 
 it('batches distinct relay IDs, keeps arrival order, and rechecks previously live IDs in the next batch', async () => {
-  await withRelayFixture(true, async ({ emit, received, done }) => {
+  await withRelayFixture(async ({ emit, received, done }) => {
     await Promise.all([emit('alpha', 'a1'), emit('beta', 'b1'), emit('alpha', 'a2')]);
     expect(fence.mock.calls.map(([, , ids]) => ids)).toEqual([['alpha', 'beta']]);
     fence.mockImplementationOnce(async (_db, _owner, _ids, send) => send(new Set(['alpha'])));
@@ -351,7 +338,7 @@ it('batches distinct relay IDs, keeps arrival order, and rechecks previously liv
 
 it('requests viewer resync when the retirement lookup fails', async () => {
   fence.mockRejectedValueOnce(new Error('ledger offline'));
-  await withRelayFixture(true, async ({ emit, received, close }) => {
+  await withRelayFixture(async ({ emit, received, close }) => {
     await emit('alpha', 'not-delivered');
     expect(await close).toBe(1012);
     expect(received).toEqual([]);
@@ -366,7 +353,7 @@ it('replays an oversized pending approval as a non-actionable notice without dis
     await release.promise;
     send(new Set());
   });
-  await withRelayFixture(true, async ({ emit, received, close, replayApproval }) => {
+  await withRelayFixture(async ({ emit, received, close, replayApproval }) => {
     const scope = 'é'.repeat(1024 * 1024);
     const first = emit('alpha', 'approval', undefined, 'permission.asked', scope);
     await Promise.race([
@@ -390,7 +377,7 @@ it('replays an oversized pending approval as a non-actionable notice without dis
 });
 
 it('requests viewer resync when a socket send fails', async () => {
-  await withRelayFixture(true, async ({ emit, viewer, received, close }) => {
+  await withRelayFixture(async ({ emit, viewer, received, close }) => {
     const socket = vi.spyOn(viewer, 'send').mockImplementationOnce(() => {
       throw new Error('send failed');
     });
@@ -405,7 +392,7 @@ it('requests viewer resync when a socket send fails', async () => {
 });
 
 it('fits a large ASCII frame and accounts for the actual UTF-8 size of the batch', async () => {
-  await withRelayFixture(true, async ({ emit, received, done }) => {
+  await withRelayFixture(async ({ emit, received, done }) => {
     await Promise.all([
       emit('alpha', 'first', undefined, 'message.updated', 'x'.repeat(750 * 1024)),
       emit('alpha', 'done', undefined, 'message.updated', 'é'.repeat(512 * 1024)),
@@ -416,23 +403,12 @@ it('fits a large ASCII frame and accounts for the actual UTF-8 size of the batch
 });
 
 it('relays bounded question and transcript notices without disconnecting', async () => {
-  await withRelayFixture(true, async ({ emit, received, done }) => {
+  await withRelayFixture(async ({ emit, received, done }) => {
     const oversized = 'é'.repeat(1024 * 1024);
     await emit('alpha', 'question', undefined, 'question.asked', oversized);
     await emit('alpha', 'part', undefined, 'message.part.updated', oversized);
     await emit('alpha', 'done');
     await done;
     expect(received).toEqual(['question', 'session.transcript.invalidate', 'done']);
-  });
-});
-
-it('does not consult the retirement ledger for live relay when scoped deletion is off', async () => {
-  retirement.mockResolvedValue(true);
-  fence.mockRejectedValueOnce(new Error('ledger offline'));
-  await withRelayFixture(false, async ({ emit, received, done }) => {
-    await emit('alpha', 'done');
-    await done;
-    expect(received).toEqual(['done']);
-    expect(fence).not.toHaveBeenCalled();
   });
 });

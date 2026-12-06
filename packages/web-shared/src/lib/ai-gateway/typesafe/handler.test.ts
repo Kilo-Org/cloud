@@ -116,7 +116,7 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/user/uts-environment-transport'
   ),
-  utsEnvironmentTransport: jest.fn(),
+  utsEnvironmentTransport: jest.fn(() => ({ status: 'unconfigured', reason: 'test' })),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
@@ -385,6 +385,10 @@ function mockMeteredClock() {
 describe('handleSystemOneRequest', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    // The OAuth-discovery challenge asks the transport for its deployment; unconfigured here.
+    jest
+      .mocked(utsEnvironmentTransport)
+      .mockReturnValue({ status: 'unconfigured', reason: 'test' });
     globalThis.fetch = mockedFetch;
     setAuth();
     mockVerdict(null);

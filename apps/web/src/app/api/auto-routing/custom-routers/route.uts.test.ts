@@ -54,6 +54,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'
   ),
+  getCustomRouterStatus: jest.fn(async () => ({ status: 503, body: {} })),
   getPlatformMeasurements: jest.fn(async () => ({
     status: 200,
     body: { baseRouter: 'efficient', models: [] },
@@ -188,6 +189,73 @@ test('admits a human kilo-cli UTS token on the router reads and writes', async (
   expect((await registerEntry(request('POST', entries, writeToken), context)).status).toBe(400);
   // The delete handler validates its entry body before any router lookup.
   expect((await removeEntry(request('DELETE', entries, writeToken), context)).status).toBe(400);
+});
+
+test('binds a verified UTS token to its own tenant on the router list', async () => {
+  const fixture = await createUtsFixture([KILO_API_AUTO_ROUTING_READ_SCOPE]);
+  const transport = fixture.transport({ available: true, list: emptyRevocationList() });
+  mockVerifierState.mockReturnValue({
+    status: 'ready',
+    verifier: createKiloApiUserVerifier(transport),
+    issuer: transport.issuer,
+    resource: transport.resource,
+    prewarmFeedToken: transport.prewarmFeedToken,
+  });
+  const user = await insertTestUser();
+  const organizationId = crypto.randomUUID();
+  await db.insert(organizations).values({ id: organizationId, name: 'Tenant fixture' });
+  await db.insert(organization_memberships).values({
+    organization_id: organizationId,
+    kilo_user_id: user.id,
+    role: 'owner',
+  });
+  await db.insert(auto_routing_custom_routers).values([
+    {
+      owned_by_user_id: user.id,
+      legacy_pool: true,
+      slug: 'personal',
+      name: 'Personal fixture',
+      base_router: 'efficient',
+      mode: 'cost_per_accuracy',
+      entries: [],
+      default_entry_key: 'personal',
+    },
+    {
+      owned_by_organization_id: organizationId,
+      legacy_pool: true,
+      slug: 'organization',
+      name: 'Organization fixture',
+      base_router: 'efficient',
+      mode: 'cost_per_accuracy',
+      entries: [],
+      default_entry_key: 'organization',
+    },
+  ]);
+  const personalToken = await fixture.token({
+    sub: user.id,
+    scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+    client_id: 'kilo-cli',
+  });
+  const organizationToken = await fixture.token({
+    sub: user.id,
+    org: organizationId,
+    scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+    client_id: 'kilo-cli',
+  });
+
+  const personal = await listRouters(request('GET', 'custom-routers', personalToken));
+  expect(personal.status).toBe(200);
+  await expect(personal.json()).resolves.toMatchObject({
+    routers: [expect.objectContaining({ slug: 'personal' })],
+  });
+
+  const organization = await listRouters(
+    request('GET', 'custom-routers', organizationToken, `?organizationId=${organizationId}`)
+  );
+  expect(organization.status).toBe(200);
+  await expect(organization.json()).resolves.toMatchObject({
+    routers: [expect.objectContaining({ slug: 'organization' })],
+  });
 });
 
 test('keeps the unsplit multi-audience Web bot token working on chat and the router list', async () => {

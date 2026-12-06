@@ -640,9 +640,6 @@ async function finishHostedWorkspaceDeletion(
 }
 
 export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
-  const hosted = env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true';
-  const managed = env.UTS_SESSION_DELETE_ACCEPT === 'true';
-  if (!hosted && !managed) return;
   const db = getPgDb(env);
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
@@ -665,15 +662,13 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         sql`${ledger.canonical_result} ? 'generation'`,
         sql`${ledger.lease_expires_at} < now()`,
         or(
-          managed ? eq(ledger.intent, 'delete_managed_personal_session') : undefined,
-          hosted
-            ? and(
-                eq(ledger.intent, 'delete_workspace_session'),
-                sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
+          eq(ledger.intent, 'delete_managed_personal_session'),
+          and(
+            eq(ledger.intent, 'delete_workspace_session'),
+            sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
           WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
             AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
-              )
-            : undefined
+          )
         )
       )
     )

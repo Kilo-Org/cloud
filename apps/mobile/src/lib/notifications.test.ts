@@ -3342,27 +3342,24 @@ describe('cold iOS background delivery', () => {
       },
     ]);
     const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
-    // A retry reads the row's current version, then retires exactly that version.
-    mocks.lookupDeliveryRegistrations.mockResolvedValue({
-      expo: null,
-      activity: [
-        {
-          token: 'failed-activity-token',
-          sessionId: null,
-          id: 'registration-failed',
-          updatedAt: '1',
-        },
-      ],
-    });
-    mocks.unregisterActivityToken.mockImplementation(() => {
-      rows.delete('failed-activity-token');
-      return Promise.resolve({ success: true, pendingRegistrationIds: [] });
-    });
+    // The record has no owner, and the activity lookup is owner-scoped to the
+    // signed-in account: a retry could retire that account's freshly
+    // registered rows for the same tokens. The record stays untouched until
+    // the 30-day expiry.
+    mocks.lookupDeliveryRegistrations.mockClear();
+    mocks.unregisterActivityToken.mockClear();
     await attemptLogoutReconciliation('u1');
-    expect(rows).toEqual(
-      new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])
-    );
-    expect(await background.cleanup.readLogoutCleanupRecords()).toEqual([]);
+    expect(mocks.lookupDeliveryRegistrations).not.toHaveBeenCalled();
+    expect(mocks.unregisterActivityToken).not.toHaveBeenCalled();
+    expect(rows.has('scope-token')).toBe(true);
+    expect(rows.has('failed-activity-token')).toBe(true);
+    expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
+      {
+        userId: null,
+        needsActivityUnregister: true,
+        activityTokens: ['failed-activity-token'],
+      },
+    ]);
   });
 });
 

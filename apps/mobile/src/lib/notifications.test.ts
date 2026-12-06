@@ -202,7 +202,9 @@ vi.mock('@/glanceable-ios/active-agents-widget', () => ({
   ActiveAgentsWidget: { updateSnapshot: vi.fn(), updateTimeline: vi.fn() },
 }));
 // A delete mints its authorization from the grant, which a Node test has none of.
-vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('access-token') }));
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('access-token'),
+}));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     user: {

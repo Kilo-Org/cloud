@@ -59,6 +59,21 @@ vi.mock('@/lib/auth/uts-api', () => ({
 vi.mock('@/lib/auth/uts-gateway', () => ({
   fetchPersonalGatewayModels: () => fetch('https://api.example.com/api/v1/models'),
 }));
+// The real adapter resolves its origin from the environment table and mints from the grant; both
+// are stood in so the read reaches the stubbed transport instead of a native store.
+vi.mock('@/lib/auth/uts-config', () => ({
+  mobileUtsConfig: () => ({
+    environment: 'development',
+    issuer: 'http://localhost:9000',
+    scopes: [],
+    unattestedLoopback: false,
+  }),
+  MOBILE_SCOPES: [],
+  ORGANIZATIONS_SCOPE: 'kilo-api:organizations.read',
+  PROFILE_SCOPE: 'kilo-api:profile.read',
+  GATEWAY_SCOPE: 'kilo-gateway:inference',
+}));
+vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: () => Promise.resolve('token') }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 /** How many requests the stubbed transport saw for a URL fragment. */

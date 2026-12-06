@@ -112,7 +112,13 @@ beforeEach(() => {
   clock.now = MOUNT_TIME;
   vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
   appState.reset();
-  auth.value = { authEpoch: 0, isLoading: false, isSigningOut: false, hasSession: true, token: 'token-1' };
+  auth.value = {
+    authEpoch: 0,
+    isLoading: false,
+    isSigningOut: false,
+    hasSession: true,
+    token: 'token-1',
+  };
   user.value = { isError: false, isLoading: false, userId: 'user-1' };
 });
 
@@ -142,7 +148,13 @@ describe('ArtifactMirrorSyncMount', () => {
   });
 
   it('does not run while sign-out is in progress', async () => {
-    auth.value = { authEpoch: 0, isLoading: false, isSigningOut: true, hasSession: true, token: 'token-1' };
+    auth.value = {
+      authEpoch: 0,
+      isLoading: false,
+      isSigningOut: true,
+      hasSession: true,
+      token: 'token-1',
+    };
 
     await mount();
 

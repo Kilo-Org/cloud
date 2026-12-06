@@ -115,6 +115,10 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
+  /* A clear issued after this call owns the operation. The epoch it claimed has to still be the
+     current one when the configuration is reached; otherwise the cancelled run would revive the
+     credential the clear just dropped. */
+  const claimedEpoch = configurationEpoch;
   if (!(await widgetUtsSupported(mobileUtsConfig().environment))) {
     await disableBackground();
     return;
@@ -124,7 +128,7 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   const previous = pendingUtsSync;
   const sync = (async () => {
     await previous;
-    if (authEpoch === currentAuthEpoch()) {
+    if (authEpoch === currentAuthEpoch() && configurationEpoch === claimedEpoch) {
       await configureHomeWidget(native, context);
     }
   })();

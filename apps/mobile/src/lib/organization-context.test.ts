@@ -66,7 +66,6 @@ type OrganizationContextValue = {
   setOrganizationId: (id: string | null) => void;
 };
 
-
 async function mountProvider(
   wrapper: ComponentType<{ children: ReactNode }> = OrganizationProvider
 ): Promise<{
@@ -253,7 +252,6 @@ describe('OrganizationProvider.setOrganizationId', () => {
 
     unmount();
   });
-
 });
 
 describe('OrganizationProvider lost-membership recovery', () => {

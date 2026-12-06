@@ -178,8 +178,7 @@ describe('createSecrets', () => {
     const read = track(secrets.get(SECRET, ctx));
     await advance(2);
     expect(read.state.settled).toBe(false);
-    // The attempt is handed to this request's waitUntil as soon as it starts.
-    expect(ctx.scheduled).toHaveLength(1);
+    expect(ctx.scheduled).toHaveLength(0);
 
     pending.resolve(ok(ETAG_2, 'rotated-token'));
     expect(await read.promise).toBe('rotated-token');
@@ -503,8 +502,8 @@ describe('createSecrets', () => {
     second.resolve(denied());
     await advance(0);
     await expect(secrets.get(SECRET)).rejects.toMatchObject({ reason: 'denied', retryable: false });
-    // Both attempts this read started were handed to its waitUntil as they started.
-    expect(ctx.scheduled).toHaveLength(2);
+    // The read returned before its second attempt answered, so it kept that call alive.
+    expect(ctx.scheduled).toHaveLength(1);
   });
 
   it('treats an identity rejection as non-retryable on a cold start', async () => {

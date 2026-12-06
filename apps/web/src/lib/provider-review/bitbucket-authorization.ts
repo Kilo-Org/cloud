@@ -13,7 +13,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -245,7 +245,11 @@ async function readWorkspaceGrant(input: {
       and(
         eq(platform_integrations.id, input.integrationId),
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
-        eq(platform_integrations.created_by_user_id, input.userId),
+        // The grant's recorded consent subject admits a manager who replaced the connector's token.
+        or(
+          eq(platform_integrations.created_by_user_id, input.userId),
+          sql`${platform_integrations.metadata}->>'workflowGrantSubjectId' = ${input.userId}`
+        ),
         eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
         eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
         eq(platform_integrations.integration_status, 'active'),

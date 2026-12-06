@@ -29,6 +29,7 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
   GitLabProjectAccessTokenRevocationError,
+  GITLAB_ACCESS_LEVELS,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type * as GitLabService from './gitlab-service';
 import type * as GitLabProjectTokenHandles from './platforms/gitlab/project-token-handles';
@@ -41,6 +42,8 @@ const mockCreateProjectAccessToken = jest.fn<typeof GitLabAdapter.createProjectA
 const mockRotateProjectAccessToken = jest.fn<typeof GitLabAdapter.rotateProjectAccessToken>();
 const mockValidateProjectAccessToken = jest.fn<typeof GitLabAdapter.validateProjectAccessToken>();
 const mockRevokeProjectAccessToken = jest.fn<typeof GitLabAdapter.revokeProjectAccessToken>();
+const mockFetchGitLabProjectAccessLevel =
+  jest.fn<typeof GitLabAdapter.fetchGitLabProjectAccessLevel>();
 const mockFetchGitLabCredential = jest.fn<typeof FetchGitLabCredential>();
 const mockResetCodeReviewConfigForOwner =
   jest.fn<(owner: unknown, platform: string) => Promise<void>>();
@@ -53,6 +56,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   rotateProjectAccessToken: mockRotateProjectAccessToken,
   validateProjectAccessToken: mockValidateProjectAccessToken,
   revokeProjectAccessToken: mockRevokeProjectAccessToken,
+  fetchGitLabProjectAccessLevel: mockFetchGitLabProjectAccessLevel,
 }));
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
@@ -163,6 +167,7 @@ describe('GitLab encrypted credential persistence', () => {
       glabIsOAuth2: false,
     }));
     mockResetCodeReviewConfigForOwner.mockResolvedValue();
+    mockFetchGitLabProjectAccessLevel.mockResolvedValue(GITLAB_ACCESS_LEVELS.MAINTAINER);
   });
 
   afterEach(async () => {

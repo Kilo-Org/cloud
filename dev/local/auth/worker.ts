@@ -287,10 +287,25 @@ export function renderLocalWorker(
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
   }
-  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
-  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
-  // acceptance so local sessions can export and the Web relay can mint a ticket.
-  if (local.feed && service !== 'session-ingest') vars.USER_BEARER_ACCEPT = 'uts-only';
+  // The local feed makes UTS available, but Session Ingest and the Git token service also serve
+  // installed clients and the Web app's own signed assertions, which are legacy credentials. Keep
+  // their dual acceptance instead of narrowing them to UTS-only.
+  if (local.feed && service !== 'session-ingest' && service !== 'git-token-service') {
+    vars.USER_BEARER_ACCEPT = 'uts-only';
+  }
+  if (service === 'git-token-service') {
+    // Every Git broker route the local Web reaches keeps both arms: the STS service token plus
+    // the Web-signed legacy assertion, and the UTS workflow proof for grant-bound reads.
+    for (const acceptVar of [
+      'USER_BEARER_ACCEPT',
+      'GITHUB_USER_TOKEN_BEARER_ACCEPT',
+      'GITLAB_CREDENTIALS_BEARER_ACCEPT',
+      'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT',
+      'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    ]) {
+      vars[acceptVar] = 'legacy-and-uts';
+    }
+  }
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;

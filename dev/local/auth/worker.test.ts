@@ -31,22 +31,42 @@ void test('local Benchmark keeps the shared Gateway case-inference credential', 
   );
 });
 
-void test('local Benchmark keeps the Web bot-token mint', () => {
+void test('local Benchmark mints its bot token at UTS, matching its local grant', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
+  assert.equal(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH, 'sts');
   assert.equal(
     config.vars?.BENCHMARK_BOT_TOKEN_SOURCE,
-    'legacy',
-    'the local STS grant has no uts:bot-token.mint scope'
+    'uts',
+    'the local grant advertises uts:bot-token.mint, so the mint runs at UTS'
   );
 });
 
-void test('local Benchmark keeps the legacy unsplit debug key', () => {
+void test('local Benchmark keeps the unsplit debug key on the UTS bot token', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 0);
   assert.equal(
     config.vars?.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER,
-    'legacy',
-    'the local STS grant has no UTS mint scopes, so /admin/debug-cli keeps the Web credential'
+    'uts',
+    'the debug CLI key follows the UTS bot token, not the retired Web credential'
   );
+});
+
+void test('local Git token service keeps both assertion arms on every broker route', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
+  assert.equal(config.vars?.INTERNAL_CREDENTIAL_ACCEPT, 'legacy-and-sts');
+  for (const acceptVar of [
+    'USER_BEARER_ACCEPT',
+    'GITHUB_USER_TOKEN_BEARER_ACCEPT',
+    'GITLAB_CREDENTIALS_BEARER_ACCEPT',
+    'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT',
+    'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+  ]) {
+    assert.equal(
+      config.vars?.[acceptVar],
+      'legacy-and-uts',
+      `${acceptVar} must admit the Web-signed assertion beside the UTS proof`
+    );
+  }
+  assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');
 });
 
 void test('local Session Ingest accepts the legacy Web and Worker credentials beside UTS', () => {

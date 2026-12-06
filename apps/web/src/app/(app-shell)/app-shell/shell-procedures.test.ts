@@ -143,6 +143,10 @@ describe('the shell tRPC entry point', () => {
     expect(shellPaths).toContain('gitlab.getInstallation');
   });
 
+  it('mounts the hand-off bridge the app opens shell pages with', () => {
+    expect(shellPaths).toContain('appShell.mintHandoff');
+  });
+
   it('mounts every procedure the shell pages and the components they render name', () => {
     const named = new Set(
       [...sourceFiles(SHELL_ROOT), ...RENDERED_COMPONENT_FILES.map(file => join(WEB_SRC, file))]

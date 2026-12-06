@@ -1,5 +1,6 @@
 import 'server-only';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { appShellRouter } from '@/routers/app-shell-router';
 import { discordRouter } from '@/routers/discord-router';
 import { githubAppsRouter } from '@/routers/github-apps-router';
 import { gitlabRouter } from '@/routers/gitlab-router';
@@ -44,6 +45,9 @@ import { userRouter } from '@/routers/user-router';
  * one must add it deliberately, with the same auth middleware it already uses.
  */
 export const appShellProceduresRouter = createTRPCRouter({
+  appShell: {
+    mintHandoff: appShellRouter.mintHandoff,
+  },
   models: {
     selectorList: modelsRouter.selectorList,
     preferred: modelsRouter.preferred,

@@ -18,8 +18,11 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+
 import type { KiloChatTokenResponse } from './token-schema';
 
+const KILO_CHAT_TOKEN_TTL_SECONDS = 60 * 60;
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 const EVENT_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
 
@@ -164,6 +167,20 @@ async function mintBrowserServiceToken(
  * request's trusted, current, scoped UTS browser session. The mint never falls back to a legacy
  * token after a refusal.
  */
+/**
+ * The legacy HS256 mint, byte-identical to the response main has always served: exactly `token`,
+ * `expiresAt` and `userId`. Installed mobile clients still take it from `kiloChat.getToken`.
+ */
+export async function createKiloChatTokenResponse(user: User): Promise<KiloChatTokenResponse> {
+  const token = await generateApiToken(
+    user,
+    { tokenSource: 'kilo-chat' },
+    { expiresIn: KILO_CHAT_TOKEN_TTL_SECONDS }
+  );
+  const expiresAt = new Date(Date.now() + KILO_CHAT_TOKEN_TTL_SECONDS * 1000).toISOString();
+  return { token, expiresAt, userId: user.id } satisfies KiloChatTokenResponse;
+}
+
 export async function issueKiloChatToken(session: KiloChatSession): Promise<KiloChatTokenIssuance> {
   return mintBrowserServiceToken(session, KILO_CHAT_USE_SCOPE);
 }

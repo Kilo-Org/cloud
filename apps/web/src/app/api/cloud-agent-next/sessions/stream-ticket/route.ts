@@ -7,6 +7,7 @@ import {
   verifyUserOwnsSessionV2ByCloudAgentId,
   verifyOrgOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
+import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
@@ -112,11 +113,11 @@ async function postStreamTicketHandler(request: Request) {
       );
     }
 
-    const ownsSession = await (organizationId
+    const sessionOwnership = await (organizationId
       ? verifyOrgOwnsSessionV2ByCloudAgentId(db, organizationId, user.id, cloudAgentSessionId)
       : verifyUserOwnsSessionV2ByCloudAgentId(db, user.id, cloudAgentSessionId));
 
-    if (!ownsSession) {
+    if (!sessionOwnership) {
       return NextResponse.json(
         {
           error: organizationId
@@ -140,6 +141,19 @@ async function postStreamTicketHandler(request: Request) {
       );
     } catch (error) {
       if (!(error instanceof EntryTicketRefusal)) throw error;
+      // Installed mobile, extension and harness builds hold no UTS browser session yet. They keep
+      // the legacy ticket until those builds drain; a refusal that names a revoked or mismatched
+      // session stays final.
+      if ((error.status === 401 || error.status === 410) && auth.scopedUtsBrowserSession !== true) {
+        return NextResponse.json(
+          await signStreamTicket({
+            userId: user.id,
+            kiloSessionId: sessionOwnership.kiloSessionId,
+            cloudAgentSessionId,
+            ...(organizationId === undefined ? {} : { organizationId }),
+          })
+        );
+      }
       return NextResponse.json(
         { error: error.message },
         {

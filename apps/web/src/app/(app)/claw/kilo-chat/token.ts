@@ -99,7 +99,7 @@ function createTokenCache(path: string, requireIssuer = false) {
   return { get, invalidate };
 }
 
-const chat = createTokenCache('/api/kilo-chat/token', true);
+const chat = createTokenCache('/api/kilo-chat/token');
 const event = createTokenCache('/api/kilo-chat/event-token', true);
 
 export function getKiloChatToken(): Promise<string> {

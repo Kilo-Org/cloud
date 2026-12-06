@@ -34,6 +34,8 @@ import {
   rotateProjectAccessToken,
   calculateProjectAccessTokenExpiry,
   isProjectAccessTokenExpiringSoon,
+  fetchGitLabProjectAccessLevel,
+  GITLAB_ACCESS_LEVELS,
   validateProjectAccessToken,
   validatePersonalAccessToken,
   type GitLabProjectAccessToken,
@@ -1062,6 +1064,24 @@ async function provisionGitLabProjectAccessToken(
       code: 'UNAUTHORIZED',
       message: GITLAB_RECONNECT_REQUIRED_MESSAGE,
     });
+  }
+
+  // A runtime call answers only for a project this connection may administer. The check runs on
+  // the credential that would mint the bot token, so a caller can never widen the connection to a
+  // project it does not hold Maintainer on, and a refusal never falls back to provisioning.
+  if (!enrollment) {
+    const authorityToken = await getValidGitLabToken(integration, actor);
+    const accessLevel = await fetchGitLabProjectAccessLevel(
+      authorityToken,
+      projectIdStr,
+      instanceUrl
+    );
+    if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: `Cannot use a bot token for project ${projectId}. You need Maintainer role or higher.`,
+      });
+    }
   }
 
   if (storedCredential?.unusable) {

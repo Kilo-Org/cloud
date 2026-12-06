@@ -1,5 +1,7 @@
 import 'server-only';
 
+import type { User } from '@kilocode/db/schema';
+
 import {
   device_refresh_tokens,
   device_sessions,
@@ -14,6 +16,7 @@ import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { getResourceDelegationAuthority } from './resource-delegation';
 import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
@@ -90,6 +93,47 @@ async function assertCurrentPrincipal(
     });
     if (!organization || !membership) unauthorized();
   }
+}
+
+export async function issueHomeWidgetCredential(
+  user: User,
+  organizationId: string | null,
+  requestHeaders?: Headers
+): Promise<{ token: string; expiresAt: number }> {
+  const authority = await getResourceDelegationAuthority(user, {
+    headers: requestHeaders,
+    organizationId: organizationId ?? undefined,
+  });
+  if (authority.user.id !== user.id || authority.deviceSessionId === undefined) {
+    unauthorized();
+  }
+  if (authority.organizationId && authority.organizationId !== organizationId) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Scoped credentials cannot mint widget credentials for another organization',
+    });
+  }
+  const now = Math.floor(Date.now() / 1000);
+  if (authority.expiresAt !== undefined && authority.expiresAt <= now) unauthorized();
+  const claims = {
+    widgetUserId: authority.user.id,
+    apiTokenPepper: authority.user.api_token_pepper,
+    organizationId,
+    deviceSessionId: authority.deviceSessionId,
+    env: process.env.NODE_ENV,
+    tokenPurpose: 'home-widget' as const,
+    aud: HOME_WIDGET_AUDIENCE,
+    iat: now,
+    exp: now + HOME_WIDGET_CREDENTIAL_SECONDS,
+  };
+  const validated = claimsSchema.parse(claims);
+  await assertCurrentPrincipal(validated);
+  return {
+    token: jwt.sign(validated, await readNextAuthSecret(), {
+      algorithm: 'HS256',
+    }),
+    expiresAt: validated.exp * 1000,
+  };
 }
 
 /** Only dedicated native widget routes call this verifier; ordinary API auth rejects this audience. */

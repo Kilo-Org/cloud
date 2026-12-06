@@ -44,6 +44,7 @@ import {
 } from '@/lib/active-sessions-list';
 import { homeWidgetResponseSchema } from '@kilocode/app-shared/home-widget';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
+import { issueHomeWidgetCredential } from '@/lib/auth/home-widget-credential';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 // Re-exported for existing consumers and tests.
@@ -568,6 +569,13 @@ export const activeSessionsRouter = createTRPCRouter({
    */
   createWebTicket: baseProcedure.mutation(({ ctx }) => mintRelayTicket(ctx)),
 
+  /**
+   * Compatibility query for installed clients that still call it. Superseded by
+   * `createWebTicket`, but a query-shaped call to a mutation answers 405 and fails the whole
+   * batch, so the query stays until those builds are retired.
+   */
+  getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
+
   list: baseProcedure
     .input(listInputSchema)
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
@@ -638,15 +646,9 @@ export const activeSessionsRouter = createTRPCRouter({
   widgetCredential: baseProcedure
     .input(z.object({ organizationId: z.uuid().nullable() }))
     .output(z.object({ token: z.string().min(1), expiresAt: z.number().int().positive() }))
-    .query(() => {
-      // The Home widget credential is minted by the client from its own UTS grant
-      // (`KILO_API_HOME_WIDGET_SCOPE`); Web no longer issues the long-lived HS256 credential.
-      // Older native builds get this terminal answer instead of a credential.
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: 'The Home widget credential is minted by the client from its UTS grant',
-      });
-    }),
+    .query(({ ctx, input }) =>
+      issueHomeWidgetCredential(ctx.user, input.organizationId, ctx.headersList)
+    ),
 
   /**
    * Live snapshot of every `kilo remote` instance currently connected for the

@@ -1260,7 +1260,7 @@ export function bffAttributionResourceScopes(
   runtime: Readonly<Record<string, string | undefined>>,
   environmentHasOrigin: boolean
 ): readonly (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number][] {
-  return environmentHasOrigin && runtime.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on'
+  return environmentHasOrigin && runtime['AI_ATTRIBUTION_UTS_RECEIVER_READY'] === 'on'
     ? BFF_ATTRIBUTION_RESOURCE_SCOPES
     : [];
 }

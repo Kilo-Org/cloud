@@ -16,7 +16,12 @@ import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, withinBudget } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
 
 /**
  * Response type for trigger config from the worker.
@@ -189,18 +194,29 @@ export function webhookTriggersUnavailable(): TRPCError {
   });
 }
 
+/** The Worker's production origin, a custom domain (`services/webhook-agent-ingest/wrangler.jsonc`). */
+const WEBHOOK_AGENT_PRODUCTION_ORIGIN = 'https://hooks.kilosessions.ai';
+
 /**
  * `WEBHOOK_AGENT_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of every call to the
  * worker's `/api/*` routes: Vercel production always sends only a
- * `webhook-agent-ingest:internal.call` STS token. The switch governs the other deployments only:
- * `legacy` sends the internal API secret in `x-internal-api-key`, as before (also when unset), and
- * explicit `sts` sends the token.
+ * `webhook-agent-ingest:internal.call` STS token (`resolveServiceSenderAuth` pins it), to the
+ * Worker's production origin only. The switch governs the other deployments: `legacy` sends the
+ * internal API secret in `x-internal-api-key`, as before (also when unset), and explicit `sts`
+ * sends the token.
  */
 const webhookAgentSender = resolveServiceSenderAuth({
-  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : WEBHOOK_AGENT_INGEST_SENDER_AUTH,
+  auth: WEBHOOK_AGENT_INGEST_SENDER_AUTH,
   url: WEBHOOK_AGENT_URL,
+  productionOrigin: WEBHOOK_AGENT_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+
+/** The validated origin in production, the configured URL elsewhere. */
+const webhookAgentBaseUrl =
+  webhookAgentSender.kind === 'sts' && webhookAgentSender.environment === 'production'
+    ? WEBHOOK_AGENT_PRODUCTION_ORIGIN
+    : WEBHOOK_AGENT_URL;
 
 /** An STS token is for the worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = webhookAgentSender.kind === 'sts' ? { redirect: 'error' } : {};
@@ -229,19 +245,30 @@ async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<
   if (!isWebhookAgentConfigured()) {
     return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
   }
-  const url = `${WEBHOOK_AGENT_URL}${path}`;
+  // One internal-service budget covers the credential, the request and its body: a cold mint and a
+  // stalled body share it instead of adding up.
+  const startedAt = Date.now();
+  const url = `${webhookAgentBaseUrl}${path}`;
 
-  const response = await fetch(url, {
-    ...options,
-    ...STS_REQUEST,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(await workerHeaders(CONTROL_PLANE_UPSTREAM_BUDGET_MS)),
-      ...options.headers,
+  const response = await fetchWithinBudget(
+    url,
+    {
+      ...options,
+      ...STS_REQUEST,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(await workerHeaders(CONTROL_PLANE_UPSTREAM_BUDGET_MS)),
+        ...options.headers,
+      },
     },
-  });
+    { budgetMs: Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)) }
+  );
 
-  const body = (await response.json()) as { success?: boolean; data?: T; error?: string };
+  const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
+    response,
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
+    CONTROL_PLANE_UPSTREAM_BUDGET_MS
+  );
 
   if (!response.ok) {
     console.error('Webhook agent worker request failed', {
@@ -403,7 +430,7 @@ export async function invokeWorkerScheduledTrigger(
   try {
     const startedAt = Date.now();
     const headers = await workerHeaders(INVOKE_TIMEOUT_MS);
-    const response = await fetch(`${WEBHOOK_AGENT_URL}${path}`, {
+    const response = await fetch(`${webhookAgentBaseUrl}${path}`, {
       ...STS_REQUEST,
       method: 'POST',
       headers,

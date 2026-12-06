@@ -55,8 +55,5 @@ export async function readGitTokenServiceSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
   return workerSecretsFor(binding).get(name, ctx);
 }

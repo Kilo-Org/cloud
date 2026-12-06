@@ -23,6 +23,8 @@ import type { CallbackJob, CallbackTarget } from './types.js';
  * moves to STS on its own (decision D59). Each is one Worker var.
  */
 export type CallbackSenderAuthEnv = {
+  /** `production` fixes every callback receiver switch to STS; unset outside production. */
+  ENVIRONMENT?: string;
   STS?: MintBinding;
   CALLBACK_SENDER_AUTH_WEB?: string;
   CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
@@ -190,7 +192,9 @@ export async function callbackAuth(
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
   if (route === null) return { kind: 'headers', headers: stored };
-  const configured = env[route.switch];
+  // Production pins every receiver switch to STS, so a missing or stale var can never fall
+  // back to a shared callback token. Only a non-production deployment reads its own switch.
+  const configured = env.ENVIRONMENT === 'production' ? 'sts' : env[route.switch];
   const isWebhook = route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST';
   // An unpinned job was enqueued before the STS rollout or while the switch was off. Under
   // `sts` the receiver admits no legacy HMAC, so it has no credential to send.

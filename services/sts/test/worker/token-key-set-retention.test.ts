@@ -235,3 +235,46 @@ it('keeps the most recently stored lists across a restart', async () => {
   await keySet().read([third]);
   expect(await storedLists()).toEqual([second, third].sort());
 });
+
+it('keeps a list stored again while its eviction resolves the storage key', async () => {
+  const [first, second, third] = [unusedKid(), unusedKid(), unusedKid()];
+  await keySet().read([first]);
+  await keySet().read([second]);
+
+  // Hold the eviction's digest for the oldest list. Storing the third list evicts the first.
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let gate = false;
+  let blocked = false;
+  vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+    const message = new TextDecoder().decode(data as Uint8Array);
+    if (gate && !blocked && message === first) {
+      blocked = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return await digest(algorithm, data);
+  });
+
+  const { lists } = await runInDurableObject(keySet(), async (instance, state) => {
+    gate = true;
+    const evicting = instance.read([third]);
+    await entered.promise;
+    // While the eviction resolves the key, a change note stores a new revision of the first
+    // list. That revision is the one storage must keep, never the one the eviction deletes.
+    await instance.invalidate(0);
+    release.resolve();
+    await evicting;
+    await state.storage.deleteAlarm();
+    return {
+      lists: [
+        ...(await state.storage.list<{ revokedKids: string }>({ prefix: DOCUMENT_PREFIX })).values(),
+      ]
+        .map(document => document.revokedKids)
+        .sort(),
+    };
+  });
+  expect(blocked).toBe(true);
+  expect(lists).toEqual([first, second, third].sort());
+});

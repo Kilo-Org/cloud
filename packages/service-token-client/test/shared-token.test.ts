@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   cacheTtlSeconds,
   SharedExchangedToken,
+  type Clock,
   type Exchange,
   type SharedCache,
   type SharedTokenResult,
@@ -117,6 +118,36 @@ function total(results: readonly SharedTokenResult[], key: 'rateLimited' | 'exch
 }
 
 describe('shared exchanged token (D10)', () => {
+  it('refuses an exchanged token whose margin the cache write consumed', async () => {
+    let nowMs = Date.parse('2026-11-25T01:00:00.000Z');
+    // Every cache operation settles at once; the token write below is the only slow step.
+    const clock: Clock = { now: () => nowMs, sleep: async () => {}, random: () => 0 };
+    const exp = Math.floor(nowMs / 1000) + 7_200;
+    const base = unsignedJwt({ ...DEPLOYMENT, iat: Math.floor(nowMs / 1000), exp });
+    const cache: SharedCache = {
+      get: async () => null,
+      set: async (_key, value) => {
+        if (typeof value === 'object' && value !== null && 'token' in value) nowMs += 7_200_000;
+      },
+      delete: async () => {},
+    };
+    const exchange: Exchange = async () => ({
+      kind: 'token',
+      token: unsignedJwt({ ...DEPLOYMENT, exp, aud: AUDIENCE, act: ACT }),
+    });
+    const instance = new SharedExchangedToken(cache, {
+      clock,
+      settings: { jitterMs: 0, settleMs: 0, deadlineMs: 20_000 },
+    });
+
+    // The write ate the token's whole margin: the identity fails retryably instead of presenting
+    // an attestation STS refuses.
+    expect(await instance.get(base, AUDIENCE, exchange)).toMatchObject({
+      status: 'failed',
+      detail: 'the exchanged token expires within 60 seconds',
+    });
+  });
+
   it('serves a 2,500-instance cold wave with about one exchange and no 429', async () => {
     const { calls, exchange } = fakeExchange({ budget: 100 });
     const results = await coldWave(2_500, fakeCache(), exchange);

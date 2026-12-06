@@ -246,6 +246,62 @@ describe('createHttpSecrets', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  it('treats an invalidation that times out on its own timer as retryable, not a cached denial', async () => {
+    const invalidate = vi.fn(async () => await new Promise<boolean>(() => {}));
+    const getIdentityToken = Object.assign(() => 'identity-token', { invalidate });
+    const fetchFn = vi.fn<typeof fetch>(async () =>
+      json({ status: 'denied', reason: 'identity_rejected' }, 401)
+    );
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(FIRST_LOAD_DEADLINE_MS / 1000);
+    const error = await read;
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    // The source may still drop the token: transient, never the 60 s identity denial.
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+
+    // Nothing is cached as denied: the read fails on the exhausted window, not on a denial.
+    await advance(1);
+    const again = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(again).toBeInstanceOf(SecretUnavailableError);
+    expect(again).toMatchObject({ reason: 'unavailable', retryable: true });
+  });
+
+  it('recovers on a later read after an invalidation timeout, unlike a confirmed denial', async () => {
+    let identities = 0;
+    let invalidations = 0;
+    const invalidate = vi.fn(async () => {
+      invalidations += 1;
+      if (invalidations === 1) return await new Promise<boolean>(() => {});
+      return true;
+    });
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn<typeof fetch>();
+    fetchFn
+      .mockResolvedValueOnce(json(ok('first')))
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockResolvedValueOnce(json(ok('fresh', ETAG_2)));
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    expect(await secrets.get(SECRET)).toBe('first');
+
+    // The revalidation's identity is refused while its source hangs: the held bundle still serves.
+    await advance(301);
+    const revalidating = secrets.get(SECRET).catch((err: unknown) => err);
+    await advance(6);
+    expect(await revalidating).toBe('first');
+
+    // The source confirms the drop on the next refusal, so the retry gets a fresh identity and
+    // the new bundle replaces the old one after the backoff.
+    await advance(6);
+    expect(await secrets.get(SECRET)).toBe('first');
+    await advance(1);
+    expect(await secrets.get(SECRET)).toBe('fresh');
+    expect(invalidate.mock.calls).toEqual([['identity-2'], ['identity-3']]);
+  });
+
   it('passes the second refused identity to the source before keeping the denial', async () => {
     let identities = 0;
     const invalidate = vi.fn(async () => true);

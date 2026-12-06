@@ -44,6 +44,26 @@ export type CloudAgentNextCaller = {
 };
 
 /**
+ * The only origin a production `sts` deployment mints for and sends to. The STS token is scoped to
+ * the `cloud-agent-next` audience and is never sent anywhere else.
+ */
+const CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN = 'https://cloud-agent-next.kilosessions.ai';
+
+/** True for exactly the production origin, with no userinfo and no other host. */
+function isProductionCloudAgentNextUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.origin === CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * `CLOUD_AGENT_NEXT_CALLER_AUTH` selects one credential per request (D59):
  * - absent, empty or `legacy`: the URL transport plus `x-internal-api-key`;
  * - `binding`: the native service binding, whose props identify this Worker;
@@ -81,6 +101,11 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
   const sts = env.STS;
   if (sts === undefined) {
     throw new Error('The STS service binding is required in sts mode');
+  }
+  if (env.ENVIRONMENT === 'production' && !isProductionCloudAgentNextUrl(env.CLOUD_AGENT_NEXT_URL)) {
+    throw new Error(
+      'CLOUD_AGENT_NEXT_URL must be https://cloud-agent-next.kilosessions.ai in production sts mode'
+    );
   }
   return {
     client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL),

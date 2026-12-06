@@ -255,58 +255,6 @@ describe('Gateway credentials at configuration import', () => {
   });
 });
 
-describe('production-pinned sender switches', () => {
-  // G5-1F: senders live on STS in production, which must never fall back to the shared secret.
-  const pinned = [
-    'NOTIFICATIONS_SENDER_AUTH',
-    'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
-    'AUTO_ROUTING_DECIDE_SENDER_AUTH',
-    'GATEWAY_ROUTING_TABLES_SENDER_AUTH',
-    'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH',
-    'WEB_INTERNAL_SENDER_AUTH',
-    'O11Y_API_METRICS_SENDER_AUTH',
-    'O11Y_ALERTING_SENDER_AUTH',
-  ] as const;
-
-  function withPinnedConfig(
-    overrides: Partial<NodeJS.ProcessEnv>,
-    use: (config: typeof ConfigServer) => void
-  ): void {
-    const replacement = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: undefined,
-      VERCEL_TARGET_ENV: undefined,
-      ...overrides,
-    });
-    try {
-      jest.isolateModules(() => use(jest.requireActual<typeof ConfigServer>('./config.server')));
-    } finally {
-      replacement.restore();
-    }
-  }
-
-  it.each([undefined, '', 'legacy', 'sts', 'dual', 'STS'])(
-    'pins the switch value %j to sts in Vercel production',
-    value => {
-      withPinnedConfig(
-        { ...production, ...Object.fromEntries(pinned.map(name => [name, value])) },
-        config => {
-          for (const name of pinned) expect(config[name]).toBe('sts');
-        }
-      );
-    }
-  );
-
-  it.each(outsideProduction)('keeps the configured value in %s', (_name, env) => {
-    withPinnedConfig(
-      { ...env, ...Object.fromEntries(pinned.map(name => [name, 'legacy'])) },
-      config => {
-        for (const name of pinned) expect(config[name]).toBe('legacy');
-      }
-    );
-  });
-});
-
 describe('isAdminStepUpEnabled', () => {
   function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
     const replacement = jest.replaceProperty(process, 'env', {

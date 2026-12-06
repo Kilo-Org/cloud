@@ -492,8 +492,15 @@ export class TokenKeySetDO extends DurableObject<Env> {
   async #keepLatestLists(): Promise<void> {
     const older = [...this.#documents.values()].slice(0, -KEPT_LISTS);
     for (const document of older) {
+      // Resolve the key before touching the map: a store that lands while the digest is awaited
+      // must not have the map entry it just wrote deleted under it.
+      const name = await documentName(document.revokedKids);
+      // That store replaced the evictable revision with a newer one: keep the newer document.
+      if (this.#documents.get(document.revokedKids) !== document) continue;
       this.#documents.delete(document.revokedKids);
-      await this.ctx.storage.delete(await documentName(document.revokedKids));
+      // No await between the revision check and this call: the delete is enqueued before any
+      // other work can replace the document, and storage applies writes in call order.
+      await this.ctx.storage.delete(name);
     }
   }
 }

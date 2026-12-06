@@ -1,6 +1,5 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import { STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
-import { failureResponse } from '@kilocode/verify';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -8,14 +7,13 @@ import {
   observeInternalAuth,
   type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { logSafely } from './diagnostics';
 import {
-  publishVerifierFor,
-  publishVerifyConfig,
-  RESOURCE_METADATA_PATH,
-  USAGE_INGEST_RESOURCE_ORIGINS,
-  type StsEnv,
-} from './sts';
+  createInternalServiceReceiver,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import { logSafely } from './diagnostics';
+import { stsVerifyConfig, USAGE_INGEST_RESOURCE_ORIGINS, type StsEnv } from './sts';
 
 /**
  * Production requires STS without a selector. The staging publish switch preserves
@@ -65,6 +63,47 @@ const PUBLISH_ROUTE_LABELS: Readonly<Record<PublishPath, string>> = {
 };
 
 /**
+ * The publish routes' legacy credential shares `Authorization` with their STS bearer, so
+ * `authorizePublish` separates the two families before admission and the receiver's
+ * mixed-credential guard names a header this Worker never reads. A request carrying it is
+ * malformed and earns the receiver's 400, never an admission.
+ */
+const NO_SEPARATE_LEGACY_HEADER = 'x-usage-ingest-legacy-credential';
+
+function publishRoute(path: PublishPath): InternalRouteContract {
+  return {
+    label: PUBLISH_ROUTE_LABELS[path],
+    scope: STS_USAGE_PUBLISH.scope,
+    workloads: [PUBLISH_WORKLOADS[path]],
+    legacyHeader: NO_SEPARATE_LEGACY_HEADER,
+  };
+}
+
+const RECEIVER_ROUTES: Readonly<Record<PublishPath, InternalRouteContract>> = {
+  '/usage': publishRoute('/usage'),
+  '/enkrypt-usage': publishRoute('/enkrypt-usage'),
+  '/exa-usage': publishRoute('/exa-usage'),
+};
+
+/**
+ * The one strict STS receiver of the publish routes: its verifier cache, workload check and RFC
+ * 9728 challenge are shared with every other Worker. The local run's own origin is fixed too; no
+ * deployed block names a loopback issuer.
+ */
+const publishReceiver = createInternalServiceReceiver({
+  receiver: 'usage-ingest',
+  audience: STS_USAGE_PUBLISH.audience,
+  routes: Object.values(RECEIVER_ROUTES),
+  resourceOrigins: USAGE_INGEST_RESOURCE_ORIGINS,
+  localOrigin: 'http://localhost:8787',
+});
+
+/** The receiver reads the loopback issuer under `STS_ISSUER`; this Worker's var is `STS_URL`. */
+function receiverEnv(env: PublishAuthEnv): InternalReceiverEnv {
+  return { STS_ENVIRONMENT: env.STS_ENVIRONMENT, STS_ISSUER: env.STS_URL };
+}
+
+/**
  * A compact JWS bearer, the only form an STS token takes; under `dual` only such a bearer reaches
  * the verifier.
  */
@@ -81,7 +120,7 @@ function errorResponse(error: string, status: number): Response {
 export function publishResourceMetadata(env: PublishAuthEnv): Response | null {
   const mode = publishAuthMode(env);
   if (mode !== 'dual' && mode !== 'sts') return null;
-  const configured = publishVerifyConfig(env);
+  const configured = stsVerifyConfig(env);
   if (configured === null) return null;
   return Response.json({
     resource: USAGE_INGEST_RESOURCE_ORIGINS[configured.environment],
@@ -136,59 +175,39 @@ export async function authorizePublish(
     }
   }
 
-  const configured = publishVerifyConfig(env);
-  if (configured === null) {
-    logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_sts_unconfigured', path }));
-    return errorResponse('Service unavailable', 503);
-  }
   const waitUntil = (promise: Promise<unknown>) => {
     if (ctx === undefined) void promise;
     else ctx.waitUntil(promise);
   };
-  const result = await publishVerifierFor(configured).verify(
-    request,
-    { issuer: 'sts', scope: STS_USAGE_PUBLISH.scope },
-    { waitUntil }
-  );
-  if (!result.ok) {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_publish_auth_refused',
-      path,
-      status: result.status,
-      error: result.error,
-      reason: result.reason,
-    }));
-    return failureResponse(result);
+  let workload: string | undefined;
+  const refusal = await publishReceiver.admitSts(request, receiverEnv(env), RECEIVER_ROUTES[path], {
+    waitUntil,
+    sink: counterSink,
+    onStsVerified: verified => {
+      workload = verified;
+      observeInternalAuth(
+        'usage-ingest',
+        PUBLISH_ROUTE_LABELS[path],
+        'sts',
+        callerLabel(verified),
+        counterSink
+      );
+    },
+    onRefusal: (response, reason) => {
+      logSafely('warn', () => ({
+        event: 'usage_ingest_publish_auth_refused',
+        path,
+        status: response.status,
+        reason: reason === 'workload_not_allowed' ? 'workload' : reason,
+      }));
+      return response;
+    },
+  });
+  if (refusal !== null) return refusal;
+  // `admitSts` reports its admission only through `onStsVerified`, which ran above.
+  if (workload === undefined) {
+    logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_sts_unconfigured', path }));
+    return errorResponse('Service unavailable', 503);
   }
-  const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-  if (workload !== PUBLISH_WORKLOADS[path]) {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_publish_auth_refused',
-      path,
-      status: 403,
-      error: 'insufficient_scope',
-      reason: 'workload',
-      auth_caller: workload ?? result.caller.kind,
-    }));
-    // Name the scope and its metadata, so a sender with a token for another workload can recover
-    // without guessing either the contract or the issuer.
-    return Response.json(
-      { error: 'insufficient_scope', scope: STS_USAGE_PUBLISH.scope },
-      {
-        status: 403,
-        headers: {
-          'cache-control': 'no-store',
-          'www-authenticate': `Bearer error="insufficient_scope", scope="${STS_USAGE_PUBLISH.scope}", resource_metadata="${USAGE_INGEST_RESOURCE_ORIGINS[configured.environment]}${RESOURCE_METADATA_PATH}"`,
-        },
-      }
-    );
-  }
-  observeInternalAuth(
-    'usage-ingest',
-    PUBLISH_ROUTE_LABELS[path],
-    'sts',
-    callerLabel(workload),
-    counterSink
-  );
   return { auth: 'sts', auth_caller: workload };
 }

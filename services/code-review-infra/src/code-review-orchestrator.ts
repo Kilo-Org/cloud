@@ -861,7 +861,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       this.env,
       this.ctx,
       this.state.reviewId,
-      this.state.attemptId
+      this.state.attemptId,
+      this.env.API_URL
     );
 
     // Payload without reviewId (it's in the URL path)

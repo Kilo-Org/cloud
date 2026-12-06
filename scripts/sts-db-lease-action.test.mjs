@@ -69,7 +69,7 @@ function runAction({ sts = [], inputs = {} } = {}) {
     sts.forEach((answer, index) => {
       const prefix = join(dir, `sts.${index + 1}`);
       writeFileSync(`${prefix}.status`, String(answer.status ?? '000'));
-      writeFileSync(`${prefix}.body`, JSON.stringify(answer.body ?? {}));
+      writeFileSync(`${prefix}.body`, answer.raw ?? JSON.stringify(answer.body ?? {}));
       if (answer.exit !== undefined) writeFileSync(`${prefix}.exit`, String(answer.exit));
     });
     const output = join(dir, 'github-output');
@@ -241,6 +241,59 @@ test('revokes an issued lease and exits 0 when lease-id is empty', () => {
   });
   assert.equal(revoked.status, 0, revoked.stdout + revoked.stderr);
   assert.deepEqual(JSON.parse(revoked.bodies.trim()), { leaseId: LEASE_ID });
+});
+
+test('refuses an issue answer for another target and writes no outputs', () => {
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'uts',
+          roleName: ROLE_NAME,
+          connectionUrl: CONN_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+        },
+      },
+    ],
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /unexpected DB migration lease payload/);
+  assert.equal(res.output, '');
+});
+
+test('refuses a successful answer that is not exactly one JSON object', () => {
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        raw: '{}\n{}\n',
+      },
+    ],
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /not one JSON object/);
+  assert.equal(res.output, '');
+});
+
+test('treats an unconfirmed revoke answer as cleanup, never as revoked', () => {
+  const otherLease = '99999999-8888-4777-8666-555555555555';
+  for (const [body, raw] of [
+    [{ status: 'revoked', leaseId: otherLease }, undefined],
+    [{ status: 'ok', leaseId: LEASE_ID }, undefined],
+    [undefined, '{}\n{}\n'],
+  ]) {
+    const res = runAction({
+      sts: [raw === undefined ? { status: 200, body } : { status: 200, raw }],
+      inputs: { INPUT_MODE: 'revoke', INPUT_LEASE_ID: LEASE_ID },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /expiry alarm will drop the role/);
+    assert.ok(!res.stdout.includes(`revoked lease ${LEASE_ID}`));
+  }
 });
 
 test('refuses an unknown sts-url origin before requesting an OIDC token', () => {

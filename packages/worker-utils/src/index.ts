@@ -9,8 +9,6 @@ export {
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
 
-export { backendAuthMiddleware } from './backend-auth-middleware.js';
-
 export { withTimeout } from './timeout.js';
 
 export { createR2Client } from './r2-client.js';

@@ -294,6 +294,80 @@ describe('sts-only', () => {
     expect(stsLines()).toEqual([]);
   });
 
+  it('admits the local driver workload only against the loopback development issuer', async () => {
+    const localIssuer = 'http://localhost:8825';
+    const localOrigin = 'http://localhost:8804';
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (
+        url === `${localIssuer}/.well-known/jwks.json` ||
+        url === `${ISSUER}/.well-known/jwks.json`
+      ) {
+        return Response.json(jwks);
+      }
+      return new Response(null, { status: 404 });
+    });
+    const route: InternalRouteContract = {
+      ...ROUTE,
+      workloads: ['web'],
+      localWorkloads: ['dev-stack'],
+    };
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [route],
+    });
+    const local = {
+      ...env('sts-only'),
+      WORKER_ENV: 'development',
+      STS_ISSUER: localIssuer,
+      STS_RESOURCE_ORIGIN: localOrigin,
+    };
+    const driver = await token({
+      iss: localIssuer,
+      sub: 'service:dev-stack',
+      client_id: 'dev-stack',
+      req: 'dev-stack',
+    });
+    const driverRequest = request({ authorization: `Bearer ${driver}` });
+    expect(await r.admitSts(driverRequest, local, route, options)).toBeNull();
+
+    // Locally, the deployed sender is not admitted...
+    const web = await token({ iss: localIssuer });
+    const webRequest = request({ authorization: `Bearer ${web}` });
+    expect((await r.admitSts(webRequest, local, route, options))?.status).toBe(403);
+
+    // ...and a deployed receiver never admits the local driver.
+    const deployedWeb = await token();
+    const deployedWebRequest = request({ authorization: `Bearer ${deployedWeb}` });
+    expect(
+      await r.admit(
+        deployedWebRequest,
+        env('sts-only'),
+        route,
+        legacyFor(deployedWebRequest),
+        options
+      )
+    ).toBeNull();
+    const deployedDriver = await token({
+      sub: 'service:dev-stack',
+      client_id: 'dev-stack',
+      req: 'dev-stack',
+    });
+    const deployedDriverRequest = request({ authorization: `Bearer ${deployedDriver}` });
+    expect(
+      (
+        await r.admit(
+          deployedDriverRequest,
+          env('sts-only'),
+          route,
+          legacyFor(deployedDriverRequest),
+          options
+        )
+      )?.status
+    ).toBe(403);
+  });
+
   it('refuses a workload the route does not list', async () => {
     const other = await token({
       sub: 'service:kilo-chat',
@@ -436,6 +510,24 @@ describe('protected-resource metadata', () => {
       scopes_supported: [ROUTE.scope],
     });
     expect(metadata).not.toHaveProperty('bearer_methods_supported');
+  });
+
+  it('advertises an explicit scope list instead of the receiver defaults', async () => {
+    const r = receiver();
+    expect(
+      await r
+        .stsProtectedResourceMetadata(env('sts-only'), { scopes: ['custom:only.scope'] })
+        ?.json()
+    ).toMatchObject({ scopes_supported: ['custom:only.scope'] });
+    expect(
+      await r
+        .protectedResourceMetadata(env('sts-only'), { scopes: ['a:first', 'a:second'] })
+        ?.json()
+    ).toMatchObject({ scopes_supported: ['a:first', 'a:second'] });
+    // Without the option the receiver's own list still answers.
+    expect(await r.stsProtectedResourceMetadata(env('sts-only'))?.json()).toMatchObject({
+      scopes_supported: [ROUTE.scope],
+    });
   });
 
   it('advertises extra scopes beside the routes', async () => {

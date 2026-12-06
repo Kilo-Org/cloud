@@ -4,7 +4,6 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
 } from '@kilocode/sts-contracts';
-import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
@@ -16,8 +15,8 @@ import { matchedRoutes } from 'hono/route';
 
 /**
  * The credential of the review routes (design 6.5, D59: web's shared `BACKEND_AUTH_TOKEN` bearer
- * moved to an STS service token with the `code-review` audience, which is now the routes' only
- * credential). `/health` and unmatched paths keep the `BACKEND_AUTH_TOKEN` check.
+ * moved to an STS service token with the `code-review` audience, which is the routes' only
+ * credential). `/health` and unmatched paths are public and carry no credential.
  */
 
 /** The STS audience of this Worker; all four review scopes belong to it. */
@@ -146,30 +145,18 @@ function reviewRouteOf(c: Context): ReviewRouteName | null {
   );
 }
 
-type MaybePromise<T> = T | Promise<T>;
-
 /**
- * The guard of every path. `getSecret` reads `BACKEND_AUTH_TOKEN`, undefined when unavailable.
- * Create it once at module scope: it holds one STS verifier per environment, built on the first
- * STS request, so its key set serves every later request of the isolate. A fresh guard (tests)
- * builds its own key set.
- *
- * `/health` and unmatched paths keep the original `backendAuthMiddleware` check: no scope names
- * them.
+ * The guard of every path. The review routes take their scoped STS service token; `/health` and
+ * unmatched paths are public (the not-found handler answers). Create it once at module scope: it
+ * holds one STS verifier per environment, built on the first STS request, so its key set serves
+ * every later request of the isolate. A fresh guard (tests) builds its own key set.
  */
-export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(
-  getSecret: (c: Context<E>) => MaybePromise<string | undefined>
-): MiddlewareHandler<E> {
-  // The original check and counter label.
-  const legacyOnly = backendAuthMiddleware<E>(getSecret, {
-    receiver: RECEIVER,
-    route: COUNTER_ROUTE,
-  });
+export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(): MiddlewareHandler<E> {
   const receiver = createReceiver();
 
   return async (c, next) => {
     const route = reviewRouteOf(c);
-    if (route === null) return legacyOnly(c, next);
+    if (route === null) return next();
     const ctx = honoExecutionCtx(c);
     const refused = await receiver.admitSts(c.req.raw, c.env, RECEIVER_ROUTES[route], {
       waitUntil: promise => ctx?.waitUntil(promise),

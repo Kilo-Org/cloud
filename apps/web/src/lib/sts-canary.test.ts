@@ -11,7 +11,7 @@ import {
   type MintResult,
   type StsCanaryReport,
 } from '@kilocode/sts-contracts';
-import { createStsCanaryHandler, type HeldTokenStore } from './sts-canary';
+import { createStsCanaryHandler, stsCanaryVerifyUrl, type HeldTokenStore } from './sts-canary';
 
 // The canary handler against a real verifier on both sides: the STS key set is a local key, the
 // usage-ingest stand-in verifies with @kilocode/verify exactly as the Worker route does, and the
@@ -667,5 +667,42 @@ describe('STS canary route handler', () => {
   it('keeps the route maxDuration equal to the budget usage-ingest waits under', () => {
     const route = readFileSync(join(__dirname, '../app/api/internal/sts-canary/route.ts'), 'utf8');
     expect(route).toContain(`export const maxDuration = ${STS_CANARY_ROUTE_MAX_DURATION_SECONDS};`);
+  });
+});
+
+describe('stsCanaryVerifyUrl', () => {
+  it.each([
+    [
+      'production',
+      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      'https://usage-ingest.engineering-e11.workers.dev/usage',
+      'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
+    ],
+    [
+      'staging',
+      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
+      'https://usage-ingest-staging.engineering-e11.workers.dev/usage',
+      'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
+    ],
+  ] as const)('pins the %s verify endpoint to the deployment own origin', (_name, runtime, url, expected) => {
+    expect(stsCanaryVerifyUrl(runtime, url)).toBe(expected);
+  });
+
+  it.each([
+    ['another environment origin', 'https://usage-ingest-staging.engineering-e11.workers.dev/usage'],
+    ['another host', 'https://usage-ingest.example.test/usage'],
+    ['another path', 'https://usage-ingest.engineering-e11.workers.dev/other'],
+    ['a path suffix', 'https://usage-ingest.engineering-e11.workers.dev/usage/extra'],
+    ['a query', 'https://usage-ingest.engineering-e11.workers.dev/usage?redirect=1'],
+    ['userinfo', 'https://user@usage-ingest.engineering-e11.workers.dev/usage'],
+    ['unset', undefined],
+  ] as const)('builds no verify endpoint for %s', (_name, url) => {
+    expect(
+      stsCanaryVerifyUrl({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, url)
+    ).toBeNull();
+  });
+
+  it('builds none outside Vercel, which has no STS publish environment', () => {
+    expect(stsCanaryVerifyUrl({}, 'https://usage-ingest.engineering-e11.workers.dev/usage')).toBeNull();
   });
 });

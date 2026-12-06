@@ -75,7 +75,7 @@ function setup(overrides: Partial<Env>) {
         .map(([value]) => JSON.parse(String(value)) as Record<string, unknown>)
     );
   const env = {
-    USAGE_WRITER_URL: 'https://writer.test/api/internal/usage/record',
+    USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
     ...overrides,
   } as Env;
   const sentHeaders = () =>

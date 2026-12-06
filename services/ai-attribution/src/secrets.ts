@@ -6,8 +6,9 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). Both values resolve from `/shared`; services/sts/policy/
- * kilo-ai-attribution.yaml grants both names.
+ * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared` and services/sts/policy/
+ * kilo-ai-attribution.yaml grants it. `AI_ATTRIBUTION_ADMIN_SECRET` has no production reader, so
+ * the policy does not grant it; only the development Secrets Store binding serves it.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
@@ -42,8 +43,5 @@ export async function readAiAttributionSecret(
   }
 
   const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
   return workerSecretsFor(binding).get(name, ctx);
 }

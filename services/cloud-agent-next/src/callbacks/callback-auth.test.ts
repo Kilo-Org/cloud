@@ -127,6 +127,34 @@ describe('callbackAuth', () => {
     }
   );
 
+  it.each([undefined, '', 'legacy'])(
+    'pins production to STS under switch %j',
+    async CALLBACK_SENDER_AUTH_WEB => {
+      const STS = mintBinding();
+      const target = {
+        url: BOT_URL,
+        headers: { 'X-Bot-Callback-Token': 'derived', 'X-Bot-Callback-Proof': 'proof' },
+      };
+
+      expect(
+        await callbackAuth(
+          { ENVIRONMENT: 'production', STS, CALLBACK_SENDER_AUTH_WEB },
+          target
+        )
+      ).toEqual({
+        kind: 'headers',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Bot-Callback-Proof': 'proof',
+          Authorization: `Bearer ${MINTED}`,
+        },
+      });
+      expect(STS.mintTokens).toHaveBeenCalledWith({
+        tokens: [{ audience: 'web', scope: 'web:bot-session.callback' }],
+      });
+    }
+  );
+
   it('does not switch webhook delivery to STS with only the Web switch enabled', async () => {
     const STS = mintBinding();
     const headers = {

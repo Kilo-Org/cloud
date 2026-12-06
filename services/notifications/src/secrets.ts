@@ -110,11 +110,7 @@ export async function readNotificationsSecret(
   if (name === LEGACY_INTERNAL_API_SECRET) {
     throw new SecretUnavailableError('not_granted', { secretName: name });
   }
-  const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
-  }
-  const value = await workerSecretsFor(binding).get(name, ctx);
+  const value = await workerSecretsFor(env.STS).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

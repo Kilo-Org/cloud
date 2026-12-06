@@ -49,7 +49,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'auto-routing',
     feed: true,
     vars: {
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
@@ -59,9 +58,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'auto-routing-benchmark': {
     caller: 'auto-routing-benchmark',
     vars: {
-      ADMIN_CREDENTIAL_ACCEPT: 'sts-only',
-      CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
-      CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
       // Production sends the Gateway's paid case-inference credential from STS; the local
       // STS grant carries only the Web scopes, so the dropped switch keeps the shared
@@ -75,7 +71,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       // wrangler.jsonc declares production at the top level; the local profile must not pin the
       // caller credential to STS (`cloud-agent-next-caller-auth.ts` pins on this value).
       ENVIRONMENT: 'development',
-      BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
       CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
@@ -122,7 +117,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'session-ingest',
     feed: true,
     vars: {
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
       // The local Cloud Agent Next worker sends the same binding props as production; keep the
       // shared-key arm for the remaining local Web callers.
       SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',

@@ -9,6 +9,7 @@ import type * as Client from './aws-setup-client';
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
   stsServiceTokenFrom: jest.fn(),
+  stsCallerToken: jest.fn(),
   stsTokenFailure: () => ({ errorName: 'FixtureMintFailure' }),
 }));
 jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
@@ -37,7 +38,7 @@ function harness(overrides: Record<string, string | undefined> = {}) {
   jest.resetModules();
   const mint = jest.mocked(
     jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
-      .stsServiceToken
+      .stsCallerToken
   );
   mint.mockImplementation(async (_environment, request: ServiceTokenRequest) => request.scope);
   const legacyRead = jest.mocked(

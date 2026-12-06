@@ -271,6 +271,36 @@ describe('scheduled STS canary', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each([
+    ['another environment’s origin', 'https://staging-app.kilo.ai/api/internal/sts-canary'],
+    ['an unrelated origin', 'https://elsewhere.test/api/internal/sts-canary'],
+    ['the documented path with a query', `${WEB_URL}?x=1`],
+  ])('refuses %s before minting', async (_label, url) => {
+    const calls = stubFetch(() => Response.json(PASSING_REPORT));
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sts = binding(issue);
+    await runStsCanary(
+      CONTROLLER,
+      {
+        STS: sts,
+        STS_CANARY_ENABLED: 'true',
+        STS_URL,
+        STS_ENVIRONMENT: 'production',
+        WEB_STS_CANARY_URL: url,
+      },
+      context()
+    );
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(events(info, error)).toEqual([
+      expect.objectContaining({
+        outcome: 'failed',
+        exception_name: 'StsCanaryWebUrlRefused',
+      }),
+    ]);
+  });
+
   it('mints web:sts.canary, calls the web route and logs one succeeded event with each check', async () => {
     const calls = stubFetch(() => Response.json(PASSING_REPORT));
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -280,6 +310,7 @@ describe('scheduled STS canary', () => {
       STS: sts,
       STS_CANARY_ENABLED: 'true',
       STS_URL,
+      STS_ENVIRONMENT: 'production',
       WEB_STS_CANARY_URL: WEB_URL,
       USAGE_WRITER_PROTECTION_BYPASS: 'bypass-value',
     };
@@ -323,6 +354,7 @@ describe('scheduled STS canary', () => {
       STS: sts,
       STS_CANARY_ENABLED: 'true',
       STS_URL,
+      STS_ENVIRONMENT: 'production',
       WEB_STS_CANARY_URL: WEB_URL,
     });
 
@@ -408,6 +440,7 @@ describe('scheduled STS canary', () => {
         STS: binding(issue),
         STS_CANARY_ENABLED: 'true',
         STS_URL,
+        STS_ENVIRONMENT: 'production',
         WEB_STS_CANARY_URL: WEB_URL,
         USAGE_WRITER_PROTECTION_BYPASS: 'bypass-value',
       },

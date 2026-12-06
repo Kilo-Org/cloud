@@ -24,16 +24,6 @@ export function isConfirmedProductionRuntime(): boolean {
   });
 }
 
-/**
- * A credential switch whose sender is live on STS in production (G5-1F). In the confirmed Vercel
- * production deployment it always resolves `sts`, so a stale or missing environment value cannot
- * return it to the shared secret. Staging, previews and local development keep the configured
- * switch, so they still exercise the rollback.
- */
-function productionPinnedSenderAuth(value: string | undefined): string | undefined {
-  return isConfirmedVercelProduction(deploymentEnvironment) ? 'sts' : value;
-}
-
 // Config can load before instrumentation registers the secret reader. A confirmed production
 // Gateway reads every enrolled name from the bundle at request time, so its module-scope
 // fallbacks stay empty.
@@ -118,7 +108,6 @@ export function isResourceTokenIssuanceEnabled(family: ResourceTokenFamily): boo
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
-export const CODE_REVIEW_WORKER_SENDER_AUTH = getEnvVariable('CODE_REVIEW_WORKER_SENDER_AUTH');
 export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
 export const IMPACT_CAMPAIGN_ID = getEnvVariable('IMPACT_CAMPAIGN_ID') || '';
 export const IMPACT_ADVOCATE_TENANT_ALIAS = getEnvVariable('IMPACT_ADVOCATE_TENANT_ALIAS') || '';
@@ -406,26 +395,20 @@ export const WEBHOOK_AGENT_URL = resolveProductionDefaultedUrl(
 // Model eval ingest Worker
 export const MODEL_EVAL_INGEST_URL = getEnvVariable('MODEL_EVAL_INGEST_URL') || '';
 
-// The credential switch of each web -> Worker `/internal` edge (service-sender-auth.ts): absent,
-// empty or `legacy` sends the internal API secret; `sts` only an STS service token.
-export const SECURITY_SYNC_SENDER_AUTH = getEnvVariable('SECURITY_SYNC_SENDER_AUTH');
-export const SECURITY_AUTO_ANALYSIS_SENDER_AUTH = getEnvVariable(
-  'SECURITY_AUTO_ANALYSIS_SENDER_AUTH'
-);
-export const MODEL_EVAL_INGEST_SENDER_AUTH = getEnvVariable('MODEL_EVAL_INGEST_SENDER_AUTH');
+// The credential switch of the web -> webhook-agent-ingest `/api/*` edge
+// (service-sender-auth.ts): absent, empty or `legacy` sends the internal API secret; `sts` only an
+// STS service token. Confirmed Vercel production always resolves `sts`, whatever the value says.
 export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
-export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
 // The web app's edge to the notifications Worker, live on STS in Vercel production. A stale or
-// missing switch cannot return that deployment to the shared secret.
-export const NOTIFICATIONS_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('NOTIFICATIONS_SENDER_AUTH')
-);
+// missing switch cannot return that deployment to the shared secret:
+// `resolveServiceSenderAuth` pins production itself.
+export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
 // The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
 // registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
-// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build. Vercel
-// production pins it to `sts`.
-export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH')
+// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build. Confirmed
+// Vercel production resolves `sts` there too (`notifications-worker-client.ts`).
+export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
+  'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
 );
 // The web app's post-as-user edge to Kilo Chat (kilo-chat-internal-client.ts): absent, empty or
 // `legacy` sends the internal API secret; `sts` only a `kilo-chat:messages.post-as-user` token.
@@ -433,7 +416,6 @@ export const KILO_CHAT_SENDER_AUTH = getEnvVariable('KILO_CHAT_SENDER_AUTH');
 
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';
-export const SESSION_INGEST_SENDER_AUTH = getEnvVariable('SESSION_INGEST_SENDER_AUTH');
 export const SESSION_INGEST_WEB_ROUTES_SENDER_AUTH = getEnvVariable(
   'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH'
 );
@@ -448,11 +430,10 @@ export const AUTO_ROUTING_DECISION_SECRET = gatewaySecretEnvFallback(
 );
 
 // Auto routing benchmark worker
-// The Benchmark Worker's `/internal/case-admit` accepts only an STS `case-inference` token in
-// production, so the gateway pins its sender there; staging, previews and local development keep
-// the configured switch for the rollback.
-export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH')
+// The Benchmark Worker's `/internal/case-admit` accepts only an STS `case-inference` token, so the
+// gateway's sender resolves `sts` everywhere (`resolveServiceSenderAuth` pins production).
+export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = getEnvVariable(
+  'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH'
 );
 export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
   'https://auto-routing-benchmark.kiloapps.io';
@@ -461,24 +442,6 @@ export const AUTO_ROUTING_BENCHMARK_WORKER_URL = resolveProductionDefaultedUrl(
   AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   deploymentEnvironment
 );
-// The credential switches of the auto-routing and benchmark Worker senders
-// (ai-gateway/auto-routing-sender.ts), one per sender app and edge: absent, empty or `legacy`
-// sends the internal secret; `sts` an STS service token. `kilocode-ai-gateway` reads only
-// AUTO_ROUTING_DECIDE_SENDER_AUTH and GATEWAY_ROUTING_TABLES_SENDER_AUTH
-// (ai-gateway/auto-routing-gateway-sender.ts); `kilocode-app` only the other three
-// (apps/web/src/lib/auto-routing-sender.ts). Vercel production pins the gateway's two to `sts`.
-export const AUTO_ROUTING_DECIDE_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('AUTO_ROUTING_DECIDE_SENDER_AUTH')
-);
-export const GATEWAY_ROUTING_TABLES_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('GATEWAY_ROUTING_TABLES_SENDER_AUTH')
-);
-export const AUTO_ROUTING_ADMIN_SENDER_AUTH = getEnvVariable('AUTO_ROUTING_ADMIN_SENDER_AUTH');
-export const AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH = getEnvVariable(
-  'AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH'
-);
-export const WEB_ROUTING_TABLES_SENDER_AUTH = getEnvVariable('WEB_ROUTING_TABLES_SENDER_AUTH');
-
 // Security Agent sync Worker command ingress
 export const SECURITY_SYNC_WORKER_URL = getEnvVariable('SECURITY_SYNC_WORKER_URL') || '';
 // Security Agent auto-analysis Worker command ingress
@@ -487,22 +450,16 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
 
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-// o11y accepts only STS, so both switches are pinned to `sts` in Vercel production.
-export const O11Y_API_METRICS_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('O11Y_API_METRICS_SENDER_AUTH')
-);
-export const O11Y_ALERTING_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('O11Y_ALERTING_SENDER_AUTH')
-);
+// o11y accepts only STS, so both switches resolve `sts` in Vercel production.
+export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
+export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
 // The only proxy origin that may receive an STS service token. Unset or another origin
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');
-// The credential for AI Gateway's US-region usage handoffs: unset, empty or `legacy`
-// sends the internal secret; `sts` sends a service token. The receiving usage-record routes are
-// STS-only in production, so the gateway pins its sender there.
-export const WEB_INTERNAL_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('WEB_INTERNAL_SENDER_AUTH')
-);
+// The credential for AI Gateway's US-region usage handoffs: unset, empty or `legacy` sends the
+// internal secret; `sts` sends a service token. Confirmed Vercel production resolves `sts` itself
+// (`web-internal-sts.ts`), so the value governs the other deployments only.
+export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
 
 /**
  * Binary session-bound MFA step-up switch.

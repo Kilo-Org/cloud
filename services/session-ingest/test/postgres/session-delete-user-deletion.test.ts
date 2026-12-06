@@ -381,7 +381,6 @@ it('authorizes only the claimed erasure subject and cleans up an absent owned le
         {
           ...boundEnv(),
           STS_ENVIRONMENT: 'production',
-          STS_RESOURCE_ORIGIN: 'http://localhost:8800',
           SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: enabled ? 'sts-only' : undefined,
         }
       );

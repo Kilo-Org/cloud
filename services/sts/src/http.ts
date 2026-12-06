@@ -61,6 +61,7 @@ import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
 import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
 import {
   IdentityVerifier,
+  attestationExpired,
   type DeniedReason,
   type GithubRun,
   type IdentityProvider,
@@ -160,21 +161,38 @@ export function mintResponse(result: MintResult): Response {
   return new Response(JSON.stringify(result), { status, headers });
 }
 
+/** A route's body read deadline: a stalled upload is refused instead of holding the request. */
+const BODY_READ_TIMEOUT_MS = 5_000;
+
+/** Why a body read did not produce a document, or the document's text. */
+type BodyReadResult =
+  | { status: 'ok'; text: string }
+  | { status: 'too_large' }
+  | { status: 'timed_out' };
+
 /**
  * Reads a request body up to `limit` bytes and stops reading past it, so a chunked body with no
- * Content-Length cannot make the isolate buffer it. Returns null past the limit.
+ * Content-Length cannot make the isolate buffer it. Bounded by `timeoutMs`: a body that has not
+ * finished arriving by then is cancelled and reported as `timed_out`.
  */
-export async function readCappedText(request: Request, limit: number): Promise<string | null> {
+export async function readCappedText(
+  request: Request,
+  limit: number,
+  timeoutMs = BODY_READ_TIMEOUT_MS
+): Promise<BodyReadResult> {
   const declared = Number(request.headers.get('content-length') ?? '0');
   if (declared > limit) {
     await request.body?.cancel();
-    return null;
+    return { status: 'too_large' };
   }
-  if (request.body === null) return '';
+  if (request.body === null) return { status: 'ok', text: '' };
   const decoder = new TextDecoder();
   let total = 0;
   let text = '';
   let tooLarge = false;
+  // Aborting the pipe cancels the request body, so a stalled upload stops consuming the request.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), timeoutMs);
   try {
     await request.body.pipeTo(
       new WritableStream<Uint8Array>({
@@ -187,13 +205,17 @@ export async function readCappedText(request: Request, limit: number): Promise<s
           }
           text += decoder.decode(chunk, { stream: true });
         },
-      })
+      }),
+      { signal: timeout.signal }
     );
   } catch (error) {
-    if (tooLarge) return null;
+    if (tooLarge) return { status: 'too_large' };
+    if (timeout.signal.aborted) return { status: 'timed_out' };
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  return text + decoder.decode();
+  return { status: 'ok', text: text + decoder.decode() };
 }
 
 /**
@@ -650,18 +672,41 @@ async function oidcRoute<Body, Result>(
     claims: { provider: outcome.provider },
   };
 
-  const text = await readCappedText(request, route.maxBodyBytes);
-  if (text === null) {
+  const body = await readCappedText(request, route.maxBodyBytes);
+  if (body.status === 'timed_out') {
+    // The body never finished arriving: the caller may retry the whole request.
+    console.warn(`sts: ${route.route} request refused: body read timed out`, {
+      stage: 'body',
+      outcome: 'timed_out',
+    });
+    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
+  }
+  if (body.status === 'too_large') {
     return route.tooLargeResponse === undefined
       ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
       : route.tooLargeResponse();
   }
+  // The attestation may have aged out while the body arrived (a slow upload): recheck with the
+  // verifier's clock tolerance before a CI credential starts its own request clock.
+  if (attestationExpired(caller.attestationExp, Math.floor(Date.now() / 1000))) {
+    console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
+      stage: 'attestation',
+      outcome: 'expired',
+      environment: config.environment,
+    });
+    route.denyIdentity(
+      { workload: caller.workload, claims: caller.claims },
+      'identity_rejected',
+      waitUntil
+    );
+    return respond({ status: 'denied', reason: 'identity_rejected' });
+  }
   if (route.readBody !== undefined) {
-    const parsed = route.readBody(text);
+    const parsed = route.readBody(body.text);
     if (parsed.status !== 'ok') return respond(parsed);
     return respond(await route.serve(caller, parsed.body, waitUntil));
   }
-  const parsed = jsonBody(text, route.emptyBodyIsObject ?? false);
+  const parsed = jsonBody(body.text, route.emptyBodyIsObject ?? false);
   if (parsed.status !== 'ok') return respond(parsed);
   return respond(await route.serve(caller, parsed.body, waitUntil));
 }
@@ -686,10 +731,13 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
     return jsonResponse({ error: 'invalid_signature' }, 401, 'no-store');
   }
   const body = await readCappedText(request, WEBHOOK_MAX_BODY_BYTES);
-  if (body === null) return jsonResponse({ error: 'too_large' }, 413, 'no-store');
+  if (body.status === 'timed_out') {
+    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
+  }
+  if (body.status === 'too_large') return jsonResponse({ error: 'too_large' }, 413, 'no-store');
   let outcome: WebhookOutcome;
   try {
-    outcome = await webhookGate(config).verify(body, signature, {
+    outcome = await webhookGate(config).verify(body.text, signature, {
       loadSecret: () =>
         withDORetry(
           () => getRefresherStub(env, config),

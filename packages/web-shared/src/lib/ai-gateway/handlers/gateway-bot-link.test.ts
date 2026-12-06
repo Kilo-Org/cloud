@@ -84,8 +84,8 @@ it('never consults an override origin in production mode', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: 'production',
-    VERCEL_ENV: undefined,
-    VERCEL_TARGET_ENV: undefined,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
   });
   jest.mocked(stsServiceTokenWithin).mockResolvedValue('validator-test-token');
   const fetched: string[] = [];
@@ -106,6 +106,40 @@ it('never consults an override origin in production mode', async () => {
     };
     expect(await validateGatewayBotLink(link)).toBe(true);
     expect(fetched).toEqual(['https://app.kilo.ai/api/internal/work-grants/validate-bot-link']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.restore();
+  }
+});
+
+it('sends a Vercel preview nothing: a staging token never reaches the production origin', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
+  jest.mocked(stsServiceTokenWithin).mockResolvedValue('validator-test-token');
+  const fetched: string[] = [];
+  const fetchMock = jest.fn(async (url: string | URL) => {
+    fetched.push(String(url));
+    return new Response(JSON.stringify({ valid: true }), { status: 200 });
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchMock as typeof fetch;
+  mockAppUrl = 'https://override.example.test';
+  try {
+    const link: GatewayBotLink = {
+      subject: 'linked-account',
+      purpose: 'slack-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    };
+    expect(await validateGatewayBotLink(link)).toBeNull();
+    expect(fetched).toEqual([]);
+    expect(jest.mocked(stsServiceTokenWithin)).not.toHaveBeenCalled();
   } finally {
     globalThis.fetch = originalFetch;
     env.restore();

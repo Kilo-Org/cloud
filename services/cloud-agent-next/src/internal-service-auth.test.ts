@@ -206,16 +206,19 @@ describe('contracts', () => {
           'security-auto-analysis',
           'cloudflare-webhook-agent-ingest',
         ],
+        localWorkloads: ['dev-stack'],
       },
       updateSession: {
         scope: 'cloud-agent-next:session.update',
         workloads: ['kilo-code-review-worker'],
+        localWorkloads: ['dev-stack'],
       },
       cleanupSession: { scope: 'cloud-agent-next:session.cleanup', workloads: ['web'] },
     });
     expect(BALANCE_BYPASS).toEqual({
       scope: 'cloud-agent-next:balance.bypass',
       workloads: ['web', 'kilo-code-review-worker'],
+      localWorkloads: ['dev-stack'],
     });
   });
 });

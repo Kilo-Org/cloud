@@ -1,4 +1,4 @@
-import { SELF, runInDurableObject } from 'cloudflare:test';
+import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
@@ -8,9 +8,11 @@ import {
   bundleResponse,
   dbMigrationLeaseResponse,
   deployTokenResponse,
+  handleRequest,
   mintResponse,
   readCappedText,
 } from '../../src/http';
+import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { installManager, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
@@ -94,6 +96,43 @@ describe('bundle HTTP route', () => {
     });
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ status: 'denied', reason: 'unknown_workload' });
+  });
+
+  it('refuses a request whose attestation expires while the body is read', async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const exp = Math.floor(start / 1000);
+    vi.spyOn(IdentityVerifier.prototype, 'verify').mockResolvedValue({
+      status: 'verified',
+      workload: 'web',
+      provider: 'vercel',
+      attestationExp: exp,
+      attestationIat: exp,
+      run: null,
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{}'));
+        // The upload itself outlived the attestation: past `exp` plus the verifier's tolerance.
+        now.mockReturnValue(start + 61_000);
+        controller.close();
+      },
+    });
+
+    const response = await handleRequest(
+      new Request(`${config.issuer}/v1/bundle`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer verified-by-the-spy' },
+        body,
+      }),
+      env,
+      createExecutionContext()
+    );
+
+    // The same refusal a verification one minute later would give, before any bundle work.
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
   });
 
   it('recognizes a Vercel team slug issuer that no policy names and refuses the team id form', async () => {
@@ -197,13 +236,31 @@ describe('request body limits', () => {
       body: chunkedBody(1_000, 16 * 1024),
     });
     expect(request.headers.get('content-length')).toBeNull();
-    expect(await readCappedText(request, 64 * 1024)).toBeNull();
+    expect(await readCappedText(request, 64 * 1024)).toEqual({ status: 'too_large' });
 
     const small = new Request('https://sts.test/manager-webhook', {
       method: 'POST',
       body: chunkedBody(2, 1024),
     });
-    expect(await readCappedText(small, 64 * 1024)).toBe('a'.repeat(2048));
+    expect(await readCappedText(small, 64 * 1024)).toEqual({
+      status: 'ok',
+      text: 'a'.repeat(2048),
+    });
+  });
+
+  it('cancels a body that does not finish arriving before the deadline', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues and never closes: the upload stalls with the request open.
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const request = new Request('https://sts.test/manager-webhook', { method: 'POST', body });
+    expect(await readCappedText(request, 64 * 1024, 20)).toEqual({ status: 'timed_out' });
+    expect(cancelled).toBe(true);
   });
 
   it('answers 413 to an oversized chunked webhook without a Content-Length', async () => {

@@ -58,17 +58,18 @@ const receiverConfig = {
 export const internalReceiver = createInternalServiceReceiver({
   ...receiverConfig,
   routes: [API_ROUTE],
+  resourceOrigins: { production: 'https://hooks.kilosessions.ai' },
+  localOrigin: 'http://localhost:8793',
 });
 
 /**
- * The root metadata document: the internal API's scope, and the execution callback's alongside it
- * once the callback receiver admits STS. Both are protected resources of this Worker's origin.
+ * The root metadata document's scopes: the internal API's, and the execution callback's alongside
+ * it once the callback route admits STS. Both are protected resources of this Worker's origin.
  */
-export const discoveryReceiver = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [API_ROUTE],
-  extraScopes: [STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK.scope],
-});
+export const DISCOVERY_SCOPES = [
+  API_ROUTE.scope,
+  STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK.scope,
+] as const;
 
 async function developmentRefusal(c: Context<HonoContext>): Promise<Response | null> {
   const given = c.req.header(API_ROUTE.legacyHeader) ?? null;

@@ -13,14 +13,17 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
-  SESSION_SYNC_WORKER_URL: 'https://test-sync.example.com',
+  // The erase route admits only STS, so a local test run targets the loopback Worker the
+  // development token goes to.
+  SESSION_SYNC_WORKER_URL: 'http://127.0.0.1:8820',
 }));
 
-jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-  serviceSenderToken: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsCallerToken: jest.fn(),
 }));
 
-import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
@@ -52,7 +55,7 @@ import { handleCliV2Sessions } from '@/lib/user/deletion-queue/handlers/cli-v2';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const INGEST_BASE = 'https://test-ingest.example.com/api/session/';
-const SYNC_BASE = 'https://test-sync.example.com/internal/users/';
+const SYNC_BASE = 'http://127.0.0.1:8820/internal/users/';
 const SYNC_ERASURE_PROGRESS = { provider_ref: 'session-sync:accepted' };
 const boundedTokenFlag = 'BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED';
 const originalBoundedTokenFlag = process.env[boundedTokenFlag];
@@ -94,14 +97,11 @@ describe('handleCliV2Sessions', () => {
         SESSION_INGEST_WORKER_URL_FOR_TEST: SESSION_INGEST_PRODUCTION_ORIGIN,
       });
       const fixtureBearer = 'synthetic-workload-assertion';
-      const mint = jest.mocked(serviceSenderToken).mockReset();
+      const mint = jest.mocked(stsCallerToken).mockReset();
       if (scenario === 'mint-failed') {
-        mint.mockResolvedValueOnce({
-          kind: 'failed',
-          failure: { errorName: 'FixtureMintFailure' },
-        });
+        mint.mockRejectedValueOnce(new Error('FixtureMintFailure'));
       } else if (scenario === 'authorized') {
-        mint.mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
+        mint.mockResolvedValueOnce(fixtureBearer);
       }
       const user = await insertTestUser();
       const sessionId = newSessionId('scoped-delete');
@@ -189,8 +189,8 @@ describe('handleCliV2Sessions', () => {
       const sessionId = newSessionId(`pinned-${mode ?? 'unset'}`);
       await insertSession(user.id, sessionId);
       const fixtureBearer = `synthetic-workload-assertion-${mode ?? 'unset'}`;
-      const mint = jest.mocked(serviceSenderToken).mockReset();
-      mint.mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
+      const mint = jest.mocked(stsCallerToken).mockReset();
+      mint.mockResolvedValueOnce(fixtureBearer);
       mockDeletionFetch(async () => {
         await deleteSessionRow(user.id, sessionId);
         return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
@@ -224,7 +224,7 @@ describe('handleCliV2Sessions', () => {
     const user = await insertTestUser();
     const sessionId = newSessionId('untrusted-origin');
     await insertSession(user.id, sessionId);
-    const mint = jest.mocked(serviceSenderToken).mockReset();
+    const mint = jest.mocked(stsCallerToken).mockReset();
     const fetchSpy = mockDeletionFetch();
 
     await expect(
@@ -305,6 +305,7 @@ describe('handleCliV2Sessions', () => {
   });
 
   it('requests erasure when the user has no CLI v2 sessions', async () => {
+    const mint = jest.mocked(stsCallerToken).mockReset().mockResolvedValueOnce('session-sync-token');
     const user = await insertTestUser({ id: `oauth/sync-${crypto.randomUUID()}` });
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const outcome = await handleCliV2Sessions({
@@ -318,12 +319,14 @@ describe('handleCliV2Sessions', () => {
       `${SYNC_BASE}${encodeURIComponent(user.id)}/erase`,
       expect.objectContaining({
         method: 'POST',
-        headers: {
-          'X-Internal-Secret': 'session-sync-test-secret',
-        },
+        headers: { Authorization: 'Bearer session-sync-token' },
         signal: expect.any(AbortSignal),
       })
     );
+    expect(mint).toHaveBeenCalledWith('development', {
+      audience: 'session-sync',
+      scope: 'session-sync:internal.call',
+    });
   });
 
   it('deletes a parent after its children across batches in one claim', async () => {

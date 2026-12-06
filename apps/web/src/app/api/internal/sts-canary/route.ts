@@ -1,14 +1,12 @@
 import { NextResponse, after } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getCache } from '@vercel/functions';
-import { STS_CANARY_VERIFY_PATH } from '@kilocode/sts-contracts';
 import { createHttpServiceTokens } from '@kilocode/service-token-client';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { STS_URL, USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
-import { usageIngestSiblingUrl } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
-import { createStsCanaryHandler } from '@/lib/sts-canary';
+import { createStsCanaryHandler, stsCanaryVerifyUrl } from '@/lib/sts-canary';
 import { resolveStsCanaryDiscovery } from '@/lib/sts-canary-metadata';
 
 /**
@@ -48,9 +46,11 @@ function heldTokensKey(): string | null {
  */
 function canaryHandler(): ((request: Request) => Promise<Response>) | null {
   if (handler !== null) return handler;
-  const verifyUrl = usageIngestSiblingUrl(USAGE_INGEST_URL, STS_CANARY_VERIFY_PATH);
+  // The destination is pinned to this deployment's own STS publish origin, so a
+  // `USAGE_INGEST_URL` of another environment or host builds no handler.
+  const verifyUrl = stsCanaryVerifyUrl(process.env, USAGE_INGEST_URL);
   const discovery = resolveStsCanaryDiscovery(APP_URL, STS_URL);
-  if (verifyUrl === undefined || discovery === null) return null;
+  if (verifyUrl === null || discovery === null) return null;
   const { environment, metadataUrl } = discovery;
   const waitUntil = (promise: Promise<unknown>) => after(promise);
   try {

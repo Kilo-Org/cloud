@@ -9,7 +9,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
-  APP_URL: 'https://app.example.com',
+  APP_URL: 'https://staging-app.kilo.ai',
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
@@ -39,6 +39,7 @@ import {
   webInternalSenderMode,
 } from './web-internal-sts';
 
+const STAGING_WEB_ORIGIN = 'https://staging-app.kilo.ai';
 const mockSenderAuth: { value: string | undefined } = { value: undefined };
 const mintedToken = jest.mocked(stsServiceToken);
 const mintedWithin = jest.mocked(stsServiceTokenWithin);
@@ -142,6 +143,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         tokenWait: 1_000,
       })
     ).resolves.toEqual({
@@ -158,6 +160,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         tokenWait: 1_000,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'secret_missing' });
@@ -168,6 +171,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -186,6 +190,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 60_000,
       })
@@ -208,6 +213,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -226,6 +232,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -244,6 +251,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         tokenWait: 1_000,
       })
     ).resolves.toEqual({
@@ -259,6 +267,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'dual',
         tokenWait: 1_000,
       })
@@ -279,6 +288,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -298,6 +308,7 @@ describe('webInternalSenderCredential', () => {
     await expect(
       webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
         legacySecret: secretRead,
+        url: STAGING_WEB_ORIGIN,
         auth: 'sts',
         tokenWait: 1_000,
       })
@@ -393,7 +404,7 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
       recordEnkryptUsageInPrimaryRegion({ id } as unknown as EnkryptUsageWriteInput)
     ).resolves.toBe(true);
     expect(fetchMock.mock.calls[0]?.[0]).toEqual(
-      new URL('https://app.example.com/api/internal/enkrypt-usage/record')
+      new URL('https://staging-app.kilo.ai/api/internal/enkrypt-usage/record')
     );
     expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_USAGE_RECORD_REGION_HANDOFF);
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-handoff-token');
@@ -458,5 +469,111 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(mintedToken).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('the handoff origin pin', () => {
+  it('refuses a staging token to an origin that is not the staging web app, before any mint', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+        legacySecret: secretRead,
+        auth: 'sts',
+        url: 'https://app.example.com',
+        tokenWait: 1_000,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    expect(mintedToken).not.toHaveBeenCalled();
+    expect(mintedWithin).not.toHaveBeenCalled();
+    expect(secretRead).not.toHaveBeenCalled();
+  });
+
+  it('refuses a URL whose userinfo or query names another target', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const url of [
+      'https://user@staging-app.kilo.ai',
+      'https://staging-app.kilo.ai?next=https://elsewhere.test',
+      'https://staging-app.kilo.ai#fragment',
+    ]) {
+      await expect(
+        webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+          legacySecret: secretRead,
+          auth: 'sts',
+          url,
+          tokenWait: 1_000,
+        })
+      ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    }
+    expect(mintedToken).not.toHaveBeenCalled();
+  });
+
+  it('pins a confirmed production deployment to production STS and the production origin', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mintedToken.mockResolvedValue('sts-token');
+    await expect(
+      webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+        legacySecret: secretRead,
+        // A stale switch cannot return confirmed production to the shared secret.
+        auth: 'legacy',
+        url: 'https://app.kilo.ai',
+        tokenWait: 1_000,
+      })
+    ).resolves.toEqual({ kind: 'ready', header: 'authorization', value: 'Bearer sts-token' });
+    expect(mintedWithin).toHaveBeenCalledWith('production', STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+      timeoutMs: 1_000,
+    });
+    expect(secretRead).not.toHaveBeenCalled();
+  });
+
+  it('refuses the production staging origin and a non-canonical production host', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    for (const url of ['https://staging-app.kilo.ai', 'https://app.kilo.ai.evil.test']) {
+      await expect(
+        webInternalSenderCredential(STS_WEB_USAGE_RECORD_REGION_HANDOFF, {
+          legacySecret: secretRead,
+          auth: 'sts',
+          url,
+          tokenWait: 1_000,
+        })
+      ).resolves.toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    }
+    expect(mintedToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('the region handoffs never follow a redirect', () => {
+  beforeEach(() => {
+    mockSenderAuth.value = 'sts';
+    mintedToken.mockResolvedValue('sts-handoff-token');
+  });
+
+  it('the usage-record handoff sets redirect error', async () => {
+    const usageId = randomUUID();
+    fetchMock.mockResolvedValue(
+      Response.json({
+        status: 'recorded',
+        result: { usageId, createdAt: '2026-01-01T00:00:00.000Z', newMicrodollarsUsed: 1 },
+      })
+    );
+    await recordUsageInPrimaryRegion({
+      core: { id: usageId },
+      metadata: {},
+      prior_microdollar_usage: 0,
+      posthog_distinct_id: null,
+    } as unknown as UsageRecordRequest);
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('error');
+  });
+
+  it('the Enkrypt usage handoff sets redirect error', async () => {
+    const id = randomUUID();
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', usageId: id }));
+    await expect(
+      recordEnkryptUsageInPrimaryRegion({ id } as unknown as EnkryptUsageWriteInput)
+    ).resolves.toBe(true);
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe('error');
   });
 });

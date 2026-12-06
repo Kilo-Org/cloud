@@ -320,7 +320,8 @@ describe('refreshHostedWorkspacePullRequest', () => {
       expect(vi.mocked(stsSender.readStsToken)).toHaveBeenLastCalledWith(
         STS,
         WEB_HOSTED_WORKSPACE_PR_REFRESH,
-        executionCtx
+        executionCtx,
+        { signal: undefined }
       );
       expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
         'content-type': 'application/json',

@@ -7,11 +7,7 @@ import {
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
   STS_SESSION_SYNC_INTERNAL_CALL,
 } from '@kilocode/sts-contracts';
-import {
-  SESSION_INGEST_WORKER_URL,
-  SESSION_SYNC_SENDER_AUTH,
-} from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -43,14 +39,13 @@ const SESSION_SYNC_ERASURE_ACCEPTED = 'session-sync:accepted';
 const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 
 /**
- * `SESSION_SYNC_SENDER_AUTH` (`service-sender-auth.ts`), the credential of Session Sync's
- * `POST /internal/users/:userID/erase`: Vercel production always sends only a
- * `session-sync:internal.call` STS token, never following a redirect. The switch governs the other
- * deployments only: `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also
- * when unset), and explicit `sts` sends the token.
+ * The credential of Session Sync's `POST /internal/users/:userID/erase`. The route admits only a
+ * `session-sync:internal.call` STS token in every environment, so this sender always resolves
+ * `sts`: production mints from production STS for its own origin only, and a local development run
+ * from the loopback STS to the loopback Worker. A token never follows a redirect.
  */
 const sessionSyncSender = resolveServiceSenderAuth({
-  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : SESSION_SYNC_SENDER_AUTH,
+  auth: 'sts',
   url: SESSION_SYNC_WORKER_URL,
   productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
   runtime: process.env,
@@ -208,7 +203,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   // needs attention rather than retries.
   if (sessionSyncSender.kind === 'refused') {
     console.error('session sync user erase: invalid sender configuration; request refused', {
-      variable: 'SESSION_SYNC_SENDER_AUTH',
+      variable: 'session sync user erase sender',
       reason: sessionSyncSender.reason,
     });
     return configurationMissing();
@@ -224,14 +219,6 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     runtime: process.env,
   });
   if (leafErasureSender.kind === 'refused') return configurationMissing();
-  // Under `legacy` the erase call's secret is required up front, as before.
-  let internalApiSecret = '';
-  if (sessionSyncSender.kind === 'legacy') {
-    internalApiSecret = await readInternalApiSecret();
-    if (!internalApiSecret) {
-      return configurationMissing();
-    }
-  }
 
   let progress = step.progress_json;
   const stop = continueIfLowTime(context, progress);
@@ -241,10 +228,11 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     // No token throws before anything is sent; the runner retries the step.
     const credential = await serviceSenderHeaders({
       sender: sessionSyncSender,
-      variable: 'SESSION_SYNC_SENDER_AUTH',
+      variable: 'session sync user erase sender',
       label: 'session sync user erase',
       request: STS_SESSION_SYNC_INTERNAL_CALL,
-      legacyHeaders: async () => ({ 'X-Internal-Secret': internalApiSecret }),
+      // Unreachable: the Session Sync erase route admits only STS and has no legacy arm.
+      legacyHeaders: async () => ({}),
     });
     const init: RequestInit = { method: 'POST', headers: credential };
     if (sessionSyncSender.kind === 'sts') init.redirect = 'error';

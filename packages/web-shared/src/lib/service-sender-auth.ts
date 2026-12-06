@@ -1,21 +1,28 @@
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
-import type { ServiceSenderStsEnvironment, ServiceSenderToken } from './service-sender-sts';
+import type { StsTokenFailure } from './sts-service-tokens';
 
 /**
  * The credential switch of a web sender to a Kilo service whose receiver has no staging STS
- * deployment (D59; rollback is the switch back to `legacy`). Exact lowercase values:
+ * deployment (D59). Exact lowercase values:
  * - unset, empty or `legacy`: the edge's shared credential, exactly as before the switch existed;
  * - `sts`: only an STS service token in `Authorization: Bearer`, never the shared credential and no
  *   return to it when the mint or the request fails. Vercel production mints from production STS
  *   and a process outside Vercel (local development) from its loopback STS. The staging custom
  *   environment and previews refuse `sts`, since no receiver verifies staging STS tokens.
- * Any other value is refused: nothing is sent.
+ * Any other value is refused: nothing is sent. Confirmed Vercel production always resolves `sts`,
+ * so no switch value can return it to the shared credential there.
  *
- * This module imports only the shared switch schema, so a `legacy` deployment never loads the
- * token client's Vercel OIDC exchange; `service-sender-sts.ts` holds the reads and is imported
- * only for an STS send.
+ * This module imports only the shared switch schema and types, so a `legacy` deployment never
+ * loads the token client's Vercel OIDC exchange; `sts-service-tokens.ts` holds the reads and is
+ * imported only for an STS send.
  */
+
+export type ServiceSenderStsEnvironment = 'production' | 'development';
+
+export type ServiceSenderToken =
+  | { kind: 'token'; token: string }
+  | { kind: 'failed'; failure: StsTokenFailure };
 
 /** The deployment's runtime variables; `process.env` itself in production. */
 export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
@@ -107,17 +114,25 @@ function isProductionOriginUrl(url: string, origin: string): boolean {
   );
 }
 
-/** Resolves one sender's switch once, from its configured value, its receiver URL and the runtime. */
+/**
+ * Resolves one sender's switch once, from its configured value, its receiver URL and the runtime.
+ * Confirmed Vercel production always resolves `sts`: a stale, missing or misspelled switch cannot
+ * return that deployment to the shared credential. `webOnly` refuses `sts` outside the web build
+ * for a scope STS grants only to the `web` workload.
+ */
 export function resolveServiceSenderAuth(config: {
   auth: string | undefined;
   url: string;
   productionOrigin?: string;
   runtime: VercelRuntime;
+  webOnly?: boolean;
 }): ServiceSenderAuth {
-  const auth = SenderAuthSchema.safeParse(config.auth);
+  const environment = stsEnvironmentOf(config.runtime);
+  const auth = SenderAuthSchema.safeParse(
+    environment === 'production' ? 'sts' : config.auth
+  );
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
-  const environment = stsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
   const origin = environment === 'production' ? config.productionOrigin : undefined;
   const allowed =
@@ -125,6 +140,9 @@ export function resolveServiceSenderAuth(config: {
       ? urlCarriesToken(config.url, environment)
       : isProductionOriginUrl(config.url, origin);
   if (!allowed) return { kind: 'refused', reason: 'insecure_url' };
+  if (config.webOnly === true && !isWebStsWorkload()) {
+    return { kind: 'refused', reason: 'not_web_workload' };
+  }
   return { kind: 'sts', environment };
 }
 
@@ -172,13 +190,22 @@ export async function serviceSenderHeaders(config: {
     case 'sts': {
       // A dynamic import on purpose (as in o11y-client.ts): a `legacy` deployment never evaluates
       // the token client or the Vercel OIDC exchange, which a static import would load.
-      const read = await import('./service-sender-sts').then(
-        ({ serviceSenderToken }) => serviceSenderToken(sender.environment, config.request),
-        (error: unknown): ServiceSenderToken => ({
-          kind: 'failed',
-          failure: { errorName: error instanceof Error ? error.name : typeof error },
-        })
-      );
+      const read = await import('./sts-service-tokens')
+        .then(({ stsCallerToken, stsTokenFailure }) =>
+          stsCallerToken(sender.environment, config.request).then(
+            (token): ServiceSenderToken => ({ kind: 'token', token }),
+            (error: unknown): ServiceSenderToken => ({
+              kind: 'failed',
+              failure: stsTokenFailure(error),
+            })
+          )
+        )
+        .catch(
+          (error: unknown): ServiceSenderToken => ({
+            kind: 'failed',
+            failure: { errorName: error instanceof Error ? error.name : typeof error },
+          })
+        );
       if (read.kind === 'failed') {
         console.error(`${config.label}: no STS token; request refused`, {
           variable: config.variable,

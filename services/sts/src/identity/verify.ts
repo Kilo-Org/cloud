@@ -64,6 +64,15 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 /** Every supported provider signs workload tokens with RS256. */
 const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
+
+/**
+ * Whether an attestation's `exp` has passed by more than the clock tolerance `jwtVerify` allows:
+ * a route that rechecks a verified token after an await refuses exactly when a new verification
+ * would have failed.
+ */
+export function attestationExpired(attestationExp: number, nowSeconds: number): boolean {
+  return nowSeconds > attestationExp + CLOCK_TOLERANCE_SECONDS;
+}
 /** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
 const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 

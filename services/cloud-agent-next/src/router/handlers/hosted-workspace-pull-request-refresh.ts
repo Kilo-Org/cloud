@@ -117,6 +117,8 @@ async function requestWorkspacePullRequestRefresh(
   const credential = await webInternalCredential({
     auth: webSenderAuth(env, 'PR_REFRESH_SENDER_AUTH'),
     sts: env.STS,
+    stsIssuer: env.STS_ISSUER,
+    production: env.ENVIRONMENT === 'production',
     url,
     token: WEB_HOSTED_WORKSPACE_PR_REFRESH,
     legacySecret: () => readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx),
@@ -126,7 +128,6 @@ async function requestWorkspacePullRequestRefresh(
     logger
       .withFields({
         credentialReason: credential.reason,
-        ...(credential.deniedReason === undefined ? {} : { deniedReason: credential.deniedReason }),
       })
       .error('hosted workspace PR refresh unavailable: no credential for the web app');
     return { status: 'unavailable', retryAt: null };

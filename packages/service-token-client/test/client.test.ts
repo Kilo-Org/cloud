@@ -463,6 +463,32 @@ describe('denials', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('treats an expiring attestation as transient, keeping the held token and no 60 s cooldown', async () => {
+    const { transport } = scripted(issueAll(), request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'denied',
+        audience,
+        scope,
+        reason: 'attestation_expiring',
+      })),
+    }));
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // 241 s: the renewal is refused because the attestation aged out just before the hop. The
+    // held token keeps serving until its own margin.
+    await vi.advanceTimersByTimeAsync(241_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    // Past the normal backoff, not the 60 s policy cooldown, a read asks STS again for a fresh
+    // attestation: the refusal was transient, never a policy denial.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
   it('a denial drops a held token', async () => {
     const { transport } = scripted(issueAll(), request => ({
       status: 'ok',

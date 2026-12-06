@@ -46,19 +46,22 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 const SECRET = 'legacy-internal-secret';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
-/** Edges whose production receiver is STS-only: Vercel production ignores their switch. */
+/** Edges whose receiver admits only STS in every environment: they have no switch left. */
+const ALWAYS_STS: Record<string, true> = {
+  'security sync sender': true,
+  'security auto-analysis sender': true,
+  'model eval ingest sender': true,
+  'session sync user erase sender': true,
+};
+/** Edges that still keep a switch: Vercel production ignores theirs. */
 const PRODUCTION_PINNED: Record<string, true> = {
-  SECURITY_SYNC_SENDER_AUTH: true,
-  SECURITY_AUTO_ANALYSIS_SENDER_AUTH: true,
-  MODEL_EVAL_INGEST_SENDER_AUTH: true,
   WEBHOOK_AGENT_INGEST_SENDER_AUTH: true,
-  SESSION_SYNC_SENDER_AUTH: true,
 };
 const URLS = {
   SECURITY_SYNC_WORKER_URL: 'https://security-sync.kilosessions.ai',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.kilosessions.ai',
-  MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.test.example.com',
-  WEBHOOK_AGENT_URL: 'https://hooks.test.example.com',
+  MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.engineering-e11.workers.dev',
+  WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
   SESSION_INGEST_WORKER_URL: SESSION_INGEST_PRODUCTION_ORIGIN,
   SESSION_SYNC_WORKER_URL: 'https://session-sync.kiloapps.io',
@@ -157,7 +160,7 @@ const NOTIFICATIONS_TARGET = { audience: 'notifications', scope: 'notifications:
 const EDGES: Edge[] = [
   {
     name: 'security-sync manual sync',
-    variable: 'SECURITY_SYNC_SENDER_AUTH',
+    variable: 'security sync sender',
     url: `${URLS.SECURITY_SYNC_WORKER_URL}/internal/manual-sync`,
     legacyHeader: 'x-internal-api-key',
     target: { ...SECURITY_SYNC_TARGET, scope: 'security-sync:manual-sync.enqueue' },
@@ -173,7 +176,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'security-sync dismiss finding',
-    variable: 'SECURITY_SYNC_SENDER_AUTH',
+    variable: 'security sync sender',
     url: `${URLS.SECURITY_SYNC_WORKER_URL}/internal/dismiss-finding`,
     legacyHeader: 'x-internal-api-key',
     target: { ...SECURITY_SYNC_TARGET, scope: 'security-sync:dismiss-finding.enqueue' },
@@ -196,7 +199,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'security-auto-analysis manual analysis',
-    variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
+    variable: 'security auto-analysis sender',
     url: `${URLS.SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/manual-analysis-start`,
     legacyHeader: 'x-internal-api-key',
     target: AUTO_ANALYSIS_TARGET,
@@ -214,7 +217,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'security-auto-analysis remediation start',
-    variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
+    variable: 'security auto-analysis sender',
     url: `${URLS.SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/remediation/start`,
     legacyHeader: 'x-internal-api-key',
     target: AUTO_ANALYSIS_TARGET,
@@ -246,7 +249,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'security-auto-analysis remediation cancel',
-    variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
+    variable: 'security auto-analysis sender',
     url: `${URLS.SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/remediation/cancel`,
     legacyHeader: 'x-internal-api-key',
     target: AUTO_ANALYSIS_TARGET,
@@ -267,7 +270,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'security-auto-analysis apply auto-remediation',
-    variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
+    variable: 'security auto-analysis sender',
     url: `${URLS.SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/apply-auto-remediation`,
     legacyHeader: 'x-internal-api-key',
     target: AUTO_ANALYSIS_TARGET,
@@ -285,7 +288,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'model-eval-ingest sync',
-    variable: 'MODEL_EVAL_INGEST_SENDER_AUTH',
+    variable: 'model eval ingest sender',
     url: `${URLS.MODEL_EVAL_INGEST_URL}/internal/sync`,
     legacyHeader: 'x-internal-api-key',
     target: { audience: 'model-eval-ingest', scope: 'model-eval-ingest:internal.call' },
@@ -340,7 +343,7 @@ const EDGES: Edge[] = [
   },
   {
     name: 'session-sync user erase',
-    variable: 'SESSION_SYNC_SENDER_AUTH',
+    variable: 'session sync user erase sender',
     url: `${URLS.SESSION_SYNC_WORKER_URL}/internal/users/${USER_ID}/erase`,
     legacyHeader: 'x-internal-secret',
     target: { audience: 'session-sync', scope: 'session-sync:internal.call' },
@@ -476,7 +479,47 @@ afterEach(() => {
 });
 
 describe.each(EDGES)('$name', edge => {
-  if (PRODUCTION_PINNED[edge.variable] === true) {
+  if (ALWAYS_STS[edge.variable] === true) {
+    test('production pins STS: unset sends only the token and never the secret', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, undefined);
+      await call();
+
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      expect(mockMint.mock.calls[0]?.[0]).toEqual({ tokens: [edge.target] });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [url, init] = mockFetch.mock.calls[0] ?? [];
+      expect(String(url)).toBe(edge.url);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe(`Bearer token:${edge.target.scope}`);
+      expect(headers.has(edge.legacyHeader)).toBe(false);
+      expect(JSON.stringify(init)).not.toContain(SECRET);
+    });
+
+    test('an explicit legacy switch changes nothing in production', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, 'legacy');
+      await call();
+
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
+      expect(headers.get('authorization')).toBe(`Bearer token:${edge.target.scope}`);
+      expect(headers.has(edge.legacyHeader)).toBe(false);
+    });
+
+    test('outside production it sends nothing: neither receiver has a staging deployment', async () => {
+      setRuntime(STAGING);
+      const call = await load(edge, undefined);
+      await edge.expectFailure(call(), 'refused');
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('invalid sender configuration; request refused'),
+        { variable: edge.variable, reason: 'sts_production_only' }
+      );
+    });
+  } else if (PRODUCTION_PINNED[edge.variable] === true) {
     test('production pins STS: unset sends only the token and never the secret', async () => {
       mockFetch.mockImplementation(async () => edge.answer());
       const call = await load(edge, undefined);
@@ -640,24 +683,9 @@ describe.each(EDGES)('$name', edge => {
   }
 });
 
-describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'))(
+describe.each(EDGES.filter(edge => edge.variable === 'security sync sender'))(
   '$name production origin',
   edge => {
-    test('outside production an explicit legacy switch still works at the configured origin', async () => {
-      setRuntime(STAGING);
-      mockFetch.mockImplementation(async () => edge.answer());
-      const call = await load(edge, 'legacy', SECRET, {
-        SECURITY_SYNC_WORKER_URL: 'https://security-sync.test.example.com',
-      });
-      await call();
-
-      expect(mockMint).not.toHaveBeenCalled();
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
-      expect(headers.get(edge.legacyHeader)).toBe(SECRET);
-      expect(headers.has('authorization')).toBe(false);
-    });
-
     test.each([
       ['an unexpected origin', 'https://security-sync.test.example.com'],
       ['a path', `${URLS.SECURITY_SYNC_WORKER_URL}/extra`],
@@ -688,11 +716,11 @@ describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'
 
 describe.each(
   EDGES.filter(edge =>
-    ['SECURITY_AUTO_ANALYSIS_SENDER_AUTH', 'SESSION_SYNC_SENDER_AUTH'].includes(edge.variable)
+    ['security auto-analysis sender', 'session sync user erase sender'].includes(edge.variable)
   )
 )('$name production origin', edge => {
   const variable =
-    edge.variable === 'SESSION_SYNC_SENDER_AUTH'
+    edge.variable === 'session sync user erase sender'
       ? 'SESSION_SYNC_WORKER_URL'
       : 'SECURITY_AUTO_ANALYSIS_WORKER_URL';
   const origin = URLS[variable];

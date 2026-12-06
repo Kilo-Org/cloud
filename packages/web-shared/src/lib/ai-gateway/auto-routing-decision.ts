@@ -149,8 +149,7 @@ type DecideCredential = {
 const reportedCredentialFailures = new Set<string>();
 
 /**
- * The decide call's credential (`auto-routing-sender.ts`): the legacy bearer while the gateway's
- * `AUTO_ROUTING_DECIDE_SENDER_AUTH` is `legacy`, or an `auto-routing:decide` STS token under `sts`.
+ * The decide call's credential (`auto-routing-sender.ts`): an `auto-routing:decide` STS token.
  * A held token is a memory read; a cold instance waits for one mint within the decide deadline
  * (`signal`). Without a credential the worker is left uncalled, and `sts` never falls back to the
  * secret.

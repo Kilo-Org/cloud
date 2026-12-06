@@ -182,7 +182,6 @@ export interface Env {
   // `this.env.<secret>` read fails type-checking instead of silently skipping the flag.
   INTERNAL_API_SECRET?: string;
   CALLBACK_TOKEN_SECRET?: string;
-  BACKEND_AUTH_TOKEN?: string;
   SECRETS_SOURCE?: string;
   /**
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry

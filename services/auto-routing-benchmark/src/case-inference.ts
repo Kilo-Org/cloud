@@ -40,8 +40,7 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
-import { senderAuth } from '@kilocode/worker-utils/sts-sender';
-import { resolveWebInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
+import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -242,7 +241,7 @@ export type CaseInferenceDeps = {
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
   /** Present only on the STS sender lane. A null result must not fall back to legacy. */
-  gatewayToken?: () => Promise<string | null>;
+  gatewayToken?: (signal?: AbortSignal) => Promise<string | null>;
   resolvePayer?: CaseInferencePayerResolver;
   /**
    * Retire an attempt that provably made no provider call so another candidate may be
@@ -497,7 +496,11 @@ export async function forwardCaseInference(
   input.signal.throwIfAborted();
   if (budget <= 0) throw new Error('benchmark dispatch deadline expired');
   const serviceToken = deps.gatewayToken
-    ? await withTimeout(deps.gatewayToken(), budget, 'benchmark gateway token deadline expired')
+    ? await withTimeout(
+        deps.gatewayToken(input.signal),
+        budget,
+        'benchmark gateway token deadline expired'
+      )
     : undefined;
   if (serviceToken === null) throw new Error('benchmark gateway service token is unavailable');
   const body = JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown });
@@ -990,7 +993,9 @@ export async function createCaseInferenceDeps(
   // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
   // secret is the one capability verifier; the shared secret survives only as the non-production
   // legacy gateway arm's assignment signing key, which reads nothing in production's `sts` mode.
-  const gatewayMode = senderAuth(env.BENCHMARK_CASE_GATEWAY_AUTH);
+  // Production pins the gateway arm to STS: the wrangler var governs local development only.
+  const gatewayMode =
+    env.STS_ENVIRONMENT === 'production' ? 'sts' : senderAuth(env.BENCHMARK_CASE_GATEWAY_AUTH);
   const internalApiSecret =
     gatewayMode === 'legacy'
       ? await readOptionalAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)
@@ -1192,14 +1197,15 @@ export async function createCaseInferenceDeps(
     ...(gatewayMode === 'legacy'
       ? {}
       : {
-          gatewayToken: async () => {
+          gatewayToken: async signal => {
             if (gatewayMode !== 'sts') return null;
-            const credential = await resolveWebInternalCredential(
-              { WEB_INTERNAL_AUTH: 'sts', STS: env.STS },
+            const read = await readStsToken(
+              env.STS,
               STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
-              async () => undefined
+              ctx,
+              { signal }
             );
-            return credential.kind === 'sts' ? credential.token : null;
+            return read.kind === 'token' ? read.token : null;
           },
         }),
     ...(gatewayMode === 'legacy' && legacySecret === undefined

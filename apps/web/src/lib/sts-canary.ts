@@ -3,6 +3,7 @@ import {
   STS_CANARY_HELD_STORE_TIMEOUT_MS,
   STS_CANARY_RUN_HEADER,
   STS_CANARY_VERIFY_CALL_TIMEOUT_MS,
+  STS_CANARY_VERIFY_PATH,
   STS_DENIED_PROBE,
   STS_DENIED_PROBE_REASON,
   StsCanaryRunIdSchema,
@@ -16,7 +17,24 @@ import {
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokens } from '@kilocode/service-token-client';
 import { failureResponse, type Verifier } from '@kilocode/verify';
+import { stsPublishTarget } from '@kilocode/web-shared/lib/ai-gateway/usage-publish-credential';
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { z } from 'zod';
+
+/**
+ * The usage-ingest verify endpoint this deployment's canary calls: the STS publish origin of its
+ * own environment (`stsPublishTarget`) plus the verify path. A `USAGE_INGEST_URL` that is not that
+ * environment's `/usage` URL character for character names another environment or host, and yields
+ * `null`, so the canary never mints for a destination production does not pin. Local development
+ * has no STS environment and answers `null` too.
+ */
+export function stsCanaryVerifyUrl(
+  runtime: VercelRuntime,
+  usageIngestUrl: string | undefined
+): string | null {
+  const target = stsPublishTarget(runtime, usageIngestUrl);
+  return target === null ? null : `${target.origin}${STS_CANARY_VERIFY_PATH}`;
+}
 
 /**
  * The web side of the STS canary (decision D6c). usage-ingest calls it every 5 minutes with a

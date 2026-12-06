@@ -518,22 +518,24 @@ describe('unconfigured webhook agent worker', () => {
 
 describe('webhook agent client credential in Vercel production', () => {
   const originalEnv = { ...process.env };
+  const originalUrl = mockConfig.WEBHOOK_AGENT_URL;
 
   afterEach(() => {
     process.env = { ...originalEnv };
-    jest.dontMock('@kilocode/web-shared/lib/service-sender-sts');
+    mockConfig.WEBHOOK_AGENT_URL = originalUrl;
+    jest.dontMock('@kilocode/web-shared/lib/sts-service-tokens');
     jest.restoreAllMocks();
   });
 
   it('pins the STS credential even when the switch is unset', async () => {
     jest.resetModules();
-    const mint =
-      jest.fn<
-        (environment: string, request: unknown) => Promise<{ kind: 'token'; token: string }>
-      >();
-    mint.mockResolvedValue({ kind: 'token', token: 'webhook-token' });
-    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-      serviceSenderToken: mint,
+    // Confirmed production sends only to the Worker's own origin.
+    mockConfig.WEBHOOK_AGENT_URL = 'https://hooks.kilosessions.ai';
+    const mint = jest.fn<(environment: string, request: unknown) => Promise<string>>();
+    mint.mockResolvedValue('webhook-token');
+    jest.doMock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+      stsCallerToken: mint,
     }));
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -554,5 +556,18 @@ describe('webhook agent client credential in Vercel production', () => {
     const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
     expect(headers.get('authorization')).toBe('Bearer webhook-token');
     expect(headers.has('x-internal-api-key')).toBe(false);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toMatch(/^https:\/\/hooks\.kilosessions\.ai\//);
+  });
+
+  it('refuses any other configured origin in confirmed production', async () => {
+    jest.resetModules();
+    mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.example.test';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const { getWorkerTrigger: get } = await import('./webhook-agent-client');
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(get(undefined, 'org-id', 'trigger-1')).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

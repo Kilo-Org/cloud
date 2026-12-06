@@ -95,10 +95,10 @@ const SURFACES = [
     dir: 'services/cloud-agent-next',
     evidence: [
       ['services/cloud-agent-next/src/validate-kilo-token.ts', 'helper-call'],
-      // The internal shared-secret comparison and the STS service-token verifier of every
+      // The internal shared-secret comparison and the shared receiver's STS admission for every
       // `/internal/*` route, the internal tRPC procedures and the balance bypass.
       ['services/cloud-agent-next/src/internal-service-auth.ts', 'primitive'],
-      ['services/cloud-agent-next/src/internal-service-auth.ts', 'verify-library'],
+      ['services/cloud-agent-next/src/internal-route-auth.ts', 'primitive'],
     ],
   },
   {
@@ -406,10 +406,6 @@ const EXCEPTIONS = {
       'await crypto.subtle.verify(algorithm, publicKey, signature, PROBE)',
     ],
   },
-  'packages/worker-utils/src/backend-auth-middleware.ts': {
-    reason: sharedWorker,
-    signals: { 'helper-call': 1, primitive: 1 },
-  },
   'packages/worker-utils/src/callback-token.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
@@ -477,9 +473,9 @@ const EXCEPTIONS = {
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
-      'Outside decision Q1: `/health` and unmatched paths take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware; the review routes take an STS service token for the code-review audience through the shared receiver (`.admitSts`); recorded for a decision',
-    signals: { 'helper-call': 1, primitive: 1, 'helper-import': 1 },
-    pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
+      'The review routes take a scoped STS service token for the code-review audience through the shared receiver (`.admitSts`); `/health` and unmatched paths are public and carry no credential, so no shared secret is compared',
+    signals: { primitive: 1 },
+    pins: ['audience: CODE_REVIEW_STS_AUDIENCE,'],
   },
   'services/gmail-push/src/auth/oidc.ts': {
     reason: 'Third party (section 9.6): Google OIDC push token',

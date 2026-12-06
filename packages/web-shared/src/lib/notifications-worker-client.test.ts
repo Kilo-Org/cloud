@@ -539,8 +539,11 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     process.env.KILO_STS_WORKLOAD = 'ai-gateway';
-    mint.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-token' });
-    jest.doMock('./service-sender-sts', () => ({ serviceSenderToken: mint }));
+    mint.mockReset().mockResolvedValue('fixture-token');
+    jest.doMock('./sts-service-tokens', () => ({
+      ...jest.requireActual<object>('./sts-service-tokens'),
+      stsCallerToken: mint,
+    }));
     fetchMock.mockReset().mockImplementation(async () => okResponse());
     global.fetch = fetchMock as unknown as typeof fetch;
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -549,7 +552,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.dontMock('@kilocode/web-shared/lib/config.server');
-    jest.dontMock('./service-sender-sts');
+    jest.dontMock('./sts-service-tokens');
   });
 
   // The client resolves its switches at import time; load it after mocking config.
@@ -591,8 +594,29 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(spendAlert.redirect).toBeUndefined();
   });
 
-  it.each([undefined, '', 'legacy'])('sends the legacy credential for switch %j', async flag => {
-    const client = await load(flag, flag === 'legacy' ? 'sts' : undefined);
+  it.each([undefined, '', 'legacy', 'sts'])(
+    'pins the gateway low-balance edge to STS in confirmed production for switch %j',
+    async flag => {
+      const client = await load(flag);
+      await client.dispatchLowBalancePush(lowBalanceInput);
+
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(mint).toHaveBeenCalledWith('production', {
+        audience: 'notifications',
+        scope: 'notifications:low-balance.dispatch',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, options] = fetchMock.mock.calls[0];
+      expect(options.headers.Authorization).toBe('Bearer fixture-token');
+      expect(options.headers['X-Internal-Secret']).toBeUndefined();
+      expect(options.redirect).toBe('error');
+    }
+  );
+
+  it('sends the legacy credential outside production for an explicit legacy switch', async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    const client = await load('legacy');
     await client.dispatchLowBalancePush(lowBalanceInput);
 
     expect(mint).not.toHaveBeenCalled();
@@ -603,20 +627,19 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(options.redirect).toBeUndefined();
   });
 
-  it.each([undefined, ''])(
-    'retains NOTIFICATIONS_SENDER_AUTH refusal with no override (%j)',
-    async flag => {
-      const client = await load(flag, 'sts');
-      await client.dispatchLowBalancePush(lowBalanceInput);
+  it('refuses the web edge for an ai-gateway build without a low-balance override', async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    const client = await load(undefined, 'sts');
+    await client.dispatchLowBalancePush(lowBalanceInput);
 
-      expect(mint).not.toHaveBeenCalled();
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
-        variable: 'NOTIFICATIONS_SENDER_AUTH',
-        reason: 'not_web_workload',
-      });
-    }
-  );
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      variable: 'NOTIFICATIONS_SENDER_AUTH',
+      reason: 'not_web_workload',
+    });
+  });
 
   it('keeps the web scope when a gateway override is set in the web build', async () => {
     delete process.env.KILO_STS_WORKLOAD;
@@ -675,31 +698,48 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     });
   });
 
-  it('refuses the gateway override in local development even against loopback', async () => {
+  it('sends nothing in local development when STS names no loopback issuer', async () => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable' },
+        { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
+      )
+    );
     const client = await load('sts', undefined, 'http://localhost:8804');
     await client.dispatchLowBalancePush(lowBalanceInput);
 
-    expect(mint).not.toHaveBeenCalled();
+    expect(mint).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
-      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
-      reason: 'sts_production_only',
-    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
   });
 
   it('does not fall back to the configured secret when minting fails', async () => {
-    mint.mockResolvedValueOnce({ kind: 'failed', failure: { reason: 'unavailable' } });
+    mint.mockRejectedValueOnce(
+      new (await import('@kilocode/service-token-client')).ServiceTokenError(
+        { reason: 'unavailable' },
+        { audience: 'notifications', scope: 'notifications:low-balance.dispatch' }
+      )
+    );
     const client = await load('sts');
     await client.dispatchLowBalancePush(lowBalanceInput);
 
     expect(mint).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no STS token'), {
-      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
-      reason: 'unavailable',
-    });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
   });
 
   it('reports an unreadable 2xx acknowledgement as an unconfirmed dispatch', async () => {

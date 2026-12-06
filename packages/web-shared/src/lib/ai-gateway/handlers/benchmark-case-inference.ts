@@ -11,10 +11,7 @@ import {
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
-import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, STS_ISSUERS } from '@kilocode/sts-contracts';
-import { createVerifier, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { waitUntil } from '@vercel/functions';
-import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
+import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
@@ -25,29 +22,17 @@ import {
   type BenchmarkAssignmentVerification,
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import { productionStsRoute } from './production-sts-route';
 
-const { audience, scope } = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE;
-const issuer = STS_ISSUERS.production;
-const routePath = `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
-const resource = `https://ai-gateway.kilo.ai${routePath}`;
-const metadataUrl = `https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource${routePath}`;
-const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
-let verifier: Verifier<false> | undefined;
+const route = productionStsRoute({
+  scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
+  path: `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`,
+  acceptModeVariable: 'BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT',
+});
+const { scope, metadataUrl } = route;
 
 export function handleBenchmarkCaseInferenceMetadata(): Response {
-  const mode = internalCredentialAcceptance(credentialAcceptMode());
-  if (!mode?.sts || process.env.VERCEL_ENV !== 'production') {
-    return new Response(null, { status: 404 });
-  }
-  return Response.json(
-    {
-      resource,
-      authorization_servers: [issuer],
-      bearer_methods_supported: ['header'],
-      scopes_supported: [scope],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
-  );
+  return route.metadata();
 }
 
 const API_PATH: Record<BenchmarkInferenceApi, string> = {
@@ -84,19 +69,6 @@ function stampBenchmarkHeaders(
     statusText: response.statusText,
     headers,
   });
-}
-
-/**
- * The credential families this route admits. A Vercel production deployment is pinned to
- * `sts-only` whatever `BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT` says: the Benchmark Worker
- * has sent only its scoped token since its production sender switch, so a stale, missing or
- * invalid value must not re-open the shared secret. Staging, previews, local development and
- * tests keep the configured value, so they still exercise the rollback.
- */
-function credentialAcceptMode(): string | undefined {
-  return process.env.VERCEL_ENV === 'production'
-    ? 'sts-only'
-    : process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
 }
 
 /**
@@ -147,7 +119,7 @@ async function authenticateCaseInference(
       { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
     ),
   });
-  const mode = internalCredentialAcceptance(credentialAcceptMode());
+  const mode = route.credentialAcceptance();
   if (mode === null) {
     console.error(
       JSON.stringify({
@@ -181,7 +153,7 @@ async function authenticateCaseInference(
     if (!mode.sts) return refused();
     return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
   }
-  if (mode.legacy && (!mode.sts || !authorization || !JWS_BEARER.test(authorization))) {
+  if (mode.legacy && (!mode.sts || !authorization || !route.isJwsBearer(authorization))) {
     try {
       const secret = await readInternalApiSecret();
       if (!secret) {
@@ -202,14 +174,8 @@ async function authenticateCaseInference(
       return unavailable();
     }
   }
-  if (process.env.VERCEL_ENV !== 'production') return unavailable();
-  verifier ??= createVerifier({
-    audience,
-    environment: 'production',
-    sts: { issuer, jwks: httpJwksSource(issuer) },
-    resourceMetadataUrl: metadataUrl,
-  });
-  const result = await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
+  const result = await route.verify(authorization);
+  if (result === null) return unavailable();
   if (!result.ok) {
     if (result.status >= 500) {
       // Keep the verifier's retry guidance: its 503 names the backoff the caller must honour.

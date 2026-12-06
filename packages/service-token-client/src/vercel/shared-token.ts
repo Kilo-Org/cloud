@@ -52,7 +52,8 @@
  * 6. The exchanger exchanges its own base token and stores `{ token, exp }` with a TTL until 60
  *    seconds before `exp`. The exchange keeps the base token's `exp`, so an early refresh could
  *    not get a later one; the next exchange happens on the first miss after that, with whatever
- *    newer base token the claim winner holds.
+ *    newer base token the claim winner holds. The margin is checked again after the write and on
+ *    every cache hit: a token whose margin the await consumed fails instead of going to STS.
  * 7. Every other request, and an exchanger that got 429, polls the shared cache with exponential
  *    backoff and jitter instead of exchanging again. The marker expires after `claimTtlSeconds`;
  *    a poller that then finds neither a token nor a marker claims again, so a lost exchanger or a
@@ -523,8 +524,11 @@ export class SharedExchangedToken {
       if ((this.keyVersion.get(key) ?? 0) !== found.version || isRefusedValue(found.entry.token)) {
         return null;
       }
+      // The margin is recomputed at the answer: a read that settled slowly can leave a cached
+      // token inside the 60 s STS refuses, and that is a miss, not a token to present.
       const ttl = cacheTtlSeconds(found.entry.exp, nowSeconds());
-      if (ttl !== null) this.remember(key, found.entry, ttl, true);
+      if (ttl === null) return null;
+      this.remember(key, found.entry, ttl, true);
       return finish(source, found.entry);
     };
     // A token this request exchanged: checked like a cached one, then kept in memory and, unless
@@ -542,6 +546,11 @@ export class SharedExchangedToken {
       this.remember(key, exchanged, ttl, false);
       // The write ends at the deadline at the latest; the token in hand is valid either way.
       if (!memoryOnly) await write(key, exchanged, ttl);
+      // The awaited write may have consumed the last of the margin: answer a retryable identity
+      // failure instead of presenting an attestation STS refuses.
+      if (cacheTtlSeconds(exchanged.exp, nowSeconds()) === null) {
+        return fail('the exchanged token expires within 60 seconds');
+      }
       return finish('exchanged', exchanged);
     };
     const dropped = memoryOnly ? undefined : this.dropped.get(key);

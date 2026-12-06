@@ -46,6 +46,7 @@ import {
   cloudAgentTrpcHeaders,
 } from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
@@ -1557,6 +1558,23 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialFailure = retryableServiceCredentialFailure(normalizedError);
+      if (credentialFailure !== undefined) {
+        // The mint failed before the Worker was asked, so a retry is safe. The
+        // sender logged the closed reason; this line keeps failed sends
+        // countable without opening an issue for a known transient outage. The
+        // cause is kept so the server Sentry filter can recognise the failure.
+        console.warn('[cloud-agent] Send could not mint its service credential', {
+          event: 'cloud_agent_send_credential_unavailable',
+          endpoint: 'sendMessage',
+          reason: credentialFailure.reason,
+        });
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cloud Agent is temporarily unavailable. Try again.',
+          cause: normalizedError,
+        });
+      }
 
       if (isInsufficientCreditsError(normalizedError)) {
         throw new InsufficientCreditsError();

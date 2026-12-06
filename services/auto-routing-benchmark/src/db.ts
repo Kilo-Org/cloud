@@ -2279,15 +2279,16 @@ export async function claimDeciderGrading(
 export async function releaseDeciderGrading(
   db: D1Database,
   key: PendingDeciderOutputKey,
-  token: string
+  token: string,
+  retryAfterMs: number = 0
 ): Promise<void> {
   await db
     .prepare(`
-      UPDATE pending_decider_outputs SET grading_token = NULL, grading_lease_until = 0
+      UPDATE pending_decider_outputs SET grading_token = NULL, grading_lease_until = ?7
       WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
         AND grading_token = ?6
     `)
-    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token)
+    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token, retryAfterMs)
     .run();
 }
 
@@ -2355,7 +2356,8 @@ export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
         AND case_run.result_usable = 0
         AND COALESCE(case_run.started_at, case_run.updated_at) <= ?4
     )
-  ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
+  ORDER BY CASE WHEN run.status = 'running' THEN 0 ELSE 1 END,
+    p.grading_lease_until ASC, p.run_id, p.model, p.variant, p.case_id, p.rep
   LIMIT ?5
 `;
 

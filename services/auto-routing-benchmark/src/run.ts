@@ -2276,13 +2276,17 @@ async function queueOutputRecovery(env: Env, execution: OutputRecoveryKey): Prom
   } satisfies BenchmarkJobMessage);
 }
 
+/** How long a failed recovery grading waits before the sweep may retry the slot. */
+export const RECOVERY_GRADING_RETRY_BACKOFF_MS = 60_000;
+
 async function recordDeciderOutput(
   env: Env,
   key: OutputRecoveryKey,
   benchCase: MeasuredCase,
   output: StoredDeciderOutput,
   judge: DeciderJudge | null,
-  engineIdentity: string
+  engineIdentity: string,
+  options: { retryBackoffMs?: number } = {}
 ): Promise<number> {
   const pendingKey = {
     run_id: key.runId,
@@ -2303,6 +2307,7 @@ async function recordDeciderOutput(
     if (existing.has(key.caseId)) return 0;
     throw new DeciderGraderRetryError('This case is already being graded.');
   }
+  let failed = false;
   try {
     const { result, retried } = output;
     let grade: { score: number | null; costUsd: number; graderError: string | null };
@@ -2407,8 +2412,19 @@ async function recordDeciderOutput(
       );
     }
     return grade.costUsd;
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await releaseDeciderGrading(env.BENCH_DB, pendingKey, gradingToken);
+    // A failed recovery grade backs off before the sweep retries the slot; the backoff is
+    // not an active lease, so it never extends the recovery deadline. Live chunk retries
+    // release with no delay, exactly as before.
+    await releaseDeciderGrading(
+      env.BENCH_DB,
+      pendingKey,
+      gradingToken,
+      failed && options.retryBackoffMs ? Date.now() + options.retryBackoffMs : 0
+    );
   }
 }
 
@@ -2532,7 +2548,8 @@ async function recoverPendingOutputJob(
     benchCase,
     pending,
     judge,
-    state.engineIdentity
+    state.engineIdentity,
+    { retryBackoffMs: RECOVERY_GRADING_RETRY_BACKOFF_MS }
   );
   console.log(
     JSON.stringify({

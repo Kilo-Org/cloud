@@ -29,12 +29,15 @@ import {
   SETTLED_PENDING_RECOVERY_WINDOW_MS,
   settledMissingSettlementId,
 } from './paid-case-store';
+import type * as OpenRouterModule from './openrouter';
+import { createSystemOneClient } from './openrouter';
 import {
   acceptContainerCaseResult,
   computeEngineIdentity,
   dispatchScheduler,
   finalizeRunIfComplete,
   getRunState,
+  RECOVERY_GRADING_RETRY_BACKOFF_MS,
   processJob,
 } from './run';
 import {
@@ -43,6 +46,11 @@ import {
   SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SETTLED_INCOMPLETE_LANE_FAILURE_SQL,
 } from './scheduler';
+
+vi.mock('./openrouter', async () => {
+  const actual = await vi.importActual<typeof OpenRouterModule>('./openrouter');
+  return { ...actual, createSystemOneClient: vi.fn() };
+});
 
 const ENGINE = computeEngineIdentity('decider', 'efficient');
 const NOW = '2026-12-05T15:25:22.795Z';
@@ -62,6 +70,10 @@ beforeEach(() => {
     .run('2026-01-01T00:00:00.000Z');
   warnings = [];
   sent = [];
+  vi.mocked(createSystemOneClient).mockResolvedValue({
+    apiKey: 'test',
+    attributionHeaders: {},
+  });
   vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
     warnings.push(args.map(String).join(' '));
   });
@@ -1016,11 +1028,17 @@ describe('settled scheduler lanes missing case results (production migrations)',
       }
     );
     sqlite
-      .prepare('UPDATE pending_decider_outputs SET grading_lease_until = ? WHERE run_id = ?')
+      .prepare(
+        `UPDATE pending_decider_outputs
+        SET grading_token = 'active-lease', grading_lease_until = ? WHERE run_id = ?`
+      )
       .run(Date.now() + 60_000, runId);
     expect(await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10)).toEqual([]);
     sqlite
-      .prepare('UPDATE pending_decider_outputs SET grading_lease_until = 0 WHERE run_id = ?')
+      .prepare(
+        `UPDATE pending_decider_outputs
+        SET grading_token = NULL, grading_lease_until = 0 WHERE run_id = ?`
+      )
       .run(runId);
 
     await processJob(env, {
@@ -1701,6 +1719,155 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(profile('vendor/reused')).toMatchObject({
       status: 'failed',
       failure_class: 'ambiguous_execution',
+    });
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('prioritizes live and healthy pending recovery over old failing rows', async () => {
+    // Ten historical runs whose ids all sort before the live run, each with an eligible
+    // pending output. Naive run-id ordering would spend every sweep slot on them.
+    for (let index = 0; index < 10; index += 1) {
+      const closedRunId = `closed-run-${String(index).padStart(2, '0')}`;
+      const closedModel = `vendor/closed-${index}`;
+      insertRun({ runId: closedRunId, models: [closedModel] });
+      sqlite
+        .prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = ?")
+        .run(closedRunId);
+      insertPendingOutput({
+        runId: closedRunId,
+        model: closedModel,
+        caseId: `case-${index}`,
+        payload: gradeablePendingPayload('closed output'),
+      });
+    }
+    const liveRunId = 'zz-live-run';
+    insertRun({ runId: liveRunId, models: ['vendor/live'] });
+    insertPendingOutput({
+      runId: liveRunId,
+      model: 'vendor/live',
+      caseId: 'case-live',
+      payload: gradeablePendingPayload('live output'),
+    });
+
+    const liveFirst = await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10);
+    expect(liveFirst).toHaveLength(10);
+    expect(liveFirst[0]).toEqual({
+      run_id: liveRunId,
+      model: 'vendor/live',
+      variant: '',
+      rep: 0,
+      case_id: 'case-live',
+    });
+
+    // A single live run with eleven outputs: ten fail grading, the eleventh stays healthy.
+    // The other live run's slot is graded here so only this run's rows compete for the sweep.
+    sqlite.prepare('DELETE FROM pending_decider_outputs WHERE run_id = ?').run(liveRunId);
+    const judged = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION)
+      .filter(benchCase => benchCase.check.kind === 'judged')
+      .slice(0, 11);
+    expect(judged).toHaveLength(11);
+    const failingRunId = 'zz-recovery-run';
+    insertRun({ runId: failingRunId, models: ['vendor/judge'] });
+    for (const benchCase of judged) {
+      insertPendingOutput({
+        runId: failingRunId,
+        model: 'vendor/judge',
+        caseId: benchCase.id,
+        payload: gradeablePendingPayload('judged output'),
+      });
+    }
+    const now = Date.now();
+    for (const benchCase of judged.slice(0, 10)) {
+      await expect(
+        processJob(env, {
+          runId: failingRunId,
+          kind: 'decider',
+          model: 'vendor/judge',
+          rep: 0,
+          caseIds: [benchCase.id],
+          recoverOutput: true,
+        })
+      ).rejects.toThrow();
+      const row = sqlite
+        .prepare(
+          `SELECT grading_token, grading_lease_until FROM pending_decider_outputs
+          WHERE run_id = ? AND case_id = ?`
+        )
+        .get(failingRunId, benchCase.id) as {
+        grading_token: string | null;
+        grading_lease_until: number;
+      };
+      // Failed recovery backs off without holding a grading token: the row is not an
+      // active grader, and the backoff never extends the recovery deadline.
+      expect(row.grading_token).toBeNull();
+      expect(Number(row.grading_lease_until)).toBeGreaterThan(now);
+      expect(Number(row.grading_lease_until)).toBeLessThanOrEqual(
+        Date.now() + RECOVERY_GRADING_RETRY_BACKOFF_MS
+      );
+    }
+
+    const healthy = await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10);
+    expect(healthy[0]).toMatchObject({
+      run_id: failingRunId,
+      model: 'vendor/judge',
+      case_id: judged[10].id,
+    });
+    // The cooled rows are inside their backoff and yield their sweep slots meanwhile.
+    expect(healthy.some(key => key.case_id === judged[0].id)).toBe(false);
+
+    // Once the backoff cools, the untouched row (lease 0) still sorts ahead of all ten.
+    sqlite
+      .prepare(
+        `UPDATE pending_decider_outputs SET grading_lease_until = ?
+        WHERE run_id = ? AND case_id IN (SELECT value FROM json_each(?))`
+      )
+      .run(
+        Date.now() - 1000,
+        failingRunId,
+        JSON.stringify(judged.slice(0, 10).map(benchCase => benchCase.id))
+      );
+    const cooled = await listPendingOutputRecoveries(env.BENCH_DB, 'efficient', ENGINE, 10);
+    expect(cooled).toHaveLength(10);
+    expect(cooled[0]).toMatchObject({ case_id: judged[10].id });
+  });
+
+  it('closes an expired generation whose pending output is only backing off', async () => {
+    const benchCase = exactBenchCase();
+    const runId = insertRun({ runId: 'zz-backoff-expired', models: ['vendor/backoff'] });
+    insertChunk(runId, 'vendor/backoff', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/backoff', 1, [benchCase.id], 'completed');
+    insertCaseResult(runId, 'vendor/backoff', 'case-a');
+    const expiredIso = new Date(
+      Date.now() - SETTLED_PENDING_RECOVERY_WINDOW_MS - 60_000
+    ).toISOString();
+    insertCaseRun({
+      model: 'vendor/backoff',
+      caseId: benchCase.id,
+      generation: 2,
+      executorRunId: runId,
+      executorToken: 'tok-backoff',
+      startedAtIso: expiredIso,
+      updatedAtIso: expiredIso,
+    });
+    insertPendingOutput({
+      runId,
+      model: 'vendor/backoff',
+      caseId: benchCase.id,
+      payload: gradeablePendingPayload(benchCase.check.value),
+      gradingToken: null,
+      gradingLeaseUntil: Date.now() + RECOVERY_GRADING_RETRY_BACKOFF_MS,
+    });
+    insertPayer({ model: 'vendor/backoff', caseId: benchCase.id, generation: 2 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/backoff', caseId: benchCase.id, generation: 2 });
+
+    await dispatchScheduler(env);
+
+    // Backoff is not an active lease: past the window the generation closes and the run
+    // completes instead of waiting forever on an ungradeable old output.
+    expect(caseRun('vendor/backoff', benchCase.id)).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
     });
     expect(runStatus(runId)).toBe('completed');
   });

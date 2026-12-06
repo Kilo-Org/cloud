@@ -43,6 +43,7 @@ export function livePendingRecoveryCondition(input: {
   const { caseRunAlias, pendingAlias, engineParam, cutoffParam, nowParam } = input;
   return `${caseRunAlias}.engine_identity = ${engineParam}
         AND (COALESCE(${caseRunAlias}.started_at, ${caseRunAlias}.updated_at) > ${cutoffParam}
-          OR ${pendingAlias}.grading_lease_until > ${nowParam})
+          OR (${pendingAlias}.grading_token IS NOT NULL
+            AND ${pendingAlias}.grading_lease_until > ${nowParam}))
         AND ${recoverablePendingOutputPayloadSql(pendingAlias)}`;
 }

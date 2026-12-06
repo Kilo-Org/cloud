@@ -2012,6 +2012,15 @@ Workers HTTP duration has no fixed limit while connected, but Vercel forwarding 
 unverified beyond the tested 8 MiB transfers and Git operations. Before production rollout,
 confirm ingress and duration compatibility and resolve any confirmed reduction. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
 
+The container outbound handler has a separate cap: Cloudflare limits one outbound HTTP request body
+to 100 MiB (104,857,600 bytes) by default, and streaming or chunked encoding does not raise it. A
+larger `git push` is rejected at that hop with HTTP 413 before the SCM provider receives it. On that
+path the broker logs `Managed SCM push body rejected at the container outbound limit` with
+`bodyLimitBytes`, `declaredBodyBytes` and `forwardedBodyBytes`, and answers 413 with a body that
+names the limit. Git discards a response body of 300 or above, so `git push` prints only
+`RPC failed; HTTP 413`. Push in smaller commit batches, or raise the account limit with Cloudflare
+Support. The Worker never rejects a body at this cap itself; it only classifies the observed 413.
+
 ### Sandbox egress proxy
 
 An egress allowlist and an egress audit are product logic in one shared core,

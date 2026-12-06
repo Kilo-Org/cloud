@@ -1989,3 +1989,87 @@ describe('handleManagedScmOutbound bounded GitHub git rate-limit retry', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('handleManagedScmOutbound container outbound body limit', () => {
+  const RECEIVE_PACK_URL = 'https://github.com/acme/repo.git/git-receive-pack';
+  const BODY_LIMIT_BYTES = 104_857_600;
+  const PACK_BODY = 'synthetic-git-pack';
+
+  function githubRedeem() {
+    return vi.fn().mockResolvedValue({
+      success: true,
+      authorization: REDEEMED_GIT_AUTHORIZATION,
+    });
+  }
+
+  function receivePackRequest(contentLength: number): Request {
+    return new Request(RECEIVE_PACK_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: basicCredential(CAPABILITY),
+        'Content-Type': 'application/x-git-receive-pack-request',
+        'Content-Length': String(contentLength),
+      },
+      body: PACK_BODY,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('names the container outbound limit when a declared push body exceeds it', async () => {
+    const forward = vi.fn(async (request: Request) => {
+      await request.arrayBuffer();
+      return new Response(null, { status: 413 });
+    });
+    vi.stubGlobal('fetch', forward);
+
+    const response = await handleOutbound(
+      receivePackRequest(BODY_LIMIT_BYTES + 1),
+      createEnv(githubRedeem())
+    );
+
+    expect(response.status).toBe(413);
+    expect(await response.text()).toContain(
+      `the container outbound request-body limit of ${BODY_LIMIT_BYTES} bytes (100 MiB)`
+    );
+    expect(logging.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Managed SCM push body rejected at the container outbound limit'
+    );
+    expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        route: 'git-receive-pack',
+        method: 'POST',
+        failureStage: 'container-outbound-body-limit',
+        upstreamStatus: 413,
+        bodyLimitBytes: BODY_LIMIT_BYTES,
+        declaredBodyBytes: BODY_LIMIT_BYTES + 1,
+        forwardedBodyBytes: Buffer.byteLength(PACK_BODY),
+      })
+    );
+  });
+
+  it('keeps the shared upstream line for a 413 with a small push body', async () => {
+    const upstream = new Response('synthetic upstream body', { status: 413 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream));
+
+    const response = await handleOutbound(
+      receivePackRequest(Buffer.byteLength(PACK_BODY)),
+      createEnv(githubRedeem())
+    );
+
+    expect(response).toBe(upstream);
+    expect(await response.text()).toBe('synthetic upstream body');
+    expect(logging.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Managed SCM upstream error response'
+    );
+    expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ upstreamStatus: 413 })
+    );
+    const fields = JSON.stringify(logging.logger.withFields.mock.calls);
+    expect(fields).not.toContain('bodyLimitBytes');
+    expect(fields).not.toContain('container-outbound-body-limit');
+  });
+});

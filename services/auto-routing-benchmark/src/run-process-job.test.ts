@@ -122,6 +122,7 @@ vi.mock('./db', async importOriginal => {
     recordLaneFailure: vi.fn(),
     existsNewerCompletedRun: vi.fn(),
     getCaseResults: vi.fn(),
+    getCaseResultsWithCopiedSlots: vi.fn(),
     getExistingCaseResultIds: vi.fn(),
     getPendingDeciderOutput: vi.fn(),
     claimDeciderGrading: vi.fn(),
@@ -182,6 +183,7 @@ import {
   readBenchmarkCutover,
   readOwnedCaseGeneration,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getSummaries,
   existsNewerCompletedRun,
   getExistingCaseResultIds,
@@ -545,6 +547,7 @@ beforeEach(async () => {
   );
   mockRunSnapshot();
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
+  vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({ rows: [], copiedSlots: new Set() });
   vi.mocked(listLaneFailures).mockResolvedValue([]);
   vi.mocked(recordLaneFailure).mockResolvedValue(undefined);
   vi.mocked(markProfilesFailedForEntries).mockResolvedValue(undefined);
@@ -3316,8 +3319,9 @@ describe('processJob — canonical registry publication', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model, variant, rep: 0, n: cases.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(
-      cases.map(c => ({
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      copiedSlots: new Set(),
+      rows: cases.map(c => ({
         run_id: runId,
         model,
         variant,
@@ -3345,8 +3349,8 @@ describe('processJob — canonical registry publication', () => {
         rep: 0,
         timed_out: 0,
         prompt_revision: MEASUREMENT_REVISION,
-      }))
-    );
+      })),
+    });
     vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([benchCase.id]));
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
       { model, variant, run_id: runId },
@@ -3590,7 +3594,7 @@ describe('processJob — retryable rubric grading', () => {
     expect(finishChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
     expect(hasUnsettledChunks).toHaveBeenCalledWith(env.BENCH_DB, runId);
     expect(countCaseResultsByLane).not.toHaveBeenCalled();
-    expect(getCaseResults).not.toHaveBeenCalled();
+    expect(getCaseResultsWithCopiedSlots).not.toHaveBeenCalled();
     expect(markRunCompleted).not.toHaveBeenCalled();
   });
 

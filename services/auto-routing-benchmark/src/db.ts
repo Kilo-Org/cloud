@@ -75,6 +75,11 @@ import {
   type BenchmarkLaneFailureClass,
   type ProfileFailure,
 } from './profile-failure';
+import {
+  copiedValidCaseSlotsStatement,
+  parseCopiedValidCaseSlots,
+  type CopiedCaseSlotRow,
+} from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
@@ -1893,6 +1898,53 @@ export async function countCaseResultsByLane(
 
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
   return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
+}
+
+/** `case_results` columns D1 stores as 0/1 and Drizzle decodes to booleans. */
+type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
+  route_hit: number | null;
+  retried: number | null;
+};
+
+/**
+ * This run's case results together with its copied valid slots, read in ONE `db.batch` so
+ * both come from the same SQLite snapshot. Two separate reads could compare a snapshot row
+ * against a slot a recovery grader overwrote in between, settling a copy as fresh progress.
+ *
+ * The slots statement projects only identity columns, so the batch's two result sets are
+ * told apart by the full-row statement's `score` column.
+ */
+export async function getCaseResultsWithCopiedSlots(
+  db: D1Database,
+  input: { runId: string; router: AutoRouter; engineIdentity: string }
+): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
+  const { sql: rowsSql, params } = drizzle(db)
+    .select()
+    .from(caseResults)
+    .where(eq(caseResults.run_id, input.runId))
+    .toSQL();
+  const results = await db.batch<RawCaseResultRow | CopiedCaseSlotRow>([
+    db.prepare(rowsSql).bind(...params),
+    copiedValidCaseSlotsStatement(db, input),
+  ]);
+  const rows: CaseResultRow[] = [];
+  const slotRows: CopiedCaseSlotRow[] = [];
+  for (const result of results) {
+    for (const row of result.results) {
+      if (!('score' in row)) {
+        slotRows.push(row);
+        continue;
+      }
+      // Match `getCaseResults`' Drizzle decoding exactly: only these two columns carry a
+      // boolean mode, and null stays null.
+      rows.push({
+        ...row,
+        route_hit: row.route_hit === null ? null : Boolean(row.route_hit),
+        retried: row.retried === null ? null : Boolean(row.retried),
+      });
+    }
+  }
+  return { rows, copiedSlots: parseCopiedValidCaseSlots(slotRows) };
 }
 
 export async function getRoutingCaseResultsForEntries(

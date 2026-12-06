@@ -40,6 +40,7 @@ import {
   ensureBenchmarkCutover,
   existsNewerCompletedRun,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getExistingCaseResultIds,
   laneCancelledCaseCounts,
   laneCaseExpectations,
@@ -4666,7 +4667,20 @@ async function finalizeRunIfComplete(
   // identical deterministic inputs → identical summaries; replaceModelSummaries
   // is a batched delete+insert; markRunCompleted and the per-entry profile
   // transitions guard on status='running'.
-  const rows = await getCaseResults(env.BENCH_DB, runId);
+  //
+  // Only a decider run settles attempts, and its copy detection must read the same
+  // SQLite snapshot as `rows`: a recovery grader can overwrite a slot between two D1
+  // calls, and the slots query would then see a row this finalization never read.
+  const deciderResults =
+    kind === 'decider'
+      ? await getCaseResultsWithCopiedSlots(env.BENCH_DB, {
+          runId,
+          router: state.router,
+          engineIdentity: state.engineIdentity,
+        })
+      : null;
+  const rows = deciderResults ? deciderResults.rows : await getCaseResults(env.BENCH_DB, runId);
+  const copiedSlots = deciderResults?.copiedSlots;
   // Fresh results (enqueued models). Carried summaries (skipped models) stay in
   // model_summaries with carried=true and are included via getSummaries below.
   const freshSummaries = summarize(rows, kind);
@@ -4745,6 +4759,7 @@ async function finalizeRunIfComplete(
         engineIdentity: state.engineIdentity,
         repetitions: state.repetitions,
         rows,
+        copiedSlots,
         attempts: enqueuedModels.map(m => {
           const entry = { model: m.model, variant: variantFromStorage(m.variant) };
           const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
@@ -4835,6 +4850,7 @@ async function finalizeRunIfComplete(
         engineIdentity: state.engineIdentity,
         repetitions: state.repetitions,
         rows,
+        copiedSlots,
         attempts: enqueuedModels.map(m => {
           const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
           return {

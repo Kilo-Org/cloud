@@ -50,6 +50,11 @@ const EnvVarsSchema = z
       .optional(),
     /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
     UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
+    /**
+     * Serves the native email sign-in (code send and code settlement). Off unless `on`: the start
+     * has no abuse-control proof yet, so a deployment stays closed until one ships.
+     */
+    UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
     /** Admits the extension's selected-organization Cloud Agent grant. Off unless `on`. */
     UTS_EXTENSION_SELECTED_ORG: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
@@ -153,6 +158,8 @@ export type UtsConfig = {
   extensionReleaseClient: boolean;
   /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
   extensionSelectedOrg?: true;
+  /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
+  nativeEmailSignin?: true;
   /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
   webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -340,6 +347,7 @@ export function readConfig(env: Env): UtsConfig {
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
     ...(vars.UTS_EXTENSION_SELECTED_ORG === 'on' ? { extensionSelectedOrg: true as const } : {}),
+    ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

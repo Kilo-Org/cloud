@@ -520,29 +520,20 @@ describe('policy table against the router', () => {
     );
     // The ratchet stores one namespace alias (`organizations.securityAgent`) beside its leaves;
     // a path with no declaration of its own is a namespace exactly when a call extends it.
-    // These paths stay legacy-only on purpose: the Web receiver does not route them to the Cloud
-    // Agent Worker (or cannot satisfy their guard) for a UTS bearer, so they declare no scope. The
-    // mobile ratchet keeps them because the app still calls them on the legacy bearer.
+    // Legacy-only paths have no UTS declaration on purpose:
+    // * `activeSessions.widgetCredential` is replaced by the UTS widget grant exchange, and
+    // * `kiloChat.getToken` is replaced by the Chat-audience grant-bound mint.
+    // The rest are still served to the legacy bearer only: the Web receiver cannot route them for
+    // a UTS grant yet (hosted deletion needs its dedicated grant; passkey management and current
+    // session retirement need the issuer's device inventory; the selected-organization history
+    // read and the personal pending read need their own worker-forwarded scopes).
     const LEGACY_ONLY: Readonly<Record<string, true>> = Object.fromEntries(
       [
         'activeSessions.widgetCredential',
         'cliSessionsV2.delete',
         'cloudAgentNext.getPendingInteractions',
-        'cloudAgentNext.getSandboxStatus',
-        'cloudAgentNext.getWorktreeChanges',
-        'cloudAgentNext.getWorktreeFile',
-        'cloudAgentNext.listPreviewServices',
-        'cloudAgentNext.refreshWorktreeChanges',
-        'cloudAgentNext.removeWorkspaceSnapshot',
-        'cloudAgentNext.getWorkspaceSnapshotRecovery',
         'kiloChat.getToken',
         'organizations.cloudAgentNext.getSessionMessagesPage',
-        'organizations.cloudAgentNext.getWorktreeChanges',
-        'organizations.cloudAgentNext.getWorktreeFile',
-        'organizations.cloudAgentNext.listPreviewServices',
-        'organizations.cloudAgentNext.refreshWorktreeChanges',
-        'organizations.cloudAgentNext.removeWorkspaceSnapshot',
-        'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery',
         'user.deletePasskey',
         'user.renamePasskey',
         'user.revokeCurrentDeviceSession',

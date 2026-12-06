@@ -890,6 +890,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeChanges: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(WorktreeChangesInput)
     .output(getWorktreeChangesOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -908,6 +909,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   refreshWorktreeChanges: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(WorktreeChangesInput)
     .output(refreshWorktreeChangesOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -926,6 +928,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeFile: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(WorktreeFileInput)
     .output(getWorktreeFileOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1166,6 +1169,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   listPreviewServices: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListPreviewServicesInput)
     .output(baseListPreviewServicesNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1383,6 +1387,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorkspaceSnapshotRecovery: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
@@ -1404,6 +1409,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * (organization context).
    */
   removeWorkspaceSnapshot: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsOrganizationBound: true })
     .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {

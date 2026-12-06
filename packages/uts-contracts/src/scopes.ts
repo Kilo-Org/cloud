@@ -254,6 +254,8 @@ export const KILO_API_UTS_SCOPES = {
   organizationsBillingWrite: `${KILO_API_AUDIENCE}:organizations.billing.write`,
   organizationsIntegrationsWrite: `${KILO_API_AUDIENCE}:organizations.integrations.write`,
   organizationsMembersWrite: `${KILO_API_AUDIENCE}:organizations.members.write`,
+  /** The CLI's MCP connection guardrail report for one organization. */
+  organizationsMcpGuardrailsWrite: `${KILO_API_AUDIENCE}:organizations.mcp-guardrails.write`,
   profileWrite: `${KILO_API_AUDIENCE}:profile.write`,
   pullRequestsMerge: `${KILO_API_AUDIENCE}:pull-requests.merge`,
   pullRequestsRead: `${KILO_API_AUDIENCE}:pull-requests.read`,
@@ -532,6 +534,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.organizationsBillingWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsIntegrationsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsMembersWrite]: kiloApiSessionScope(MOBILE),
+  [KILO_API_UTS_SCOPES.organizationsMcpGuardrailsWrite]: kiloApiSessionScope(CLI, BFF),
   [KILO_API_UTS_SCOPES.profileWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.pullRequestsMerge]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.pullRequestsRead]: kiloApiSessionScope(MOBILE),
@@ -622,8 +625,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   // The mobile app's organization writes and the web BFF's organization resource-token mint.
   // Account grants can create an organization; every organization write still checks its target.
-  // The CLI keeps its MCP guardrail report (`/api/organizations/[id]/guardrails/mcp-connections`).
-  'kilo-api:organizations.write': kiloApiSessionScope(CLI, MOBILE, BFF),
+  'kilo-api:organizations.write': kiloApiSessionScope(MOBILE, BFF),
   'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),

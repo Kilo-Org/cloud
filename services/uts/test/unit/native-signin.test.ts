@@ -21,6 +21,7 @@ import { exemptOnlyStore, fakeGrants, testScopes } from '../runtime/oauth-suppor
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
+import type { UtsConfig } from '../../src/env';
 import { readSignInConfig, type SignInConfig } from '../../src/signin/providers/config';
 
 /**
@@ -75,6 +76,9 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
 
 const settings = readSignInConfig(signInInput({}), config);
 
+/** The config a deployment that serves native email sign-in runs with. */
+const EMAIL_CONFIG: UtsConfig = { ...config, nativeEmailSignin: true };
+
 /** Email sign-in as a deployment wires it: on, with a hash key and a recording mailer. */
 const EMAIL_METHOD: SignInMethods['email'] = {
   status: 'on',
@@ -90,15 +94,17 @@ function nativeDeps(options: {
   methods?: Partial<SignInMethods>;
   scopes?: NativeSignInDeps['scopes'];
   settings?: SignInConfig;
+  config?: UtsConfig;
 }): NativeSignInDeps {
   const signIn = options.signIn ?? fakeSignIn();
+  const activeConfig = options.config ?? config;
   return {
-    config,
+    config: activeConfig,
     grants: (options.grants ?? fakeGrants()).access,
     scopes: options.scopes ?? testScopes,
     signIn: signIn.deps.signIn,
     methods: {
-      config,
+      config: activeConfig,
       settings: options.settings ?? settings,
       store: options.providerStore ?? (() => Promise.reject(new Error('unexpected store'))),
       email: options.email ?? { status: 'off' },
@@ -219,6 +225,7 @@ describe('native email sign-in', () => {
     const provider = fakeProviderStore({ startEmail: async () => ({ outcome: 'sso_required' }) });
     const deps = nativeDeps({
       providerStore: provider.store,
+      config: EMAIL_CONFIG,
       email: {
         status: 'on',
         hashKey: new Uint8Array(32),
@@ -243,6 +250,7 @@ describe('native email sign-in', () => {
     });
     const deps = nativeDeps({
       providerStore: provider.store,
+      config: EMAIL_CONFIG,
       email: {
         status: 'on',
         hashKey: new Uint8Array(32),
@@ -264,6 +272,25 @@ describe('native email sign-in', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to: EMAIL });
     expect((sent[0] as { code: string }).code).toMatch(/^\d{6}$/);
+  });
+});
+
+describe('native email sign-in containment', () => {
+  it('refuses the start while the deployment switch is off', async () => {
+    const result = await call(nativeDeps({}), UTS_NATIVE_EMAIL_START_PATH, {
+      client_id: KILO_MOBILE_CLIENT_ID,
+      email: EMAIL,
+    });
+    expect(result).toMatchObject({ status: 503, body: { error: 'method_unavailable' } });
+  });
+
+  it('refuses the code settlement while the deployment switch is off', async () => {
+    const result = await call(
+      nativeDeps({}),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result).toMatchObject({ status: 503, body: { error: 'method_unavailable' } });
   });
 });
 
@@ -299,7 +326,13 @@ describe('native sign-in token', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: null }),
     });
     const result = await call(
-      nativeDeps({ grants, signIn, providerStore: provider.store, email: EMAIL_METHOD }),
+      nativeDeps({
+        grants,
+        signIn,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        config: EMAIL_CONFIG,
+      }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
         ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),
@@ -370,7 +403,13 @@ describe('native sign-in token', () => {
       }),
     });
     const result = await call(
-      nativeDeps({ grants, signIn, providerStore: provider.store, email: EMAIL_METHOD }),
+      nativeDeps({
+        grants,
+        signIn,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        config: EMAIL_CONFIG,
+      }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       {
         ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),
@@ -387,6 +426,7 @@ describe('native sign-in token', () => {
 
   it('reports a wrong code without issuing anything', async () => {
     const provider = fakeProviderStore({
+      localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'invalid_code',
         entriesLeft: 3,
@@ -395,7 +435,12 @@ describe('native sign-in token', () => {
     });
     const grants = fakeGrants();
     const result = await call(
-      nativeDeps({ grants, providerStore: provider.store, email: EMAIL_METHOD }),
+      nativeDeps({
+        grants,
+        providerStore: provider.store,
+        email: EMAIL_METHOD,
+        config: EMAIL_CONFIG,
+      }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
     );
@@ -416,7 +461,7 @@ describe('native sign-in token', () => {
       }),
     });
     const result = await call(
-      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD }),
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, config: EMAIL_CONFIG }),
       UTS_NATIVE_SIGNIN_TOKEN_PATH,
       tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
     );
@@ -492,13 +537,18 @@ function coseKey(x: Uint8Array, y: Uint8Array): Uint8Array {
   );
 }
 
-async function passkeyAssertion() {
+async function passkeyAssertion(origin?: string) {
   const encoder = new TextEncoder();
   const { rpId, origins } = config.relyingParty;
   const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const userHandle = crypto.getRandomValues(new Uint8Array(32));
   const clientData = encoder.encode(
-    JSON.stringify({ type: 'webauthn.get', challenge, origin: origins[0], crossOrigin: false })
+    JSON.stringify({
+      type: 'webauthn.get',
+      challenge,
+      origin: origin ?? origins[0],
+      crossOrigin: false,
+    })
   );
   const authenticatorData = Buffer.concat([
     Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
@@ -575,5 +625,48 @@ describe('native passkey sign-in', () => {
       codeChallenge: CODE_CHALLENGE,
     });
     expect(signIn.calls.some(call => call.method === 'completeSignIn')).toBe(true);
+  });
+
+  it('accepts the registered Android origin only for the native flow', async () => {
+    const androidOrigin = 'android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec';
+    const nativeConfig: UtsConfig = {
+      ...config,
+      relyingParty: { ...config.relyingParty, androidOrigins: [androidOrigin] },
+    };
+    const assertion = await passkeyAssertion(androidOrigin);
+    const store: Partial<SignInStore> = {
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: 'passkey-1',
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+      }),
+      completeSignIn: async () => ({
+        outcome: 'signed_in',
+        session: {
+          sessionId: 'session-1',
+          accountId: 'account-1',
+          authTime: new Date('2026-01-01T00:00:00Z'),
+          amr: ['passkey'],
+        },
+      }),
+      recordPasskeyFailure: async () => undefined,
+    };
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const native = await call(
+      nativeDeps({ grants, signIn: fakeSignIn(store), config: nativeConfig }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'passkey', response: assertion.response })
+    );
+    expect(native.status).toBe(200);
+    const browser = await call(
+      nativeDeps({ grants, signIn: fakeSignIn(store) }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'passkey', response: assertion.response })
+    );
+    expect(browser.status).toBe(400);
   });
 });

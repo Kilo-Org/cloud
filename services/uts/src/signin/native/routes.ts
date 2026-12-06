@@ -536,6 +536,9 @@ export async function handleNativeEmailStart(
   if (clientFailed !== null) return clientFailed;
   const email = mailAddress(read.email);
   if (email === null) return refusal('invalid_request', 'enter a valid email address');
+  if (deps.config.nativeEmailSignin !== true) {
+    return refusal('method_unavailable', 'native email sign-in is not enabled');
+  }
   const setting = deps.methods.email;
   if (setting.status === 'unavailable') return retryLater();
   if (setting.status !== 'on') {
@@ -700,6 +703,9 @@ async function settleIdentity(
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
     if (email === null) return refusal('invalid_request', 'enter a valid email address');
+    if (deps.config.nativeEmailSignin !== true) {
+      return refusal('method_unavailable', 'native email sign-in is not enabled');
+    }
     const setting = deps.methods.email;
     if (setting.status !== 'on') {
       return refusal('method_unavailable', 'email sign-in is not available');
@@ -709,6 +715,13 @@ async function settleIdentity(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const settled = await deps.methods.store(async store => {
+      // The account resolution can fail retryably (a transient resolver outage). Read it before
+      // the code is consumed, so that answer leaves the code still redeemable.
+      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
+      if (expectedAccount instanceof Response) return expectedAccount;
+      if (expectedAccount === undefined) {
+        return refusal('link_required', 'no account holds this address');
+      }
       const verified = await store.verifyEmailCode({
         environment: deps.config.environment,
         emailHash,
@@ -734,11 +747,6 @@ async function settleIdentity(
         return refusal('invalid_grant', 'the sign-in was refused');
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
-      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
-      if (expectedAccount instanceof Response) return expectedAccount;
-      if (expectedAccount === undefined) {
-        return refusal('link_required', 'no account holds this address');
-      }
       return await store.finishResolvedEmail({
         environment: deps.config.environment,
         sessionTokenHash,

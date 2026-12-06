@@ -631,6 +631,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeChanges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseWorktreeChangesNextSchema)
     .output(getWorktreeChangesOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -641,6 +642,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   refreshWorktreeChanges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseWorktreeChangesNextSchema)
     .output(refreshWorktreeChangesOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -651,6 +653,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorktreeFile: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseWorktreeFileNextSchema)
     .output(getWorktreeFileOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -886,6 +889,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * propagate: a failed scan must not look like "no services".
    */
   listPreviewServices: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseListPreviewServicesNextSchema)
     .output(baseListPreviewServicesNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1055,6 +1059,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getWorkspaceSnapshotRecovery: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ sessionId: z.string().min(1) }).strict())
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
@@ -1073,6 +1078,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * discard the workspace changes made since the snapshot was captured.
    */
   removeWorkspaceSnapshot: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(z.object({ sessionId: z.string().min(1) }).strict())
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
@@ -1322,6 +1328,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getSandboxStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetSandboxStatusNextSchema)
     .output(baseGetSandboxStatusNextOutputSchema)
     .query(async ({ ctx, input }) => {

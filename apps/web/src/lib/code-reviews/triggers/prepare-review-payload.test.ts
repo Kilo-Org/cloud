@@ -82,6 +82,7 @@ import {
   GitLabProjectAccessTokenPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { prepareReviewPayload } from './prepare-review-payload';
+import { GitLabReviewCredentialRejectedError } from '../errors';
 
 const REPO = `test-org/prepare-review-payload-${Date.now()}`;
 const BITBUCKET_WORKSPACE_UUID = 'a07d5c40-2d2d-4e79-a812-6a47824a77d6';
@@ -238,6 +239,7 @@ describe('prepareReviewPayload', () => {
   });
 
   beforeEach(() => {
+    jest.mocked(captureException).mockClear();
     mockGenerateGitHubInstallationToken.mockResolvedValue({
       token: 'github-token',
       expires_at: '2099-01-01T00:00:00.000Z',
@@ -852,6 +854,9 @@ describe('prepareReviewPayload', () => {
       `GitLab rejected the connected credential while preparing this review of ${REPO}. Reconnect the GitLab integration, then retry.`
     );
     expect((failure as Error).message).not.toContain('Maintainer');
+    expect(failure).toBeInstanceOf(GitLabReviewCredentialRejectedError);
+    // The credential is the customer's to replace, so this is not an unexpected error.
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   it('reports a broker reconnect refusal as a reconnect problem', async () => {
@@ -880,6 +885,7 @@ describe('prepareReviewPayload', () => {
         platform: 'gitlab',
       })
     ).rejects.toThrow('Reconnect the GitLab integration, then retry.');
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   it('keeps Maintainer-role guidance when GitLab refuses the role', async () => {
@@ -909,6 +915,8 @@ describe('prepareReviewPayload', () => {
         platform: 'gitlab',
       })
     ).rejects.toThrow('You need Maintainer role or higher');
+    // A permission refusal is not the reconnect case, so it stays reported.
+    expect(captureException).toHaveBeenCalledTimes(1);
   });
 
   it('prepares a fresh tokenless Bitbucket review from exact organization integration identity', async () => {

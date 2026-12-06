@@ -49,6 +49,7 @@ import {
   failReservedQueuedReview,
   updatePreviousReviewSummary,
   recordCodeReviewAttemptPublicationStatus,
+  recordGitLabRunningStatus,
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
   failCodeReviewAttemptAndParentForMissingPublication,
@@ -2922,6 +2923,7 @@ describe('resetCodeReviewForRetry', () => {
       total_tokens_in: 1200,
       total_tokens_out: 340,
       total_cost_musd: 56780,
+      gitlab_running_status_sha: 'commit-before-retry',
     });
 
     const result = await resetCodeReviewForRetry(reviewId);
@@ -2938,6 +2940,7 @@ describe('resetCodeReviewForRetry', () => {
     expect(stored?.total_tokens_in).toBeNull();
     expect(stored?.total_tokens_out).toBeNull();
     expect(stored?.total_cost_musd).toBeNull();
+    expect(stored?.gitlab_running_status_sha).toBeNull();
   });
 
   it('resets a plain cancelled review and a failed review and returns 1', async () => {
@@ -3103,6 +3106,65 @@ describe('resetCodeReviewForRetry', () => {
     expect(stored?.status).toBe('failed');
     expect(stored?.dispatch_reservation_id).toBeNull();
     expect(stored?.error_message).toBe('Dispatch failed: actual\ufffdNUL');
+  });
+});
+
+describe('recordGitLabRunningStatus', () => {
+  let testUser: User;
+  const reviewIds: string[] = [];
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
+
+  afterEach(async () => {
+    if (reviewIds.length === 0) return;
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, reviewIds));
+    reviewIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function insertReview() {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_user_id: testUser.id,
+        repo_full_name: REPO,
+        pr_number: 1,
+        pr_url: `https://github.com/${REPO}/pull/1`,
+        pr_title: 'Test PR',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/test',
+        head_sha: 'commit-a',
+        status: 'running',
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+    reviewIds.push(review.id);
+    return review.id;
+  }
+
+  it('stores the confirmed running commit and replaces it for a new commit', async () => {
+    const reviewId = await insertReview();
+
+    await recordGitLabRunningStatus({ codeReviewId: reviewId, sha: 'commit-a' });
+
+    let stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    expect(stored?.gitlab_running_status_sha).toBe('commit-a');
+
+    await recordGitLabRunningStatus({ codeReviewId: reviewId, sha: 'commit-b' });
+
+    stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    expect(stored?.gitlab_running_status_sha).toBe('commit-b');
   });
 });
 

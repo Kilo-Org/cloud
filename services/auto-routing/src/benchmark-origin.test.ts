@@ -188,14 +188,15 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
   });
 
-  it('keeps one token client per isolate when each request carries another STS object', async () => {
+  it("keeps a token per binding: two bindings never share one binding's mint", async () => {
     const first = routingTablesEnv('sts');
     const second = routingTablesEnv('sts');
     await origin.fetchRoutingTableFromOrigin(first.env);
     await origin.fetchRoutingTableFromOrigin(second.env);
 
     expect(first.sts.mintTokens).toHaveBeenCalledTimes(1);
-    expect(second.sts.mintTokens).not.toHaveBeenCalled();
+    expect(second.sts.mintTokens).toHaveBeenCalledTimes(1);
+    expect(sentAuthorization(first.fetch)).toBe('Bearer minted-token-1');
     expect(sentAuthorization(second.fetch)).toBe('Bearer minted-token-1');
   });
 

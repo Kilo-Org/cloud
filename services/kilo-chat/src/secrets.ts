@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -29,9 +28,6 @@ export type KiloChatSecretsEnv = Partial<Record<KiloChatSecretName, LocalSecretB
   STS?: BundleBinding;
 };
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * The raw local profile uses its existing bindings. Every other profile reads STS and never
  * falls back. `ctx` belongs to the invocation doing the read: revalidation uses its `waitUntil`.
@@ -52,12 +48,7 @@ export async function readKiloChatSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
 /**

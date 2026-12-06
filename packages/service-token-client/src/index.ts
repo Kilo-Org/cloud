@@ -16,7 +16,6 @@ export {
 } from './client';
 export type { MintTransport, ServiceTokensOptions } from './client';
 export type {
-  InvalidatableServiceTokens,
   ServiceTokenReadOptions,
   ServiceTokenRequest,
   ServiceTokens,

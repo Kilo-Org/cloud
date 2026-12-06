@@ -287,7 +287,7 @@ describe('the review routes', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(authLines(log)).toEqual([]);
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-    expect(logged).toContain('code_review_backend_sts_refused');
+    expect(logged).toContain('internal_receiver_sts_refused');
     expect(logged).not.toContain(bearer);
     expect(logged).not.toContain(SECRET);
   });

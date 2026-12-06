@@ -631,6 +631,19 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('treats an explicit KILO_STS_WORKLOAD=web as the web build', async () => {
+    process.env.KILO_STS_WORKLOAD = 'web';
+    const client = await load(undefined, 'sts');
+    await client.dispatchSpendAlertPush(spendAlertInput);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'notifications',
+      scope: 'notifications:internal.call',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     'https://notifications.example.test',
     'https://notifications.kiloapps.io:8443',

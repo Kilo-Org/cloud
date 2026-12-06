@@ -340,7 +340,13 @@ describe('production STS mode', () => {
       const bearer = await stsBearer({}, { workload });
       const refused = await worker.fetch(publish(bearer, path, body), env);
       expect(refused.status).toBe(403);
-      expect(await refused.json()).toEqual({ error: 'insufficient_scope' });
+      expect(await refused.json()).toEqual({
+        error: 'insufficient_scope',
+        scope: STS_USAGE_PUBLISH.scope,
+      });
+      expect(refused.headers.get('www-authenticate')).toBe(
+        `Bearer error="insufficient_scope", scope="${STS_USAGE_PUBLISH.scope}", ${CHALLENGE_METADATA}`
+      );
       expect(watch.read).toBe(false);
     }
     expect(send).not.toHaveBeenCalled();

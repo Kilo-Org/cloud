@@ -37,7 +37,11 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { cloudAgentServiceBearer } from './cloud-agent-service-token';
+import {
+  CloudAgentCredentialRefusedError,
+  cloudAgentServiceBearer,
+} from './cloud-agent-service-token';
+import { executionCallbackAcceptance } from './util/callback-sts';
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -472,18 +476,23 @@ async function processWebhookMessage(
     const { token } = await getOrMintToken(env, triggerConfig);
 
     if (cloudAgentSessionId === null) {
-      const callbackTokenSecret = await readSecret(env, 'CALLBACK_TOKEN_SECRET');
       const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
+      // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
+      // STS only (production) proves every callback with the per-request capability, so reading
+      // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
+      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
+      const callbackToken = legacyCallbackAccepted
+        ? await deriveCallbackToken({
+            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+            scope: 'webhook-execution-callback',
+            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+          })
+        : null;
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,
         headers: {
-          'X-Callback-Token': callbackToken,
+          ...(callbackToken === null ? {} : { 'X-Callback-Token': callbackToken }),
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
           'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
@@ -789,6 +798,7 @@ async function processWebhookMessage(
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
       !(error instanceof UnconfirmedSessionRegistrationError) &&
+      !(error instanceof CloudAgentCredentialRefusedError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS

@@ -1,7 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
+import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
@@ -92,7 +92,6 @@ const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
 
 describe('event-service WebSocket connection tickets', () => {
   beforeEach(() => {
-    clearSecretCacheForTest();
     readBundle.mockClear();
     serveBundle(readBundle);
   });
@@ -186,7 +185,6 @@ describe('event-service WebSocket connection tickets', () => {
       expect(mint).toHaveBeenCalledTimes(1);
       expect(readBundle).toHaveBeenCalledTimes(1);
       readBundle.mockClear();
-      clearSecretCacheForTest();
       serveBundle(readBundle);
 
       Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: 'disabled' });

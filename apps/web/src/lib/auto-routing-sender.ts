@@ -53,12 +53,23 @@ const WEB_SWITCHES: Partial<Record<AutoRoutingSenderRoute, WebVariable>> = {
   benchmarkRoutingTablesRead: 'WEB_ROUTING_TABLES_SENDER_AUTH',
 };
 
-/** Resolves when `signal` aborts; never when there is none. */
-function aborted(signal: AbortSignal | undefined): Promise<'aborted'> {
+/** `work`, or `'aborted'` when `signal` aborts first; always removes its listener. */
+async function withinAbort<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined
+): Promise<T | 'aborted'> {
+  if (signal === undefined) return work;
   const ended = Promise.withResolvers<'aborted'>();
-  if (signal?.aborted) ended.resolve('aborted');
-  else signal?.addEventListener('abort', () => ended.resolve('aborted'), { once: true });
-  return ended.promise;
+  const onAbort = () => ended.resolve('aborted');
+  if (signal.aborted) onAbort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+  // A work that rejects after the abort won must not surface as an unhandled rejection.
+  void work.catch(() => undefined);
+  try {
+    return await Promise.race([work, ended.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /** Refusals already reported: a misconfigured switch logs once per process, not per request. */
@@ -122,7 +133,7 @@ export function createWebAutoRoutingSender(
       return refusedOnce(variable, 'origin_mismatch', 'destination is not the receiver origin');
     }
     try {
-      const headers = await Promise.race([
+      const headers = await withinAbort(
         serviceSenderHeaders({
           sender,
           variable,
@@ -131,8 +142,8 @@ export function createWebAutoRoutingSender(
           // Unreachable: a `legacy` switch returned above.
           legacyHeaders: async () => ({}),
         }),
-        aborted(signal),
-      ]);
+        signal
+      );
       return headers === 'aborted' || headers.Authorization === undefined
         ? { kind: 'unavailable', reason: 'token_unavailable' }
         : { kind: 'sts', authorization: headers.Authorization };

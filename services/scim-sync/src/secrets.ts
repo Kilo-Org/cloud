@@ -1,8 +1,7 @@
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -31,9 +30,6 @@ export type ScimSyncSecretsEnv = Partial<Record<ScimSyncSecretName, StagingSecre
   ENVIRONMENT?: string;
   STS?: BundleBinding;
 };
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
  * The named staging deployment still reads its existing bindings. Production reads only STS.
@@ -66,10 +62,5 @@ export async function readScimSyncSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }

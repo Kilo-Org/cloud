@@ -3,7 +3,11 @@ import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess, verifyCallbackToken } from '@kilocode/worker-utils';
-import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { CloudAgentCallbackFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   serviceBindingCallerSchema,
@@ -109,7 +113,7 @@ async function authenticate(
       c.req.header('Authorization') !== undefined ||
       c.req.header(CALLBACK_TOKEN_HEADER) !== undefined
     ) {
-      return mixedCredentials(c.env);
+      return mixedCredentials();
     }
     return capabilityCheck(c, resource);
   }
@@ -118,16 +122,29 @@ async function authenticate(
   }
   const authorization = c.req.header('Authorization') ?? null;
   if (authorization === null && acceptance.legacy) return legacyCheck(c, resource);
-  if (authorization !== null && c.req.header(CALLBACK_TOKEN_HEADER) !== undefined) {
-    return mixedCredentials(c.env);
-  }
+  // The receiver refuses a request carrying both credentials, so no request is decided by the
+  // weaker one. Acceptance is recorded only after the per-request capability check passes.
+  let stsWorkload: string | undefined;
   const refusal = await executionCallbackStsCheck({
     env: c.env,
-    authorization,
+    request: c.req.raw,
     waitUntil: promise => c.executionCtx.waitUntil(promise),
+    onVerified: workload => {
+      stsWorkload = workload;
+    },
   });
   if (refusal !== null) return refusal;
-  return (await capabilityCheck(c, resource)) ?? 'sts';
+  const capabilityRefusal = await capabilityCheck(c, resource);
+  if (capabilityRefusal !== null) return capabilityRefusal;
+  if (stsWorkload !== undefined) {
+    observeInternalAuth(
+      'webhook-agent-ingest',
+      'webhook-execution-callback',
+      'sts',
+      callerLabel(stsWorkload)
+    );
+  }
+  return 'sts';
 }
 
 const callbacks = new Hono<HonoContext>();

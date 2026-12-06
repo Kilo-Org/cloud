@@ -375,7 +375,7 @@ export function createCloudAgentNextFetchClient(
   const trpc = (procedure: string) => `${baseUrl}/trpc/${procedure}`;
   const sendRequest: SendRequest = fetcher
     ? (url, init) => fetcher.fetch(new Request(url, { ...init, redirect: 'manual' }))
-    : (url, init) => fetch(url, init);
+    : (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
   return {
     async prepareSession(headers, input) {

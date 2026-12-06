@@ -14,7 +14,8 @@ import {
 import { logger } from './logger';
 import type { HonoContext } from '../ai-attribution.worker';
 import { OrganizationJWTPayload } from '../schemas';
-import { readAiAttributionSecret, requestContext } from '../secrets';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { readAiAttributionSecret } from '../secrets';
 import {
   findAttributionIdentityVerdict,
   type AttributionIdentityClaims,
@@ -179,7 +180,7 @@ export function createAuthMiddleware(
     const presented = extractBearerToken(authHeader);
     const utsRoute = c.get('uts_route');
     if (utsRoute !== undefined) {
-      const ctx = requestContext(c);
+      const ctx = honoExecutionCtx(c);
       const decision = await gate.decide(presented, userBearerEnv(c.env), utsRoute, promise =>
         ctx?.waitUntil(promise)
       );
@@ -220,7 +221,7 @@ export function createAuthMiddleware(
 
     const result = await validateKiloToken(
       authHeader,
-      await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c))
+      await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', honoExecutionCtx(c))
     );
 
     if (!result.success) {

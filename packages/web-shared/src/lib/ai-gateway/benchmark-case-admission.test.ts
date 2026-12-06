@@ -10,13 +10,14 @@ import {
   type BenchmarkGatewayAssignment,
 } from '@kilocode/auto-routing-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
-import type { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { StsTokenTimeoutError } from '@kilocode/web-shared/lib/sts-service-tokens';
+import type { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const mockFetch = jest.fn<typeof fetch>();
 let mockWorkerUrl = 'https://benchmark.internal';
 let mockAuth: string | undefined;
 const mockReadSecret = jest.fn<() => Promise<string>>();
-const mockReadToken = jest.fn<typeof stsServiceToken>();
+const mockReadToken = jest.fn<typeof stsServiceTokenWithin>();
 const mockWaitUntil = jest.fn();
 const PRODUCTION_ORIGIN = 'https://benchmark.example';
 const STS_TOKEN = 'case-admit-sts-token';
@@ -38,7 +39,8 @@ jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
   readInternalApiSecret: mockReadSecret,
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  stsServiceToken: mockReadToken,
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsServiceTokenWithin: mockReadToken,
   stsTokenFailure: () => ({ errorName: 'ServiceTokenError' }),
 }));
 jest.mock('@vercel/functions', () => ({ waitUntil: mockWaitUntil }));
@@ -251,10 +253,14 @@ describe('requestBenchmarkAdmission', () => {
       await requestBenchmarkAdmission(verified.assignment, { fetchImpl: mockFetch })
     ).toBeNull();
     expect(mockReadToken).toHaveBeenCalledTimes(1);
-    expect(mockReadToken).toHaveBeenCalledWith('production', {
-      audience: 'auto-routing-benchmark',
-      scope: 'auto-routing-benchmark:case-inference',
-    });
+    expect(mockReadToken).toHaveBeenCalledWith(
+      'production',
+      {
+        audience: 'auto-routing-benchmark',
+        scope: 'auto-routing-benchmark:case-inference',
+      },
+      { timeoutMs: 2_000 }
+    );
     expect(mockReadSecret).not.toHaveBeenCalled();
     expect(mockFetch).toHaveBeenCalledWith(`${PRODUCTION_ORIGIN}/internal/case-admit`, {
       method: 'POST',
@@ -306,19 +312,24 @@ describe('requestBenchmarkAdmission', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('refuses a cold mint that misses the wait bound, while keeping the mint alive', async () => {
-    jest.useFakeTimers();
+  it('refuses a cold mint that misses the wait bound', async () => {
     mockAuth = 'sts';
     mockWorkerUrl = PRODUCTION_ORIGIN;
-    const mint = Promise.withResolvers<string>();
-    mockReadToken.mockReturnValue(mint.promise);
-    const admission = requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch });
-    await jest.advanceTimersByTimeAsync(2_000);
-    expect(await admission).toEqual({ reason: 'admission_unavailable', retryable: true });
+    mockReadToken.mockRejectedValue(new StsTokenTimeoutError());
+    expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({
+      reason: 'admission_unavailable',
+      retryable: true,
+    });
+    expect(mockReadToken).toHaveBeenCalledWith(
+      'production',
+      {
+        audience: 'auto-routing-benchmark',
+        scope: 'auto-routing-benchmark:case-inference',
+      },
+      { timeoutMs: 2_000 }
+    );
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockReadSecret).not.toHaveBeenCalled();
-    expect(mockWaitUntil).toHaveBeenCalledTimes(1);
-    mint.resolve(STS_TOKEN);
   });
 
   it('sends the configured secret as a Bearer and is admitted by the Worker boundary', async () => {

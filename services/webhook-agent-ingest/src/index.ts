@@ -8,7 +8,8 @@ import { api } from './routes/api';
 import { callbacks } from './routes/callbacks';
 import { handleWebhookDeliveryBatch } from './queue-consumer';
 import type { WebhookDeliveryMessage } from './util/queue';
-import { internalReceiver } from './util/auth';
+import { discoveryReceiver, internalReceiver } from './util/auth';
+import { executionCallbackAcceptance } from './util/callback-sts';
 
 export { TriggerDO };
 export { WebhookRuntimeAdmission } from './automation-runtime-admission';
@@ -37,11 +38,12 @@ app.get('/health', c => {
 });
 
 app.get('/.well-known/oauth-protected-resource', c => {
-  const metadata =
-    c.env.ENVIRONMENT === 'development'
-      ? null
-      : internalReceiver.stsProtectedResourceMetadata(c.env);
-  return metadata ?? c.json(resError('Not found'), 404);
+  if (c.env.ENVIRONMENT === 'development') return c.json(resError('Not found'), 404);
+  // The callback's scope is advertised beside the internal API's only while its receiver admits
+  // STS; a legacy-only deployment names the one resource it actually accepts.
+  const receiver =
+    executionCallbackAcceptance(c.env)?.sts === true ? discoveryReceiver : internalReceiver;
+  return receiver.stsProtectedResourceMetadata(c.env) ?? c.json(resError('Not found'), 404);
 });
 
 app.route('/inbound', inbound);

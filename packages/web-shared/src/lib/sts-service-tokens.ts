@@ -7,6 +7,7 @@ import {
   type ServiceTokens,
 } from '@kilocode/service-token-client';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { deploymentStsIdentity } from './sts-deployment-identity';
 
 /**
@@ -55,6 +56,92 @@ export function stsServiceToken(
  */
 export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest): Promise<string> {
   return clientFor(issuer).get(request, lifetime);
+}
+
+/** The loopback STS a local run names in `STS_URL`; `null` when it names none or another issuer. */
+const LOOPBACK_STS_ISSUER = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
+
+export function localStsIssuer(): string | null {
+  return LOOPBACK_STS_ISSUER.test(STS_URL) ? STS_URL : null;
+}
+
+/** A `development` STS read without the loopback issuer its receiver verifies: never production. */
+export class StsCallerConfigError extends Error {
+  constructor() {
+    super('Local STS callers require the loopback STS issuer named in STS_URL');
+    this.name = 'StsCallerConfigError';
+  }
+}
+
+/**
+ * The token `request` presents from `environment`'s STS. A `development` caller mints only from the
+ * loopback issuer its own `STS_URL` names, the one a local receiver verifies, and refuses when it
+ * names none or another host: it never falls back to production STS.
+ */
+export async function stsCallerToken(
+  environment: 'production' | 'development',
+  request: ServiceTokenRequest
+): Promise<string> {
+  if (environment === 'production') return stsServiceToken('production', request);
+  const issuer = localStsIssuer();
+  if (issuer === null) throw new StsCallerConfigError();
+  return stsServiceTokenFrom(issuer, request);
+}
+
+/** A token read that ran past its caller's `timeoutMs`; the mint itself runs on. */
+export class StsTokenTimeoutError extends Error {
+  override readonly name = 'TimeoutError';
+
+  constructor() {
+    super('The STS token was not held or minted within the caller deadline');
+  }
+}
+
+export type StsServiceTokenWithinOptions = {
+  /** How long the caller waits for a held token or one mint; the read runs on afterwards. */
+  timeoutMs?: number;
+  /** Aborts this caller's wait only; the mint runs on under the client's `waitUntil`. */
+  signal?: AbortSignal;
+};
+
+/**
+ * The token for `request` from an STS environment or one explicit issuer, bounded by `timeoutMs`
+ * and the caller's own `signal`. A read that ends early leaves the client's attempt running under
+ * `waitUntil`, so a later read finds its token; a timed-out read rejects with
+ * `StsTokenTimeoutError` and an aborted one with the client's `unavailable` error.
+ */
+export async function stsServiceTokenWithin(
+  issuerOrEnvironment: StsEnvironment | string,
+  request: ServiceTokenRequest,
+  options: StsServiceTokenWithinOptions = {}
+): Promise<string> {
+  const issuer = Object.hasOwn(STS_ISSUERS, issuerOrEnvironment)
+    ? STS_ISSUERS[issuerOrEnvironment as StsEnvironment]
+    : issuerOrEnvironment;
+  const { timeoutMs, signal } = options;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort(new StsTokenTimeoutError());
+        }, timeoutMs);
+  const onAbort = signal === undefined ? null : () => controller.abort(signal.reason);
+  if (signal !== undefined) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else if (onAbort !== null) signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    return await clientFor(issuer).get(request, lifetime, { signal: controller.signal });
+  } catch (error) {
+    if (timedOut) throw new StsTokenTimeoutError();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (signal !== undefined && onAbort !== null) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /** Why there was no token: the error's name and the token client's closed reasons, never a message. */

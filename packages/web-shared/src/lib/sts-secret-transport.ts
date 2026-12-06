@@ -3,6 +3,7 @@ import { createHttpSecrets, SecretUnavailableError, type Secrets } from '@kiloco
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { waitUntil } from '@vercel/functions';
 import { deploymentStsIdentity } from './sts-deployment-identity';
 
@@ -16,11 +17,28 @@ import { deploymentStsIdentity } from './sts-deployment-identity';
 /** Reads one secret from the deployment's STS bundle and returns it as stored. */
 export type StsSecretReader = (name: string) => Promise<string>;
 
-/** The deployment's runtime variables; `process.env` itself, read live on the first STS read. */
-type VercelRuntime = Readonly<Record<string, string | undefined>> & {
-  VERCEL_ENV?: string;
-  VERCEL_TARGET_ENV?: string;
-};
+/**
+ * One bundle client per process and issuer, so every reader shares one bundle, one revalidation
+ * and one Runtime Cache namespace. `requiredNames` is checked by each reader over that bundle,
+ * never by the shared client: two readers of one issuer need different names in full.
+ */
+const bundleClients = new Map<string, Secrets>();
+
+function bundleClientFor(issuer: string): Secrets {
+  const held = bundleClients.get(issuer);
+  if (held !== undefined) return held;
+  const client = createHttpSecrets({
+    stsUrl: issuer,
+    getIdentityToken: deploymentStsIdentity(issuer),
+  });
+  bundleClients.set(issuer, client);
+  return client;
+}
+
+/** Test-only: forget the memoized clients so a test starts from an empty bundle cache. */
+export function resetStsSecretClientsForTest(): void {
+  bundleClients.clear();
+}
 
 /**
  * The STS environment whose bundle this deployment may read, from the deployment's own runtime
@@ -64,8 +82,11 @@ export function createStsSecretReader(options: {
   stsUrl: string;
   createSecrets: (stsIssuer: string) => Secrets;
   waitUntil: (promise: Promise<unknown>) => void;
+  requiredNames?: ReadonlySet<string>;
 }): StsSecretReader {
   let secrets: Secrets | null = null;
+  /** The bundle etag whose required names this reader already verified. */
+  let checkedEtag: string | null = null;
   return async name => {
     if (secrets === null) {
       const issuer = stsIssuerOfDeployment(options.runtime, options.stsUrl);
@@ -76,8 +97,28 @@ export function createStsSecretReader(options: {
       }
       secrets = options.createSecrets(issuer);
     }
+    const ctx = { waitUntil: options.waitUntil };
     try {
-      return await secrets.get(name, { waitUntil: options.waitUntil });
+      const { requiredNames } = options;
+      if (requiredNames !== undefined) {
+        const snapshot = await secrets.snapshot(ctx);
+        if (snapshot.etag !== checkedEtag) {
+          const values = await secrets.getMany(requiredNames, ctx);
+          for (const requiredName of requiredNames) {
+            if (Object.hasOwn(values.values, requiredName)) {
+              if (values.values[requiredName] === '') {
+                throw new SecretUnavailableError('missing', { secretName: requiredName });
+              }
+            } else {
+              // A name the bundle does not hold refuses with the client's own reason
+              // (`missing` or `not_granted`), read from the same cached bundle.
+              await secrets.get(requiredName, ctx);
+            }
+          }
+          checkedEtag = values.etag;
+        }
+      }
+      return await secrets.get(name, ctx);
     } catch (error) {
       if (error instanceof SecretUnavailableError && error.cause !== undefined) {
         throw new SecretUnavailableError(error.reason, { secretName: name });
@@ -98,12 +139,8 @@ export function createVercelStsSecretReader(requiredNames?: ReadonlySet<string>)
   return createStsSecretReader({
     runtime: process.env,
     stsUrl: STS_URL,
-    createSecrets: stsIssuer =>
-      createHttpSecrets({
-        stsUrl: stsIssuer,
-        requiredNames,
-        getIdentityToken: deploymentStsIdentity(stsIssuer),
-      }),
+    createSecrets: bundleClientFor,
+    requiredNames,
     waitUntil,
   });
 }

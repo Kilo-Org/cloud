@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -84,9 +83,6 @@ export function secretsSource(
   return source;
 }
 
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
  * Reads one canonical name from the bundle. `ctx` belongs to the invocation doing the read (the
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
@@ -101,12 +97,7 @@ async function readBundleSecret(
   if (binding === undefined) {
     throw new Error('the STS source is selected but the STS service binding is missing');
   }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
 /**

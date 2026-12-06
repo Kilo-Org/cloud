@@ -5,6 +5,7 @@ import { senderAuth } from './sts-sender';
 import {
   STS_WEB_SCIM_SYNC,
   STS_WEB_USER_DATA_EXPORT_READY,
+  isWebProductionOrigin,
   productionWebInternalAuth,
   webInternalCredential,
 } from './web-internal-credential';
@@ -68,6 +69,20 @@ describe('productionWebInternalAuth', () => {
   it('leaves a non-production deployment to its switch', () => {
     const env = { WEB_INTERNAL_AUTH: 'legacy', STS: issuing() };
     expect(productionWebInternalAuth(env, false)).toBe(env);
+  });
+});
+
+describe('isWebProductionOrigin', () => {
+  it.each([
+    { url: 'https://app.kilo.ai', expected: true },
+    { url: 'https://api.kilo.ai/api/internal/x', expected: true },
+    { url: 'https://app.kilo.ai:443/api/internal/x', expected: true },
+    { url: 'https://app.kilo.ai.evil.test', expected: false },
+    { url: 'https://user:secret@app.kilo.ai', expected: false },
+    { url: 'http://app.kilo.ai', expected: false },
+    { url: 'not a url', expected: false },
+  ])('reads $url as $expected', ({ url, expected }) => {
+    expect(isWebProductionOrigin(url)).toBe(expected);
   });
 });
 
@@ -219,6 +234,62 @@ describe('webInternalCredential', () => {
     const line = JSON.parse(String(warn.mock.calls[0]?.[0]));
     expect(line.reason).toBe('token_unavailable');
     expect(line.retry_after_seconds).toBeGreaterThanOrEqual(7);
+  });
+
+  it('refuses an sts token for a URL outside the web production origins, without minting', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const binding = issuing();
+    const legacy = legacySecret('shared-secret');
+
+    const credential = await webInternalCredential(
+      { WEB_INTERNAL_AUTH: 'sts', STS: binding },
+      STS_WEB_SCIM_SYNC,
+      legacy,
+      'https://not-the-web.test/api/internal/scim/sync'
+    );
+
+    expect(credential).toEqual({ kind: 'unavailable', reason: 'origin_mismatch' });
+    expect(binding.requests).toHaveLength(0);
+    expect(legacy.secret).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+      reason: 'origin_mismatch',
+    });
+  });
+
+  it.each(['https://app.kilo.ai', 'https://api.kilo.ai'])(
+    'sends the sts token to the web production origin %s',
+    async origin => {
+      const binding = issuing();
+
+      const credential = await webInternalCredential(
+        { WEB_INTERNAL_AUTH: 'sts', STS: binding },
+        STS_WEB_SCIM_SYNC,
+        legacySecret('shared-secret'),
+        `${origin}/api/internal/scim/sync`
+      );
+
+      expect(credential).toEqual({
+        kind: 'ready',
+        header: 'authorization',
+        value: 'Bearer token-for-web:scim.sync',
+      });
+      expect(binding.requests).toHaveLength(1);
+    }
+  );
+
+  it('leaves the legacy secret unpinned by the URL', async () => {
+    const credential = await webInternalCredential(
+      { WEB_INTERNAL_AUTH: 'legacy' },
+      STS_WEB_SCIM_SYNC,
+      legacySecret('shared-secret'),
+      'http://localhost:3000/api/internal/scim/sync'
+    );
+
+    expect(credential).toEqual({
+      kind: 'ready',
+      header: 'x-internal-api-key',
+      value: 'shared-secret',
+    });
   });
 
   it('refuses an empty legacy secret', async () => {

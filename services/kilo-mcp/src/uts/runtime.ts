@@ -1,8 +1,7 @@
 import {
-  createWorkerServiceTokens,
   ServiceTokenError,
+  workerServiceTokensFor,
   type MintBinding,
-  type ServiceTokens,
 } from '@kilocode/service-token-client';
 import {
   KILO_MCP_AUDIENCE,
@@ -60,7 +59,6 @@ function configuration(env: McpUtsEnv) {
   };
 }
 
-const serviceTokens = new WeakMap<MintBinding, ServiceTokens>();
 const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
   const config = configuration(env);
   if (config === null) return null;
@@ -74,13 +72,8 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
     delegation: createUtsTokenExchange({
       environment: config.environment,
       async callerToken(signal) {
-        let tokens = serviceTokens.get(config.sts);
-        if (tokens === undefined) {
-          tokens = createWorkerServiceTokens(config.sts);
-          serviceTokens.set(config.sts, tokens);
-        }
         try {
-          const token = await tokens.get(
+          const token = await workerServiceTokensFor(config.sts).get(
             { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
             waitUntil ? { waitUntil } : undefined
           );

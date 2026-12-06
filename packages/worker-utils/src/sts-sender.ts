@@ -1,12 +1,42 @@
 import {
-  createWorkerServiceTokens,
   ServiceTokenError,
+  workerServiceTokensFor,
   type MintBinding,
   type ServiceTokenRequest,
-  type ServiceTokens,
   type ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
+import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+
+/**
+ * The one `STS` service binding a Worker holds, typed with both of its RPC surfaces: the bundle
+ * reader of `@kilocode/secrets-client`'s `BundleBinding` and the token minter of `MintBinding`.
+ * They name the same `SecretsBroker` entrypoint, so a Worker declares the binding once instead of
+ * casting between the two shapes.
+ */
+export type StsBinding = MintBinding & {
+  getBundle(request: BundleRequest): Promise<BundleResult>;
+};
+
+/** The `waitUntil` surface every Hono request's `executionCtx` exposes. */
+export type HonoExecutionContext = {
+  waitUntil(promise: Promise<unknown>): void;
+};
+
+/**
+ * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call a
+ * route. A missing context only costs the `waitUntil` keep-alive a renewal or revalidation would
+ * have; it never changes which credential a read returns.
+ */
+export function honoExecutionCtx<T extends HonoExecutionContext>(c: {
+  executionCtx: T;
+}): T | undefined {
+  try {
+    return c.executionCtx;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The credential switch of a Worker's outbound edge that moves from a shared secret to an STS
@@ -48,14 +78,6 @@ export type StsTokenRead =
       errorName?: string;
     };
 
-/** One token client per binding, so every sender of the isolate shares its held tokens. */
-let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  if (tokens?.binding !== binding) tokens = { binding, client: createWorkerServiceTokens(binding) };
-  return tokens.client;
-}
-
 /**
  * The token for `request`: held, or one mint over the binding within the client's attempt timeout
  * and backoff. `ctx` is the invocation (Worker request, queue batch or Durable Object): a renewal
@@ -68,7 +90,7 @@ export async function readStsToken(
 ): Promise<StsTokenRead> {
   if (binding === undefined) return { kind: 'unavailable', reason: 'sts_binding_missing' };
   try {
-    return { kind: 'token', token: await tokensFor(binding).get(request, ctx) };
+    return { kind: 'token', token: await workerServiceTokensFor(binding).get(request, ctx) };
   } catch (error) {
     if (error instanceof ServiceTokenError && error.reason === 'denied') {
       return { kind: 'unavailable', reason: 'token_denied', deniedReason: error.deniedReason };

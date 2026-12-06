@@ -520,7 +520,10 @@ describe('execution callback STS check on the shared registry', () => {
     const check = createExecutionCallbackStsCheck();
     const response = await check({
       env: STS_VARS,
-      authorization: `Bearer ${await stsToken()}`,
+      request: new Request('https://hooks.kilosessions.ai/api/callbacks/execution', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken()}` },
+      }),
       waitUntil: () => {},
     });
     expect(response).toBeNull();

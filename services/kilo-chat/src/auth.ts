@@ -7,9 +7,9 @@ import {
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { logger } from './util/logger';
 import { readKiloChatSecret } from './secrets';
-import { requestContext } from './util/request-context';
 
 export type AuthContext = {
   callerId: string;
@@ -43,7 +43,7 @@ export const kiloChatUserGate = createUtsUserGate({
 export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGate) {
   return createMiddleware<{ Bindings: Env; Variables: AuthContext }>(async (c, next) => {
     const token = extractBearerToken(c.req.header('authorization'));
-    const ctx = requestContext(c);
+    const ctx = honoExecutionCtx(c);
     const decision = await gate.decide(
       token,
       { mode: c.env.USER_BEARER_ACCEPT, environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED },
@@ -78,9 +78,13 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
     }
 
     try {
+      // The STS client holds the bundle for its short TTL, so a rotated or withdrawn signer
+      // reaches this check; a verifier-side per-isolate cache would pin the first value.
+      const secret = await readKiloChatSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+      if (secret === '') return c.json({ error: 'Unauthorized' }, 401);
       const auth = await verifyKiloBearerAgainstCurrentPepper({
         token,
-        nextAuthSecret: { get: () => readKiloChatSecret(c.env, 'NEXTAUTH_SECRET', ctx) },
+        nextAuthSecret: secret,
         workerEnv: c.env.WORKER_ENV,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: KILO_CHAT_AUDIENCE, mode: 'allow-legacy' },

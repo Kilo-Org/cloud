@@ -1001,7 +1001,9 @@ not reused.
 STS mints either token only where an STS policy grants it to that workload; until then the
 caller gets a denial and the receiver refuses every token for the scope. The publish routes
 also pin the workload per path (`PUBLISH_WORKLOADS` in `src/publish-auth.ts`): a valid token of
-any other workload gets 403 `{"error":"insufficient_scope"}` before the body is read.
+any other workload gets 403 `{"error":"insufficient_scope","scope":"..."}` with a `Bearer`
+`insufficient_scope` challenge naming the scope and its `resource_metadata`, before the body is
+read.
 
 ### Staging `USAGE_INGEST_PUBLISH_AUTH` (receiver)
 

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  clearSecretCacheForTest,
   EVENT_SERVICE_AUDIENCE,
   signKiloToken,
 } from '@kilocode/worker-utils';
@@ -109,9 +108,21 @@ async function signWithAudience(aud: unknown): Promise<string> {
 
 describe('authenticateToken', () => {
   beforeEach(() => {
-    clearSecretCacheForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
+  });
+
+  it('re-reads the signer for a rotated bundle instead of pinning the first value', async () => {
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+    await expect(authenticateTestToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
+
+    // The bundle rotates: the same token no longer verifies, so no isolate-lifetime cache may
+    // keep serving the first value.
+    const rotated = {
+      ...makeEnv(),
+      STS: stsServing('rotated-secret-that-is-long-enough-for-hs256'),
+    };
+    await expect(authenticateToken(token, rotated, { getUserPepper })).resolves.toBeNull();
   });
 
   it('authenticates a legacy one-hour kilo-chat token without an audience', async () => {
@@ -272,7 +283,6 @@ describe('authenticateToken', () => {
     await expect(
       authenticateToken(token, { ...makeEnv(), STS: STS_DENIED }, { getUserPepper })
     ).rejects.toBeInstanceOf(SecretUnavailableError);
-    clearSecretCacheForTest();
     await expect(
       authenticateToken(token, makeEnv(), {
         getUserPepper: async () => Promise.reject(new Error('lookup unavailable')),
@@ -293,7 +303,6 @@ describe('authenticateBearer', () => {
   const fixture = createUtsFixture('production');
 
   beforeEach(() => {
-    clearSecretCacheForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-uts-1', { pepper: null, blocked: false });
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
@@ -428,7 +437,6 @@ describe('authenticateToken signer-read labels', () => {
   }
 
   beforeEach(() => {
-    clearSecretCacheForTest();
     resetStsReadMarkerForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });

@@ -181,23 +181,23 @@ class CodeReviewWorkerClient {
       controller.abort();
     }, FETCH_TIMEOUT_MS);
     try {
-      const headers = await Promise.race([
-        this.getHeaders(
-          action,
-          init.body === undefined ? undefined : { 'Content-Type': 'application/json' }
-        ),
-        deadline.promise,
-      ]);
+      const headersRead = this.getHeaders(
+        action,
+        init.body === undefined ? undefined : { 'Content-Type': 'application/json' }
+      );
+      // A credential read that rejects after the deadline won must not surface as unhandled.
+      void headersRead.catch(() => undefined);
+      const headers = await Promise.race([headersRead, deadline.promise]);
+      const request = fetch(url, {
+        ...init,
+        headers,
+        signal: controller.signal,
+        ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
+      });
+      // A fetch that rejects after the deadline won must not surface as unhandled.
+      void request.catch(() => undefined);
       try {
-        return await Promise.race([
-          fetch(url, {
-            ...init,
-            headers,
-            signal: controller.signal,
-            ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
-          }),
-          deadline.promise,
-        ]);
+        return await Promise.race([request, deadline.promise]);
       } catch (error) {
         if (controller.signal.aborted) {
           throw workerTimeoutError();

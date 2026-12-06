@@ -137,7 +137,7 @@ describe('requireInternalApi, unset mode', () => {
 describe('requireInternalApi in production', () => {
   const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
 
-  it.each([undefined, 'legacy-only', 'legacy-and-sts', 'disabled', 'bogus'])(
+  it.each([undefined, 'legacy-only', 'legacy-and-sts'])(
     'requires STS with selector %s',
     async selector => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -152,6 +152,28 @@ describe('requireInternalApi in production', () => {
       expect(admitted.status).toBe(200);
     }
   );
+
+  it('keeps an explicit disable and refuses an unknown selector', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    const disabled = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'disabled' };
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, disabled)).status).toBe(
+      401
+    );
+    expect(
+      (
+        await call(
+          'streamsClose',
+          { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
+          disabled
+        )
+      ).status
+    ).toBe(401);
+
+    const bogus = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'bogus' };
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, bogus)).status).toBe(500);
+  });
 
   it('refuses both credentials together', async () => {
     stubKeySet(signer);

@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import { clearSecretCacheForTest } from '@kilocode/worker-utils';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { STS_ISSUERS, isRegisteredStsScope } from '@kilocode/sts-contracts';
 import type { AuthContext } from '../auth';
-import { POST_AS_USER_STS, postAsUserAcceptance } from '../auth-internal';
+import { POST_AS_USER_STS } from '../auth-internal';
 import { registerInternalRoutes } from '../routes/internal';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
@@ -21,7 +20,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  clearSecretCacheForTest();
   resetInternalAuthObservation();
 });
 
@@ -144,6 +142,7 @@ describe('post-as-user resource metadata', () => {
     const text = await res.text();
     expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
       'authorization_servers',
+      'bearer_methods_supported',
       'resource',
       'scopes_supported',
     ]);
@@ -199,18 +198,6 @@ function observed(log: { mock: { calls: unknown[][] } }) {
 }
 
 const STS_MODE = { STS_ENVIRONMENT: 'production' };
-
-describe('postAsUserAcceptance', () => {
-  it('reads unset or empty as legacy-only and refuses a value outside the closed set', () => {
-    expect(postAsUserAcceptance(undefined)).toEqual({ legacy: true, sts: false });
-    expect(postAsUserAcceptance('')).toEqual({ legacy: true, sts: false });
-    expect(postAsUserAcceptance('legacy-and-sts')).toEqual({ legacy: true, sts: true });
-    expect(postAsUserAcceptance('sts-only')).toEqual({ legacy: false, sts: true });
-    expect(postAsUserAcceptance('disabled')).toEqual({ legacy: false, sts: false });
-    expect(postAsUserAcceptance('sts')).toBeNull();
-    expect(postAsUserAcceptance('toString')).toBeNull();
-  });
-});
 
 describe('internal auth, default legacy-only', () => {
   it('refuses a missing key with 403 before any secret read or fetch', async () => {
@@ -271,7 +258,7 @@ describe('internal auth, configuration', () => {
   it('refuses both credentials when disabled', async () => {
     const { env, reads } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'disabled' });
     const res = await call(env, { 'x-internal-api-key': SECRET });
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
     expect(reads()).toBe(0);
   });
 
@@ -345,10 +332,11 @@ describe('internal auth, STS modes', () => {
       expect(url).toBe(`https://chat.kiloapps.io${METADATA_PATH}`);
       const metadata = await app().request(url, {}, env);
       expect(metadata.status).toBe(200);
-      expect(metadata.headers.get('cache-control')).toBe('no-store');
+      expect(metadata.headers.get('cache-control')).toBe('public, max-age=300');
       expect(await metadata.json()).toEqual({
         resource: `https://chat.kiloapps.io${ROUTE}`,
         authorization_servers: [ISSUER],
+        bearer_methods_supported: ['header'],
         scopes_supported: ['kilo-chat:messages.post-as-user'],
       });
     }

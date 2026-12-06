@@ -1,27 +1,15 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
-  createWorkerServiceTokens,
   ServiceTokenError,
-  type MintBinding,
+  workerServiceTokensFor,
   type ServiceTokenRequest,
-  type ServiceTokens,
 } from '@kilocode/service-token-client';
 import { readAutoRoutingSecret, type AutoRoutingSecretsEnv } from './secrets';
 
 // The lookup sits on the routing decision path, inside the caller's 5s deadline.
 export const INTERNAL_TOKEN_WAIT_MS = 2_000;
 
-type SenderEnv = AutoRoutingSecretsEnv & { STS?: MintBinding };
-
-let tokens: ServiceTokens | undefined;
-let latestBinding: MintBinding | undefined;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  latestBinding = binding;
-  return (tokens ??= createWorkerServiceTokens({
-    mintTokens: request => (latestBinding ?? binding).mintTokens(request),
-  }));
-}
+type SenderEnv = AutoRoutingSecretsEnv;
 
 export async function internalAuthorization(
   env: SenderEnv,
@@ -40,9 +28,15 @@ export async function internalAuthorization(
   };
   if (auth !== 'sts') throw refused('auth_misconfigured');
   if (env.STS === undefined) throw refused('sts_binding_missing');
-  const attempt = tokensFor(env.STS).get(target, ctx);
+  const deadline = new AbortController();
+  const attempt = workerServiceTokensFor(env.STS).get(target, ctx, {
+    signal: deadline.signal,
+  });
   const expired = Promise.withResolvers<'deadline'>();
-  const timer = setTimeout(() => expired.resolve('deadline'), waitMs);
+  const timer = setTimeout(() => {
+    deadline.abort();
+    expired.resolve('deadline');
+  }, waitMs);
   try {
     const outcome = await Promise.race([attempt, expired.promise]);
     if (outcome !== 'deadline') return `Bearer ${outcome}`;

@@ -176,6 +176,19 @@ describe('authMiddleware', () => {
     expect(await response.json()).toEqual({ callerId: 'user-xyz-789', callerKind: 'user' });
   });
 
+  it('re-reads the signer for a rotated bundle instead of pinning the first value', async () => {
+    const token = await signToken({ audience: KILO_CHAT_AUDIENCE });
+    expect((await request(token)).response.status).toBe(200);
+
+    // The bundle rotates: the same token no longer verifies, so no isolate-lifetime cache may
+    // keep serving the first value.
+    const rotated = {
+      ...defaultEnv,
+      STS: stsBinding({ NEXTAUTH_SECRET: 'rotated-secret-that-is-long-enough-for-hs256' }),
+    };
+    expect((await request(token, rotated)).response.status).toBe(401);
+  });
+
   it.each([
     ['an expired JWT', () => signToken({ audience: KILO_CHAT_AUDIENCE, expiresInSeconds: -60 })],
     ['a malformed bearer', () => 'not-a-jwt'],

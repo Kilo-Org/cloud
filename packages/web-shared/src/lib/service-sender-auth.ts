@@ -1,5 +1,5 @@
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { z } from 'zod';
+import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
 import type { ServiceSenderStsEnvironment, ServiceSenderToken } from './service-sender-sts';
 
 /**
@@ -8,23 +8,28 @@ import type { ServiceSenderStsEnvironment, ServiceSenderToken } from './service-
  * - unset, empty or `legacy`: the edge's shared credential, exactly as before the switch existed;
  * - `sts`: only an STS service token in `Authorization: Bearer`, never the shared credential and no
  *   return to it when the mint or the request fails. Vercel production mints from production STS
- *   and a process outside Vercel (local development) from staging STS. The staging custom
+ *   and a process outside Vercel (local development) from its loopback STS. The staging custom
  *   environment and previews refuse `sts`, since no receiver verifies staging STS tokens.
  * Any other value is refused: nothing is sent.
  *
- * This module imports no STS code, so a `legacy` deployment never loads the token client or the
- * Vercel OIDC exchange; `service-sender-sts.ts` holds them and is imported only for an STS send.
+ * This module imports only the shared switch schema, so a `legacy` deployment never loads the
+ * token client's Vercel OIDC exchange; `service-sender-sts.ts` holds the reads and is imported
+ * only for an STS send.
  */
-export const ServiceSenderAuthSchema = z.preprocess(
-  value => (value === '' ? undefined : value),
-  z.enum(['legacy', 'sts']).default('legacy')
-);
 
 /** The deployment's runtime variables; `process.env` itself in production. */
 export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
   VERCEL_ENV?: string;
   VERCEL_TARGET_ENV?: string;
 };
+
+/**
+ * Whether this build is the `web` workload STS grants the web-only scopes to. Only an explicit
+ * other workload (`ai-gateway`) refuses; an unset variable is the web build, as Next inlines it.
+ */
+export function isWebStsWorkload(): boolean {
+  return (process.env.KILO_STS_WORKLOAD ?? 'web') === 'web';
+}
 
 /**
  * The sender's environment selects the issuer: Vercel production pins production STS,
@@ -94,7 +99,7 @@ export function resolveServiceSenderAuth(config: {
   productionOrigin?: string;
   runtime: VercelRuntime;
 }): ServiceSenderAuth {
-  const auth = ServiceSenderAuthSchema.safeParse(config.auth);
+  const auth = SenderAuthSchema.safeParse(config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };
   const environment = stsEnvironmentOf(config.runtime);

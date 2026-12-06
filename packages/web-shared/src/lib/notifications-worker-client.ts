@@ -25,6 +25,7 @@ import {
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import {
+  isWebStsWorkload,
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
@@ -92,7 +93,7 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * switch selects the separate edge below; Vercel production pins that switch to `sts`.
  */
 const notificationsSender: ServiceSenderAuth =
-  resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
+  resolvedNotificationsSender.kind === 'sts' && !isWebStsWorkload()
     ? { kind: 'refused', reason: 'not_web_workload' }
     : resolvedNotificationsSender;
 
@@ -182,17 +183,17 @@ async function resolveInternalWorkerEndpoint(
     spec.timeoutMs
   );
   let credential: Record<string, string>;
+  const read = serviceSenderHeaders({
+    sender: edge.sender,
+    variable: edge.variable,
+    label: 'notifications worker client',
+    request: edge.request,
+    legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
+  });
+  // A credential read that rejects after the deadline won must not surface as unhandled.
+  void read.catch(() => undefined);
   try {
-    credential = await Promise.race([
-      serviceSenderHeaders({
-        sender: edge.sender,
-        variable: edge.variable,
-        label: 'notifications worker client',
-        request: edge.request,
-        legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
-      }),
-      expired.promise,
-    ]);
+    credential = await Promise.race([read, expired.promise]);
   } catch (error) {
     captureException(error, {
       tags: { source: 'notifications-worker-client', endpoint: spec.tag },

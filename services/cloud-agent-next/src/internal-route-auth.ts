@@ -15,6 +15,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { Context } from 'hono';
 import type { HonoContext } from './hono-context.js';
 import {
@@ -22,7 +23,6 @@ import {
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
-  credentialAcceptance,
   logMisconfigured,
   logStsRefusal,
   stsResource,
@@ -175,9 +175,9 @@ async function stsCheck(
 
 /** Production admits only STS on every route; other environments read their own selector. */
 function internalRoutesAcceptance(env: Env) {
-  return credentialAcceptance(
-    env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT
-  );
+  return internalCredentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT, {
+    production: env.ENVIRONMENT === 'production',
+  });
 }
 
 /**
@@ -217,7 +217,11 @@ export function internalResourceMetadata(env: Env): Response | null {
   if (internalRoutesAcceptance(env)?.sts) {
     for (const route of Object.values(INTERNAL_ROUTES)) scopes.add(route.scope);
   }
-  if (credentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts) {
+  if (
+    internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
+      production: env.ENVIRONMENT === 'production',
+    })?.sts
+  ) {
     for (const procedure of Object.values(INTERNAL_PROCEDURES)) scopes.add(procedure.scope);
     scopes.add(BALANCE_BYPASS.scope);
   }

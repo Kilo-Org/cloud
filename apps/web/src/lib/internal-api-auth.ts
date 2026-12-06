@@ -259,20 +259,18 @@ export async function verifyServiceToken<G extends ServiceGrant>(
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
 
 /**
- * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
- * gives its senders.
- * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
- *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
- *   token; `sts` accepts only the token. Any other value refuses every request with 503.
- * - `nonProductionSwitch`: the same switch contract outside production only; production
- *   always requires an STS token.
+ * One receiving edge: its non-production switch, how its legacy credential travels and the grants
+ * STS policy gives its senders.
+ * - `nonProductionSwitch`: an unset variable, an empty value or `legacy` keeps only the route's
+ *   legacy check outside production; `dual` also accepts an STS token; `sts` accepts only the
+ *   token. Any other value refuses every request with 503. Production always requires an STS token,
+ *   whatever the variable says.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
  */
 type ReceiverEdge = {
-  switch?: string;
   nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
@@ -469,7 +467,7 @@ export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'st
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
   const production =
     process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
-  const selector = edge.switch ?? (production ? undefined : edge.nonProductionSwitch);
+  const selector = production ? undefined : edge.nonProductionSwitch;
   if (selector === undefined) return 'sts';
   const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';

@@ -11,9 +11,9 @@ import {
 } from '@kilocode/sts-contracts';
 import { ServiceTokenError, type ServiceTokenDeniedReason } from './errors';
 import type {
-  InvalidatableServiceTokens,
   ServiceTokenReadOptions,
   ServiceTokenRequest,
+  ServiceTokens,
   ServiceTokensExecutionContext,
 } from './types';
 
@@ -153,7 +153,7 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
 export function createServiceTokens(
   transport: MintTransport,
   options: ServiceTokensOptions
-): InvalidatableServiceTokens {
+): ServiceTokens {
   const { attemptTimeoutMs } = options;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
   const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
@@ -428,10 +428,6 @@ export function createServiceTokens(
         }
         // `start` already handed every attempt this read owns to `ctx.waitUntil`, at launch.
       }
-    },
-    invalidate(target, rejectedToken) {
-      const entry = entries.get(`${target.audience} ${target.scope}`);
-      if (entry?.held?.token === rejectedToken) entry.held = null;
     },
   };
 }

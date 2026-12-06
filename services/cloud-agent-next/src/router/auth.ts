@@ -5,6 +5,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
@@ -14,7 +15,6 @@ import {
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
-  credentialAcceptance,
   logMisconfigured,
   logStsRefusal,
   verifyServiceToken,
@@ -202,7 +202,9 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
  * procedure's scope; an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
-  const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: ctx.env.ENVIRONMENT === 'production',
+  });
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Server misconfigured' });

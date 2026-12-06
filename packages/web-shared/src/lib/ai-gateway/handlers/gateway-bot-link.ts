@@ -1,5 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
+import { STS_WEB_BOT_LINK_VALIDATE } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
@@ -9,7 +10,7 @@ import {
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 
-const scope = { audience: 'web', scope: 'web:bot-link.validate' };
+const scope = STS_WEB_BOT_LINK_VALIDATE;
 const answer = z.strictObject({ valid: z.boolean() });
 
 export type GatewayBotLink = {

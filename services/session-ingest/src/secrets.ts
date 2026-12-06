@@ -1,7 +1,6 @@
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
@@ -26,9 +25,6 @@ export type SessionIngestSecretName = keyof typeof BINDINGS;
 export type SessionIngestSecretsEnv = {
   STS?: BundleBinding;
 };
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /** Logged on the first successful non-empty STS read in an isolate. */
 export const STS_SOURCE_READ_EVENT = 'session_ingest_secret_source_read';
@@ -57,12 +53,7 @@ export async function readSessionIngestSecret(
 ): Promise<string> {
   const binding = env.STS;
   if (binding === undefined) throw new Error('the STS service binding is missing');
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  const value = await client.get(name, ctx);
+  const value = await workerSecretsFor(binding).get(name, ctx);
   logStsReadOnce(value);
   return value;
 }

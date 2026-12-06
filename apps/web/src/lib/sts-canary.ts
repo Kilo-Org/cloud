@@ -97,8 +97,11 @@ function expOf(token: string): number | null {
 async function withinStoreTimeout<T>(operation: () => Promise<T>): Promise<{ value: T } | 'late'> {
   const late = Promise.withResolvers<'late'>();
   const handle = setTimeout(() => late.resolve('late'), STS_CANARY_HELD_STORE_TIMEOUT_MS);
+  const read = operation().then(value => ({ value }));
+  // A read that rejects after `late` won must not surface as an unhandled rejection.
+  void read.catch(() => undefined);
   try {
-    return await Promise.race([operation().then(value => ({ value })), late.promise]);
+    return await Promise.race([read, late.promise]);
   } finally {
     clearTimeout(handle);
   }

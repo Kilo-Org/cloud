@@ -16,6 +16,7 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { Env } from './types.js';
 
@@ -72,29 +73,6 @@ const INITIATE_BALANCE_BYPASS = {
   ...BALANCE_BYPASS,
   workloads: [...BALANCE_BYPASS.workloads, WEBHOOK_WORKLOAD],
 } as const satisfies ServiceContract;
-
-/**
- * Which credentials a guard accepts. Closed set: a value outside it refuses, never a default.
- * Unset or empty means `legacy-only`, the behaviour before phase 4, which reads neither service
- * header nor any STS setting. `INTERNAL_CREDENTIAL_ACCEPT` covers the tRPC guard and both
- * balance bypasses; `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` covers the Hono `/internal/*` routes
- * outside production.
- */
-const CREDENTIAL_ACCEPTANCE = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-} as const;
-type CredentialAcceptance = (typeof CREDENTIAL_ACCEPTANCE)[keyof typeof CREDENTIAL_ACCEPTANCE];
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function credentialAcceptance(mode: string | undefined): CredentialAcceptance | null {
-  if (mode === undefined || mode === '') return CREDENTIAL_ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(CREDENTIAL_ACCEPTANCE, mode)
-    ? CREDENTIAL_ACCEPTANCE[mode as keyof typeof CREDENTIAL_ACCEPTANCE]
-    : null;
-}
 
 /**
  * This Worker's canonical origin in each STS environment. Fixed here, never read from the request.
@@ -251,7 +229,13 @@ export function createServiceTokenVerifier() {
         reason: 'workload_not_allowed',
         response: Response.json(
           { error: 'insufficient_scope', scope: contract.scope },
-          { status: 403, headers: NO_STORE }
+          {
+            status: 403,
+            headers: {
+              ...NO_STORE,
+              'www-authenticate': `Bearer error="insufficient_scope", scope="${contract.scope}", resource_metadata="${config.metadataUrl}"`,
+            },
+          }
         ),
       };
     }
@@ -310,7 +294,9 @@ export async function decideBalanceBypass(input: {
     );
     return { kind: 'refused', reason };
   };
-  const acceptance = credentialAcceptance(input.env.INTERNAL_CREDENTIAL_ACCEPT);
+  const acceptance = internalCredentialAcceptance(input.env.INTERNAL_CREDENTIAL_ACCEPT, {
+    production: input.env.ENVIRONMENT === 'production',
+  });
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     return refuse('accept_mode');

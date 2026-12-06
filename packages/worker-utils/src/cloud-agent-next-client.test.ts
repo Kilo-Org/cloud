@@ -58,6 +58,7 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
       expect(fetchMock).toHaveBeenCalledExactlyOnceWith(expectedUrl.toString(), {
         method: 'GET',
         headers,
+        redirect: 'manual',
       });
     }
   );
@@ -118,6 +119,25 @@ describe('CloudAgentNextFetchClient getEgressAudit', () => {
       });
     }
   );
+});
+
+describe('CloudAgentNextFetchClient transport', () => {
+  it('never follows a redirect on the HTTP transport, so STS headers stay on the receiver', async () => {
+    const fetchMock = mockFetch(200, {
+      result: { data: { cloudAgentSessionId: 'workspace_test', kiloSessionId: 'ses_test' } },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await createCloudAgentNextFetchClient(BASE_URL).prepareSession(
+      { Authorization: 'Bearer token' },
+      { prompt: 'hello', mode: 'code', model: 'test-model' }
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${BASE_URL}/trpc/prepareSession`,
+      expect.objectContaining({ redirect: 'manual' })
+    );
+  });
 });
 
 describe('CloudAgentNextFetchClient prepareSession', () => {

@@ -7,6 +7,7 @@ import {
   type KiloUserPepperResult,
 } from '@kilocode/worker-utils/kilo-token-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   RESOURCE_METADATA_PATH,
@@ -41,6 +42,9 @@ const V1_ROUTES: Partial<Record<string, GuardRoute>> = {
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
+
+/** Seconds a client waits before it retries while STS cannot serve the signer. */
+const SIGNER_RETRY_AFTER_SECONDS = 5;
 
 /**
  * The UTS contract of each public user route: the caller's own badges, so a token bound to an
@@ -204,7 +208,20 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
         ? c.env.NEXTAUTH_SECRET
         : await readNotificationsSecret(c.env, 'NEXTAUTH_SECRET', c.executionCtx);
   } catch (error) {
-    logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'NEXTAUTH_SECRET', error) });
+    const reason = secretRefusal(c.env, 'NEXTAUTH_SECRET', error);
+    logSecretUnavailable({ ...labels, reason });
+    // Production reads the signer from STS: a bundle STS did not serve is an outage to retry, not
+    // an invalid bearer. Missing, ungranted and denied values stay 401: waiting cannot fix them.
+    if (
+      secretsSource(c.env) === 'sts' &&
+      error instanceof SecretUnavailableError &&
+      error.retryable
+    ) {
+      return c.json({ error: 'Signer is temporarily unavailable' }, 503, {
+        'cache-control': 'no-store',
+        'retry-after': String(SIGNER_RETRY_AFTER_SECONDS),
+      });
+    }
     return c.json({ error: 'Unauthorized' }, 401);
   }
   if (nextAuthSecret === undefined || nextAuthSecret === '') {

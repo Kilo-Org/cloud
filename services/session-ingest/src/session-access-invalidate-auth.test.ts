@@ -251,7 +251,7 @@ describe('invalidation credentials', () => {
     expect(invalidateOrganization).not.toHaveBeenCalled();
     expect(authLines(log)).toEqual([]);
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-    expect(logged).toContain('session_access_invalidate_sts_refused');
+    expect(logged).toContain('internal_receiver_sts_refused');
     expect(logged).not.toContain(bearer);
   });
 

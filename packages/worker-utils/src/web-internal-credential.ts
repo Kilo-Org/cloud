@@ -50,12 +50,40 @@ export type WebInternalCredentialFailure =
   | 'auth_misconfigured'
   /** `sts` mode on a Worker deployed without the `STS` binding. */
   | 'sts_binding_missing'
+  /** `sts` mode targeting a URL outside the web app's production origins. */
+  | 'origin_mismatch'
   /** STS refused the token; a policy, identity or registry change fixes it, waiting does not. */
   | 'token_denied'
   /** STS gave no token in time; a later attempt may succeed. */
   | 'token_unavailable'
   /** `legacy` mode with an empty secret. */
   | 'secret_missing';
+
+/**
+ * The web app's production origins: `app.kilo.ai`, and the `api.kilo.ai` alias that
+ * `KILOCODE_BACKEND_BASE_URL` names. A `web` STS token goes to these origins and nowhere else.
+ */
+export const WEB_PRODUCTION_ORIGINS: readonly string[] = [
+  'https://app.kilo.ai',
+  'https://api.kilo.ai',
+];
+
+/**
+ * True when `url` is on a web production origin. A URL carrying a username or password never is:
+ * the token would reach whatever host remains after the credentials are stripped.
+ */
+export function isWebProductionOrigin(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.username === '' &&
+      parsed.password === '' &&
+      WEB_PRODUCTION_ORIGINS.includes(parsed.origin)
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** The resolved credential: an STS token, the legacy secret, or why there is neither. */
 export type WebInternalServiceCredential =
@@ -101,18 +129,24 @@ function unavailable(
  * memory read; a cold one waits for one mint over the binding (at most the client's attempt
  * timeout). The callers are queue consumers, alarms and crons, not user requests, so the read
  * waits for a renewal it starts rather than handing it to `waitUntil`. `secret` is read only in
- * `legacy` mode; a rejection propagates, as the secret read did before.
+ * `legacy` mode; a rejection propagates, as the secret read did before. `url` is the target of the
+ * request: when given in `sts` mode, a URL outside `WEB_PRODUCTION_ORIGINS` refuses before any
+ * mint, so a token never leaves for another origin. Absent, the caller owns that pin.
  */
 export async function resolveWebInternalCredential(
   env: WebInternalAuthEnv,
   target: ServiceTokenRequest,
-  secret: () => Promise<string | null | undefined>
+  secret: () => Promise<string | null | undefined>,
+  url?: string
 ): Promise<WebInternalServiceCredential> {
   const mode = senderAuth(env.WEB_INTERNAL_AUTH);
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {
     const value = await secret();
     return value ? { kind: 'legacy', secret: value } : unavailable(target, 'secret_missing');
+  }
+  if (url !== undefined && !isWebProductionOrigin(url)) {
+    return unavailable(target, 'origin_mismatch');
   }
   const read = await readStsToken(env.STS, target);
   if (read.kind === 'token') return { kind: 'sts', token: read.token };
@@ -138,9 +172,10 @@ export async function resolveWebInternalCredential(
 export async function webInternalCredential(
   env: WebInternalAuthEnv,
   target: ServiceTokenRequest,
-  legacy: LegacyWebInternalCredential
+  legacy: LegacyWebInternalCredential,
+  url?: string
 ): Promise<WebInternalCredential> {
-  const credential = await resolveWebInternalCredential(env, target, legacy.secret);
+  const credential = await resolveWebInternalCredential(env, target, legacy.secret, url);
   switch (credential.kind) {
     case 'sts':
       return { kind: 'ready', header: 'authorization', value: `Bearer ${credential.token}` };

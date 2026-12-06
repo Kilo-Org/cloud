@@ -1,5 +1,5 @@
-import { createWorkerServiceTokens, ServiceTokenError } from '@kilocode/service-token-client';
-import type { MintBinding, ServiceTokens } from '@kilocode/service-token-client';
+import { ServiceTokenError, workerServiceTokensFor } from '@kilocode/service-token-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 import { z } from 'zod';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -141,9 +141,6 @@ export function runtimeDelegationDeadlineSeconds(
   return Math.floor((nowMs + lifetimeMs) / 1000);
 }
 
-/** The caller STSs for this Worker, one cached set per binding object. */
-const serviceTokens = new WeakMap<MintBinding, ServiceTokens>();
-
 function workerCallerToken(
   binding: MintBinding | undefined,
   scope: typeof UTS_TOKEN_EXCHANGE_STS_SCOPE | typeof UTS_RUNTIME_DELEGATION_STS_SCOPE,
@@ -151,13 +148,8 @@ function workerCallerToken(
 ): DelegationCallerToken {
   return async signal => {
     if (binding === undefined) return { status: 'denied' };
-    let tokens = serviceTokens.get(binding);
-    if (tokens === undefined) {
-      tokens = createWorkerServiceTokens(binding);
-      serviceTokens.set(binding, tokens);
-    }
     try {
-      const token = await tokens.get(
+      const token = await workerServiceTokensFor(binding).get(
         { audience: 'uts', scope },
         waitUntil === undefined ? undefined : { waitUntil }
       );

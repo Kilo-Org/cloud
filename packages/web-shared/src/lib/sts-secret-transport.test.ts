@@ -9,6 +9,8 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { installStsSecretRead } from './sts-secret-reader';
 import {
   createStsSecretReader,
+  createVercelStsSecretReader,
+  resetStsSecretClientsForTest,
   stsEnvironmentOfDeployment,
   stsIssuerOfDeployment,
 } from './sts-secret-transport';
@@ -75,6 +77,7 @@ beforeEach(() => {
   jest.mocked(getCache).mockClear();
   jest.mocked(vercelIdentity).mockClear();
   resetReportWindowsForTest();
+  resetStsSecretClientsForTest();
   global.fetch = mockFetch as unknown as typeof fetch;
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   setRuntime({});
@@ -147,6 +150,7 @@ describe('createStsSecretReader', () => {
   function fakeSecrets(): Secrets {
     return {
       get: jest.fn(async () => DELIVERED),
+      getMany: jest.fn(),
       snapshot: jest.fn(),
     };
   }
@@ -240,6 +244,21 @@ describe('createStsSecretReader', () => {
     await expect(read('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
     expect(createSecrets).toHaveBeenCalledTimes(1);
     expect(createSecrets).toHaveBeenCalledWith(stsUrl);
+  });
+});
+
+describe('createVercelStsSecretReader', () => {
+  it('shares one bundle client, and one bundle request, between readers of one issuer', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, MISTRAL_API_KEY: 'delivered-mistral' }), 200);
+    const first = createVercelStsSecretReader(new Set(['INTERNAL_API_SECRET']));
+    const second = createVercelStsSecretReader(new Set(['MISTRAL_API_KEY']));
+
+    await expect(first('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    await expect(second('MISTRAL_API_KEY')).resolves.toBe('delivered-mistral');
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(vercelIdentity).toHaveBeenCalledTimes(1);
   });
 });
 

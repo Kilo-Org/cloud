@@ -1,5 +1,6 @@
 const mockVerifierState = jest.fn();
 const mockReplicaAllowsMembership = jest.fn<boolean | undefined, []>();
+const mockAuthorityTransport = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/kilo-api-uts-transport'),
@@ -17,6 +18,11 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => {
     ) => mockReplicaAllowsMembership() ?? actual.hasEffectiveOrganizationAccess(...args),
   };
 });
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-transport', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-authority-transport'),
+  webAuthorityTransportConfig: () => mockAuthorityTransport() ?? null,
+}));
 
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
@@ -47,12 +53,16 @@ import {
   createUtsFixture,
   emptyRevocationList,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, UTS_ENDPOINTS, utsScopeEntry } from '@kilocode/uts-contracts';
+import { httpJwksSource } from '@kilocode/verify';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { PERMISSION_POLICY_UTS_AUTH_ENV } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { and, eq, inArray } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import pg from 'pg';
+import { z } from 'zod';
 import { GET } from './route';
 
 let owner: User;
@@ -335,6 +345,221 @@ describe('organization permission policy with UTS', () => {
     expect(response.headers.get('ETag')).toBeNull();
   });
 });
+
+const localConsentE2e = process.env.UTS_POLICY_E2E_ORIGIN ? test : test.skip;
+
+localConsentE2e(
+  'exchanges real kilo-cli organization consent and reads the selected policy',
+  async () => {
+    function localUrl(name: string, protocol: string): URL {
+      const url = new URL(process.env[name] ?? 'about:blank');
+      if (
+        url.protocol !== protocol ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      ) {
+        throw new Error(`${name} must use a dedicated loopback test service`);
+      }
+      return url;
+    }
+
+    const issuer = UTS_ENDPOINTS.development.issuer;
+    const origin = localUrl('UTS_POLICY_E2E_ORIGIN', 'http:').origin;
+    const feed = localUrl('UTS_POLICY_E2E_FEED', 'http:').origin;
+    const adminUrl = localUrl('UTS_POLICY_E2E_ADMIN_URL', 'postgres:');
+    const store = new pg.Client({ connectionString: adminUrl.href });
+    const scope = KILO_API_UTS_SCOPES.permissionPolicyRead;
+    const redirectUri = 'http://127.0.0.1:4100/callback';
+    const verifier = randomBytes(32).toString('base64url');
+    const cookie = randomBytes(32).toString('base64url');
+    let state = crypto.randomUUID();
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const jwk = await exportJWK(publicKey);
+    const policyKeySet = httpJwksSource(feed, (url, init) =>
+      fetch(url, { ...init, redirect: 'error' })
+    );
+    const fixture = await createUtsFixture([], (audience, requestedScope) => {
+      const entry = utsScopeEntry(requestedScope);
+      return entry?.audience === audience ? entry : null;
+    });
+    const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+    const authorizeUrl = new URL('/authorize', origin);
+    authorizeUrl.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: 'kilo-cli',
+      redirect_uri: redirectUri,
+      resource: 'http://localhost:3000',
+      scope,
+      org: organizationId,
+      state,
+      code_challenge_method: 'S256',
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+      dpop_jkt: await calculateJwkThumbprint(jwk),
+      dev_handoff: 'signin',
+    }).toString();
+    const headers = { Cookie: `__Host-uts_session=${cookie}` };
+    const requestOptions = () =>
+      ({ redirect: 'manual', signal: AbortSignal.timeout(10_000) }) as const;
+
+    await store.connect();
+    try {
+      const otherOrganization = await createOrganization();
+      await addMember(member, otherOrganization);
+      await setAllowlist();
+      const policy = await seed('agent_permissions', 'Selected policy', {
+        tools: { browser_open: 'deny' },
+      });
+      await link({ type: 'default' }, 'agent_permissions', policy);
+      await store.query('SET ROLE uts_owner');
+      await store.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+        member.id,
+        `${crypto.randomUUID()}@example.test`,
+      ]);
+      await store.query(
+        `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{oauth}', now() + interval '1 hour', now() + interval '1 hour')`,
+        [member.id, createHash('sha256').update(cookie).digest()]
+      );
+
+      const membershipMissing = await fetch(authorizeUrl, { ...requestOptions(), headers });
+      expect(membershipMissing.status).toBe(302);
+      const refusal = new URL(membershipMissing.headers.get('location') ?? 'about:blank');
+      expect(refusal.searchParams.get('error')).toBe('access_denied');
+      expect(refusal.searchParams.get('error_reason')).toBe('account_cannot_authorize');
+      expect(refusal.searchParams.has('code')).toBe(false);
+
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        KILO_API_BEARER_ACCEPT: 'legacy-and-uts-additive',
+        [PERMISSION_POLICY_UTS_AUTH_ENV]: 'true',
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_WEB_ACCOUNT_COPY: 'off',
+        UTS_BROWSER_SESSIONS: 'off',
+      });
+      mockAuthorityTransport.mockReturnValue({
+        issuer: origin,
+        mint: async (requestedScope: string) => `uts-dev-sts:web:${requestedScope}`,
+      });
+      const discovery = await requestProfile({ token: await accountToken(member) });
+      expect(discovery.status).toBe(200);
+      expect(await discovery.json()).toMatchObject({
+        clientContext: {
+          status: 'available',
+          organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
+        },
+      });
+      const projected = await store.query(
+        'SELECT role, status FROM uts.org_memberships WHERE account_id = $1 AND org_id = $2',
+        [member.id, organizationId]
+      );
+      expect(projected.rows).toEqual([{ role: 'member', status: 'active' }]);
+      const readConfirmation = async () => {
+        const consent = await fetch(authorizeUrl, { ...requestOptions(), headers });
+        expect(consent.status).toBe(200);
+        const confirmation = /name="confirmation" value="([^"]+)"/.exec(await consent.text())?.[1];
+        if (!confirmation) throw new Error('Expected session-bound organization consent');
+        return confirmation;
+      };
+      const denied = await fetch(authorizeUrl, {
+        ...requestOptions(),
+        method: 'POST',
+        headers: { ...headers, Origin: origin },
+        body: new URLSearchParams({ confirmation: await readConfirmation(), decision: 'deny' }),
+      });
+      expect(denied.status).toBe(302);
+      const denial = new URL(denied.headers.get('location') ?? 'about:blank');
+      expect(denial.searchParams.get('error')).toBe('access_denied');
+      expect(denial.searchParams.has('error_reason')).toBe(false);
+      expect(denial.searchParams.has('code')).toBe(false);
+      state = crypto.randomUUID();
+      authorizeUrl.searchParams.set('state', state);
+      const authorized = await fetch(authorizeUrl, {
+        ...requestOptions(),
+        method: 'POST',
+        headers: { ...headers, Origin: origin },
+        body: new URLSearchParams({ confirmation: await readConfirmation() }),
+      });
+      expect(authorized.status).toBe(302);
+      const callback = new URL(authorized.headers.get('location') ?? 'about:blank');
+      expect(`${callback.origin}${callback.pathname}`).toBe(redirectUri);
+      expect(callback.searchParams.get('state')).toBe(state);
+      expect(callback.searchParams.get('iss')).toBe(issuer);
+      const code = callback.searchParams.get('code');
+      if (!code) throw new Error('Organization consent did not issue a code');
+
+      const dpop = await new SignJWT({
+        jti: crypto.randomUUID(),
+        htm: 'POST',
+        htu: `${issuer}/token`,
+      })
+        .setIssuedAt()
+        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
+        .sign(privateKey);
+      const exchanged = await fetch(new URL('/token', origin), {
+        ...requestOptions(),
+        method: 'POST',
+        headers: { DPoP: dpop },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          client_id: 'kilo-cli',
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+        }),
+      });
+      expect(exchanged.status).toBe(200);
+      const tokens = z
+        .object({
+          issued_tokens: z.array(z.object({ scope: z.string(), access_token: z.string() })),
+        })
+        .safeParse(await exchanged.json());
+      const token = tokens.success
+        ? tokens.data.issued_tokens.find(issued => issued.scope === scope)?.access_token
+        : undefined;
+      if (!token) throw new Error('No token for the permission-policy scope');
+
+      const resource = 'http://localhost:3000';
+      const mergeKeys = (live: unknown, synthetic: unknown) => {
+        const schema = z.object({ keys: z.array(z.looseObject({ kid: z.string() })) });
+        return { keys: [...schema.parse(live).keys, ...schema.parse(synthetic).keys] };
+      };
+      mockVerifierState.mockReturnValue({
+        status: 'ready',
+        issuer,
+        resource,
+        verifier: createKiloApiUserVerifier({
+          ...transport,
+          issuer,
+          resource,
+          jwks: async signal => {
+            const live = await policyKeySet(signal);
+            const synthetic = await transport.jwks(signal);
+            return { ...live, body: mergeKeys(live.body, synthetic.body) };
+          },
+          bootstrap: async signal => {
+            const live = await policyKeySet(signal);
+            const synthetic = await transport.bootstrap(signal);
+            return { ...synthetic, jwks: mergeKeys(live.body, synthetic.jwks) };
+          },
+        }),
+        prewarmFeedToken: () => {},
+      });
+      const response = await request({ token });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        organization_id: organizationId,
+        managed: true,
+        policy: { agent_permissions: { layers: [{ tools: { browser_open: 'deny' } }] } },
+      });
+      expect((await request({ token, id: otherOrganization })).status).toBe(403);
+    } finally {
+      await store.end();
+      mockVerifierState.mockReset();
+      mockAuthorityTransport.mockReset();
+    }
+  },
+  30_000
+);
 
 function requestProfile({
   token,

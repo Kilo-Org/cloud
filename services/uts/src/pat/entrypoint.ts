@@ -1,14 +1,20 @@
-import type { UtsEnvironment, UtsPatLookupResult } from '@kilocode/uts-contracts';
+import type {
+  UtsBotKeyLookupResult,
+  UtsEnvironment,
+  UtsPatLookupResult,
+} from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { callerOf } from '../callers';
 import { patLookupsInFlight, readConfig, type Env } from '../env';
 import {
   UNSERVED_RETRY_SECONDS,
+  identityStoreBotKeyLookup,
   identityStorePatLookup,
+  lookupBotKeyHash,
   lookupPatHash,
   patStoreBinding,
 } from './lookup';
-import { patLastUsedTouch, patRecordIsLive } from './last-used';
+import { botKeyLastUsedTouch, patLastUsedTouch, patRecordIsLive } from './last-used';
 
 /**
  * The Workers that may call the PAT lookup (`UTS_PAT_LOOKUP_ENTRYPOINT`), by the deployed name
@@ -50,6 +56,35 @@ export class PatLookup extends WorkerEntrypoint<Env> {
     );
     if (result.status === 'found' && patRecordIsLive(result.record, Date.now())) {
       patLastUsedTouch(this.env, this.ctx)(result.record.patId);
+    }
+    return result;
+  }
+}
+
+/**
+ * The org bot key lookup for Worker verifiers, the `BotKeyLookup` sibling of `PatLookup`: the same
+ * caller allow-list, the same PAT Hyperdrive config and the same one-statement answer. A bot key
+ * has no account, so `not_found` already covers an unknown, revoked or expired key.
+ */
+export class BotKeyLookup extends WorkerEntrypoint<Env> {
+  async lookup(hash: unknown): Promise<UtsBotKeyLookupResult> {
+    const config = readConfig(this.env);
+    const caller = callerOf(this.ctx.props);
+    if (caller === null || !PAT_LOOKUP_CALLERS[config.environment].includes(caller)) {
+      console.warn(JSON.stringify({ event: 'uts.bot_key_lookup.refused', caller }));
+      return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+    }
+    const binding = patStoreBinding(this.env);
+    if (binding.kind === 'unprovisioned') {
+      return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+    }
+    const result = await lookupBotKeyHash(
+      typeof hash === 'string' ? hash : '',
+      identityStoreBotKeyLookup(binding.connectionString, this.ctx),
+      patLookupsInFlight(this.env)
+    );
+    if (result.status === 'found' && result.record.validUntil > Math.floor(Date.now() / 1000)) {
+      botKeyLastUsedTouch(this.env, this.ctx)(result.record.botKeyId);
     }
     return result;
   }

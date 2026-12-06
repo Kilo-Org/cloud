@@ -1,3 +1,7 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
@@ -147,7 +151,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const bouncer = signedInBouncerRequest({
     ip: bareIpLiteral(rawClientIp(request)),
     ja4Digest: usageBase.context.fraudHeaders.http_x_vercel_ja4_digest,
-    userId: user.id,
+    userId:
+      isOrganizationBot(caller.botId) && organizationId
+        ? organizationBotUsageUserId(organizationId)
+        : user.id,
     organizationId,
     feature,
   });
@@ -203,6 +210,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     provider: fimProvider,
     isFreeUsage: usageContext.is_free,
     hasByok: !!userByokEntry,
+    organizationBot: isOrganizationBot(caller.botId),
   });
   if (accessResult.rejection) return accessResult.rejection;
   const { balance, plan, payer } = accessResult.access;

@@ -1,4 +1,4 @@
-import { createPatString } from '@kilocode/verify';
+import { createBotKeyString, createPatString } from '@kilocode/verify';
 import { SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
@@ -50,7 +50,7 @@ const OTHER_ORG = randomUUID();
 const KEY = randomUUID();
 const HANDLE = 'A'.repeat(43);
 const PAT = createPatString();
-const BOT = `kilo_bot_${'C'.repeat(49)}`;
+const BOT = createBotKeyString();
 const bot = { kind: 'bot', orgId: ORG } as const;
 const pat = { kind: 'pat' } as const;
 const list = { action: 'list' } as const;
@@ -117,11 +117,6 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    PROFILE_PAT_ISSUER: 'uts',
-    ORG_BOT_KEY_ISSUER: 'uts',
-  });
   mockAuth.mockResolvedValue(fixtureAuth);
   mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
   mockOrgMembership.mockResolvedValue([]);
@@ -129,17 +124,6 @@ beforeEach(() => {
 });
 
 afterEach(() => jest.restoreAllMocks());
-
-it('leaves both issuers dormant by default and enables the two switches independently', async () => {
-  delete process.env.PROFILE_PAT_ISSUER;
-  delete process.env.ORG_BOT_KEY_ISSUER;
-  expect((await manage(request(), pat, list)).status).toBe(404);
-  expect((await manage(request('POST', { name: 'New' }), bot, create)).status).toBe(404);
-  process.env.PROFILE_PAT_ISSUER = 'uts';
-  expect((await manage(request('POST', { name: 'New' }), bot, create)).status).toBe(404);
-  expect(mockAuth).not.toHaveBeenCalled();
-  expect(fetch).not.toHaveBeenCalled();
-});
 
 it('requires same-origin writes and rejects unknown create fields', async () => {
   expect(
@@ -215,8 +199,6 @@ it('returns only the deliberate PAT create value, then lists and revokes without
     })
   );
 
-  process.env.PROFILE_PAT_ISSUER = 'manage';
-  expect((await manage(request('POST', { name: 'New' }), pat, create)).status).toBe(404);
   jest
     .mocked(fetch)
     .mockResolvedValueOnce(Response.json({ pats: [{ ...summary, last_used_at: null }] }));
@@ -307,7 +289,6 @@ it('keeps an organization key by id only under its scoped browser session and ho
   expect(await (await manage(request('POST', { name: 'New' }), bot, create)).json()).toEqual({
     token: BOT,
   });
-  process.env.ORG_BOT_KEY_ISSUER = 'manage';
   jest
     .mocked(fetch)
     .mockResolvedValueOnce(

@@ -390,7 +390,11 @@ const EXCEPTIONS = {
   'packages/web-shared/src/lib/uts-bff/credential-management.ts': {
     reason: `${sharedWeb}: the BFF checks the format and checksum of a newly issued outbound PAT before disclosing it; it does not admit an inbound bearer`,
     signals: { 'verify-library': 1 },
-    pins: ["import { parsePat } from '@kilocode/verify';", 'parsePat(parsed.data.token).ok'],
+    pins: [
+      "import { parseBotKey, parsePat } from '@kilocode/verify';",
+      'parsePat(parsed.data.token).ok',
+      'parseBotKey(parsed.data.token).ok',
+    ],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
@@ -555,6 +559,15 @@ const EXCEPTIONS = {
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
+  },
+  'services/uts/src/signin/cli-org-continuation.ts': {
+    reason:
+      'UTS, the issuer: checks a session-bound MAC for its own CLI organization SSO continuation, not a Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: [
+      "createHmac('sha256', sessionToken)",
+      "['kilo-uts-cli-org-sso', path, expires, outcome]",
+    ],
   },
   'services/uts/src/bff/client-auth.ts': {
     reason:

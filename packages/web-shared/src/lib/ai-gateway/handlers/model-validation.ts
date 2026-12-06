@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { parseModelValidationRequest } from './model-validation-request';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getGatewayCatalogAuth } from './gateway-bearer';
+import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -34,6 +34,7 @@ async function availableForOrganizationMember(params: {
   countryCode: string | null;
   fromDb?: typeof readDb;
   requireCustomRouterLookup?: boolean;
+  organizationBot?: boolean;
 }) {
   try {
     const catalog = await organizationMemberCatalog({
@@ -41,6 +42,7 @@ async function availableForOrganizationMember(params: {
       kiloUserId: params.kiloUserId,
       countryCode: params.countryCode,
       endpoint: 'openrouter/models/validate',
+      organizationBot: params.organizationBot === true,
       ...(params.fromDb && { fromDb: params.fromDb }),
       ...(params.requireCustomRouterLookup &&
         isCustomRouterModelId(params.modelId) && { requireCustomRouterLookup: true }),
@@ -62,7 +64,7 @@ async function availableForOrganizationMember(params: {
 export async function isGatewayModelAvailable(params: {
   modelId: string;
   countryCode: string | null;
-  payer?: { kiloUserId: string; organizationId: string | null };
+  payer?: { kiloUserId: string; organizationId: string | null; organizationBot?: boolean };
   fromDb?: typeof readDb;
   requireCustomRouterLookup?: boolean;
 }): Promise<boolean> {
@@ -74,6 +76,7 @@ export async function isGatewayModelAvailable(params: {
       modelId,
       countryCode,
       fromDb,
+      organizationBot: payer.organizationBot === true,
       ...(params.requireCustomRouterLookup && { requireCustomRouterLookup: true }),
     });
   }
@@ -115,7 +118,8 @@ export async function handleModelValidationRequest(request: NextRequest) {
     );
   }
 
-  const auth = await getGatewayCatalogAuth(request.headers);
+  const bearer = await resolveGatewayBearer(request.headers);
+  const auth = await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
@@ -123,7 +127,11 @@ export async function handleModelValidationRequest(request: NextRequest) {
       modelId: bodyResult.data.modelId,
       countryCode,
       payer: auth?.user
-        ? { kiloUserId: auth.user.id, organizationId: auth.organizationId ?? null }
+        ? {
+            kiloUserId: auth.user.id,
+            organizationId: auth.organizationId ?? null,
+            organizationBot: bearer?.kind === 'uts-org-bot',
+          }
         : undefined,
     });
     return validationResult(available);

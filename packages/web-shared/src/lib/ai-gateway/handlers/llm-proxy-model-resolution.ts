@@ -1,3 +1,7 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
@@ -148,7 +152,7 @@ type ModelResolutionContext = {
   feature: string | null;
 };
 
-type RoutingCaller = { userId: string; organizationId: string | null };
+type RoutingCaller = { userId: string; organizationId: string | null; botId?: string };
 
 function rejected(
   failure: AutoRoutingFailure,
@@ -156,6 +160,13 @@ function rejected(
   classifierCostUsd = 0
 ): ModelResolution {
   return { kind: 'rejected', failure, autoModel, classifierCostUsd };
+}
+
+/** The principal every personal accounting field of this request names. */
+function routingPrincipalKiloUserId(caller: RoutingCaller): string {
+  return isOrganizationBot(caller.botId) && caller.organizationId
+    ? organizationBotUsageUserId(caller.organizationId)
+    : caller.userId;
 }
 
 // Custom routers and signed CLI decisions bill an account, so they never fall through to
@@ -167,7 +178,13 @@ async function authenticatedRoutingCaller(
   if (caller.kind === 'rejected')
     return { failure: { kind: 'caller_rejected', response: caller.response } };
   if (caller.kind === 'anonymous') return { failure: { kind: 'auth_required' } };
-  return { caller: { userId: caller.user.id, organizationId: caller.organizationId ?? null } };
+  return {
+    caller: {
+      userId: caller.user.id,
+      organizationId: caller.organizationId ?? null,
+      botId: caller.botId,
+    },
+  };
 }
 
 /**
@@ -272,6 +289,7 @@ async function resolveSignedDecision(
     userId: auth.caller.userId,
     organizationId: auth.caller.organizationId,
     model: ctx.request.body.model,
+    organizationBot: isOrganizationBot(auth.caller.botId),
   });
   if (check.kind === 'rejected') {
     return rejected({ kind: 'invalid_auto_decision', reason: check.reason });
@@ -313,7 +331,15 @@ async function resolveAutoModelId(
     // The classifier uses Kilo's paid credential. Unauthenticated callers
     // must never spend classification without a user to attribute it to.
     if (caller.kind !== 'signed-in') return null;
-    const owner = { userId: caller.user.id, organizationId: caller.organizationId ?? null };
+    const routingCaller = {
+      userId: caller.user.id,
+      organizationId: caller.organizationId ?? null,
+      botId: caller.botId,
+    };
+    const owner = {
+      userId: routingPrincipalKiloUserId(routingCaller),
+      organizationId: caller.organizationId ?? null,
+    };
     const deniedModelIds = await autoRoutingDenials(
       ctx,
       policy => collectDeniedAutoRoutingModelIds(policy, router),
@@ -354,6 +380,7 @@ async function resolveAutoModelId(
     return await decideCustomRouter({
       reference,
       ...caller,
+      organizationBot: isOrganizationBot(caller.botId),
       // The gateway serves an entry stored with a bespoke id of a catalog-mode key under its catalog
       // id, so that id is what policy checks; the worker still knows the entry by its stored id.
       deniedModelIds: async candidateIds => {
@@ -376,7 +403,10 @@ async function resolveAutoModelId(
       },
       decide: async (router, deniedModelIds, aliasTargets) => {
         const outcome = await fetchCustomRouterDecision({
-          ...decisionRequest(ctx, caller),
+          ...decisionRequest(ctx, {
+            ...caller,
+            userId: routingPrincipalKiloUserId(caller),
+          }),
           router: router.baseRouter,
           customRouter: reference,
           // The same definition the deny policy above was derived from, so the worker cannot

@@ -3227,9 +3227,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // An unset or explicit `legacy` issuer keeps the Worker handle; any other value is a
     // misconfiguration and must not silently fall back to a legacy issuance.
     if (issuer === null) throw new Error('RUNTIME_HANDLE_ISSUER has an invalid value');
-    return (
-      issuer === 'uts' && sandboxGrantSelected(this.env) && !(await this.isReservedBot())
-    );
+    return issuer === 'uts' && sandboxGrantSelected(this.env) && !(await this.isReservedBot());
   }
 
   private async sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {

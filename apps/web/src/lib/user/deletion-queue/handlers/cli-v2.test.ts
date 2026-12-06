@@ -148,7 +148,11 @@ describe('handleCliV2Sessions', () => {
       expect(fetchSpy).toHaveBeenCalledWith(syncUrl, expect.objectContaining({ method: 'POST' }));
       if (scenario === 'empty') {
         expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
-        expect(mint).not.toHaveBeenCalled();
+        expect(mint).toHaveBeenCalledTimes(1);
+        expect(mint).toHaveBeenCalledWith('production', {
+          audience: 'session-sync',
+          scope: 'session-sync:internal.call',
+        });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
         return;
       }

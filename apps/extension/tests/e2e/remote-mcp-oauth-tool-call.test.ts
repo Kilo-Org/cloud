@@ -278,7 +278,7 @@ const readStoredServersJson = (page: Page): Promise<string> =>
         // The WXT `local:` prefix is dropped by chrome.storage; the bare key is stored.
         const bareKey = storageKey.replace(/^local:/u, '');
 
-        storage.get([bareKey], items => {
+        storage.get([bareKey, `${bareKey}:user-1`], items => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {
@@ -286,7 +286,7 @@ const readStoredServersJson = (page: Page): Promise<string> =>
             return;
           }
 
-          resolve(JSON.stringify(items[bareKey] ?? null));
+          resolve(JSON.stringify(items[`${bareKey}:user-1`] ?? items[bareKey] ?? null));
         });
       }),
     REMOTE_MCP_STORAGE_KEY
@@ -319,7 +319,7 @@ const writeStoredServers = (page: Page, store: unknown): Promise<void> =>
 
         const bareKey = storageKey.replace(/^local:/u, '');
 
-        storage.set({ [bareKey]: value }, () => {
+        storage.set({ [bareKey]: value, [`${bareKey}:user-1`]: value }, () => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {

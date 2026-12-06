@@ -461,7 +461,7 @@ describe('clients', () => {
     );
   });
 
-  it('registers the released extension builds only in production, behind the default-off switch', () => {
+  it('registers the released extension builds in production without a switch', () => {
     const identity = identifyClient('kilo-extension');
     if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
     expect(KILO_EXTENSION_RELEASE_REDIRECT_URIS).toHaveLength(2);
@@ -474,19 +474,14 @@ describe('clients', () => {
           isRegisteredRedirect(identity.client, redirect, {
             environment,
           })
-        ).toBe(false);
-        expect(
-          isRegisteredRedirect(identity.client, redirect, {
-            environment,
-          })
         ).toBe(environment === 'production');
-        // The local identity is separate: enrolling the released callback never admits it.
+        // The local list never adds a released callback, and production admits it regardless.
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,
             extensionRedirectUris: KILO_EXTENSION_RELEASE_REDIRECT_URIS,
           })
-        ).toBe(false);
+        ).toBe(environment === 'production');
       }
     }
     const [release] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;

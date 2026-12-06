@@ -479,7 +479,25 @@ export const setExtensionStorage = async (
           return;
         }
 
-        storage.set(storageItems, () => {
+        const subject =
+          (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
+          'user-1';
+        const scoped = new Set([
+          'kiloAgentConversation',
+          'kiloAgentConversations',
+          'kiloAgentDrafts',
+          'kiloRemoteMcpServers',
+        ]);
+        const mirrored: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(storageItems)) {
+          if (scoped.has(key)) {
+            mirrored[`${key}:${subject}`] = value;
+          } else {
+            mirrored[key] = value;
+          }
+        }
+
+        storage.set(mirrored, () => {
           const message = runtime.lastError?.message;
 
           if (message !== undefined && message !== '') {
@@ -562,6 +580,8 @@ export const seedExtensionAuth = async (
         transaction
           .objectStore('session')
           .put({ account, keys, kind: 'active', refreshToken }, 'account');
+        (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject =
+          account.subject;
         await written.promise;
       } finally {
         databaseHandle.close();
@@ -753,7 +773,7 @@ export const waitForStoredConversationText = async (page: Page, text: string): P
             }),
           text
         ),
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toBe(true);
 };

@@ -679,6 +679,7 @@ test('history reuses an empty inactive tab when opening a closed conversation', 
     await sidePanel.reload();
 
     await sidePanel.getByLabel('Message agent').fill('Restore me');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
     await expect(sidePanel.getByText('Restore me reply.')).toBeVisible();
 

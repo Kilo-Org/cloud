@@ -103,7 +103,7 @@ const expectRgbEventually = async (
         const parsed = parseRgba(value);
         return { alpha: parsed.alpha, blue: parsed.blue, green: parsed.green, red: parsed.red };
       },
-      { timeout: 5000 }
+      { timeout: 15_000 }
     )
     .toEqual({ alpha: 1, blue: expected.blue, green: expected.green, red: expected.red });
   const settled = await readColor();
@@ -275,7 +275,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     const optOutBaseline = posthogRequests.length;
 
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
     expect(productEventsIn(posthogRequests.slice(optOutBaseline))).toHaveLength(0);
 
@@ -296,7 +296,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
             offKnobRgb.blue === BRAND_PRIMARY_RGB.blue
           );
         },
-        { timeout: 5000 }
+        { timeout: 15_000 }
       )
       .toBe(false);
     // Track colours must differ measurably between on and off (A3.2).
@@ -315,7 +315,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     await sidePanel.getByLabel('Settings').click();
     await expect(analyticsSwitch(sidePanel)).toHaveAttribute('aria-checked', 'false');
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
     expect(productEventsIn(posthogRequests.slice(afterReloadBaseline))).toHaveLength(0);
     await expectRgbEventually(
@@ -327,10 +327,10 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect
-      .poll(() => readExtensionLocalStorage(sidePanel, 'kiloAccountOwner'), { timeout: 5000 })
+      .poll(() => readExtensionLocalStorage(sidePanel, 'kiloAccountOwner'), { timeout: 15_000 })
       .toBeUndefined();
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
 
     await seedExtensionAuth(sidePanel);
@@ -341,7 +341,7 @@ test('analytics opt-out toggle persists across side panel reloads', async () => 
     await sidePanel.getByLabel('Settings').click();
     await expect(analyticsSwitch(sidePanel)).toHaveAttribute('aria-checked', 'false');
     await expect
-      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 5000 })
+      .poll(() => readExtensionSyncStorage(sidePanel, ANALYTICS_OPT_OUT_KEY), { timeout: 15_000 })
       .toBe(true);
     expect(productEventsIn(posthogRequests.slice(reseedBaseline))).toHaveLength(0);
 

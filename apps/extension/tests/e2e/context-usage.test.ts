@@ -35,7 +35,7 @@ const readStoredConversationsJson = (page: Page): Promise<string> =>
     const items = await storage.get(['kiloAgentConversations', 'kiloAgentConversations:user-1']);
 
     return JSON.stringify(
-      items['kiloAgentConversations'] ?? items['kiloAgentConversations:user-1'] ?? null
+      items['kiloAgentConversations:user-1'] ?? items['kiloAgentConversations'] ?? null
     );
   });
 

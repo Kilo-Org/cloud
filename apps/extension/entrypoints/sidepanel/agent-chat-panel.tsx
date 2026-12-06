@@ -1533,6 +1533,7 @@ export const AgentChatPanel = ({
         activeConversationId={activeConversationId}
         blockedReason={sendBlockedReason}
         canSend={canSend}
+        isHydrated={isConversationStoreLoaded}
         isRunning={isRunning}
         mode={mode}
         onStop={stopRun}

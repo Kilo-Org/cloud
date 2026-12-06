@@ -158,6 +158,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:model-preferences.write',
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:cloud-agent.sessions.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);

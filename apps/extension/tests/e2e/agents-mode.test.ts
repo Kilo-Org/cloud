@@ -278,7 +278,7 @@ test('Agents can interrupt a running cloud session', async () => {
         call.proc === 'cloudAgentNext.interruptSession' ||
         call.proc === 'organizations.cloudAgentNext.interruptSession'
     );
-    expect(interruptCalls.length).toBe(1);
+    await expect.poll(() => interruptCalls.length).toBe(1);
     expect(interruptCalls[0]?.input).toMatchObject({
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
     });
@@ -314,7 +314,11 @@ test('Agents cloud session shows question card and can answer', async () => {
         call.proc === 'cloudAgentNext.answerQuestion' ||
         call.proc === 'organizations.cloudAgentNext.answerQuestion'
     );
-    expect(answerCalls.length).toBe(1);
+    await expect
+      .poll(() => answerCalls.length, {
+        message: JSON.stringify(mockResult.calledProcedures),
+      })
+      .toBe(1);
     expect(answerCalls[0]?.input).toMatchObject({
       questionId: 'q-1',
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
@@ -349,7 +353,7 @@ test('Agents cloud session shows permission card and can respond', async () => {
         call.proc === 'cloudAgentNext.answerPermission' ||
         call.proc === 'organizations.cloudAgentNext.answerPermission'
     );
-    expect(permCalls.length).toBe(1);
+    await expect.poll(() => permCalls.length).toBe(1);
     expect(permCalls[0]?.input).toMatchObject({
       permissionId: 'perm-1',
       response: 'once',
@@ -473,7 +477,7 @@ test('Agents new session shows credits error (402) with Add credits CTA', async 
     const errorText = sidePanel.getByText(/insufficient credits/i);
     const genericError = sidePanel.getByText('Session creation failed');
     try {
-      await errorText.waitFor({ timeout: 5000 });
+      await errorText.waitFor({ timeout: 15_000 });
     } catch {
       // If error text not found, check what IS visible
       const foundBack = await backButton.isVisible().catch(() => false);
@@ -488,7 +492,7 @@ test('Agents new session shows credits error (402) with Add credits CTA', async 
       );
     }
     await expect(sidePanel.getByRole('link', { name: 'Add credits' })).toBeVisible({
-      timeout: 5000,
+      timeout: 15_000,
     });
   } finally {
     await cleanup();

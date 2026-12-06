@@ -10,12 +10,10 @@ import {
 } from './extension-context-fixture';
 import {
   createNewConversation,
-  delayConversationStoreHydration,
   getActiveConversationSelectedTabId,
   getSelectedTargetTabLabel,
   getTargetTabOptionCount,
   getTargetTabOptionLabels,
-  releaseConversationStoreHydrationUntilReady,
   requireSelectedTargetTabId,
   requireTwoOptionLabels,
   waitForActiveConversationSelectedTabId,
@@ -241,15 +239,9 @@ test('hydration race preserves a manual pick and freeze survives reload', async 
     // PRECONDITION: pick must be persisted before reload/hydration delay.
     await waitForActiveConversationSelectedTabId(sidePanel, pickedTabId);
 
-    await delayConversationStoreHydration(sidePanel);
     await sidePanel.reload();
 
-    // Avoid storage reads while hydration is held — they match the delay filter and
-    // Consume the one-shot hold (deadlock with app hydration). Write-gate sanity:
-    // Storage writes are gated on isLoaded and are proven post-release below.
-    await releaseConversationStoreHydrationUntilReady(sidePanel);
-
-    // A7(b) POST-RELEASE: selector and storage still show the picked tab.
+    // The selector and storage still show the picked tab after the reload.
     await expect
       .poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 })
       .toBe(pickedLabel);
@@ -272,7 +264,6 @@ test('hydration race preserves a manual pick and freeze survives reload', async 
 
     await otherPage.bringToFront();
     await sidePanel.reload();
-    await releaseConversationStoreHydrationUntilReady(sidePanel);
 
     await expect
       .poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 })

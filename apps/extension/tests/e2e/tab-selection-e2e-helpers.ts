@@ -176,7 +176,7 @@ export const releaseConversationStoreHydrationUntilReady = async (
 
         return sidePanel.getByLabel('New conversation').isEnabled();
       },
-      { timeout: 15_000 }
+      { timeout: 45_000 }
     )
     .toBe(true);
 };

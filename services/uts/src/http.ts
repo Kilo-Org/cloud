@@ -13,6 +13,7 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
+  UTS_BOT_KEY_LOOKUP_PATH,
   UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -52,11 +53,13 @@ import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import { handlePatLookup } from './pat/http';
-import { patLastUsedTouch } from './pat/last-used';
+import { handleBotKeyLookup, handlePatLookup } from './pat/http';
+import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
+  identityStoreBotKeyLookup,
   identityStorePatLookup,
+  lookupBotKeyHash,
   lookupPatHash,
   patStoreBinding,
 } from './pat/lookup';
@@ -376,6 +379,24 @@ export async function handleRequest(
         );
       },
       touch: patLastUsedTouch(env, ctx),
+    });
+  }
+  if (pathname === UTS_BOT_KEY_LOOKUP_PATH) {
+    return await handleBotKeyLookup(request, {
+      environment: config.environment,
+      callers: deployedStsCallers(config, ctx).patLookupCallers,
+      lookup: async (hash, target) => {
+        const binding = patStoreBinding(env);
+        if (binding.kind === 'unprovisioned') {
+          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+        }
+        return await lookupBotKeyHash(
+          hash,
+          identityStoreBotKeyLookup(binding.connectionString, ctx, target),
+          patLookupsInFlight(env)
+        );
+      },
+      touch: botKeyLastUsedTouch(env, ctx),
     });
   }
   const mint = options ?? {

@@ -70,14 +70,12 @@ export function credentialSignInPath(
 
 export function AccountCredentialsCard({
   orgId,
-  allowCreate,
   sessionRef,
   canSignIn,
   utsSetupAllowed = true,
   freshSetupPath = '/api/auth/uts/start',
 }: {
   orgId?: string;
-  allowCreate: boolean;
   sessionRef: string | null;
   canSignIn: boolean;
   /** False when the cohort has not selected this browser for a fresh UTS setup. */
@@ -171,7 +169,7 @@ export function AccountCredentialsCard({
         ? { status: 'failed', message: keys.error.message }
         : (keys.data ?? { status: 'loading' });
   const pending = changeState.status === 'pending';
-  const createAvailable = allowCreate && secret === undefined;
+  const createAvailable = secret === undefined;
   const showCreate =
     createAvailable && (createOpen ?? (load.status === 'ready' && load.keys.length === 0));
 
@@ -319,8 +317,6 @@ export function AccountCredentialsCard({
             {organization
               ? 'Use bot keys for inference billed to this organization.'
               : 'Use personal access tokens for inference billed to your personal account.'}
-            {!allowCreate &&
-              ` New ${credential} creation is unavailable. You can still manage existing ${credential}s.`}
           </CardDescription>
         </div>
         {createAvailable && load.status === 'ready' && (
@@ -541,11 +537,9 @@ export function AccountCredentialsCard({
                   <p className="mt-2 text-sm font-medium">
                     No {organization ? 'organization bot keys' : 'personal access tokens'} yet
                   </p>
-                  {allowCreate && (
-                    <p className="text-muted-foreground mt-1 text-xs">
-                      Create one to authenticate CLI, scripts, or third-party tools with AI Gateway.
-                    </p>
-                  )}
+                  <p className="text-muted-foreground mt-1 text-xs">
+                    Create one to authenticate CLI, scripts, or third-party tools with AI Gateway.
+                  </p>
                 </div>
               )
             ) : (

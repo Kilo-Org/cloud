@@ -1,5 +1,5 @@
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
-import { PAT_PREFIX } from '@kilocode/verify/pat-format';
+import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
 
 /**
  * The bearer-family classifier of the `kilo-api` gate. It reads only a token's shape, imports no
@@ -43,7 +43,7 @@ function utsProtectedHeader(segment: string): boolean {
  * instead of letting a failed UTS presentation reach legacy admission or a public fallback.
  */
 export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX)) return 'uts';
+  if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
   const head = token.slice(0, MAX_ENCODED_HEADER_LENGTH + 1);
   const headerEnd = head.indexOf('.');
   if (headerEnd === 0) return 'legacy';

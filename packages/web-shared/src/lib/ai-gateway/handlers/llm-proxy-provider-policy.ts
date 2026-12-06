@@ -1,5 +1,6 @@
 import type { NextResponse as NextResponseType } from 'next/server';
 import type { User } from '@kilocode/db';
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getProvider,
   type ProviderRoute,
@@ -352,6 +353,7 @@ export async function resolveProviderAndPolicy(
         organizationId: input.organizationId,
         account: await input.balanceAndSettingsPromise,
         exempt: route.isFree || !!route.userByok || !!route.skipBalanceCheck,
+        organizationBot: isOrganizationBot(input.botId),
       });
       if (creditsBlocked) {
         // A benchmark payer that cannot fund this call is a trusted pre-provider refusal: the

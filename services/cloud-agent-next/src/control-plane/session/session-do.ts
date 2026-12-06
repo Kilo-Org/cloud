@@ -2552,7 +2552,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ) {
     // A draining Worker-signed handle has no UTS grant; serve its legacy backing token even
     // while the session has selected UTS for new handles.
-    const grantScope = admittedIssuer === 'legacy' ? null : await this.sandboxGrantScope(destination);
+    const grantScope =
+      admittedIssuer === 'legacy' ? null : await this.sandboxGrantScope(destination);
     if (grantScope !== null) {
       // A selected destination is served only from the grant: no backing token, no fallback.
       const [authorization, proxyGrant] = await Promise.all([

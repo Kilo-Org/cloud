@@ -19,15 +19,12 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
  *
- * `BOT_TOKEN_MINT_SECRET` has no read either: catalog and split-debug bot tokens are minted at UTS
- * over `uts:bot-token.mint` in every environment, and no Web-mint arm remains. The policy does not
- * grant it. Nothing reads the bindings below in production: the policy/reader name check and the
- * copier table's retained entries still track them.
+ * Nothing reads the bindings below in production: the policy/reader name check and the copier
+ * table's retained entries still track them.
  */
 export const BINDINGS = {
   BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
-  BOT_TOKEN_MINT_SECRET: 'BOT_TOKEN_MINT_SECRET',
   OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
 } as const;
 

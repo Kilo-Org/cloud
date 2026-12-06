@@ -530,7 +530,8 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
             sessionIngestWorkerUrl: params.env.SESSION_INGEST_WORKER_URL,
             nextAuthSecret,
           });
-        }
+        },
+        params.ctx
       ),
     extractSandboxAnalysis: async ({ finding, rawMarkdown }) => {
       const triggeredByUserId = finding.analysis?.triggeredByUserId;

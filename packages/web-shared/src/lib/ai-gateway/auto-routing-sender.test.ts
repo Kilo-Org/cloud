@@ -2,26 +2,10 @@
 // scope) every call names, what a process without a sender sends, and how each client answers a
 // missing token or a spent deadline. Do not import `jest` from '@jest/globals': the SWC transform
 // hoists these `jest.mock` calls only with the global `jest`.
-const mockSwitches: Record<string, string | undefined> = {};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.kiloapps.io',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
-  get AUTO_ROUTING_DECIDE_SENDER_AUTH() {
-    return mockSwitches.AUTO_ROUTING_DECIDE_SENDER_AUTH;
-  },
-  get GATEWAY_ROUTING_TABLES_SENDER_AUTH() {
-    return mockSwitches.GATEWAY_ROUTING_TABLES_SENDER_AUTH;
-  },
-  get AUTO_ROUTING_ADMIN_SENDER_AUTH() {
-    return mockSwitches.AUTO_ROUTING_ADMIN_SENDER_AUTH;
-  },
-  get AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH() {
-    return mockSwitches.AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH;
-  },
-  get WEB_ROUTING_TABLES_SENDER_AUTH() {
-    return mockSwitches.WEB_ROUTING_TABLES_SENDER_AUTH;
-  },
 }));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
@@ -122,7 +106,6 @@ beforeEach(() => {
     ...process.env,
     INTERNAL_API_SECRET: 'legacy-internal-secret',
   });
-  for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => Response.json({ error: 'x' }, { status: 404 }));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
@@ -136,7 +119,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-/** Fresh modules: the sender contract reads the switches once, at load. */
+/** Fresh modules, so the "no sender" report starts over in each test. */
 async function loadClients(sender?: AutoRoutingSender) {
   jest.resetModules();
   const contract = await import('./auto-routing-sender');
@@ -175,7 +158,7 @@ describe('every admin call names the route family its receiver governs', () => {
     let lastRoute: AutoRoutingSenderRoute | undefined;
     const { admin, benchmark } = await loadClients(async route => {
       lastRoute = route;
-      return { kind: 'legacy' };
+      return { kind: 'sts', authorization: 'Bearer admin-test-sts' };
     });
     const named: { method: string; url: URL; route: AutoRoutingSenderRoute | undefined }[] = [];
     fetchMock.mockImplementation(async (url, init) => {
@@ -250,26 +233,7 @@ describe('every admin call names the route family its receiver governs', () => {
 });
 
 describe('a process without an installed sender', () => {
-  it('sends the internal secret while every switch is legacy or unset', async () => {
-    mockSwitches.AUTO_ROUTING_ADMIN_SENDER_AUTH = 'legacy';
-    const { benchmark, decision } = await loadClients();
-    await benchmark.getBenchmarkConfig('efficient');
-    await decision.fetchEfficientAutoDecision(decideParams, { onError: () => {} });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    for (const [, init] of fetchMock.mock.calls) {
-      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer legacy-internal-secret');
-    }
-  });
-
-  it.each([
-    'AUTO_ROUTING_DECIDE_SENDER_AUTH',
-    'GATEWAY_ROUTING_TABLES_SENDER_AUTH',
-    'AUTO_ROUTING_ADMIN_SENDER_AUTH',
-    'AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH',
-    'WEB_ROUTING_TABLES_SENDER_AUTH',
-  ])('sends nothing, and logs once, while %s is sts', async variable => {
-    mockSwitches[variable] = 'sts';
+  it('sends nothing, and logs once: both receivers admit only their scoped token', async () => {
     const { admin, benchmark, decision } = await loadClients();
 
     await expect(benchmark.getBenchmarkConfig('efficient')).resolves.toMatchObject({
@@ -281,31 +245,6 @@ describe('a process without an installed sender', () => {
     ).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['STS', 'sts ', 'dual', 'true'])(
-    'fails closed for the invalid value %j, as for sts',
-    async value => {
-      mockSwitches.WEB_ROUTING_TABLES_SENDER_AUTH = value;
-      const { benchmark, decision } = await loadClients();
-
-      await expect(benchmark.getBenchmarkRoutingTable('efficient')).resolves.toMatchObject({
-        status: 500,
-      });
-      await expect(
-        decision.fetchEfficientAutoDecision(decideParams, { onError: () => {} })
-      ).resolves.toBeNull();
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(console.error).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  it('treats an empty switch as unset', async () => {
-    mockSwitches.AUTO_ROUTING_DECIDE_SENDER_AUTH = '';
-    const { benchmark } = await loadClients();
-    await benchmark.getBenchmarkConfig('efficient');
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

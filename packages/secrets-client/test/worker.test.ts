@@ -85,6 +85,6 @@ describe('createWorkerSecrets', () => {
   });
 
   it('refuses a missing binding as a deploy error', () => {
-    expect(() => workerSecretsFor(undefined)).toThrow(/requires an STS bundle binding/);
+    expect(() => workerSecretsFor(undefined)).toThrow(/STS service binding is missing/);
   });
 });

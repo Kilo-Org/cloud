@@ -33,7 +33,6 @@
     // non-interactive DELETE callers have a dedicated authorized path.
     // The account-erasure credential is not that path.
     "STS_ENVIRONMENT": "production",
-    "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
     // Scoped cloud-agent routes and the session export require the Cloud Agent Next service
     // binding whose `props.caller` names it and refuse the shared key. Restore

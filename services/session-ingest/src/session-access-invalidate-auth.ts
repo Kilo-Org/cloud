@@ -1,4 +1,7 @@
-import { STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE } from '@kilocode/sts-contracts';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+} from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -45,7 +48,7 @@ function createReceiver() {
     receiver: 'session-ingest',
     audience: SESSION_INGEST_STS_AUDIENCE,
     routes: [ROUTE],
-    resourceOrigins: { production: 'https://ingest.kilosessions.ai' },
+    resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
     localOrigin: 'http://localhost:8821',
   });
 }

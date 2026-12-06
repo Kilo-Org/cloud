@@ -24,10 +24,10 @@ function knownError(code: string): code is AwsSetupErrorCode {
  * keeps the shared secret, unchanged.
  */
 async function awsSetupHeaders(base: string): Promise<Record<string, string>> {
-  const confirmedProduction =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+  // Confirmed Vercel production always resolves `sts` inside `resolveServiceSenderAuth`, whatever
+  // this caller passes, and a production token goes to the canonical origin only.
   const sender = resolveServiceSenderAuth({
-    auth: confirmedProduction ? 'sts' : 'legacy',
+    auth: 'legacy',
     url: base,
     productionOrigin: CLOUD_AGENT_NEXT_CANONICAL_URL,
     runtime: process.env,

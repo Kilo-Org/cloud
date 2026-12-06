@@ -1,9 +1,6 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  ServiceTokenError,
-  workerServiceTokensFor,
-  type ServiceTokenRequest,
-} from '@kilocode/service-token-client';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { readAutoRoutingSecret, type AutoRoutingSecretsEnv } from './secrets';
 
 // The lookup sits on the routing decision path, inside the caller's 5s deadline.
@@ -27,18 +24,14 @@ export async function internalAuthorization(
     return new Error(`internal request not sent: ${reason}`);
   };
   if (auth !== 'sts') throw refused('auth_misconfigured');
-  if (env.STS === undefined) throw refused('sts_binding_missing');
   const signal = AbortSignal.timeout(waitMs);
-  try {
-    const token = await workerServiceTokensFor(env.STS).get(target, ctx, { signal });
-    return `Bearer ${token}`;
-  } catch (error) {
-    if (!(error instanceof ServiceTokenError)) throw error;
-    if (error.reason === 'denied') {
-      throw refused('token_denied', { denied_reason: error.deniedReason ?? 'unknown' });
-    }
-    // The client aborts its read at the deadline; that failure is this request's timeout, not a
-    // mint that failed on its own.
-    throw refused(signal.aborted ? 'token_deadline' : 'token_unavailable');
+  const read = await readStsToken(env.STS, target, ctx, { signal });
+  if (read.kind === 'token') return `Bearer ${read.token}`;
+  if (read.reason === 'sts_binding_missing') throw refused('sts_binding_missing');
+  if (read.reason === 'token_denied') {
+    throw refused('token_denied', { denied_reason: read.deniedReason ?? 'unknown' });
   }
+  // The client aborts its read at the deadline; that failure is this request's timeout, not a
+  // mint that failed on its own.
+  throw refused(signal.aborted ? 'token_deadline' : 'token_unavailable');
 }

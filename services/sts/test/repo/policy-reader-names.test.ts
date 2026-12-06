@@ -90,10 +90,8 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
  * sender switches, `kilo-code-review-worker` for its `legacy` caller arm, `user-data-export`
  * for its `INTERNAL_CREDENTIAL_ACCEPT` shared-key admission arm, `cloud-agent-next` for its
  * local `pnpm dev` and e2e profiles and `auto-routing-benchmark` for its local
- * `BENCHMARK_CASE_GATEWAY_AUTH=legacy` assignment signing. `auto-routing-benchmark` also keeps
- * `BOT_TOKEN_MINT_SECRET` for its local `BENCHMARK_BOT_MINT_SENDER_AUTH=legacy` Web mint.
- * Production mints every bot token at UTS and pins the STS sender, so the policy grants none of
- * them.
+ * `BENCHMARK_CASE_GATEWAY_AUTH=legacy` assignment signing. Production mints every bot token at
+ * UTS and pins the STS sender, so the policy grants none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'session-ingest': ['INTERNAL_API_SECRET'],
@@ -101,7 +99,8 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'user-data-export': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
-  'auto-routing-benchmark': ['BOT_TOKEN_MINT_SECRET', 'INTERNAL_API_SECRET'],
+  'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
+  'kilo-ai-attribution': ['AI_ATTRIBUTION_ADMIN_SECRET'],
 };
 
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */

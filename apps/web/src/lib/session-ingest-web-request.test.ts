@@ -52,7 +52,6 @@ async function clients(
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     SESSION_INGEST_WORKER_URL: options.url ?? ORIGIN,
     SESSION_INGEST_WEB_ROUTES_SENDER_AUTH: options.mode,
-    SESSION_INGEST_SENDER_AUTH: 'sts',
   }));
   // The sender resolves its switch on import, so each scenario must load it after setting config.
   const { listActiveSessions } = await import('./active-sessions-list');

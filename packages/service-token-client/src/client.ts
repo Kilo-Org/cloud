@@ -39,7 +39,7 @@ export const OPEN_ATTEMPT_STALE_MS = 1_000;
  * 240 s and keeps serving until 270 s.
  *
  * A read that finds a usable held token answers within microtasks: no timer, no I/O, even when it
- * starts a renewal. `stsServiceTokenIfHeld` in `packages/web-shared/src/lib/sts-service-tokens.ts`
+ * starts a renewal. `stsServiceTokenIfHeldFrom` in `packages/web-shared/src/lib/sts-service-tokens.ts`
  * relies on that to tell a held token from a mint with a zero-delay timer; keep that path free of
  * awaits on timers or I/O (its test runs this client).
  */
@@ -205,6 +205,13 @@ export function createServiceTokens(
   function apply(entry: Entry, attempt: Attempt, outcome: CallOutcome, at: number): void {
     if (outcome.kind === 'failed') {
       fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause);
+      return;
+    }
+    if (outcome.kind === 'denied' && outcome.reason === 'attestation_expiring') {
+      // The identity aged out between the cache and STS; a fresh one can serve the next attempt.
+      // Transient: the held token keeps serving until its margin, and no policy denial cooldown
+      // starts, so a new attestation mints as soon as the backoff ends.
+      fail(entry, attempt, at, 0, new Error('STS answered attestation_expiring'));
       return;
     }
     if (attempt.id <= entry.appliedId) return;
@@ -394,8 +401,8 @@ export function createServiceTokens(
   /**
    * The token to answer with once this read's blocking renewal settled. The read may have served a
    * held token that its own renewal started before it crossed `usableUntil`; only a held token the
-   * entry still carries is usable, because a denial or `invalidate()` cleared it while a transient
-   * failure left it in place. A failed renewal must never serve a token past that window.
+   * entry still carries is usable, because a denial cleared it while a transient failure left it
+   * in place. A failed renewal must never serve a token past that window.
    */
   function afterRenewal(entry: Entry): string {
     const now = Date.now();

@@ -8,7 +8,7 @@ import {
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { FIRST_LOAD_DEADLINE_MS, createSecrets } from './client';
+import { FIRST_LOAD_DEADLINE_MS, PendingIdentityDenialError, createSecrets } from './client';
 import type { Secrets } from './types';
 
 /**
@@ -19,6 +19,8 @@ import type { Secrets } from './types';
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
 /** A retry the source confirmed is not a denial: the attempt ran out of time instead. */
 const RETRY_DEADLINE_MESSAGE = 'STS bundle retry exceeded request deadline';
+/** The source has not said whether it dropped the refused token by the attempt's deadline. */
+const INVALIDATION_TIMED_OUT = Symbol('invalidation timed out');
 
 const FetchedAtSchema = z.iso.datetime();
 
@@ -38,8 +40,6 @@ export type HttpSecretsOptions = {
   stsUrl: string;
   /** Returns the caller's identity token for one attempt, for example a GitHub OIDC token. */
   getIdentityToken: IdentityTokenSource;
-  /** Fail a secret read until this deployment's required names are available together. */
-  requiredNames?: ReadonlySet<string>;
   fetch?: typeof fetch;
 };
 
@@ -51,6 +51,10 @@ export type HttpSecretsOptions = {
  * request already replaced one, the same attempt asks once more with a different one. Both tries
  * share one request deadline; a retry the source confirmed but the deadline cut short is a
  * retryable timeout, never a denial, and a refusal of the second token reaches `invalidate` too.
+ * A source that never answers, or confirms it dropped the second token as well, makes both
+ * refusals a retryable pending denial: only a source that keeps the second token ends the denial.
+ * An `invalidate` that does not settle before the deadline is a retryable failure as well: the
+ * source may still finish dropping the token, so its refusal is never cached as a denial.
  */
 export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const url = `${options.stsUrl.replace(/\/+$/, '')}${STS_BUNDLE_HTTP_PATH}`;
@@ -76,12 +80,24 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
       if (second.status === 'denied' && second.reason === 'identity_rejected') {
-        await invalidateBefore(identity, fresh, deadline);
+        // A source that dropped the first token and still confirms dropping this one has nothing
+        // left STS would accept, and one that never answers may still drop it: the refusal stays
+        // provisional. Only a source that keeps this token ends the denial.
+        if ((await invalidateBefore(identity, fresh, deadline)) !== false) {
+          throw new PendingIdentityDenialError();
+        }
       }
       return second;
     }
 
-    if (await invalidateBefore(identity, token, deadline)) {
+    const invalidation = await invalidateBefore(identity, token, deadline);
+    if (invalidation === INVALIDATION_TIMED_OUT) {
+      // Its own timer came first: the source may still drop the refused token. The client keeps
+      // the bundle unservable for one backoff and then retries with a fresh identity, instead of
+      // caching a denial that would outlive the identity it names.
+      throw new PendingIdentityDenialError();
+    }
+    if (invalidation) {
       // The source dropped the refused token, or another request already replaced it: the
       // attempt owes a retry with the token the source answers now. Running out of time before
       // that retry is a retryable timeout, never a terminal denial.
@@ -91,7 +107,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       return await retryWith(fresh);
     }
     return first;
-  }, options.requiredNames);
+  });
 }
 
 /** The identity token, or a rejection once `deadline` passes first. */
@@ -109,18 +125,23 @@ async function identityBefore(identity: IdentityTokenSource, deadline: number): 
 }
 
 /**
- * Whether the identity source dropped the refused token, before `deadline`. A source that is
- * slow, throws or answers false leaves the denial as the attempt's answer.
+ * Whether the identity source dropped the refused token, before `deadline`. `false` is the
+ * source's own refusal, which keeps the denial terminal; a source that throws does the same. When
+ * the waiter's own timer comes first the answer is `INVALIDATION_TIMED_OUT`: the source may still
+ * finish dropping the token, so the caller answers a retryable failure instead of a cached denial.
  */
 async function invalidateBefore(
   identity: IdentityTokenSource,
   token: string,
   deadline: number
-): Promise<boolean> {
+): Promise<boolean | typeof INVALIDATION_TIMED_OUT> {
   const invalidate = identity.invalidate;
   if (invalidate === undefined) return false;
-  const late = Promise.withResolvers<boolean>();
-  const handle = setTimeout(() => late.resolve(false), Math.max(0, deadline - Date.now()));
+  const late = Promise.withResolvers<typeof INVALIDATION_TIMED_OUT>();
+  const handle = setTimeout(
+    () => late.resolve(INVALIDATION_TIMED_OUT),
+    Math.max(0, deadline - Date.now())
+  );
   try {
     const dropped = Promise.resolve()
       .then(() => invalidate(token))

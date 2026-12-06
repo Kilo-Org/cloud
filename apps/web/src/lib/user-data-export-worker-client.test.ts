@@ -22,9 +22,10 @@ jest.mock('@/lib/auth/kilo-token-signing', () => {
     generateBoundedInternalServiceToken: jest.fn(actual.generateBoundedInternalServiceToken),
   };
 });
-jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-  serviceSenderToken: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
+  return { ...actual, stsCallerToken: jest.fn() };
+});
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
@@ -52,14 +53,14 @@ import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
 } from '@/lib/user-data-export-worker-client';
-import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   EXPORT_DISPATCH_TARGET_AUDIENCE,
   EXPORT_DISPATCH_TARGET_HEADER,
 } from '@kilocode/worker-utils/export-dispatch-target';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
-const mockMint = jest.mocked(serviceSenderToken);
+const mockMint = jest.mocked(stsCallerToken);
 const mockAssertion = jest.mocked(generateBoundedInternalServiceToken);
 const PRODUCTION_ORIGIN = 'https://user-data-export.kilosessions.ai';
 
@@ -142,7 +143,7 @@ describe('user data export Worker client', () => {
       VERCEL_TARGET_ENV: 'production',
       USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
     });
-    mockMint.mockResolvedValue({ kind: 'token', token: 'synthetic-service-proof' });
+    mockMint.mockResolvedValue('synthetic-service-proof');
     const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
     const response = await __test__.postExportWorker(
       '/internal/exports/dispatch',
@@ -175,7 +176,7 @@ describe('user data export Worker client', () => {
         USER_DATA_EXPORT_SENDER_AUTH: 'sts',
       });
       const serviceProof = 'synthetic-service-proof';
-      mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
+      mockMint.mockResolvedValue(serviceProof);
       const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
       await __test__.postExportWorker(`/internal/exports/${operation}`, 'user-id', {}, fetchImpl);
 
@@ -209,7 +210,7 @@ describe('user data export Worker client', () => {
       VERCEL_TARGET_ENV: 'production',
       USER_DATA_EXPORT_SENDER_AUTH: 'sts',
     });
-    mockMint.mockResolvedValue({ kind: 'token', token: 'synthetic-service-proof' });
+    mockMint.mockResolvedValue('synthetic-service-proof');
     const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
     const input = { exportId: 'id', kiloUserId: 'user-id', generation: 1 };
     const unavailable = { kind: 'unavailable', reason: 'not_configured' };
@@ -228,10 +229,7 @@ describe('user data export Worker client', () => {
       VERCEL_TARGET_ENV: undefined,
       USER_DATA_EXPORT_SENDER_AUTH: 'sts',
     });
-    mockMint.mockResolvedValue({
-      kind: 'failed',
-      failure: { errorName: 'synthetic unavailable issuer' },
-    });
+    mockMint.mockRejectedValue(new Error('synthetic unavailable issuer'));
     const fetchImpl = jest.fn();
     await expect(
       __test__.postExportWorker('/internal/exports/dispatch', 'user-id', {}, fetchImpl)
@@ -324,7 +322,7 @@ describe('personal export download from a UTS browser session', () => {
     mockBrowserMint.mockReset();
     // The primary pepper the recheck reads, matching the cookie's binding.
     mockCurrentPepper.mockReset().mockResolvedValue(input.browserSession.webSessionPepper);
-    mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
+    mockMint.mockResolvedValue(serviceProof);
   });
 
   describe('personal immediate dispatch', () => {

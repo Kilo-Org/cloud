@@ -12,7 +12,7 @@
  * - GET /health - Health check endpoint
  *
  * Every review route needs web's STS service token (`src/backend-auth.ts`) for the route's scope;
- * `/health` and unmatched paths keep the `BACKEND_AUTH_TOKEN` bearer.
+ * `/health` and unmatched paths are public.
  *
  * Features:
  * - Durable Objects dispatch Cloud Agent Next sessions with callback completion
@@ -23,9 +23,7 @@
 import { Hono, type Context } from 'hono';
 import type { Env, CodeReviewRequest, CodeReviewResponse } from './types';
 import { withDORetry, createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { doNameForAttempt } from './do-name';
-import { readCodeReviewInfraSecret } from './secrets';
 import {
   REVIEW_ROUTES,
   RESOURCE_METADATA_PATH,
@@ -45,21 +43,6 @@ export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
 type HonoEnv = { Bindings: Env };
 const app = new Hono<HonoEnv>();
 
-/**
- * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
- * routes. A missing context only costs the `waitUntil` keep-alive for a bundle revalidation; it
- * never changes which secret a read returns.
- */
-function requestContext(c: {
-  executionCtx: SecretsExecutionContext;
-}): SecretsExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch {
-    return undefined;
-  }
-}
-
 // The RFC 9728 document the STS challenge names, served only while an STS mode is configured;
 // otherwise the path falls through to the guard and the not-found handler, as any unmatched path.
 app.get(
@@ -67,26 +50,10 @@ app.get(
   async (c, next) => protectedResourceMetadata(c.env) ?? (await next())
 );
 
-// Authentication middleware. A failed secret read leaves the token undefined, which the middleware
-// already answers 401: a missing `BACKEND_AUTH_TOKEN` was a 401 before this switch and stays one.
-// The failure is logged so an unavailable secret source is distinguishable from a wrong token; the
-// error names the secret, never a value.
-app.use(
-  '*',
-  createBackendAuth<HonoEnv>(c =>
-    readCodeReviewInfraSecret(c.env, 'CODE_REVIEW_WORKER_AUTH_TOKEN', requestContext(c)).catch(
-      error => {
-        // Name only: an outage means one line per request, and the name is enough to tell an outage
-        // from a bad token. The error's message names the secret, never its value.
-        console.warn(
-          '[CodeReviewWorker] CODE_REVIEW_WORKER_AUTH_TOKEN unavailable',
-          error instanceof Error ? error.name : 'unknown'
-        );
-        return undefined;
-      }
-    )
-  )
-);
+// Authentication middleware: only the review routes carry a credential (their scoped STS
+// service token). `/health` and unmatched paths pass through; the not-found handler answers the
+// latter.
+app.use('*', createBackendAuth<HonoEnv>());
 
 // Route: POST /review
 app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {

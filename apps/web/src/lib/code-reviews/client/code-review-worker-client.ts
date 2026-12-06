@@ -1,9 +1,6 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
-import { CODE_REVIEW_WORKER_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -115,10 +112,9 @@ async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>):
  * Code Review Worker API Client
  * Handles all communication with the Cloudflare Worker for code reviews.
  *
- * `CODE_REVIEW_WORKER_SENDER_AUTH` (`service-sender-auth.ts`) picks the credential outside Vercel
- * production: `legacy` sends `CODE_REVIEW_WORKER_AUTH_TOKEN` as the bearer, as before (also when
- * unset); explicit `sts` sends only a `code-review` STS service token scoped to the route's action.
- * Production always sends the STS token, whatever the switch says.
+ * The Worker admits only a `code-review` STS service token scoped to the route's action in every
+ * environment, so this client always resolves `sts`: production mints from production STS for its
+ * own origin only, and a local development run from the loopback STS to the loopback Worker.
  */
 class CodeReviewWorkerClient {
   private readonly baseUrl: string;
@@ -129,7 +125,7 @@ class CodeReviewWorkerClient {
       throw new Error('CODE_REVIEW_WORKER_URL not configured');
     }
     this.sender = resolveServiceSenderAuth({
-      auth: process.env.VERCEL_ENV === 'production' ? 'sts' : CODE_REVIEW_WORKER_SENDER_AUTH,
+      auth: 'sts',
       url: CODE_REVIEW_WORKER_URL,
       productionOrigin: CODE_REVIEW_PRODUCTION_ORIGIN,
       runtime: process.env,
@@ -150,14 +146,11 @@ class CodeReviewWorkerClient {
   ): Promise<Record<string, string>> {
     const credential = await serviceSenderHeaders({
       sender: this.sender,
-      variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
+      variable: 'code review worker sender',
       label: 'code review worker client',
       request: CODE_REVIEW_WORKER_SCOPES[action],
-      legacyHeaders: async () => {
-        const token = await readServerSecret('CODE_REVIEW_WORKER_AUTH_TOKEN');
-        if (!token) throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
-        return { Authorization: providerApiKeyHeaderValue(token, 'bearer') };
-      },
+      // Unreachable: the Worker's backend routes admit only STS and have no legacy arm.
+      legacyHeaders: async () => ({}),
     });
     return { ...credential, ...additionalHeaders };
   }

@@ -243,14 +243,6 @@ const internalReceiver = createInternalServiceReceiver({
   ...receiverConfig,
   routes: WEB_INTERNAL_ROUTES,
 });
-const gatewayDiscovery = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [LOW_BALANCE_DISPATCH_ROUTE],
-});
-const combinedDiscovery = createInternalServiceReceiver({
-  ...receiverConfig,
-  routes: [...WEB_INTERNAL_ROUTES, LOW_BALANCE_DISPATCH_ROUTE],
-});
 
 // Only the exact Gateway setting enables its contract, and the contract itself is STS-only: no
 // selector can admit the shared secret on this route. The Web mode still governs requests
@@ -311,8 +303,15 @@ app.get(internalReceiver.metadataPath, c => {
   if (gatewayEnv === null) {
     return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
   }
-  const discovery = webStsAdmitted(c.env) ? combinedDiscovery : gatewayDiscovery;
-  return discovery.stsProtectedResourceMetadata(gatewayEnv) ?? c.notFound();
+  const scopes = new Set<string>();
+  if (webStsAdmitted(c.env)) {
+    for (const route of WEB_INTERNAL_ROUTES) scopes.add(route.scope);
+  }
+  scopes.add(LOW_BALANCE_DISPATCH_ROUTE.scope);
+  return (
+    internalReceiver.stsProtectedResourceMetadata(gatewayEnv, { scopes: [...scopes] }) ??
+    c.notFound()
+  );
 });
 
 // Internal service-to-service dispatch (low-balance + spend-alert +

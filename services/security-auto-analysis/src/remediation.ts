@@ -1426,7 +1426,7 @@ async function launchAttempt(params: {
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
-  const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, authToken);
+  const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, authToken, params.ctx);
 
   const fenced = await params.db
     .update(security_remediation_attempts)

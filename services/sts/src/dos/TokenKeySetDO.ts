@@ -123,6 +123,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #config: StsConfig;
   /** The kept documents by revoked-kid list. */
   readonly #documents = new Map<string, KeySetDocument>();
+  /**
+   * Each kept list's storage key, so trimming and a read mark never resolve a digest: selection,
+   * eviction and the write order stay synchronous, with no window for a store to land between.
+   */
+  readonly #storageKeys = new Map<string, string>();
   readonly #rebuilds = new Map<string, Promise<KeySetDocument | null>>();
   #snapshotKey: { version: string; key: CryptoKey } | null = null;
   #snapshot: { version: string; revokedKids: string; jws: string; expiresAt: number } | null = null;
@@ -147,9 +152,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       const stored = await ctx.storage.list({ prefix: DOCUMENT_PREFIX });
       const documents: KeySetDocument[] = [];
-      for (const value of stored.values()) {
+      for (const [name, value] of stored) {
         const parsed = KeySetDocumentSchema.safeParse(value);
-        if (parsed.success) documents.push(parsed.data);
+        if (parsed.success) {
+          documents.push(parsed.data);
+          this.#storageKeys.set(parsed.data.revokedKids, name);
+        }
       }
       // Storage lists by key (a hash); the map's order is store order, which trimming relies on.
       for (const document of documents.sort((a, b) => a.stored - b.stored)) {
@@ -174,8 +182,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     // joined may have finished after a newer list pushed its own list out.
     if (!document.stale && this.#documents.get(revokedKids) === document) {
       if (!document.read) {
-        // Stored, so an eviction before the refresh alarm does not lose it.
-        document = await this.#store({ ...document, read: true });
+        // Stored, so an eviction before the refresh alarm does not lose it; the exact document is
+        // passed, so the mark never writes back a list a newer revision or a trim replaced.
+        document = await this.#store({ ...document, read: true }, document);
       }
       await scheduleAlarmAt(this.ctx.storage, this.#nextRefresh(document));
     }
@@ -452,9 +461,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
 
   /**
    * Stores `document` as the most recently stored list and returns the kept copy; the map keeps
-   * documents in store order, and `stored` records it for a restart.
+   * documents in store order, and `stored` records it for a restart. With `expected` (a read's
+   * mark), the write happens only while the map still holds that exact document: a list a trim
+   * evicted, or a newer revision replaced, while the digest was awaited is never written back.
    */
-  async #store(document: KeySetDocument): Promise<KeySetDocument> {
+  async #store(document: KeySetDocument, expected?: KeySetDocument): Promise<KeySetDocument> {
     const { revokedKids } = document;
     // An invalidation that lands while the digest is awaited (a cold build holds no map entry
     // for it to mark) must still keep this document out of a clean state.
@@ -466,11 +477,13 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const name = await documentName(revokedKids);
     const invalidated = !document.stale && this.#invalidations !== invalidationsBefore;
     const current = this.#documents.get(revokedKids);
+    if (expected !== undefined && current !== expected) return current ?? document;
     // A newer revision (an invalidation mark, a later store) already landed: keep its copy.
     if (current !== undefined && current.stored > stored) return current;
     const kept = { ...document, stale: document.stale || invalidated, stored };
     this.#documents.delete(revokedKids);
     this.#documents.set(revokedKids, kept);
+    this.#storageKeys.set(revokedKids, name);
     // No await between the revision check and this write: a newer revision enqueues its own
     // write after it, and storage applies them in that order.
     await this.ctx.storage.put(name, kept);
@@ -488,12 +501,28 @@ export class TokenKeySetDO extends DurableObject<Env> {
     await this.ctx.storage.put(name, document);
   }
 
-  /** Deletes the documents of all but the `KEPT_LISTS` most recently stored lists. */
+  /**
+   * Deletes the documents of all but the `KEPT_LISTS` most recently stored lists, oldest first,
+   * until at most that many remain. Every kept list's storage key is cached, so the selection, the
+   * count check, the map removal and the delete call run in one synchronous pass: no store or
+   * change note can land between them and be written back under a key this trim just deleted.
+   */
   async #keepLatestLists(): Promise<void> {
-    const older = [...this.#documents.values()].slice(0, -KEPT_LISTS);
-    for (const document of older) {
-      this.#documents.delete(document.revokedKids);
-      await this.ctx.storage.delete(await documentName(document.revokedKids));
+    const deletions: Promise<unknown>[] = [];
+    while (this.#documents.size > KEPT_LISTS) {
+      let oldest: KeySetDocument | undefined;
+      for (const candidate of this.#documents.values()) {
+        if (oldest === undefined || candidate.stored < oldest.stored) oldest = candidate;
+      }
+      if (oldest === undefined) break;
+      const { revokedKids } = oldest;
+      this.#documents.delete(revokedKids);
+      const name = this.#storageKeys.get(revokedKids);
+      this.#storageKeys.delete(revokedKids);
+      // No await before this call: the delete is enqueued before any later store can write the
+      // same key, and storage applies writes in call order.
+      if (name !== undefined) deletions.push(this.ctx.storage.delete(name));
     }
+    await Promise.all(deletions);
   }
 }

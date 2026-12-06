@@ -10,7 +10,7 @@ import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-
 const EVENT = 'usage_ingest_final_attempt_failed';
 const env = {
   STS: writerTokenBinding(),
-  USAGE_WRITER_URL: 'https://writer.test/api/internal/usage/record',
+  USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
 } as Env;
 const enkryptRecord = {

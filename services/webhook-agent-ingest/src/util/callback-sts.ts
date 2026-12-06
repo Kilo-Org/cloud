@@ -161,13 +161,6 @@ export function createExecutionCallbackStsCheck(): ExecutionCallbackStsCheck {
 /** The execution callback's STS check for this isolate, on the default scope registry. */
 export const executionCallbackStsCheck = createExecutionCallbackStsCheck();
 
-/** The callback receiver's RFC 9728 document; the root route serves it in development. */
-export function executionCallbackProtectedResourceMetadata(
-  env: CallbackCredentialEnv
-): Response | null {
-  return callbackReceiver.stsProtectedResourceMetadata(env);
-}
-
 /** A request that names both credential families: refuse it, so the weaker one decides nothing. */
 export function mixedCredentials(): Response {
   logger.warn('Execution callback mixed credentials refused');

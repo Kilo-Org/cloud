@@ -25,6 +25,7 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
+import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { USER_DELETION_ID_ONLY_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -43,11 +44,17 @@ process.env.INTERNAL_API_SECRET = 'backfill-test-secret';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
   KILOCLAW_API_URL: 'https://claw.test',
-  SESSION_INGEST_WORKER_URL: 'https://ingest.test',
+  // The erase routes admit only STS, so a local run targets the loopback Workers the development
+  // token goes to.
+  SESSION_INGEST_WORKER_URL: 'http://127.0.0.1:8821',
 }));
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
-  SESSION_SYNC_WORKER_URL: 'https://sync.test',
+  SESSION_SYNC_WORKER_URL: 'http://127.0.0.1:8820',
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsCallerToken: jest.fn(),
 }));
 beforeEach(() => {
   process.env.USER_DELETION_AUDIT_HMAC_KEY = Buffer.alloc(32, 1).toString('base64');
@@ -99,10 +106,16 @@ describe('historical GDPR user-ID backfill', () => {
     jest.clearAllMocks();
     jest.replaceProperty(process, 'env', {
       ...process.env,
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      // Both erase routes admit only STS; the local signer backs the development mint.
+      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
       POSTHOG_PERSONAL_API_KEY: 'backfill-test-posthog-key',
       POSTHOG_ENVIRONMENT_ID: 'backfill-test',
       POSTHOG_HOST: 'https://posthog.test',
     });
+    jest.mocked(stsCallerToken).mockReset().mockResolvedValue('backfill-token');
     jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected external request'));
     await cleanupDbForTest();
     admin = await insertTestUser({ is_admin: true });
@@ -302,19 +315,21 @@ describe('historical GDPR user-ID backfill', () => {
       jest.mocked(fetch).mockImplementation(async (input, init) => {
         const url = String(input);
         const method = init?.method ?? 'GET';
-        if (url === `https://sync.test/internal/users/${encodeURIComponent(user.id)}/erase`) {
+        if (url === `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`) {
           expect(method).toBe('POST');
           expect(init?.body).toBeUndefined();
           return new Response(null, { status: 202 });
         }
-        if (url === `https://ingest.test/api/session/${sessionId}`) {
-          expect(method).toBe('DELETE');
+        if (url === 'http://127.0.0.1:8821/internal/account-erasure/delete-leaf') {
+          expect(method).toBe('POST');
+          const body = JSON.parse(String(init?.body)) as { sessionId: string };
+          expect(body.sessionId).toBe(sessionId);
           await db
             .delete(cli_sessions_v2)
             .where(
               and(
                 eq(cli_sessions_v2.kilo_user_id, user.id),
-                eq(cli_sessions_v2.session_id, sessionId)
+                eq(cli_sessions_v2.session_id, body.sessionId)
               )
             );
           return new Response(null, { status: 204 });
@@ -463,8 +478,8 @@ describe('historical GDPR user-ID backfill', () => {
       });
       expect(sendAccountDeletionCompletedEmail).not.toHaveBeenCalled();
       expect(jest.mocked(fetch).mock.calls.map(([input]) => String(input))).toEqual([
-        `https://sync.test/internal/users/${encodeURIComponent(user.id)}/erase`,
-        `https://ingest.test/api/session/${sessionId}`,
+        `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`,
+        'http://127.0.0.1:8821/internal/account-erasure/delete-leaf',
         posthogLookupUrl,
         ...(posthogMatch === 'matched'
           ? [

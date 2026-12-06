@@ -29,10 +29,6 @@ const PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 
-function confirmedProduction(): boolean {
-  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-}
-
 export async function gitTokenServiceAuth(
   path: GitTokenRoute,
   kiloUserId: string,
@@ -40,26 +36,16 @@ export async function gitTokenServiceAuth(
   body?: string,
   utsBearer?: string
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
-  // Confirmed Vercel production always sends only an STS token, whatever the switch says.
+  // Confirmed Vercel production always resolves `sts`, whatever the switch says, and a production
+  // token goes to the service's own origin only.
   const sender = resolveServiceSenderAuth({
-    auth: confirmedProduction() ? 'sts' : process.env[SENDER_AUTH],
+    auth: process.env[SENDER_AUTH],
     url: GIT_TOKEN_SERVICE_API_URL,
+    productionOrigin: PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (utsBearer !== undefined && sender.kind !== 'sts') {
     throw new Error('Git token service browser issuer requires STS workload authentication');
-  }
-  if (sender.kind === 'sts') {
-    const url = new URL(GIT_TOKEN_SERVICE_API_URL);
-    if (
-      url.username ||
-      url.password ||
-      url.pathname !== '/' ||
-      url.search ||
-      url.hash ||
-      (sender.environment === 'production' && url.origin !== PRODUCTION_ORIGIN)
-    )
-      throw new Error('Invalid Git token service STS destination');
   }
   const headers = await serviceSenderHeaders({
     sender,

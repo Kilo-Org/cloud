@@ -229,11 +229,13 @@ import {
 } from '../../sandbox-control/credential-containment.js';
 import {
   isUtsRuntimeHandle,
+  RuntimeHandleVerificationUnavailable,
   runtimeProxyHandleGrantId,
   sameRuntimeProxyControlBinding,
   runtimeProxyClaimsMatchFence,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleExpiresAt,
+  verifyRuntimeCredentialProxyHandleWithSecret,
 } from '../../runtime-credential-proxy.js';
 import {
   ACCEPTED_HANDLES_MAX,
@@ -3109,9 +3111,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const claims = await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx);
+    const utsHandle = isUtsRuntimeHandle(input.handle);
+    // An absent or empty Worker key is a serving fault, not a client denial: the facade must
+    // answer a retryable 503 instead of 403 while another member may still serve the handle.
+    const workerSecret = utsHandle ? null : await readCloudAgentNextSecret(
+      this.env,
+      'NEXTAUTH_SECRET',
+      this.ctx
+    ).catch(() => null);
+    if (!utsHandle && !workerSecret) {
+      throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+    }
+    const claims = utsHandle
+      ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
+      : verifyRuntimeCredentialProxyHandleWithSecret(workerSecret, input.handle);
     if (!claims) return { type: 'denied' };
-    const admittedIssuer = isUtsRuntimeHandle(input.handle) ? 'uts' : 'legacy';
+    const admittedIssuer = utsHandle ? 'uts' : 'legacy';
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());

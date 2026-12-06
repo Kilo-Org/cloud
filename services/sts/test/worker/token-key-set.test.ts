@@ -300,9 +300,11 @@ describe('token key-set object', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     // Every shard is down: the marks are all a read can answer from.
     vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
-    const outcome = await runInDurableObject(keySet(), async instance => {
+    const outcome = await runInDurableObject(keySet(), async (instance, state) => {
       // Both notes overlap: each list must end stored stale, whichever write lands first.
       await Promise.all([instance.invalidate(0), instance.invalidate(1)]);
+      // Clear the due alarm before returning so workerd does not run it while shards are mocked down.
+      await state.storage.deleteAlarm();
       return instance.read(first);
     });
     expect(outcome).toMatchObject({ status: 'ok', stale: true });
@@ -333,7 +335,7 @@ describe('token key-set object', () => {
       return await digest(algorithm, data);
     });
 
-    const outcome = await runInDurableObject(keySet(), async instance => {
+    const { outcome, alarm } = await runInDurableObject(keySet(), async (instance, state) => {
       const pendingRead = instance.read(list);
       await storing.promise;
       // A cold build holds no document for the change note to mark; the store must notice it.
@@ -341,12 +343,15 @@ describe('token key-set object', () => {
       release.resolve();
       const result = await pendingRead;
       await invalidation;
-      return result;
+      const scheduled = await state.storage.getAlarm();
+      // Clear the due alarm so workerd does not rebuild the document before storedDocument() reads it.
+      await state.storage.deleteAlarm();
+      return { outcome: result, alarm: scheduled };
     });
     expect(outcome).toMatchObject({ status: 'ok', stale: true });
     expect((await storedDocument(list))?.stale).toBe(true);
     // It must be rebuilt now, not left clean until the next read.
-    expect(await storedAlarm()).not.toBeNull();
+    expect(alarm).not.toBeNull();
   });
 
   it('never answers fresh for a read invalidated while its read mark was stored', async () => {
@@ -357,13 +362,14 @@ describe('token key-set object', () => {
     await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
     await runInDurableObject(keySet(), instance => instance.alarm());
 
-    const outcome = await runInDurableObject(keySet(), async instance => {
+    const outcome = await runInDurableObject(keySet(), async (instance, state) => {
       // The read pauses in `#store` awaiting the document digest; the invalidation marks the
       // document stale in that window.
       const pendingRead = instance.read(list);
       const invalidation = instance.invalidate(0);
       const result = await pendingRead;
       await invalidation;
+      await state.storage.deleteAlarm();
       return result;
     });
     expect(outcome).toMatchObject({ status: 'ok', stale: true });

@@ -169,16 +169,18 @@ export async function renewUtsImportDrain(leaseId: string): Promise<boolean> {
 
 /**
  * Record the longest receiver pause of a dispatch wave before any row settles, so a row settlement
- * that fails cannot drop a `Retry-After` cooldown.
+ * that fails cannot drop a `Retry-After` cooldown. A pause is a fact about the receiver, so the
+ * shared value advances monotonically even when the observing tick lost its lease: the write never
+ * touches the lease fields, and every claim gate reads `next_dispatch_at`.
  */
-export async function pauseUtsImportDrain(leaseId: string, cooldownMs: number): Promise<boolean> {
+export async function pauseUtsImportDrain(cooldownMs: number): Promise<boolean> {
   if (cooldownMs <= 0) return true;
   const { rowCount } = await db
     .update(drainState)
     .set({
       next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
     })
-    .where(leaseFence(leaseId));
+    .where(eq(drainState.singleton, true));
   return rowCount === 1;
 }
 

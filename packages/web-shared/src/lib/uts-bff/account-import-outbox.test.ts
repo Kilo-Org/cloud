@@ -29,6 +29,7 @@ import {
   renewUtsImportDrain,
   scrubUtsAccountImport,
   settleUtsImport,
+  UTS_IMPORT_LEASE_MS,
   UTS_IMPORT_SPACING_MS,
 } from './account-import-outbox';
 import {
@@ -45,6 +46,19 @@ jest.mock('./account-import-outbox', () => {
 
 const all = { mode: 'all' } as const;
 const deadline = () => AbortSignal.timeout(10_000);
+/** Fake only `Date` and `setTimeout`, so faked timers move while the database driver stays real. */
+const fakeOnlyDateAndTimeouts = {
+  doNotFake: [
+    'hrtime',
+    'nextTick',
+    'performance',
+    'queueMicrotask',
+    'setImmediate',
+    'clearImmediate',
+    'setInterval',
+    'clearInterval',
+  ] as const,
+};
 const fixtureUsers = new Set<string>();
 const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
 const originalMirror = process.env.UTS_WEB_ACCOUNT_COPY;
@@ -161,6 +175,7 @@ async function makeDueInOrder(ids: string[]) {
 }
 
 afterEach(async () => {
+  jest.useRealTimers();
   await db
     .delete(checkpoints)
     .where(inArray(checkpoints.scan, ['fixture', 'new-pass', 'canary-fixture', 'mirror:fixture']));
@@ -1746,14 +1761,21 @@ it('settles a row without waiting on the drain state lock', async () => {
     held.resolve();
     await release.promise;
   });
-  await held.promise;
+  // A holder setup failure rejects the wait instead of hanging it.
+  holder.catch(error => held.reject(error));
+  let outcome: unknown = 'blocked';
   // A settlement that touched the singleton would queue behind this lock; a zero-cooldown
   // settlement must commit while the lock is still held.
   const settlement = settleUtsImport(lease, claim, { status: 'completed', reason: 'imported' }, 0);
-  const outcome = await Promise.race([settlement, sleep(1_000).then(() => 'blocked' as const)]);
-  release.resolve();
-  await holder;
-  await settlement;
+  try {
+    await held.promise;
+    outcome = await Promise.race([settlement, sleep(1_000).then(() => 'blocked' as const)]);
+  } finally {
+    // Never leave the row lock for afterEach to wait on, even when the settlement rejects early.
+    release.resolve();
+    await holder.catch(() => undefined);
+    await settlement.catch(() => undefined);
+  }
   expect(outcome).toBe('completed');
 });
 
@@ -1813,6 +1835,86 @@ it('does not claim a wave after the deadline aborts its renewal', async () => {
     expect(row.claim_id).toBeNull();
   } finally {
     renew.mockImplementation(actual.renewUtsImportDrain);
+  }
+});
+
+it('does not dispatch when the renewal returns after the wave cutoff', async () => {
+  const id = 'renew-late';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  const actual = jest.requireActual<typeof accountImportOutboxModule>('./account-import-outbox');
+  const renew = jest.mocked(renewUtsImportDrain);
+  let calls = 0;
+  let committedLate = false;
+  let successor: { id: string; expiresAt: number } | undefined;
+  renew.mockImplementation(async leaseId => {
+    calls += 1;
+    if (calls !== 2) return actual.renewUtsImportDrain(leaseId);
+    // The renewal commits while this tick still owns the lease, then a successor takes over and
+    // this caller only returns after the measured dispatch window has already closed.
+    committedLate = await actual.renewUtsImportDrain(leaseId);
+    await db
+      .update(drainState)
+      .set({ lease_expires_at: new Date(0) })
+      .where(eq(drainState.singleton, true));
+    const lease = await acquireUtsImportDrain();
+    if (!lease) throw new Error('missing successor lease');
+    const [row] = await db.select().from(drainState);
+    successor = { id: lease, expiresAt: row.lease_expires_at.getTime() };
+    jest.setSystemTime(Date.now() + UTS_IMPORT_LEASE_MS);
+    return committedLate;
+  });
+  jest.useFakeTimers({ doNotFake: [...fakeOnlyDateAndTimeouts.doNotFake] });
+  try {
+    const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>();
+    expect(await drainUtsAccounts(all, send, deadline())).toMatchObject({
+      claimed_count: 1,
+      completed_count: 0,
+      retry_count: 0,
+      invariant_failure_count: 0,
+    });
+    expect(committedLate).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    if (!successor) throw new Error('missing successor');
+    const [state] = await db.select().from(drainState);
+    expect(state.lease_id).toBe(successor.id);
+    expect(state.lease_expires_at.getTime()).toBe(successor.expiresAt);
+    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, id));
+    expect(row).toMatchObject({ status: 'pending', claim_id: null, last_outcome: 'work_budget' });
+  } finally {
+    renew.mockImplementation(actual.renewUtsImportDrain);
+    jest.useRealTimers();
+  }
+});
+
+it('ends the wave at the dispatch cutoff while the tick stays live', async () => {
+  const id = 'wave-cutoff';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  const tick = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const send = jest.fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>(() => {
+    started.resolve();
+    return new Promise<never>(() => {});
+  });
+  jest.useFakeTimers({ doNotFake: [...fakeOnlyDateAndTimeouts.doNotFake] });
+  try {
+    const drain = drainUtsAccounts(all, send, tick.signal);
+    await started.promise;
+    jest.advanceTimersByTime(UTS_IMPORT_LEASE_MS);
+    expect(await drain).toMatchObject({
+      claimed_count: 1,
+      completed_count: 0,
+      retry_count: 0,
+      invariant_failure_count: 0,
+    });
+    // Only the wave timer fired: the held sender was cancelled and its claim released.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(tick.signal.aborted).toBe(false);
+    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, id));
+    expect(row).toMatchObject({ status: 'pending', claim_id: null, last_outcome: 'work_budget' });
+  } finally {
+    jest.useRealTimers();
   }
 });
 
@@ -1900,26 +2002,30 @@ it('stops at the next wave when another tick takes the lease', async () => {
   expect(rows.filter(row => row.status === 'completed')).toHaveLength(UTS_IMPORT_BATCH_CONCURRENCY);
 });
 
-it('reports an unrecordable receiver pause and still settles the wave', async () => {
+it('records a receiver cooldown after another tick takes the lease', async () => {
   const ids = ['pause-taken-a', 'pause-taken-b'];
-  await seedAccounts(ids);
+  const late = 'pause-taken-c';
+  await seedAccounts([...ids, late]);
   for (const id of ids) await enqueueUtsAccountImport(id);
   await makeDueInOrder(ids);
-  let successor: string | undefined;
+  let successor: { id: string; expiresAt: number } | undefined;
   let stolen = false;
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
     .mockImplementation(async ({ app_user_id }) => {
       if (!stolen) {
         stolen = true;
-        // The takeover lands after dispatch started, so the wave can no longer record its pause.
+        // The takeover lands after dispatch started, so the old tick no longer owns the lease.
         await db
           .update(drainState)
           .set({ lease_expires_at: new Date(0) })
           .where(eq(drainState.singleton, true));
         const lease = await acquireUtsImportDrain();
         if (!lease) throw new Error('missing successor lease');
-        successor = lease;
+        const [row] = await db.select().from(drainState);
+        successor = { id: lease, expiresAt: row.lease_expires_at.getTime() };
+        // A row that arrives after this wave claimed stays due for the successor.
+        await enqueueUtsAccountImport(late);
       }
       return app_user_id === ids[0]
         ? { result: { outcome: 'unavailable' }, status: 429, retryAfterMs: 120_000 }
@@ -1930,13 +2036,23 @@ it('reports an unrecordable receiver pause and still settles the wave', async ()
     completed_count: 1,
     retry_count: 1,
     throttled_count: 1,
-    invariant_failure_count: 1,
+    invariant_failure_count: 0,
   });
   if (!successor) throw new Error('missing successor');
   const [state] = await db.select().from(drainState);
-  expect(state.lease_id).toBe(successor);
-  // No singleton cooldown was written: the successor owns that row, and the tick reports the loss.
-  expect(state.next_dispatch_at.getTime()).toBeLessThanOrEqual(Date.now());
+  // The receiver pause is a fact every tick honors; it advances without touching the lease.
+  expect(state.lease_id).toBe(successor.id);
+  expect(state.lease_expires_at.getTime()).toBe(successor.expiresAt);
+  expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
+  // The successor's claim gate honors that cooldown, then claims once it is cleared.
+  expect(await claimUtsImportBatch(successor.id, all, 1)).toEqual([]);
+  await db
+    .update(drainState)
+    .set({ next_dispatch_at: new Date(0) })
+    .where(eq(drainState.singleton, true));
+  expect((await claimUtsImportBatch(successor.id, all, 1)).map(claim => claim.userId)).toEqual([
+    late,
+  ]);
   const [throttled] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
   expect(throttled).toMatchObject({ status: 'pending', claim_id: null, last_outcome: 'throttled' });
   expect(throttled.available_at.getTime() - Date.now()).toBeGreaterThan(115_000);
@@ -1944,7 +2060,7 @@ it('reports an unrecordable receiver pause and still settles the wave', async ()
   expect(completed.status).toBe('completed');
 });
 
-it('renews before the pause so a wave that outlived the lease keeps its cooldown', async () => {
+it('records the receiver cooldown when the lease expired before the pause', async () => {
   const ids = ['pause-expired-a', 'pause-expired-b'];
   await seedAccounts(ids);
   for (const id of ids) await enqueueUtsAccountImport(id);
@@ -1969,7 +2085,7 @@ it('renews before the pause so a wave that outlived the lease keeps its cooldown
     throttled_count: 1,
     invariant_failure_count: 0,
   });
-  // The renewal before the pause restores the lease, so the receiver cooldown is recorded.
+  // The pause write does not require the lease, so the receiver cooldown is still recorded.
   const [state] = await db.select().from(drainState);
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeGreaterThan(115_000);
   const [throttled] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
@@ -2034,8 +2150,23 @@ it('settles later chunks when a settlement in the first chunk fails', async () =
   await seedAccounts(ids);
   for (const id of ids) await enqueueUtsAccountImport(id);
   await makeDueInOrder(ids);
+  // Fail whichever settlement runs first, independent of the claimed rows' order: claims set a
+  // claim, while settlements clear it, so only the first settlement hits the sequence.
+  await db.execute(sql`CREATE SEQUENCE fixture_settle_hit`);
   await db.execute(
-    sql`ALTER TABLE ${outbox} ADD CONSTRAINT reject_chunk_settlement CHECK (NOT (user_id = 'chunk-1' AND last_outcome IS NOT NULL))`
+    sql`CREATE OR REPLACE FUNCTION fail_first_settlement() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.claim_id IS NULL AND OLD.claim_id IS NOT NULL THEN
+            IF nextval('fixture_settle_hit') = 1 THEN
+              RAISE EXCEPTION 'fixture first settlement';
+            END IF;
+          END IF;
+          RETURN NEW;
+        END $$ LANGUAGE plpgsql`
+  );
+  await db.execute(
+    sql`CREATE TRIGGER fail_first_settlement BEFORE UPDATE ON ${outbox}
+        FOR EACH ROW EXECUTE FUNCTION fail_first_settlement()`
   );
   const send = jest
     .fn<ReturnType<SendUtsImport>, Parameters<SendUtsImport>>()
@@ -2050,19 +2181,16 @@ it('settles later chunks when a settlement in the first chunk fails', async () =
     expect(failure).toBeInstanceOf(Error);
     expect(peak).toBe(4);
     const settled = await db
-      .select({ userId: outbox.user_id, status: outbox.status, claimId: outbox.claim_id })
+      .select({ status: outbox.status, claimId: outbox.claim_id })
       .from(outbox)
       .where(inArray(outbox.user_id, ids));
-    // The failing row is the second of the first chunk; the second chunk still settles after it.
-    const completed = settled
-      .filter(row => row.status === 'completed')
-      .map(row => row.userId)
-      .sort();
-    expect(completed).toEqual([ids[0], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7]].sort());
-    expect(settled.filter(row => row.userId === ids[1])).toMatchObject([
-      { status: 'pending', claimId: expect.any(String) },
-    ]);
+    // One row of the first chunk keeps its claim; every sibling, including the whole second chunk,
+    // settles before the drain rejects.
+    expect(settled.filter(row => row.status === 'completed')).toHaveLength(7);
+    expect(settled.filter(row => row.status === 'pending' && row.claimId !== null)).toHaveLength(1);
   } finally {
-    await db.execute(sql`ALTER TABLE ${outbox} DROP CONSTRAINT reject_chunk_settlement`);
+    await db.execute(sql`DROP TRIGGER IF EXISTS fail_first_settlement ON ${outbox}`);
+    await db.execute(sql`DROP FUNCTION IF EXISTS fail_first_settlement()`);
+    await db.execute(sql`DROP SEQUENCE IF EXISTS fixture_settle_hit`);
   }
 });

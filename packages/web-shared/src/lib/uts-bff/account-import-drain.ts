@@ -256,20 +256,22 @@ function deliverWithinDeadline(
 }
 
 /**
- * Deliver one wave inside the drain lease. The wave renews the lease right before this call, so a
- * delivery cancelled at the boundary is a stalled sender, not a receiver failure, and no other tick
- * can dispatch UTS beside this wave.
+ * Deliver one wave inside the drain lease. The caller measures the remaining window before it
+ * renews the lease, so a renewal that returns late leaves this wave cancelled at its boundary: a
+ * delivery cancelled there is a stalled sender, not a receiver failure, and no other tick can
+ * dispatch UTS beside this wave.
  */
 async function deliverWaveInsideLease(
   send: SendUtsImport,
   sending: Extract<PlannedImport, { decision: null }>[],
-  deadline: AbortSignal
+  deadline: AbortSignal,
+  budgetMs: number
 ): Promise<PromiseSettledResult<AccountImportDelivery>[]> {
   const wave = new AbortController();
   const forward = () => wave.abort();
   deadline.addEventListener('abort', forward, { once: true });
   if (deadline.aborted) wave.abort();
-  const timer = setTimeout(() => wave.abort(), DISPATCH_LEASE_BUDGET_MS);
+  const timer = setTimeout(() => wave.abort(), budgetMs);
   try {
     return await Promise.allSettled(
       sending.map(row => deliverWithinDeadline(send, row.snapshot, wave.signal))
@@ -398,12 +400,16 @@ export async function drainUtsAccounts(
         const sending = planned.filter(
           (row): row is Extract<PlannedImport, { decision: null }> => row.decision === null
         );
-        // Renew right before dispatch: a snapshot load that outlived the lease must not send UTS
-        // calls beside the tick that took the lease over.
+        // Measure the dispatch window before renewing: the renewal itself consumes lease time, so a
+        // renewal that returns late must not extend this wave past the lease it opened.
+        const dispatchCutoff = Date.now() + DISPATCH_LEASE_BUDGET_MS;
         const leaseHeld = sending.length === 0 || (await renewUtsImportDrain(leaseId));
-        const deliveries: PromiseSettledResult<AccountImportDelivery>[] = leaseHeld
-          ? await deliverWaveInsideLease(send, sending, deadline)
-          : [];
+        const dispatchMs = dispatchCutoff - Date.now();
+        const mayDispatch = sending.length === 0 || (leaseHeld && dispatchMs > 0);
+        const deliveries: PromiseSettledResult<AccountImportDelivery>[] =
+          sending.length > 0 && mayDispatch
+            ? await deliverWaveInsideLease(send, sending, deadline, dispatchMs)
+            : [];
         const delivered = new Map<string, AccountImportDelivery>();
         for (const [index, result] of deliveries.entries()) {
           if (result.status === 'fulfilled')
@@ -415,8 +421,8 @@ export async function drainUtsAccounts(
         // persisted first and a later settlement failure cannot drop it.
         const decisions = planned.map((row): Decision | null => {
           if (row.decision !== null) return row.decision;
-          // A delivery that never started under this lease releases the claim as work budget.
-          if (!leaseHeld) return WORK_BUDGET;
+          // A delivery that never started inside this lease and window releases as work budget.
+          if (!mayDispatch) return WORK_BUDGET;
           const delivery = delivered.get(row.claim.subjectKey);
           // A thrown delivery has an unknown outcome: leave its claim to expire and replay.
           if (delivery === undefined) return null;
@@ -429,10 +435,9 @@ export async function drainUtsAccounts(
         let pauseCommitted = false;
         if (pauseMs !== undefined) {
           try {
-            // Renew immediately before the pause: this write makes a receiver pause authoritative
-            // for every tick, so it must run under a lease this tick still owns.
-            pauseCommitted =
-              (await renewUtsImportDrain(leaseId)) && (await pauseUtsImportDrain(leaseId, pauseMs));
+            // A receiver pause is a fact the whole drain must honor, so it is recorded even when
+            // another tick has taken the lease; the write never touches the lease fields.
+            pauseCommitted = await pauseUtsImportDrain(pauseMs);
           } catch (error) {
             // The cooldown write failed; the rows below still settle under their own fences.
             recordFailure(error);
@@ -479,7 +484,7 @@ export async function drainUtsAccounts(
         }
         const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);
         if (failed.first !== undefined) throw failed.first.error;
-        if (!leaseHeld || pauseMs !== undefined || budgetExhausted) break;
+        if (!mayDispatch || pauseMs !== undefined || budgetExhausted) break;
       }
     } finally {
       await releaseUtsImportDrain(leaseId);

@@ -41,7 +41,11 @@ async function processMessage(
       : parseWorkspaceSessionCallbackTarget(job.target.url) !== null
         ? await deliverWorkspaceSessionCallback(env, job, message.attempts)
         : interaction
-          ? { type: 'failed' as const, error: 'Invalid question callback target' }
+          ? {
+              type: 'failed' as const,
+              error: 'Invalid question callback target',
+              retryable: false,
+            }
           : await deliverCallbackJob(job.target, job.payload, message.attempts, {
               env,
               ctx,
@@ -65,7 +69,19 @@ async function processMessage(
       break;
 
     case 'failed':
-      // TODO: Send to DLQ when implemented
+      if (result.retryable) {
+        // Retry at the queue's limit instead of acking. The queue then moves the
+        // message, with its original body, to the configured dead-letter queue.
+        message.retry();
+        logger
+          .withFields({
+            ...identity,
+            attempts: message.attempts,
+          })
+          .withTags({ logTag: 'callback_delivery_dead_lettered' })
+          .error(`Callback delivery exhausted retries: ${result.error}`);
+        break;
+      }
       logger
         .withFields({
           ...identity,

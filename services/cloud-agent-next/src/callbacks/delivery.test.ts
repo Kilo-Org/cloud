@@ -91,6 +91,7 @@ describe('deliverCallbackJob', () => {
       expect(result.type).toBe('failed');
       if (result.type === 'failed') {
         expect(result.error).toContain('5 attempts');
+        expect(result.retryable).toBe(true);
       }
     });
 
@@ -110,6 +111,9 @@ describe('deliverCallbackJob', () => {
       const result = await deliverCallbackJob(target, mockPayload, 1, SENDER);
 
       expect(result.type).toBe('failed');
+      if (result.type === 'failed') {
+        expect(result.retryable).toBe(false);
+      }
     });
 
     it('should NOT retry on 404 errors', async () => {

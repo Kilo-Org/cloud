@@ -218,12 +218,13 @@ describe('deployed e2e Worker fence', () => {
     ]);
   });
 
-  it('drops a dead-letter queue the source adds to the callback consumer', () => {
-    // The production source has no callback dead-letter queue today; add one.
+  it('drops the callback dead-letter queue the source configures', () => {
     const withDeadLetter = structuredClone(prepared) as typeof prepared & {
       queues: { consumers: Array<Record<string, unknown>> };
     };
-    withDeadLetter.queues.consumers[0].dead_letter_queue = 'cloud-agent-next-callback-queue-dlq';
+    expect(withDeadLetter.queues.consumers[0]?.dead_letter_queue).toBe(
+      'cloud-agent-next-callback-queue-dlq'
+    );
     const config = buildE2eWorkerConfig(withDeadLetter, {
       fakeLlmHostname: FAKE_HOST,
     }) as RenderedConfig;

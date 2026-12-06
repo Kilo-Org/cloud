@@ -41,6 +41,35 @@ workspace is rejected, as is any target that is a child session. Callback
 targets are available only with authenticated spawn authority. Existing HTTP
 callback targets remain available to trusted integrations.
 
+#### Callback queue retention and replay
+
+The callback consumer keeps `max_retries` at four, so
+`CALLBACK_DELIVERY_MAX_ATTEMPTS` stays at five attempts. A retryable answer that
+fails the fifth attempt is not acknowledged: the queue moves the message, with
+its original job body, to `cloud-agent-next-callback-queue-dlq`. Nonretryable
+answers are still logged and acknowledged, and the retry delays are unchanged.
+Each exhausted delivery logs the stable tag `callback_delivery_dead_lettered`
+with the session identity and attempt count, and no payload or headers.
+
+- **Provisioning.** Cloudflare creates the named DLQ in the source queue's
+  jurisdiction when it is absent, so no separate step is required. A `dev`
+  deploy uses `cloud-agent-next-callback-queue-dlq-dev`.
+- **Access.** The DLQ has the same Cloudflare Queues access as the source
+  queue. The same operators can read stored job bodies, including any legacy
+  target headers. Never copy a body into a ticket, log or chat.
+- **Retention.** A DLQ without a consumer keeps messages for four days, then
+  deletes them.
+- **Replay.** Replay is manual and at least once, in three steps: pull the
+  message from the dead-letter queue with a pull consumer or the Queues HTTP
+  API, publish the original job body to the source queue, then acknowledge the
+  retained copy only after the publish succeeds. A failure before the publish
+  leaves the copy available for another attempt. A replay gets a fresh
+  five-attempt budget and can duplicate a delivery, so receivers deduplicate on
+  `payload.idempotencyKey` when it is present. There is no automatic replay.
+  Retention is four days, and retention does not make the job acceptable: the
+  stored target headers can contain credentials that expire before then, and
+  the receiver can still reject the replay.
+
 ### Sandbox images
 
 Local and deployed workers use the native DO-managed containers runtime; the
@@ -800,7 +829,7 @@ stopped, inspected or reclaimed through the Worker afterwards. The historical
 migrations stay unchanged; do not add a destructive `deleted_classes`
 migration to force the deploy.
 
-Cloud Agent Next owns its operational reporting projection. Deploy the reporting database migration before this worker release and provision `cloud-agent-next-report-queue` plus `cloud-agent-next-report-queue-dlq` with four-day message retention. A deployed `dev` environment requires isolated `cloud-agent-next-report-queue-dev` and `cloud-agent-next-report-queue-dlq-dev` resources with the same retention. New sessions synchronously create their reporting anchor before setup; queued run reports do not synthesize parents when an anchor is absent.
+Cloud Agent Next owns its operational reporting projection. Deploy the reporting database migration before this worker release and provision `cloud-agent-next-report-queue` plus `cloud-agent-next-report-queue-dlq` with four-day message retention. A deployed `dev` environment requires isolated `cloud-agent-next-report-queue-dev` and `cloud-agent-next-report-queue-dlq-dev` resources with the same retention. New sessions synchronously create their reporting anchor before setup; queued run reports do not synthesize parents when an anchor is absent. The callback queue's dead-letter queue needs no separate provisioning step; see [Callback queue retention and replay](#callback-queue-retention-and-replay).
 
 ### Testing
 

@@ -425,7 +425,9 @@
         "queue": "cloud-agent-next-callback-queue",
         "max_batch_size": 5,
         // Keep aligned with CALLBACK_DELIVERY_MAX_ATTEMPTS = initial attempt + 4 redeliveries.
+        // Retryable failures that exhaust them go to the dead-letter queue.
         "max_retries": 4,
+        "dead_letter_queue": "cloud-agent-next-callback-queue-dlq",
       },
       {
         "queue": "cloud-agent-next-report-queue",
@@ -614,7 +616,9 @@
             "queue": "cloud-agent-next-callback-queue-dev",
             "max_batch_size": 5,
             // Keep aligned with CALLBACK_DELIVERY_MAX_ATTEMPTS = initial attempt + 4 redeliveries.
+            // Retryable failures that exhaust them go to the dead-letter queue.
             "max_retries": 4,
+            "dead_letter_queue": "cloud-agent-next-callback-queue-dlq-dev",
           },
           {
             "queue": "cloud-agent-next-report-queue-dev",

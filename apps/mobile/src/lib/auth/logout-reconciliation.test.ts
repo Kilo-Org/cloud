@@ -75,6 +75,7 @@ function makeRecord(overrides: Partial<LogoutCleanupRecord> = {}): LogoutCleanup
     pushLookupPending: true,
     needsActivityUnregister: false,
     activityTokens: [],
+    activityRegistrations: [],
     failedAt: RECENT_FAILED_AT,
     ...overrides,
   };
@@ -263,6 +264,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
+        activityRegistrations: [],
       }),
     ];
     trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
@@ -282,6 +284,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
+        activityRegistrations: [],
       }),
     ];
     trpcMock.unregisterActivityToken.mutate
@@ -297,6 +300,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
+        activityRegistrations: [],
       }),
     ]);
   });
@@ -309,6 +313,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['activity-1'],
+        activityRegistrations: [],
         failedAt,
       }),
     ];
@@ -326,6 +331,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: false,
         activityTokens: [],
+        activityRegistrations: [],
         failedAt,
       },
     ]);
@@ -349,6 +355,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['other-activity'],
+        activityRegistrations: [],
       }),
       makeRecord({ userId: 'u1', pushLookupPending: true }),
     ];
@@ -364,6 +371,7 @@ describe('attemptLogoutReconciliation', () => {
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['other-activity'],
+        activityRegistrations: [],
       }),
     ]);
     expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
@@ -460,6 +468,7 @@ describe('attemptLogoutReconciliation', () => {
           userId: owner,
           needsActivityUnregister: true,
           activityTokens: ['activity-1'],
+          activityRegistrations: [],
         }),
       ];
 

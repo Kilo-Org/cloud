@@ -400,5 +400,3 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     clearPendingLinkFailure,
   };
 }
-
-export type { PendingLinkOffer };

@@ -6,7 +6,6 @@ import {
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
-  UTS_TOKEN_PATH,
   type UtsNativeChallengeResponse,
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartResponseSchema,
@@ -284,7 +283,7 @@ async function requestTokensAfterAttestation(input: {
 }
 
 /** Exchange one native authorization code at `POST /token`, attested and DPoP-bound. */
-export async function exchangeNativeCode(input: {
+async function exchangeNativeCode(input: {
   key: string;
   verifier: string;
   code: string;
@@ -322,6 +321,3 @@ export async function exchangeNativeCode(input: {
     throw error;
   }
 }
-
-/** The token endpoint path, exported so tests and diagnostics name the same constant. */
-export const NATIVE_TOKEN_PATH = UTS_TOKEN_PATH;

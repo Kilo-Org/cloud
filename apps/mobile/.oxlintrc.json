@@ -548,6 +548,14 @@
       "rules": {
         "promise/prefer-await-to-callbacks": "off"
       }
+    },
+    {
+      // The logout record is one persisted contract: its schema, the migration from the previous
+      // shape and the three writers share the same invariants, so the file stays one module.
+      "files": ["src/lib/auth/logout-cleanup.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

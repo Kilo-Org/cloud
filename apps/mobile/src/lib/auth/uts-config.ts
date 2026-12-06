@@ -4,6 +4,7 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   resourceOfAudience,
   resourceOriginOf,
@@ -24,7 +25,6 @@ export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
 export const EXA_SCOPE = 'kilo-api:exa.search';
 export const CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
-export const CLOUD_AGENT_SESSIONS_WRITE_SCOPE = 'kilo-api:cloud-agent.sessions.write';
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -57,13 +57,12 @@ export const MOBILE_SCOPES: readonly string[] = [
     EXA_SCOPE,
     GATEWAY_SCOPE,
     SESSION_SYNC_SCOPE,
+    KILO_MCP_CATALOG_READ_SCOPE,
   ]),
 ];
 
 /** The scopes the sign-in asks the grant for: the routed set without the switch-gated ones. */
-export const GRANT_SCOPES: readonly string[] = MOBILE_SCOPES.filter(
-  scope => !DEFERRED_SCOPES.has(scope)
-);
+const GRANT_SCOPES: readonly string[] = MOBILE_SCOPES.filter(scope => !DEFERRED_SCOPES.has(scope));
 
 /**
  * A development origin on the local network. A phone on the LAN reaches the dev server by its

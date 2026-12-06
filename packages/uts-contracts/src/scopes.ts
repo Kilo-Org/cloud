@@ -894,7 +894,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_MCP_CATALOG_READ_SCOPE]: {
     audience: KILO_MCP_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [THIRD_PARTY_CLIENTS, CLI],
+    // The mobile app's own grant lists its Kilo tools server with this scope.
+    allowedClients: [THIRD_PARTY_CLIENTS, CLI, MOBILE],
     subjects: { kind: 'any_user' },
     thirdPartySafe: true,
     stepUp: false,

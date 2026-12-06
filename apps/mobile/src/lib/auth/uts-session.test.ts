@@ -224,7 +224,7 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
   });
 
-  it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {
+  it('leaves the session in place when the grant cannot mint one scope', async () => {
     const epoch = currentAuthEpoch();
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
     const remove = setMobileGrantRefusedHandler(refused);
@@ -233,11 +233,12 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'invalid_scope',
     });
-    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
-    // The owner is gone, so the exchange arm refuses rather than reusing a token.
-    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
-      code: 'resource_not_available',
-    });
+    // A scope the grant does not include is not an ended account session: only a refused grant is.
+    expect(refused).not.toHaveBeenCalled();
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(PROFILE_SCOPE));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
     remove();
   });
 

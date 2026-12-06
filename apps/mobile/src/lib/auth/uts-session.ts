@@ -3,6 +3,8 @@ import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/ut
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
 
+import { chainSave } from '@/lib/hooks/save-chain';
+
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
@@ -187,7 +189,7 @@ export async function restoreMobileGrant(
       scope: PROFILE_SCOPE,
       organizationId: null,
     });
-    await rememberGrantId(refreshToken, subject.grantId);
+    await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (
@@ -299,8 +301,12 @@ export async function persistMobileGrant(
   );
 }
 
-/** Writes the issuer's grant id into the stored record when it is missing or has moved. */
-async function rememberGrantId(refreshToken: string, grantId: string): Promise<void> {
+/**
+ * Writes the issuer's grant id into the stored record when it is missing or has moved. The caller
+ * already holds the auth-transition queue (a restore runs inside it), so a sign-out ordered behind
+ * that step cannot be overwritten by this write.
+ */
+async function rememberGrantIdLocked(refreshToken: string, grantId: string): Promise<void> {
   if (grantId === '') {
     return;
   }
@@ -319,6 +325,11 @@ async function rememberGrantId(refreshToken: string, grantId: string): Promise<v
     JSON.stringify({ ...record, grantId }),
     storageOptions()
   ).catch(() => undefined);
+}
+
+/** The same backfill from a renewal, which runs outside the auth-transition queue. */
+function rememberGrantId(refreshToken: string, grantId: string): Promise<void> {
+  return chainSave('auth-transition', () => rememberGrantIdLocked(refreshToken, grantId));
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
@@ -426,8 +437,12 @@ async function renewAccess(input: {
     session.tokens.set(cacheKey, token);
     return token.value;
   } catch (error) {
+    /* A renewal names one scope: a grant that cannot mint it refuses `invalid_scope` for that
+       call alone, and clearing the session would sign the account out over an optional
+       permission. Only a grant the issuer no longer honours (`invalid_grant`) ends it. */
     if (
-      isScopeRefusal(error) &&
+      error instanceof MobileUtsError &&
+      error.code === 'invalid_grant' &&
       active === owner &&
       isCurrentAuthEpoch(epoch) &&
       !isSignOutTeardownActive()

@@ -109,6 +109,7 @@ function makeRecord(overrides: Partial<LogoutCleanupRecord> = {}): LogoutCleanup
     pushLookupPending: false,
     needsActivityUnregister: false,
     activityTokens: [],
+    activityRegistrations: [],
     failedAt: RECENT_FAILED_AT,
     ...overrides,
   };
@@ -286,6 +287,7 @@ describe('runLogoutCleanup', () => {
       pushLookupPending: false,
       needsActivityUnregister: false,
       activityTokens: [],
+      activityRegistrations: [],
       failedAt: expect.any(Number),
     });
   });
@@ -306,6 +308,7 @@ describe('runLogoutCleanup', () => {
       pushTokens: ['push-1'],
       needsActivityUnregister: true,
       activityTokens: ['activity-token-1'],
+      activityRegistrations: [],
     });
   });
 
@@ -358,6 +361,7 @@ describe('runLogoutCleanup', () => {
       pushTokens: [],
       needsActivityUnregister: true,
       activityTokens: ['activity-token-1', 'activity-token-2'],
+      activityRegistrations: [],
     });
   });
 
@@ -387,6 +391,7 @@ describe('runLogoutCleanup', () => {
     expect(await storedRecordFor('u1')).toMatchObject({
       needsActivityUnregister: true,
       activityTokens: ['activity-token-1'],
+      activityRegistrations: [],
     });
   });
 
@@ -457,6 +462,7 @@ describe('runLogoutCleanup', () => {
         pushTokens: ['earlier-push'],
         needsActivityUnregister: true,
         activityTokens: ['earlier-activity'],
+        activityRegistrations: [],
       }),
     ]);
     pushOutcome('token', 'push-1');
@@ -471,6 +477,7 @@ describe('runLogoutCleanup', () => {
       pushTokens: ['earlier-push', 'push-1'],
       needsActivityUnregister: true,
       activityTokens: ['earlier-activity', 'new-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -481,6 +488,7 @@ describe('runLogoutCleanup', () => {
         pushTokens: ['push-1', 'earlier-push'],
         needsActivityUnregister: true,
         activityTokens: ['earlier-activity'],
+        activityRegistrations: [],
       }),
     ]);
     pushOutcome('token', 'push-1');
@@ -496,6 +504,7 @@ describe('runLogoutCleanup', () => {
       pushTokens: ['earlier-push'],
       needsActivityUnregister: true,
       activityTokens: ['earlier-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -561,6 +570,7 @@ describe('runLogoutCleanup', () => {
           pushLookupPending: false,
           needsActivityUnregister: false,
           activityTokens: [],
+          activityRegistrations: [],
           failedAt: 1_700_000_000_000,
         },
       ],
@@ -575,6 +585,7 @@ describe('runLogoutCleanup', () => {
           pushLookupPending: true,
           needsActivityUnregister: false,
           activityTokens: [],
+          activityRegistrations: [],
           failedAt: 1_700_000_000_000,
         },
       ],
@@ -790,6 +801,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       pushTokens: [],
       needsActivityUnregister: true,
       activityTokens: ['activity-token-1', 'activity-token-2'],
+      activityRegistrations: [],
     });
   });
 
@@ -823,6 +835,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       userId: 'u1',
       needsActivityUnregister: true,
       activityTokens: ['ended-token'],
+      activityRegistrations: [],
     });
   });
 
@@ -855,6 +868,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       userId: 'u1',
       needsActivityUnregister: true,
       activityTokens: ['ended-token'],
+      activityRegistrations: [],
     });
   });
 
@@ -878,6 +892,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
         pushTokens: ['push-1', 'push-earlier'],
         needsActivityUnregister: true,
         activityTokens: ['earlier-activity', 'shared-activity'],
+        activityRegistrations: [],
       }),
     ]);
     deliveryMock.unregisterTokens.mockResolvedValue({
@@ -892,6 +907,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       pushTokens: ['push-1', 'push-earlier'],
       needsActivityUnregister: true,
       activityTokens: ['earlier-activity', 'shared-activity', 'new-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -902,6 +918,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
         pushTokens: ['other-push'],
         needsActivityUnregister: true,
         activityTokens: ['other-activity'],
+        activityRegistrations: [],
       }),
     ]);
     deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['current-activity'] });
@@ -913,12 +930,14 @@ describe('unregisterActivityTokensAndTombstone', () => {
       pushTokens: ['other-push'],
       needsActivityUnregister: true,
       activityTokens: ['other-activity'],
+      activityRegistrations: [],
     });
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
       pushTokens: [],
       needsActivityUnregister: true,
       activityTokens: ['current-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -956,6 +975,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(await storedRecordFor('u1')).toMatchObject({
       needsActivityUnregister: true,
       activityTokens: ['first-activity', 'second-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -1002,6 +1022,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
         userId: 'u1',
         needsActivityUnregister: true,
         activityTokens: ['later-activity'],
+        activityRegistrations: [],
       });
       if (!pushSucceeds) {
         expect(await storedRecordFor('u1')).toMatchObject({

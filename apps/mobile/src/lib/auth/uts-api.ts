@@ -1,6 +1,8 @@
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_READ_SCOPE,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 
@@ -39,6 +41,16 @@ export function kiloApiOrganizationAccessToken(
   epoch = currentAuthEpoch()
 ): Promise<string> {
   return mobileAccessToken(scope, kiloApiOrigin(), epoch, organizationId);
+}
+
+/** The Kilo tools server's resource identifier in the selected environment. */
+function kiloMcpOrigin(): string {
+  return originOf(KILO_MCP_AUDIENCE);
+}
+
+/** A token for the Kilo tools server's catalogue scope, addressed to its own resource. */
+export function kiloMcpAccessToken(epoch = currentAuthEpoch()): Promise<string> {
+  return mobileAccessToken(KILO_MCP_CATALOG_READ_SCOPE, kiloMcpOrigin(), epoch);
 }
 
 /** The AI gateway origin the selected environment registers. */

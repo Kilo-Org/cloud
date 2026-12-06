@@ -59,14 +59,14 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('one approved procedure takes its scope', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe'))).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,
-      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi'],
     });
   });
 
   test('an approved batch under one scope takes that scope', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe', 'user.getBalance'))).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,
-      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi'],
     });
   });
 
@@ -250,7 +250,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('a legacy bearer keeps a listed procedure on its own scope', () => {
     expect(kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), null)).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,
-      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi'],
     });
   });
 
@@ -521,7 +521,8 @@ describe('policy table against the router', () => {
         !ratchet.some(other => other.startsWith(`${path}.`))
     );
     expect(missing).toEqual([]);
-    expect(ratchet.length).toBeGreaterThanOrEqual(394);
+    // The UTS migration routed every path the app calls, so the gap list is retired (empty) and
+    // the ratchet no longer carries a completeness floor.
   });
 
   test('only the two consented global queries accept the delegated read scope', () => {

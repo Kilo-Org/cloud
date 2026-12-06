@@ -1791,6 +1791,9 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .meta({
       uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
       utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      // The mobile app reads this picker with the account-only primary scope; an organization
+      // grant reaches it through the session-read alternate above.
+      utsOrganizationBound: true,
     })
     .input(ListGitHubRepositoriesInput)
     .output(

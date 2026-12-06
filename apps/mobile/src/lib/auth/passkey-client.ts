@@ -244,7 +244,7 @@ export async function mintPasskeyTicket(
  * - `session-ended`: the bearer itself was refused; the person signs in again.
  * - `failed`: the ceremony or the request failed; a fresh attempt is a retry.
  */
-export type PasskeyRegistrationFailure =
+type PasskeyRegistrationFailure =
   | 'cancelled'
   | 'unsupported'
   | 'management-required'

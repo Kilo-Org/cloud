@@ -203,6 +203,7 @@ async function reconcileRecord(record: LogoutCleanupRecord): Promise<LogoutClean
     pushLookupPending: push.lookupPending,
     needsActivityUnregister: !activityDone,
     activityTokens: activityDone ? [] : record.activityTokens,
+    activityRegistrations: activityDone ? [] : record.activityRegistrations,
   };
   return hasLogoutCleanupObligation(next) ? next : null;
 }
@@ -288,7 +289,16 @@ async function reconcileActivityUnregister(record: LogoutCleanupRecord): Promise
   try {
     await Promise.all(
       record.activityTokens.map(async token => {
-        await trpcClient.user.unregisterActivityToken.mutate({ token });
+        /* A UTS delivery grant retires the registration versions it observed, so a retry names
+           them; a record from before they were persisted keeps the token form. */
+        const versions = record.activityRegistrations.filter(version => version.token === token);
+        await trpcClient.user.unregisterActivityToken.mutate(
+          versions.length === 0
+            ? { token }
+            : {
+                registrations: versions.map(({ id, updatedAt }) => ({ id, updatedAt })),
+              }
+        );
       })
     );
     return true;

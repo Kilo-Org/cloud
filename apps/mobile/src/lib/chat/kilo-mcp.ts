@@ -8,8 +8,7 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { kiloApiAccessToken } from '@/lib/auth/uts-api';
-import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
+import { kiloMcpAccessToken } from '@/lib/auth/uts-api';
 import { KILO_MCP_URL } from '@/lib/config';
 import { getItem, removeItem, setItem, setItemWithSignal } from '@/lib/persist/encrypted-kv';
 import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
@@ -80,9 +79,9 @@ function kiloServer(url: string): RemoteMcpServer {
  */
 const kiloToken = (): Effect.Effect<string, RemoteMcpError> =>
   Effect.tryPromise({
-    // The Kilo tools server verifies a UTS token of the same account. The profile token is the
-    // grant's own identity bearer; the server's catalog scope admits the app's grant.
-    try: () => kiloApiAccessToken(PROFILE_SCOPE),
+    // The Kilo tools server names its own resource and scope, so the discovery presents the
+    // grant's catalogue bearer rather than a Kilo API identity token.
+    try: () => kiloMcpAccessToken(),
     catch: cause =>
       new RemoteMcpError({ serverId: KILO_MCP_SERVER_ID, kind: 'unauthorized', cause }),
   });

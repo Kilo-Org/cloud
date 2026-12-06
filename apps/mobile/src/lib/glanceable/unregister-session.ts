@@ -43,6 +43,38 @@ export function noteObservedRegistration(
   }
 }
 
+/** A registration version as it is persisted beside the token it belongs to. */
+export type ObservedRegistrationVersion = {
+  token: string;
+  sessionId: string | null;
+  id: string;
+  updatedAt: string;
+};
+
+/**
+ * The versions observed for `tokens`, keyed back to their token and session. The logout record
+ * persists them so a retry names the exact row this grant may retire, even after a restart.
+ */
+export function observedRegistrationVersions(
+  tokens: readonly string[]
+): ObservedRegistrationVersion[] {
+  const versions: ObservedRegistrationVersion[] = [];
+  for (const token of tokens) {
+    const prefix = `${token}\u0000`;
+    for (const [key, registration] of observedRegistrations.entries()) {
+      if (key.startsWith(prefix)) {
+        const sessionId = key.slice(prefix.length);
+        versions.push({
+          token,
+          sessionId: sessionId === '' ? null : sessionId,
+          ...registration,
+        });
+      }
+    }
+  }
+  return versions;
+}
+
 /** Every observed version of `token`: the session's own row, or all of them for a scope cleanup. */
 function observationsFor(token: string, sessionId: string | undefined): ObservedRegistration[] {
   if (sessionId !== undefined) {

@@ -60,6 +60,10 @@ export type ControlPlaneTimers = {
     heartbeatNegotiationMs: number;
     handshakeMs: number;
     cloneMs: number;
+    /** Wall-clock bound for a fresh synthetic review checkout after its ref fetch. */
+    reviewCheckoutMs: number;
+    /** Clone-and-checkout budget for a fresh synthetic review checkout. */
+    reviewCloneMs: number;
     /** Budget to adopt a repository snapshot before falling back to a clone. */
     restoreMs: number;
     /** Backstop over the Sandbox DO's own capture timeout. */
@@ -104,6 +108,12 @@ const WRAPPER_FIRST_CONNECT_MS = 5 * MINUTE_MS;
 const WRAPPER_HELLO_MS = 30_000;
 const RESTORE_MS = 2 * MINUTE_MS;
 const CLONE_MS = 6 * MINUTE_MS;
+// A synthetic review checkout materializes the working tree of a blobless
+// clone, and a very large repository needs more than the ordinary clone budget
+// for it. Both review bounds stay real (they bound external work) and inside
+// the route attempt deadline.
+const REVIEW_CHECKOUT_MS = 10 * MINUTE_MS;
+const REVIEW_CLONE_MS = 11 * MINUTE_MS;
 const CAPTURE_MS = 5 * MINUTE_MS + 10_000;
 const KILO_RUNTIME_START_MS = 2 * MINUTE_MS;
 const KILO_SESSION_MS = 2 * MINUTE_MS;
@@ -129,9 +139,10 @@ const ROUTE_PREPARATION_MS =
 // their orderings hold (the 90-s reconnect window stays longer than the 30-s
 // max backoff). Timers that bound external work stay real: provider create and
 // container boot, the preparation attempt, the pause before a failed create is retried,
-// restore/clone/save/runtime/session bounds, SSE silence (Kilo heartbeats every
-// 10-15 s), health request, the real-SSE reconnect window, credential grants,
-// the organization membership read and the provider stop ladder.
+// restore/clone/review-checkout/save/runtime/session bounds, SSE silence (Kilo
+// heartbeats every 10-15 s), health request, the real-SSE reconnect window,
+// credential grants, the organization membership read and the provider stop
+// ladder.
 function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
   const ms = (value: number): number => Math.max(1, Math.round(value / divisor));
   const sandbox = {
@@ -176,6 +187,8 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     // Scales with the reconnect window it must stay inside.
     handshakeMs: ms(30_000),
     cloneMs: CLONE_MS,
+    reviewCheckoutMs: REVIEW_CHECKOUT_MS,
+    reviewCloneMs: REVIEW_CLONE_MS,
     restoreMs: RESTORE_MS,
     captureMs: CAPTURE_MS,
     kiloRuntimeStartMs: KILO_RUNTIME_START_MS,

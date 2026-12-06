@@ -288,6 +288,20 @@ function isTimeoutMessage(step: ControlPlanePreparationStep, error: unknown): bo
   return error instanceof Error && error.message === `${step} timed out`;
 }
 
+/** The branch a root checks out: its requested branch, or the session's generated one. */
+function checkoutBranch(spec: ControlPlaneRouteSpec): string {
+  return spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
+}
+
+/**
+ * A synthetic review checkout fetches the provider's review ref and
+ * materializes its whole working tree, which is why a fresh one gets its own
+ * wall-clock bound and clone/checkout budget.
+ */
+function usesSyntheticReviewCheckout(spec: ControlPlaneRouteSpec): boolean {
+  return spec.branchMode !== 'working' && isSyntheticReviewRef(checkoutBranch(spec));
+}
+
 type InflightCleanup = {
   promise: Promise<void>;
   controller: AbortController;
@@ -579,8 +593,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
-    const branch = spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
-    if (isSyntheticReviewRef(branch) && spec.branchMode !== 'working') {
+    const branch = checkoutBranch(spec);
+    if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
         runGit: (args, options) => {
           const gitConfigArgs = managedGitHubPreparationGitArgs(spec, args[0]);
@@ -597,6 +611,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         signal,
         redact,
         route: gitRoute,
+        // A restored snapshot already has the working tree's blobs; only a
+        // fresh checkout downloads them and needs the review bound.
+        ...(restoring ? {} : { checkoutHardTimeoutMs: timers.reviewCheckoutMs }),
       });
     } else {
       let checkoutArgs = ['checkout', '-B', branch, `origin/${branch}`];
@@ -979,9 +996,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
     const inspectStartedAt = Date.now();
     // One budget for all roots: the route attempt has one deadline, so a slow
-    // second repository must not wait past it for its own full allowance.
+    // second repository must not wait past it for its own full allowance. The
+    // review budget is larger because a synthetic review checkout materializes
+    // a whole working tree after its clone.
+    const cloneMs = roots.some(root => usesSyntheticReviewCheckout(root.spec))
+      ? timers.reviewCloneMs
+      : timers.cloneMs;
     const restoreBudget = createStepBudget(timers.restoreMs);
-    const cloneBudget = createStepBudget(timers.cloneMs);
+    const cloneBudget = createStepBudget(cloneMs);
     const reconciled = await reconcileRoots(roots, {
       inspect: async root => {
         signal.throwIfAborted();

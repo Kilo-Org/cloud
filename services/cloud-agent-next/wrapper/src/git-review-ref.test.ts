@@ -95,7 +95,7 @@ describe('git review refs', () => {
     });
   });
 
-  it('checks out FETCH_HEAD after a successful fetch', async () => {
+  it('checks out FETCH_HEAD after a successful fetch within the caller bound', async () => {
     const calls: string[][] = [];
     const options: (ProcessOptions | undefined)[] = [];
     await checkoutSyntheticReviewRef({
@@ -106,6 +106,7 @@ describe('git review refs', () => {
       },
       workspacePath: '/workspace',
       branchName: 'refs/merge-requests/99/head',
+      checkoutHardTimeoutMs: 600_000,
     });
 
     expect(calls).toEqual([
@@ -119,7 +120,22 @@ describe('git review refs', () => {
     });
     // The checkout downloads a blobless clone's missing blobs through a
     // promisor fetch that prints no progress under a pipe, so only its
-    // wall-clock bound applies.
+    // wall-clock bound applies. The caller's review bound replaces the default.
+    expect(options[1]).toMatchObject({ hardTimeoutMs: 600_000 });
+    expect(options[1]).not.toHaveProperty('inactivityTimeoutMs');
+  });
+
+  it('keeps the default checkout bound when the caller passes no review bound', async () => {
+    const options: (ProcessOptions | undefined)[] = [];
+    await checkoutSyntheticReviewRef({
+      runGit: async (_args, processOptions) => {
+        options.push(processOptions);
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/7/head',
+    });
+
     expect(options[1]).toMatchObject({ hardTimeoutMs: 300_000 });
     expect(options[1]).not.toHaveProperty('inactivityTimeoutMs');
   });

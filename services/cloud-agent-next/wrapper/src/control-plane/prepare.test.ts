@@ -1722,6 +1722,95 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('gives a fresh review checkout the review wall-clock bound', async () => {
+      const harness = createHarness();
+      const checkoutOptions: ProcessOptions[] = [];
+      harness.setGit((args, options) => {
+        if (args[0] === 'checkout') checkoutOptions.push(options ?? {});
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(checkoutOptions).toHaveLength(1);
+      expect(checkoutOptions[0]).toMatchObject({
+        hardTimeoutMs: CONTROL_PLANE_TIMERS.wrapper.reviewCheckoutMs,
+      });
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('keeps the ordinary review checkout bound when a snapshot restores the ref', async () => {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({ allocationId: 'alloc-builder', commit: 'old-commit' });
+      const checkoutOptions: ProcessOptions[] = [];
+      harness.setGit((args, options) => {
+        if (args[0] === 'checkout') checkoutOptions.push(options ?? {});
+        if (args[0] === 'show-ref') return result(1);
+        if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({ git: { url: 'https://github.com/acme/repo.git' }, branch: 'refs/pull/12/head' })
+      );
+
+      // The snapshot already has the blobs, so its restore keeps the default.
+      expect(checkoutOptions).toHaveLength(1);
+      expect(checkoutOptions[0]).toMatchObject({ hardTimeoutMs: 300_000 });
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.ready',
+        workspace: 'adopted',
+      });
+    });
+
+    it('gives a fresh review checkout the review clone budget', async () => {
+      const harness = createHarness(timers({ cloneMs: 60_000, reviewCloneMs: 20 }));
+      harness.setClone(() => new Promise<ExecResult>(() => undefined));
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'clone',
+        subtype: 'git_clone_timeout',
+      });
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
+
+    it('keeps the ordinary clone budget for a branch that is not a review ref', async () => {
+      const harness = createHarness(timers({ cloneMs: 20, reviewCloneMs: 60_000 }));
+      harness.setClone(() => new Promise<ExecResult>(() => undefined));
+      const startedAt = Date.now();
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'feature/one',
+        })
+      );
+
+      // The review budget would leave this preparation pending for a minute.
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'clone',
+        subtype: 'git_clone_timeout',
+      });
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
+
     it.each([
       ['code-review', 'bitbucket', 'plain-token', false],
       ['code-review', 'bitbucket', undefined, false],

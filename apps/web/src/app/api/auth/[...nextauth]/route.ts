@@ -209,6 +209,41 @@ async function nextAuthHandler(
   );
 }
 
+/**
+ * The entry an outstanding legacy sign-up magic link must restart at, or null. A pre-deploy
+ * sign-up link carries a token and a `signup=true` after-sign-in callback; the retired signup
+ * bridge no longer completes it, and a plain-text refusal leaves NextAuth's client spinning.
+ */
+async function retiredSignupEmailLink(request: NextRequest): Promise<string | null> {
+  let token = request.nextUrl.searchParams.get('token');
+  let callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+  if (request.method === 'POST') {
+    const form = await request
+      .clone()
+      .formData()
+      .catch(() => null);
+    if (form !== null) {
+      const [value, duplicate] = form.getAll('callbackUrl');
+      if (callbackUrl === null && typeof value === 'string' && duplicate === undefined)
+        callbackUrl = value;
+      if (token === null) {
+        const bodyToken = form.get('token');
+        token = typeof bodyToken === 'string' ? bodyToken : null;
+      }
+    }
+  }
+  if (token === null || token === '' || callbackUrl === null) return null;
+  try {
+    const target = new URL(callbackUrl, request.nextUrl.origin);
+    return target.pathname === '/users/after-sign-in' &&
+      target.searchParams.get('signup') === 'true'
+      ? '/users/sign_up'
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
@@ -243,6 +278,16 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
   if (scoped && action === 'signout') {
     return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
+  }
+  // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
+  // at the create entry without settling anything. The client that exchanges it expects JSON `url`.
+  if (!scoped && provider === 'email' && (action === 'signin' || action === 'callback')) {
+    const retired = await retiredSignupEmailLink(request);
+    if (retired !== null) {
+      return request.method === 'GET'
+        ? browserSessionResponse({ status: 303, location: retired })
+        : browserSessionResponse({ status: 200, json: { url: retired } });
+    }
   }
   if (request.method === 'GET') {
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.

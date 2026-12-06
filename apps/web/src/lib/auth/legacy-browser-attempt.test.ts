@@ -248,6 +248,23 @@ function finish(
   );
 }
 
+test('a stored signup OAuth attempt restarts at the create entry without a session', async () => {
+  const state = 'retired-signup-state';
+  const started = await start('github', state);
+  const [row] = [...stored.values()];
+  row.facts = { ...(row.facts as Record<string, unknown>), mode: 'signup' };
+  const callback = await finish(
+    'github',
+    state,
+    started.headers.getSetCookie().map(pair).join('; '),
+    true,
+    'link'
+  );
+  expect(callback.status).toBe(303);
+  expect(callback.headers.get('location')).toBe('/users/sign_up');
+  expect(callback.headers.getSetCookie()).toEqual([]);
+});
+
 test.each(['old first', 'old last'])(
   'Apple signed state/PKCE and completion proofs survive both starts: %s',
   async order => {

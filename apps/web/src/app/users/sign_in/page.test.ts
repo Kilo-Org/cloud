@@ -114,6 +114,25 @@ describe('SignInPage', () => {
     );
   });
 
+  it('keeps the specific error guidance in a sign-up error bounce', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({
+          signup: 'true',
+          error: 'SIGNUP-STEP-UP',
+          methods: 'google',
+          callbackPath: '/profile',
+        }),
+      })
+    );
+    expect(html).toContain('Finish Creating Your Account');
+    expect(html).toContain('continue with Google');
+    expect(html).toContain(
+      'href="/users/sign_up?signup=true&amp;methods=google&amp;callbackPath=%2Fprofile"'
+    );
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
   it('serves the NextAuth create form for ?signup=true where UTS browser sessions are off', async () => {
     Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
     const html = renderToStaticMarkup(

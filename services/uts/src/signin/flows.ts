@@ -330,14 +330,23 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
 };
 
 /**
+ * Why a proven identity has no account and no create card: the provider did not confirm a verified
+ * email, or this server has no sign-up (create) configured.
+ */
+export type LazyImportMissingReason = 'unverified_email' | 'signup_unavailable';
+
+/**
  * The answer to a sign-in the lazy import refused. `emailRecovery` (the email sign-in is on and
- * this was not an email sign-in) puts an email form on the `email_in_use` page.
+ * this was not an email sign-in) puts an email form on the `email_in_use` page. `missingReason`
+ * chooses the page for an identity with no account, so an unconfirmed email and an unavailable
+ * sign-up never share one message.
  */
 export function lazyImportRefusal(
   outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
   returnTo: string,
   email?: string | null,
-  emailRecovery = false
+  emailRecovery = false,
+  missingReason: LazyImportMissingReason = 'signup_unavailable'
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
@@ -352,10 +361,18 @@ export function lazyImportRefusal(
       : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);
+  if (missingReason === 'unverified_email') {
+    return messagePage(
+      'Create your Kilo account',
+      'This provider did not confirm a verified email address, so we cannot create a Kilo account from this sign-in. Try another sign-in method, or sign in with an email address the provider confirms.',
+      409,
+      back
+    );
+  }
   return messagePage(
     'Create your Kilo account',
-    'We could not create a Kilo account from this sign-in. Creating an account needs an email address the provider confirms and the sign-up check. Sign in to an existing account, or start the sign-up again from the app.',
-    409,
+    'New account sign-up is unavailable on this server right now. Sign in to an existing account, or try again later.',
+    503,
     back
   );
 }
@@ -791,7 +808,13 @@ export async function finishFlow(
             return withCleared(signUpRedirect(pending));
           }
           return withCleared(
-            lazyImportRefusal(result.outcome, flow.returnTo, email, methods.email.status === 'on')
+            lazyImportRefusal(
+              result.outcome,
+              flow.returnTo,
+              email,
+              methods.email.status === 'on',
+              !proved.emailProven || email === undefined ? 'unverified_email' : 'signup_unavailable'
+            )
           );
         }
         expectedAccount = result.accountId;

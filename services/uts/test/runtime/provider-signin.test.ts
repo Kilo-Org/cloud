@@ -42,29 +42,35 @@ import { config, env } from './test-env';
 const ISSUER = config.endpoints.issuer;
 const HASH_KEY = 'A'.repeat(43);
 
-it('answers an unknown mailbox with a terminal create-account page and masks a collision', async () => {
+it('separates an unverified mailbox from unavailable sign-up and masks a collision', async () => {
   const destination = `/authorize?${new URLSearchParams({
     client_id: 'kilo-web',
     redirect_uri: 'http://localhost:3201/api/auth/uts/callback',
   }).toString()}`;
   const email = 'matched-user@example.test';
-  const missing = lazyImportRefusal('missing', destination, email);
+  const missing = lazyImportRefusal('missing', destination, email, false, 'unverified_email');
   expect(missing.status).toBe(409);
   expect(missing.headers.get('Location')).toBeNull();
   expect(missing.headers.get('Content-Type')).toContain('text/html');
   const page = await missing.text();
   expect(page).toContain(
-    'We could not create a Kilo account from this sign-in. Creating an account needs an email address the provider confirms and the sign-up check.'
+    'This provider did not confirm a verified email address, so we cannot create a Kilo account from this sign-in.'
   );
   expect(page).toContain(
     'href="/authorize?client_id=kilo-web&amp;redirect_uri=http%3A%2F%2Flocalhost%3A3201%2Fapi%2Fauth%2Futs%2Fcallback"'
+  );
+  const unavailable = lazyImportRefusal('missing', destination, email, false, 'signup_unavailable');
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.headers.get('Location')).toBeNull();
+  expect(await unavailable.text()).toContain(
+    'New account sign-up is unavailable on this server right now.'
   );
   const collision = lazyImportRefusal('email_in_use', destination, email);
   expect(collision.status).toBe(409);
   const html = await collision.text();
   expect(html).toContain('an email link to m…@example.test');
   expect(html).not.toContain(email);
-  expect(lazyImportRefusal('missing', destination).status).toBe(409);
+  expect(lazyImportRefusal('missing', destination).status).toBe(503);
 });
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };

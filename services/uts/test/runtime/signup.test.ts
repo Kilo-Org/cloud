@@ -509,11 +509,11 @@ describe('offering the card from a finished sign-in', () => {
       state,
       identity('person@example.test')
     );
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(503);
     expect(response.headers.get('Location')).toBeNull();
     expect(response.headers.get('Content-Type')).toContain('text/html');
     expect(await response.text()).toContain(
-      'We could not create a Kilo account from this sign-in.'
+      'New account sign-up is unavailable on this server right now.'
     );
     expect(calls.some(call => call.method === 'beginSignUp')).toBe(false);
   });
@@ -555,7 +555,7 @@ describe('offering the card from a finished sign-in', () => {
     );
     expect(response.status).toBe(409);
     expect(await response.text()).toContain(
-      'We could not create a Kilo account from this sign-in.'
+      'This provider did not confirm a verified email address'
     );
     expect(calls.some(call => call.method === 'beginSignUp')).toBe(false);
   });

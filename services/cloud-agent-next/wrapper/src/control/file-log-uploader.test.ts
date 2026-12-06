@@ -28,6 +28,7 @@ import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.j
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import { buildWorktreeKiloEnvironment } from './worktree-runtime.js';
 import { createControlFileLogUploader, type ControlFileLogUploader } from './file-log-uploader.js';
+import { createSandboxTransferClient } from './sandbox-transfer-client.js';
 
 const directories: string[] = [];
 const uploaders: ControlFileLogUploader[] = [];
@@ -501,6 +502,55 @@ describe('control-plane file log archive', () => {
     expect(requests).toBe(1);
     await inFlight;
   });
+
+  it('lets an in-flight PUT outlive its periodic budget at finalize', async () => {
+    const files = await fixture();
+    const started = Promise.withResolvers<void>();
+    let requests = 0;
+    let delivered = false;
+    let abortedBeforeDelivery = false;
+    const client = createSandboxTransferClient({
+      baseUrl: 'https://control.example',
+      grant: 'synthetic-grant',
+      attempts: 1,
+      timeoutMs: 30_000,
+      fetch: (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          requests += 1;
+          started.resolve();
+          const timer = setTimeout(() => {
+            delivered = true;
+            resolve(new Response(null, { status: 204 }));
+          }, 2_500);
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              if (delivered) return;
+              abortedBeforeDelivery = true;
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }),
+    });
+    const uploader = createControlFileLogUploader({
+      client,
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      uploadTimeoutMs: 1_000,
+    });
+    uploaders.push(uploader);
+    const inFlight = uploader.uploadNow();
+    await Promise.race([started.promise, Bun.sleep(500)]);
+
+    await uploader.finalize(6_000);
+
+    expect(requests).toBe(1);
+    expect(abortedBeforeDelivery).toBe(false);
+    expect(delivered).toBe(true);
+    await inFlight;
+  }, 15_000);
 
   it('makes one final attempt when the in-flight upload fails at finalize', async () => {
     const files = await fixture();

@@ -48,7 +48,13 @@ const FINAL_UPLOAD_DEADLINE_MS = 30_000;
 const INTERVAL_MS = 30_000;
 
 export function createControlFileLogUploader(options: Options): ControlFileLogUploader {
-  type Upload = { promise: Promise<void>; abort: AbortController; delivered: boolean };
+  type Upload = {
+    promise: Promise<void>;
+    abort: AbortController;
+    delivered: boolean;
+    /** Re-arms this attempt's deadline; finalize extends the attempt it adopts. */
+    extendDeadline: (budgetMs: number) => void;
+  };
   const explicitClient = options.client;
   const client =
     explicitClient ??
@@ -58,9 +64,9 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
           grant: options.uploadGrant,
           fetch: options.fetch,
           attempts: 1,
-          // The attempt budget below owns each bound; the request timeout is
-          // only a backstop above the longest attempt.
-          timeoutMs: options.uploadTimeoutMs ?? FINAL_UPLOAD_DEADLINE_MS,
+          // The attempt deadline owns each bound; this request timeout is only a
+          // backstop above the longest final attempt.
+          timeoutMs: FINAL_UPLOAD_DEADLINE_MS,
         })
       : undefined);
   const logPathPrefix = options.logPathPrefix ?? (explicitClient ? 'logs' : '');
@@ -123,7 +129,32 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
 
     const previousUpload = activeUpload;
     const abort = new AbortController();
-    const next: Upload = { promise: performUpload(), abort, delivered: false };
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let rejectDeadline: ((error: Error) => void) | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      rejectDeadline = reject;
+    });
+    // Re-armable so finalize can extend the attempt it adopts from the periodic
+    // budget to the remaining final window.
+    const extendDeadline = (nextBudgetMs: number): void => {
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+      deadlineTimer = setTimeout(
+        () => rejectDeadline?.(new Error('Control file log upload timed out')),
+        nextBudgetMs
+      );
+    };
+    extendDeadline(budgetMs);
+    const aborted = new Promise<never>((_, reject) => {
+      const rejectAborted = (): void => reject(new Error('Control file log upload aborted'));
+      if (abort.signal.aborted) rejectAborted();
+      else abort.signal.addEventListener('abort', rejectAborted, { once: true });
+    });
+    const next: Upload = {
+      promise: performUpload(),
+      abort,
+      delivered: false,
+      extendDeadline,
+    };
     if (previousUpload) queuedUpload = next;
     else activeUpload = next;
     return next.promise;
@@ -131,7 +162,7 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
     async function performUpload(): Promise<void> {
       if (!client) return;
       try {
-        await withTimeoutAndAbort(
+        await Promise.race([
           (async () => {
             await previousUpload?.promise;
             abort.signal.throwIfAborted();
@@ -170,19 +201,16 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
               reportFailure(result.reason === 'timeout' ? 'timeout' : 'network_failure');
             }
           })(),
-          {
-            timeoutMs: budgetMs,
-            timeoutMessage: 'Control file log upload timed out',
-            signal: abort.signal,
-            abortMessage: 'Control file log upload aborted',
-          }
-        );
+          deadline,
+          aborted,
+        ]);
       } catch (error) {
         if (stopped || abort.signal.aborted) return;
         const message = error instanceof Error ? error.message : '';
         reportFailure(message.includes('timed out') ? 'timeout' : 'network_failure');
         logToFile('Control file log upload did not complete');
       } finally {
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
         abort.abort();
         if (activeUpload === next) activeUpload = undefined;
         if (queuedUpload === next) queuedUpload = undefined;
@@ -224,9 +252,11 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   async function runFinalUpload(timeoutMs: number): Promise<void> {
     const deadlineAt = Date.now() + timeoutMs;
     // Let a periodic upload finish instead of replacing a healthy PUT with a
-    // second one. Its own attempt budget bounds the wait.
+    // second one. The final window extends the attempt's own periodic deadline,
+    // so storage that is slower than the periodic budget still gets the PUT.
     const inFlight = activeUpload;
     if (inFlight) {
+      inFlight.extendDeadline(timeoutMs);
       await withTimeoutAndAbort(inFlight.promise, {
         timeoutMs,
         timeoutMessage: 'Final control file log upload timed out',

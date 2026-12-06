@@ -3114,11 +3114,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const utsHandle = isUtsRuntimeHandle(input.handle);
     // An absent or empty Worker key is a serving fault, not a client denial: the facade must
     // answer a retryable 503 instead of 403 while another member may still serve the handle.
-    const workerSecret = utsHandle ? null : await readCloudAgentNextSecret(
-      this.env,
-      'NEXTAUTH_SECRET',
-      this.ctx
-    ).catch(() => null);
+    const workerSecret = utsHandle
+      ? null
+      : await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(() => null);
     if (!utsHandle && !workerSecret) {
       throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
     }

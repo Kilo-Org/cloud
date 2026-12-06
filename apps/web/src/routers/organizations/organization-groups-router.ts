@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
@@ -267,6 +268,7 @@ export const organizationGroupsRouter = createTRPCRouter({
   }),
 
   list: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
@@ -290,14 +292,18 @@ export const organizationGroupsRouter = createTRPCRouter({
       };
     }),
 
-  get: organizationBillingProcedure.input(GroupIdInputSchema).query(async ({ input }) => {
-    const groups = await listOrganizationGroupsForManager(input.organizationId);
-    const group = groups.find(candidate => candidate.id === input.groupId);
-    if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
-    return { group: modelOnlyGroup(group) };
-  }),
+  get: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(GroupIdInputSchema)
+    .query(async ({ input }) => {
+      const groups = await listOrganizationGroupsForManager(input.organizationId);
+      const group = groups.find(candidate => candidate.id === input.groupId);
+      if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
+      return { group: modelOnlyGroup(group) };
+    }),
 
   create: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(CreateGroupInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await createOrganizationGroup({
@@ -328,6 +334,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   updateDetails: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(UpdateGroupDetailsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await updateOrganizationGroupDetails({
@@ -394,6 +401,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   delete: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(GroupIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       return await deleteOrganizationGroup({

@@ -54,6 +54,7 @@ import { signInChoices } from '../signin/flows';
 import { signInResolver } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
+import { handleNativeSignInRequest } from '../signin/native/routes';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
@@ -406,6 +407,15 @@ export async function handleOAuthRequest(
   }
   const secret = await deps.secretDeps();
   const { signIn } = secret;
+  const native = await handleNativeSignInRequest(request, pathname, {
+    config: deps.config,
+    grants: deps.grants,
+    scopes: deps.scopes,
+    signIn: signIn.signIn,
+    methods: signIn.methods,
+    attestation: secret.attestation,
+  });
+  if (native !== null) return native;
   const signInMethod =
     (await handleProviderRequest(request, pathname, signIn.methods)) ??
     (await handleSsoRequest(request, pathname, signIn.methods)) ??

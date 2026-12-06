@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   adminProcedure,
   baseProcedure,
@@ -431,6 +432,7 @@ async function ensureBitbucketWorkspaceWebhook(input: {
 
 export const organizationReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(CreateManualReviewJobInputSchema)
     .mutation(async ({ input }) => {
       const botUser = await ensureBotUserForOrg(input.organizationId, 'code-review');
@@ -450,6 +452,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   getCouncilEntitlement: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
@@ -457,6 +460,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   getBitbucketReadiness: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
@@ -514,17 +518,20 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitHub App installation status
    */
-  getGitHubStatus: organizationMemberProcedure.query(async ({ input }) => {
-    return await getGitHubConnectionStatusForOwner({
-      type: 'org',
-      id: input.organizationId,
-    });
-  }),
+  getGitHubStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ input }) => {
+      return await getGitHubConnectionStatusForOwner({
+        type: 'org',
+        id: input.organizationId,
+      });
+    }),
 
   /**
    * List GitHub repositories accessible by the organization's GitHub integration
    */
   listGitHubRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       OrganizationIdInputSchema.extend({
         forceRefresh: z.boolean().optional().default(false),
@@ -540,78 +547,84 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   /**
    * Gets the GitLab OAuth integration status for organization
    */
-  getGitLabStatus: organizationMemberProcedure.query(async ({ input, ctx }) => {
-    const integration = await getIntegrationForOrganization(input.organizationId, PLATFORM.GITLAB);
+  getGitLabStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .query(async ({ input, ctx }) => {
+      const integration = await getIntegrationForOrganization(
+        input.organizationId,
+        PLATFORM.GITLAB
+      );
 
-    // An existing row that cannot serve a review is a different state from
-    // "never connected": the organization already authorized this integration,
-    // so the connect gate must explain that the connection has to be
-    // re-authorized instead of asking for a first-time connect that was
-    // already completed. Mirrors the personal read.
-    if (!integration) {
+      // An existing row that cannot serve a review is a different state from
+      // "never connected": the organization already authorized this integration,
+      // so the connect gate must explain that the connection has to be
+      // re-authorized instead of asking for a first-time connect that was
+      // already completed. Mirrors the personal read.
+      if (!integration) {
+        return {
+          connected: false,
+          reconnectRequired: false,
+          integration: null,
+        };
+      }
+
+      if (!isPlatformIntegrationHealthy(integration)) {
+        return {
+          connected: false,
+          reconnectRequired: true,
+          integration: null,
+        };
+      }
+
+      // The row being healthy says nothing about the stored credential. Ask the
+      // token service to resolve it, exactly as a review read would, so an
+      // expired or revoked credential reports as not connected instead of
+      // sending the settings surface into review-only content.
+      //
+      // The broker authorizes only a direct member of the integration's
+      // organization, so this consult runs for direct members only. Kilo admins
+      // and parent-organization role holders (no membership row) keep the
+      // row-based answer — the broker would refuse them as not_connected and
+      // fake a broken connection for a healthy organization.
+      const isDirectMember = await isOrganizationMember(db, input.organizationId, ctx.user.id);
+      if (
+        isDirectMember &&
+        !(await isGitLabCredentialConnected(integration, {
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+        }))
+      ) {
+        return {
+          connected: false,
+          reconnectRequired: true,
+          integration: null,
+        };
+      }
+
+      // NOTE: The webhook secret is intentionally NOT returned here. The
+      // previous shape leaked it to every org member. The secret is now
+      // surfaced only via the billing-gated `rotateGitLabWebhookSecret`
+      // mutation (returned once, on demand) and the manual webhook setup
+      // instructions in the UI. See P1-D-32.
+      const metadata = integration.metadata as Record<string, unknown> | null;
+
       return {
-        connected: false,
+        connected: true,
         reconnectRequired: false,
-        integration: null,
+        integration: {
+          accountLogin: integration.platform_account_login,
+          repositorySelection: integration.repository_access,
+          installedAt: integration.installed_at,
+          instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
+        },
       };
-    }
-
-    if (!isPlatformIntegrationHealthy(integration)) {
-      return {
-        connected: false,
-        reconnectRequired: true,
-        integration: null,
-      };
-    }
-
-    // The row being healthy says nothing about the stored credential. Ask the
-    // token service to resolve it, exactly as a review read would, so an
-    // expired or revoked credential reports as not connected instead of
-    // sending the settings surface into review-only content.
-    //
-    // The broker authorizes only a direct member of the integration's
-    // organization, so this consult runs for direct members only. Kilo admins
-    // and parent-organization role holders (no membership row) keep the
-    // row-based answer — the broker would refuse them as not_connected and
-    // fake a broken connection for a healthy organization.
-    const isDirectMember = await isOrganizationMember(db, input.organizationId, ctx.user.id);
-    if (
-      isDirectMember &&
-      !(await isGitLabCredentialConnected(integration, {
-        userId: ctx.user.id,
-        organizationId: input.organizationId,
-      }))
-    ) {
-      return {
-        connected: false,
-        reconnectRequired: true,
-        integration: null,
-      };
-    }
-
-    // NOTE: The webhook secret is intentionally NOT returned here. The
-    // previous shape leaked it to every org member. The secret is now
-    // surfaced only via the billing-gated `rotateGitLabWebhookSecret`
-    // mutation (returned once, on demand) and the manual webhook setup
-    // instructions in the UI. See P1-D-32.
-    const metadata = integration.metadata as Record<string, unknown> | null;
-
-    return {
-      connected: true,
-      reconnectRequired: false,
-      integration: {
-        accountLogin: integration.platform_account_login,
-        repositorySelection: integration.repository_access,
-        installedAt: integration.installed_at,
-        instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
-      },
-    };
-  }),
+    }),
 
   /**
    * List GitLab repositories accessible by the organization's GitLab integration
    */
   listGitLabRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       OrganizationIdInputSchema.extend({
         forceRefresh: z.boolean().optional().default(false),
@@ -629,6 +642,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Gets the review agent configuration
    */
   getReviewConfig: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema.extend({ platform: PlatformSchema }))
     .query(async ({ input }) => {
       const platform = input.platform ?? 'github';
@@ -977,6 +991,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * `getReviewConfig` returns and creates the row (disabled).
    */
   patchReviewConfig: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -1378,6 +1393,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Toggles the review agent on/off
    */
   toggleReviewAgent: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       OrganizationIdInputSchema.extend({
         platform: PlatformSchema,

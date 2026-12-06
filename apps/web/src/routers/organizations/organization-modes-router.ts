@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -313,6 +314,7 @@ function modeUpdateFields(
 
 export const organizationModesRouter = createTRPCRouter({
   create: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(CreateModeInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, name, slug, config, route_model } = input;
@@ -425,11 +427,14 @@ export const organizationModesRouter = createTRPCRouter({
       return { mode: createdMode };
     }),
 
-  list: organizationMemberProcedure.input(OrganizationIdInputSchema).query(async ({ input }) => {
-    const { organizationId } = input;
+  list: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(OrganizationIdInputSchema)
+    .query(async ({ input }) => {
+      const { organizationId } = input;
 
-    return { modes: await getAllOrganizationModes(organizationId) };
-  }),
+      return { modes: await getAllOrganizationModes(organizationId) };
+    }),
 
   getById: organizationMemberProcedure.input(ModeIdInputSchema).query(async ({ input }) => {
     const { modeId, organizationId } = input;
@@ -447,6 +452,7 @@ export const organizationModesRouter = createTRPCRouter({
   }),
 
   update: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(UpdateModeInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { modeId, organizationId, route_model, ...updates } = input;
@@ -633,6 +639,7 @@ export const organizationModesRouter = createTRPCRouter({
     }),
 
   delete: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })
     .input(DeleteModeInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { modeId, organizationId, preserve_route = false, route_model } = input;

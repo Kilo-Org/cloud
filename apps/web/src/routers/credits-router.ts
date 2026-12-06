@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -154,6 +155,7 @@ function mapCreditCompletionError(
 
 export const creditsRouter = createTRPCRouter({
   getMobileStoreProducts: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ supportsCreditExpiry: z.boolean().optional() }).optional())
     .output(GetMobileStoreProductsOutputSchema)
     .query(({ ctx, input }) => ({
@@ -170,6 +172,7 @@ export const creditsRouter = createTRPCRouter({
     })),
 
   completeAppStorePurchase: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(CompleteAppStorePurchaseInputSchema)
     .output(CompleteStoreCreditPurchaseOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -190,6 +193,7 @@ export const creditsRouter = createTRPCRouter({
     }),
 
   completePlayPurchase: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .input(CompletePlayPurchaseInputSchema)
     .output(CompleteStoreCreditPurchaseOutputSchema)
     .mutation(async ({ ctx, input }) => {

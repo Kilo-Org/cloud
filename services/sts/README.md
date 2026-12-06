@@ -3223,20 +3223,23 @@ STS revoke; that live leases keep their sessions through several sweeps; that th
 paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
 no sweep row or log line carries a lease username, a password or a host.
 
-### Signed JWKS snapshot signer migration
+### Signed JWKS snapshot
 
-Deploy the key-set object with `signSnapshot` while `JWKS_SNAPSHOT_SIGNER` is
-unset (`worker`). Once that version serves all traffic, deploy the reviewed
-configuration change to `JWKS_SNAPSHOT_SIGNER=key-set`. Keep the bootstrap
-secret until a serving snapshot verifies against the existing public pin and
-the observation window is clean. The key-set object refuses to persist a
-bootstrap key that does not match `JWKS_SNAPSHOT_PUBLIC_KEY`. The HTTP route
-returns an unavailable response if the selected key-set object cannot sign;
-it does not automatically fall back to signing in the HTTP Worker.
+`/.well-known/jwks-snapshot` is signed by the key-set object alone: the HTTP
+Worker has no signing path and no fallback. `TokenKeySetDO` keeps the key in its
+own storage under `snapshot-signing-key:<version>` and never generates one,
+because the snapshot verifier pins `JWKS_SNAPSHOT_PUBLIC_KEY`, the same key this
+object checks a bootstrap against. The `JWKS_SNAPSHOT_SIGNING_KEY_PKCS8` secret
+stays as the bootstrap seed: a fresh or rebuilt object imports it once, verifies
+its signature against the public pin, and stores it. Without the secret a fresh
+object cannot sign, and a generated replacement would sign snapshots no verifier
+accepts.
 
-If the first key-set request refuses the bootstrap, restore `worker` mode in
-configuration before removing the bootstrap binding. Compare the configured
-public key against the verifier's existing pin and restore the matching
-private key using the approved secret workflow. Do not change the verifier pin
-to match an accidental replacement. A rejected bootstrap import writes no
-key, so correcting the binding and switching back to `key-set` is sufficient.
+The route answers 404 when `JWKS_SNAPSHOT_KEY_VERSION` is empty or unset and 503
+when the key-set object cannot sign; it never serves a partial or unsigned body.
+It does not fall back to signing in the HTTP Worker.
+
+If the object refuses the bootstrap, it stores nothing: compare the configured
+public key against the verifier's existing pin and restore the matching private
+key using the approved secret workflow. Do not change the verifier pin to match
+an accidental replacement. Correcting the binding is then sufficient.

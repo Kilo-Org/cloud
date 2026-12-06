@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const template = JSON.parse(readFileSync(new URL('template.egress.json', import.meta.url), 'utf8'));
+// journald-events.fixture.json holds hand-written synthetic records. They follow the documented
+// CloudWatch agent journald envelope: the journal fields are a JSON body with string values, and
+// the service line is the string in body.MESSAGE.
 const journaldEvents = JSON.parse(
   readFileSync(new URL('journald-events.fixture.json', import.meta.url), 'utf8')
 );
@@ -328,9 +331,9 @@ test('the denial filter selects a collector denial and not a normal request', ()
   const filter = resources.DenialMetricFilter.Properties;
   assert.deepEqual(filter.LogGroupName, ref('EgressLogGroup'));
 
-  // The fixture holds sanitized copies of the events that the documented CloudWatch agent
-  // journald collector publishes: the journal fields are a JSON body, and the service line is
-  // the string in body.MESSAGE.
+  // The fixture entries are synthetic records that follow the documented CloudWatch agent
+  // journald envelope: the journal fields are a JSON body with string values, and the service
+  // line is the string in body.MESSAGE.
   const collected = name => {
     const record = journaldEvents[name];
     assert.equal(typeof record?.body?.MESSAGE, 'string', name);
@@ -340,7 +343,8 @@ test('the denial filter selects a collector denial and not a normal request', ()
   assert.equal(serviceLine(collected('denied')).event, 'github_egress_denied');
   assert.equal(serviceLine(collected('request')).event, 'github_egress_request');
 
-  // The template uses a JSON field equality with an asterisk wildcard on each side.
+  // The template uses a JSON field equality with an asterisk wildcard on each side. The helper
+  // below is a local simulation of that JSON filter, not the CloudWatch evaluator.
   assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
   const matches = (pattern, record) => {
     const parsed = /^\{ \$\.([\w.]+) = "(.*)" \}$/.exec(pattern);

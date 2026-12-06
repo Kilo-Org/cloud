@@ -126,6 +126,27 @@ the port at boot.
 5. Create an AMI from the stopped builder, record its ID for `AmiId`, and terminate the builder.
    The image must not contain `/etc/kilo/github-egress.env`: the stack writes it for each instance.
 
+## Verify the denial filter
+
+The stack creates the denial metric filter from a pattern that must match the collector's event
+format. Before the first apply, check the pattern against events from an instance of the baked AMI:
+
+1. Start an instance from the AMI, send one denied request and one normal request, and capture the
+   two events as the CloudWatch agent publishes them. Each event is a JSON object with the journal
+   fields under `body`, and the service line is the string in `body.MESSAGE`.
+2. Run the CloudWatch evaluator with the pattern from `DenialMetricFilter` in
+   `template.egress.json`:
+
+   ```sh
+   aws logs test-metric-filter --region us-east-1 \
+     --filter-pattern '{ $.body.MESSAGE = "*github_egress_denied*" }' \
+     --log-event-messages '<denial event>' '<normal request event>'
+   ```
+
+   Only the denial event must match; the normal request must produce no metric value. If the
+   denial does not match, correct the filter before the first apply.
+3. Terminate the instance.
+
 ## Apply
 
 1. Create and DNS-validate an ACM certificate in `us-east-1` for the public host name, for example

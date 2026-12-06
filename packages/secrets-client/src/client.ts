@@ -320,6 +320,7 @@ export function createSecrets(
 
   async function readBundle(owned: Owned[]): Promise<CachedBundle> {
     const arrivedAt = Date.now();
+    let refreshedPastLimit = false;
     for (;;) {
       const at = Date.now();
       switch (cache.phase) {
@@ -369,11 +370,13 @@ export function createSecrets(
         case 'ready': {
           const bundle = cache.bundle;
           const age = at - bundle.receivedAt;
-          // A stale bundle past the 24-hour limit refreshes now: fast-pathing to `usable()` would
-          // refuse it for up to a revalidation age, even after STS recovered.
+          // A stale bundle past the 24-hour limit refreshes once now: fast-pathing to `usable()`
+          // would refuse it for up to a revalidation age even after STS recovered, while capping
+          // at one refresh prevents looping when STS still serves an expired stale copy.
           const pastLimit = pastStaleLimit(bundle, at);
           if (!pastLimit && age < REVALIDATE_AFTER_MS) return bundle;
           const fetch = cache.fetch;
+          if (pastLimit && refreshedPastLimit && fetch.state !== 'running') return bundle;
           switch (fetch.state) {
             case 'idle':
               cache = {
@@ -395,6 +398,7 @@ export function createSecrets(
                 continue;
               }
               if (pastLimit || (fetch.failure === null && age >= CACHE_TTL_MS)) {
+                if (pastLimit) refreshedPastLimit = true;
                 await waitFor(owned, timesOutAt);
                 continue;
               }

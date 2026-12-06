@@ -5,6 +5,8 @@ import {
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_AUTHORITY_SCOPE,
+  UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -86,6 +88,9 @@ function deps(stub: Stub = {}): InternalDeps & {
     },
     async syncMembership() {
       return { outcome: 'applied', feedEntries: [entry] };
+    },
+    async readMembershipProjection() {
+      return { outcome: 'active', memberships: [] };
     },
     async syncSsoOrganization(input) {
       ssoSyncs.push(input);
@@ -187,6 +192,27 @@ it('only reads receiver continuity for a scoped Web workload without caller-supp
   expect(response?.headers.get('Cache-Control')).toBe('no-store');
   expect(await response?.json()).toEqual({ openai: { status: 'unattested' } });
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('only reads a bounded membership projection for the authorized Web workload', async () => {
+  const path = UTS_MEMBERSHIP_PROJECTION_PATH;
+  const body = { subject: 'oauth/test-user', organization_ids: [randomUUID()] };
+  const routeDeps = deps();
+  const web = `web ${UTS_AUTHORITY_SCOPE}`;
+  expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+  expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+  expect((await call(post(path, body, `other ${UTS_AUTHORITY_SCOPE}`), routeDeps)).status).toBe(
+    403
+  );
+  expect((await call(post(path, { ...body, organization_ids: [] }, web), routeDeps)).status).toBe(
+    400
+  );
+  expect((await call(post(path, body, web), { ...routeDeps, subjects: null })).status).toBe(503);
+  expect(await call(post(path, body, web), routeDeps)).toMatchObject({
+    status: 200,
+    body: { outcome: 'active', memberships: [] },
+  });
+  expect(routeDeps.published).toEqual([]);
 });
 
 describe('Web authority holds', () => {

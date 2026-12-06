@@ -58,11 +58,7 @@ async function instance(botKeys: BotKeyConfig | null): Promise<Harness> {
   return await harness(botKeys === null ? {} : { botKeys });
 }
 
-async function verify(
-  h: Harness,
-  key: string,
-  route: Partial<Route> = {}
-): Promise<VerifyResult> {
+async function verify(h: Harness, key: string, route: Partial<Route> = {}): Promise<VerifyResult> {
   return await h.verifier.verify(
     bearer(key),
     { issuer: 'uts', scope: SCOPE, ...route },
@@ -187,9 +183,7 @@ describe('org bot key verification', () => {
     ],
     ['a session-bound scope', { scope: SESSION_SCOPE }, { scope: SESSION_SCOPE }, 'invalid_token'],
   ] as const)('refuses %s', async (_name, overrides, route, error) => {
-    const h = await instance(
-      fakeBotKeys(() => ({ status: 'found', record: record(overrides) }))
-    );
+    const h = await instance(fakeBotKeys(() => ({ status: 'found', record: record(overrides) })));
     expect(await verify(h, createBotKeyString(), route)).toMatchObject({ ok: false, error });
   });
 

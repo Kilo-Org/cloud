@@ -1,16 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_membership_removals,
+  organization_memberships,
   organizations,
+  uts_account_import_outbox,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  insertTestUser as seedUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  advanceUserAuthorityVersion,
   captureDeletedUserAuthority,
   primaryEmailAuthorityEvent,
   enqueueSsoAuthority,
@@ -25,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import { blockUser } from './block';
 
 const lookupSso = async () => null;
@@ -34,6 +42,15 @@ const copy = process.env.UTS_WEB_ACCOUNT_COPY;
 const browserSessions = process.env.UTS_BROWSER_SESSIONS;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
+const repairTransport = { issuer: 'http://127.0.0.1:8800', mint: async () => 'synthetic' };
+const legacyAuthority = () => (process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on');
+const reconcile = (userId: string, ...orgIds: string[]) =>
+  reconcileWebOrganizationMemberships(userId, orgIds, {
+    transport: repairTransport,
+    signal: AbortSignal.timeout(5_000),
+  });
+const queuedFor = (subject: string) =>
+  db.select().from(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, subject));
 
 async function insertTestUser() {
   const user = await seedUser();
@@ -58,6 +75,7 @@ afterEach(async () => {
   else process.env.UTS_BROWSER_SESSIONS = browserSessions;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
+  await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
   await db
     .delete(uts_web_authority_versions)
@@ -65,6 +83,247 @@ afterEach(async () => {
 });
 
 describe('Web lifecycle authority outbox', () => {
+  it('repairs one historical direct membership once, even when discovery overlaps', async () => {
+    legacyAuthority();
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Historical membership', user.id, 0);
+    const unrelated = await createTestOrganization('Unrequested membership', user.id, 0);
+    const operations: unknown[] = [];
+    const projections = Promise.withResolvers<void>();
+    let initialReads = 0;
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (new URL(String(url)).pathname.endsWith('/membership-projection')) {
+        expect(body).toEqual({ subject: user.id, organization_ids: [org.id] });
+        if (operations.length === 0) {
+          if (++initialReads === 2) projections.resolve();
+          await projections.promise;
+          return Response.json({ outcome: 'active', memberships: [] });
+        }
+        return Response.json({
+          outcome: 'active',
+          memberships: [
+            { organization_id: org.id, role: 'owner', status: 'active', source_version: 3 },
+          ],
+        });
+      }
+      operations.push(body);
+      return Response.json({ outcome: 'applied', operation_id: body.operation_id });
+    });
+    try {
+      await Promise.all([reconcile(user.id, org.id), reconcile(user.id, org.id)]);
+      await expect(reconcile(user.id, org.id)).resolves.toEqual({ pendingOrganizationIds: [] });
+      expect(operations).toEqual([
+        expect.objectContaining({
+          subject: user.id,
+          app_organization_id: org.id,
+          role: 'owner',
+          repair: { kind: 'missing' },
+        }),
+      ]);
+      expect(operations).not.toContainEqual(
+        expect.objectContaining({ app_organization_id: unrelated.id })
+      );
+      expect(await queuedFor(user.id)).toEqual([]);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it('imports a missing target account before dispatching its versioned membership', async () => {
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const user = await insertTestUserAndGoogleAuth({
+      google_user_email: `${randomUUID()}@gmail.com`,
+    });
+    fixtureIds.push(user.id);
+    const org = await createTestOrganization('Mirror-gated repair', user.id, 0);
+    const other = await insertTestUser();
+    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, other.id));
+    const marker = (subject: string) =>
+      db.query.uts_account_import_outbox.findFirst({
+        where: eq(uts_account_import_outbox.user_id, subject),
+      });
+    const sequence: string[] = [];
+    let imported = false;
+    let version = 0;
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      sequence.push(path);
+      const body = JSON.parse(String(init?.body));
+      if (path === '/internal/authority/membership-projection') {
+        if (!imported) return Response.json({ outcome: 'absent' });
+        return Response.json({
+          outcome: 'active',
+          memberships:
+            version === 0
+              ? []
+              : [
+                  {
+                    organization_id: org.id,
+                    role: 'owner',
+                    status: 'active',
+                    source_version: version,
+                  },
+                ],
+        });
+      }
+      if (path === '/internal/accounts/import') {
+        expect(body).toMatchObject({ mode: 'web_mirror', app_user_id: user.id });
+        await expect(marker(user.id)).resolves.toMatchObject({
+          status: 'pending',
+          source_version: body.source_version,
+        });
+        imported = true;
+        return Response.json({
+          outcome: 'imported',
+          account_id: user.id,
+          source_version: body.source_version,
+        });
+      }
+      expect(path).toBe('/internal/authority/membership');
+      version = body.source_version;
+      await expect(marker(user.id)).resolves.toMatchObject({
+        status: 'completed',
+        source_version: version,
+      });
+      return Response.json({ outcome: 'applied', operation_id: body.operation_id });
+    });
+    try {
+      await expect(reconcile(user.id, org.id)).resolves.toEqual({ pendingOrganizationIds: [] });
+      expect(sequence).toEqual([
+        '/internal/authority/membership-projection',
+        '/internal/accounts/import',
+        '/internal/authority/membership',
+        '/internal/authority/membership-projection',
+      ]);
+      await expect(marker(other.id)).resolves.toMatchObject({ status: 'pending', attempts: 0 });
+      expect(await queuedFor(user.id)).toEqual([]);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it.each([
+    ['absent', 'off'],
+    ['inactive', 'on'],
+  ])('reports the %s UTS account as pending with account copy %s', async (outcome, copyMode) => {
+    legacyAuthority();
+    process.env.UTS_WEB_ACCOUNT_COPY = copyMode;
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Account not ready', user.id, 0);
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ outcome }));
+    try {
+      await expect(reconcile(user.id, org.id)).resolves.toEqual({
+        pendingOrganizationIds: [org.id],
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(await queuedFor(user.id)).toEqual([]);
+      await expect(
+        db.query.uts_account_import_outbox.findFirst({
+          where: eq(uts_account_import_outbox.user_id, user.id),
+        })
+      ).resolves.toBeUndefined();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it('supersedes only the targeted no_subject receipt with a fresh ordered operation for the current role', async () => {
+    legacyAuthority();
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Stale receipt', user.id, 0);
+    const unrelated = await createTestOrganization('Other stale receipt', user.id, 0);
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        { kind: 'membership', body: { actor, app_organization_id: org.id, role: 'member' } },
+        { kind: 'membership', body: { actor, app_organization_id: unrelated.id, role: 'member' } }
+      )
+    );
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const { operation_id } = JSON.parse(String(init?.body));
+      return Response.json({ outcome: 'no_subject', operation_id });
+    });
+    try {
+      const send = createWebAuthoritySender(repairTransport);
+      await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({ dead: 1 });
+      await expect(drainWebAuthority({ lookupSso, send })).resolves.toMatchObject({ dead: 1 });
+      const before = await queuedFor(user.id);
+      const old = before.find(row => row.body.app_organization_id === org.id);
+      expect(old).toMatchObject({ dead_reason: 'membership_reconciliation_required' });
+      fetch.mockImplementation(async url =>
+        new URL(String(url)).pathname.endsWith('/membership-projection')
+          ? Response.json({ outcome: 'active', memberships: [] })
+          : new Response(null, { status: 503 })
+      );
+      await expect(reconcile(user.id, org.id)).resolves.toEqual({
+        pendingOrganizationIds: [org.id],
+      });
+      const after = await queuedFor(user.id);
+      expect(after).toContainEqual(
+        before.find(row => row.body.app_organization_id === unrelated.id)
+      );
+      const repair = after.find(row => row.body.app_organization_id === org.id);
+      expect(repair).toMatchObject({
+        dead_reason: null,
+        body: { role: 'owner', repair: { kind: 'missing' } },
+      });
+      expect(repair?.operation_id).not.toBe(old?.operation_id);
+      expect(repair?.source_version).toBeGreaterThan(old?.source_version ?? Infinity);
+      await expect(reconcile(user.id, org.id)).resolves.toEqual({
+        pendingOrganizationIds: [org.id],
+      });
+      expect(await queuedFor(user.id)).toEqual(after);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it('does not use stale discovery after authoritative removal or repair a Web tombstone', async () => {
+    legacyAuthority();
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Concurrent removal', user.id, 0);
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      await withWebAuthorityWriter(async tx => {
+        await tx
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, user.id),
+              eq(organization_memberships.organization_id, org.id)
+            )
+          );
+        await tx.insert(organization_membership_removals).values({
+          organization_id: org.id,
+          kilo_user_id: user.id,
+          previous_role: 'owner',
+        });
+        await enqueueUserAuthority(tx, user.id, {
+          kind: 'membership',
+          body: { actor, app_organization_id: org.id, role: null },
+        });
+      });
+      return Response.json({ outcome: 'active', memberships: [] });
+    });
+    try {
+      await reconcile(user.id, org.id);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(await queuedFor(user.id)).toEqual([
+        expect.objectContaining({ body: { actor, app_organization_id: org.id, role: null } }),
+      ]);
+      await db.insert(organization_memberships).values({
+        organization_id: org.id,
+        kilo_user_id: user.id,
+        role: 'owner',
+      });
+      await expect(reconcile(user.id, org.id)).resolves.toEqual({ pendingOrganizationIds: [] });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('rejects an unmarked writer without waiting for the sender lock', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();

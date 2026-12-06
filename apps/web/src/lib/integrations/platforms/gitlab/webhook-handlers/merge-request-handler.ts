@@ -120,6 +120,7 @@ export /**
  * never runs recovery; it answers a retryable refusal instead.
  */
 const GITLAB_RECOVERY_CLAIM_MS = 60_000;
+const GITLAB_RECOVERY_BUDGET_MS = 45_000;
 const GITLAB_RECOVERY_ACQUIRE_ATTEMPTS = 20;
 const GITLAB_RECOVERY_ACQUIRE_DELAY_MS = 250;
 const RELEASE_CLAIM_SCRIPT =
@@ -141,9 +142,12 @@ async function withGitLabProjectRecoveryLock<T>(
   try {
     redis = await getRedisClient();
   } catch {
-    // No Redis configured (a single-instance local or test run): there is no other instance to
-    // fence against, so run the recovery directly.
-    return recover();
+    // No Redis configured: only a single-instance test or development run may proceed, because
+    // there is no other instance to fence against. Production refuses.
+    if (process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development') {
+      return recover();
+    }
+    throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
   }
   let acquired = false;
   for (let attempt = 0; attempt < GITLAB_RECOVERY_ACQUIRE_ATTEMPTS && !acquired; attempt += 1) {
@@ -156,7 +160,13 @@ async function withGitLabProjectRecoveryLock<T>(
   }
   if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
   try {
-    return await recover();
+    // A live recovery must never outlast its lease: the budget stays below the claim TTL.
+    return await Promise.race([
+      recover(),
+      delay(GITLAB_RECOVERY_BUDGET_MS).then(() => {
+        throw new GitLabRecoveryBusyError('GitLab project recovery timed out');
+      }),
+    ]);
   } finally {
     try {
       await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);

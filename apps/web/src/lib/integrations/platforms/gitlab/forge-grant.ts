@@ -41,25 +41,6 @@ type GitLabForgeGrantEnrollment =
   | 'unavailable'
   | 'connection_changed';
 
-/** The credential version the preparation just wrote for one project, or null when unreadable. */
-async function readPreparedCredentialVersion(
-  integrationId: string,
-  projectId: string
-): Promise<number | null> {
-  const [row] = await db
-    .select({ version: platform_access_token_credentials.credential_version })
-    .from(platform_access_token_credentials)
-    .where(
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, integrationId),
-        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-        eq(platform_access_token_credentials.provider_resource_id, projectId)
-      )
-    )
-    .limit(1);
-  return row?.version ?? null;
-}
-
 export async function enrollGitLabForgeGrant(
   owner: AgentConfigOwner,
   userId: string,
@@ -67,7 +48,7 @@ export async function enrollGitLabForgeGrant(
     integration: PlatformIntegration,
     projectId: string,
     actor: GitLabCredentialActor
-  ) => Promise<string>
+  ) => Promise<{ token: string; credentialVersion: number | null }>
 ): Promise<GitLabForgeGrantEnrollment> {
   const organizationId = owner.type === 'org' ? owner.id : null;
   if (owner.type === 'user' && owner.id !== userId) return 'denied';
@@ -119,10 +100,14 @@ export async function enrollGitLabForgeGrant(
   // A grant that enrolment does not bind is left in place: a durable grant does not expire, and it
   // cannot release a credential because the release path requires the exact active binding.
   for (const projectId of projectIds) {
-    const token = await prepareProject(snapshot.integration, projectId, actor);
+    const { token, credentialVersion } = await prepareProject(
+      snapshot.integration,
+      projectId,
+      actor
+    );
     prepared.set(projectId, {
       digest: createHash('sha256').update(token).digest('hex'),
-      credentialVersion: await readPreparedCredentialVersion(snapshot.integration.id, projectId),
+      credentialVersion,
     });
   }
 

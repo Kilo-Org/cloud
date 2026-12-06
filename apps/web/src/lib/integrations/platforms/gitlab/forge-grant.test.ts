@@ -114,7 +114,7 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => {
     if (projectId !== '42') throw new Error('provisioned an unselected project');
-    return syntheticToken;
+    return { token: syntheticToken, credentialVersion: 3 };
   });
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
@@ -128,7 +128,7 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   );
 });
 
-it('returns connection_changed without revoking the created grant when the connection changes', async () => {
+it('treats a connection write during preparation as its own and binds the grant', async () => {
   const { owner, integrationId } = await selectedProject();
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
@@ -137,15 +137,17 @@ it('returns connection_changed without revoking the created grant when the conne
       .update(platform_integrations)
       .set({ metadata: integration.metadata, updated_at: integration.updated_at })
       .where(eq(platform_integrations.id, integrationId));
-    return syntheticToken;
+    return { token: syntheticToken, credentialVersion: 3 };
   });
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
-  expect(result).toBe('connection_changed');
+  // Enrollment's own credential sync advances the row, so the fence compares against the version
+  // that sync produced instead of the stale pre-enrollment snapshot.
+  expect(result).toBe('enrolled');
   expect(fetchSpy).not.toHaveBeenCalled();
-  expect(row.metadata).not.toHaveProperty('uts_forge_grant');
+  expect(row.metadata).toHaveProperty('uts_forge_grant');
 });
 
 it('rethrows the provisioning error without revoking the created grant', async () => {
@@ -178,7 +180,10 @@ it('replaces the binding of a prior grant without revoking the displaced one', a
     created = randomUUID();
     return { kind: 'created', grantId: created };
   });
-  const result = await enrollGitLabForgeGrant(owner, owner.id, async () => syntheticToken);
+  const result = await enrollGitLabForgeGrant(owner, owner.id, async () => ({
+    token: syntheticToken,
+    credentialVersion: 3,
+  }));
   const [row] = await db
     .select({ metadata: platform_integrations.metadata })
     .from(platform_integrations)
@@ -222,9 +227,12 @@ it('releases the newer selection’s credential when a settings-only write prese
 
   // The selection patch writes [42, 43] and enrolls the binding at the revision it wrote.
   await save({ repository_selection_mode: 'selected', selected_repository_ids: [42, 43] });
-  await expect(enrollGitLabForgeGrant(owner, owner.id, async () => syntheticToken)).resolves.toBe(
-    'enrolled'
-  );
+  await expect(
+    enrollGitLabForgeGrant(owner, owner.id, async (_integration, projectId) => ({
+      token: syntheticToken,
+      credentialVersion: projectId === '43' ? 4 : 3,
+    }))
+  ).resolves.toBe('enrolled');
   const [enrolled] = await db
     .select({ revision: agent_configs.config_revision })
     .from(agent_configs)

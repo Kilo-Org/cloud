@@ -1016,12 +1016,12 @@ async function validateStoredProjectAccessToken(
  * credential when the project has none. A caller that holds a live `git-forge` grant should read
  * through `getValidGitLabProjectAccessToken` instead: that path never mints.
  */
-export function getOrCreateProjectAccessToken(
+export async function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor
 ): Promise<string> {
-  return provisionGitLabProjectAccessToken(integration, projectId, actor, false);
+  return (await provisionGitLabProjectAccessToken(integration, projectId, actor, false)).token;
 }
 
 export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {
@@ -1053,7 +1053,7 @@ async function provisionGitLabProjectAccessToken(
   projectId: string | number,
   actor: GitLabCredentialActor,
   enrollment: boolean
-): Promise<string> {
+): Promise<{ token: string; credentialVersion: number | null }> {
   const metadata = integration.metadata as GitLabIntegrationMetadata | null;
   const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
   const projectIdStr = requireGitLabProjectId(projectId);
@@ -1139,7 +1139,7 @@ async function provisionGitLabProjectAccessToken(
           tokenId: storedCredential.tokenId,
           expiresAt: storedCredential.expiresAt,
         });
-        return projectToken;
+        return { token: projectToken, credentialVersion: storedCredential.credentialVersion };
       }
 
       // Token is denied or revoked, remove from storage and create a new one
@@ -1214,7 +1214,11 @@ async function provisionGitLabProjectAccessToken(
 
       if (rotatedToken?.token) {
         // Keep persistence outside the provider fallback so a version conflict fails closed.
-        await updateStoredProjectAccessToken(integration, projectIdStr, rotatedToken);
+        const rotatedVersion = await updateStoredProjectAccessToken(
+          integration,
+          projectIdStr,
+          rotatedToken
+        );
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
           projectId,
@@ -1222,7 +1226,7 @@ async function provisionGitLabProjectAccessToken(
           newExpiresAt: rotatedToken.expires_at,
         });
 
-        return rotatedToken.token;
+        return { token: rotatedToken.token, credentialVersion: rotatedVersion };
       }
 
       if (replacedTokenUnsettled) {
@@ -1285,7 +1289,11 @@ async function provisionGitLabProjectAccessToken(
       });
     }
 
-    await updateStoredProjectAccessToken(integration, projectIdStr, newToken);
+    const createdVersion = await updateStoredProjectAccessToken(
+      integration,
+      projectIdStr,
+      newToken
+    );
 
     logExceptInTest('[getOrCreateProjectAccessToken] Token created successfully', {
       projectId,
@@ -1293,7 +1301,7 @@ async function provisionGitLabProjectAccessToken(
       expiresAt: newToken.expires_at,
     });
 
-    return newToken.token;
+    return { token: newToken.token, credentialVersion: createdVersion };
   } catch (error) {
     if (error instanceof GitLabAuthenticationError) {
       throw new TRPCError({
@@ -1345,7 +1353,7 @@ async function updateStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
   providerToken: GitLabProjectAccessToken
-): Promise<void> {
+): Promise<number> {
   if (!providerToken.token) {
     throw new Error('GitLab project access token value is required');
   }
@@ -1369,7 +1377,7 @@ async function updateStoredProjectAccessToken(
   });
   const validatedAt = new Date().toISOString();
 
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     const currentMetadata = await readGitLabMetadataInTransaction(tx, integration.id);
     const currentProviderBaseUrl = normalizeInstanceUrl(
       readOptionalMetadataString(currentMetadata, 'gitlab_instance_url')
@@ -1451,7 +1459,7 @@ async function updateStoredProjectAccessToken(
         credential_version: credentialVersion,
         token_digest: createHash('sha256').update(token).digest('hex'),
       });
-      return;
+      return credentialVersion;
     }
 
     await tx.insert(platform_access_token_credentials).values({
@@ -1475,6 +1483,7 @@ async function updateStoredProjectAccessToken(
       credential_version: credentialVersion,
       token_digest: createHash('sha256').update(token).digest('hex'),
     });
+    return credentialVersion;
   });
 }
 

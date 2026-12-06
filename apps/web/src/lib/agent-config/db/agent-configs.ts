@@ -331,11 +331,6 @@ export async function upsertAgentConfigForOwner(
   };
 
   const written = await db.transaction(async tx => {
-    const [existing] = await tx
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
-      .limit(1);
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
@@ -358,7 +353,15 @@ export async function upsertAgentConfigForOwner(
         set: updateSet,
       })
       .returning();
-    const inserted = existing === undefined;
+    // PostgreSQL keeps the inserting/updating transaction id in the row's `xmax`: zero means this
+    // statement inserted it. It is read in the same transaction as the upsert, so a concurrent
+    // writer cannot change the answer.
+    const [identity] = await tx
+      .select({ inserted: sql<boolean>`(${agent_configs}.xmax = 0)` })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, row.id))
+      .limit(1);
+    const inserted = identity?.inserted ?? false;
     if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
       return { retirements: [], row: { ...row, inserted } };
     }

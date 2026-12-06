@@ -364,6 +364,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       service(failedKeyStore, {
         STS: {
           getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+          mintTokens: async () => ({ status: 'identity_rejected' }),
         },
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });

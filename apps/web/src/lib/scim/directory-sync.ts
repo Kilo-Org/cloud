@@ -698,9 +698,10 @@ export async function upsertDirectoryUser(
     undefined,
     undefined,
     // No end user and no client IP: Bouncer admission cannot run here and does
-    // not apply. The caller authenticates with an STS `web:scim.sync` token
-    // (`apps/web/src/lib/internal-api-auth.ts`) and the directory was connected
-    // by an administrator.
+    // not apply. In production the caller sends only an STS `web:scim.sync`
+    // token; outside production `SCIM_SYNC_RECEIVER_AUTH` still admits the
+    // shared secret (`apps/web/src/lib/internal-api-auth.ts`). The directory
+    // was connected by an administrator.
     { skipSignupAdmission: true }
   );
 

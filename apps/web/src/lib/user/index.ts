@@ -320,10 +320,11 @@ export type CreateOrUpdateUserOptions = {
    * email dedup, the deletion fence, Stripe provisioning and its compensating
    * delete, and the email-signup-disabled check — still runs.
    *
-   * The only caller is SCIM directory-sync provisioning, behind an STS
-   * `web:scim.sync` token (`apps/web/src/lib/scim/directory-sync.ts`,
-   * `apps/web/src/lib/internal-api-auth.ts`). Do not set it on any path a user
-   * can reach.
+   * The only caller is SCIM directory-sync provisioning
+   * (`apps/web/src/lib/scim/directory-sync.ts`). Production admits only an STS
+   * `web:scim.sync` token; outside production `SCIM_SYNC_RECEIVER_AUTH` still
+   * admits the shared secret (`apps/web/src/lib/internal-api-auth.ts`). Do not
+   * set it on any path a user can reach.
    */
   skipSignupAdmission?: boolean;
   /**

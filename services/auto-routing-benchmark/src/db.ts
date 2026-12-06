@@ -37,6 +37,7 @@ import {
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import * as z from 'zod';
+import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
 import {
   benchmarkConfig,
   benchmarkProfiles,
@@ -60,7 +61,12 @@ import {
 } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
-import { platformCoverageStatements, recoverablePendingOutputPayloadSql } from './paid-case-store';
+import {
+  platformCoverageStatements,
+  recoverablePendingOutputPayloadSql,
+  settledMissingSettlementId,
+} from './paid-case-store';
+import { SCHEDULER_SETTLED_RUN_PREDICATE } from './scheduler';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -1042,6 +1048,11 @@ export async function adoptReusableCaseResult(
   return 'none';
 }
 
+/** SQL for {@link laneCaseExpectations}; shared with the settled-lane snapshot batch. */
+export const LANE_CASE_EXPECTATIONS_SQL = `SELECT model, variant, rep,
+  SUM(json_array_length(case_ids)) AS n
+  FROM scheduler_chunks WHERE run_id = ? GROUP BY model, variant, rep`;
+
 /**
  * Cases each lane is expected to produce, from its materialized chunks. A run whose
  * chunks hold only the slots that actually need measuring (a paid request after reuse)
@@ -1053,10 +1064,7 @@ export async function laneCaseExpectations(
   runId: string
 ): Promise<Map<string, number>> {
   const rows = await db
-    .prepare(
-      `SELECT model, variant, rep, SUM(json_array_length(case_ids)) AS n
-      FROM scheduler_chunks WHERE run_id = ? GROUP BY model, variant, rep`
-    )
+    .prepare(LANE_CASE_EXPECTATIONS_SQL)
     .bind(runId)
     .all<{ model: string; variant: string; rep: number; n: number }>();
   return new Map(
@@ -1315,7 +1323,9 @@ export async function laneCancelledCaseCounts(
 /**
  * The generation of a case run this run is executing right now, if any. A result written
  * by this run settles exactly that generation; an adopted result (executed by another run)
- * resolves to null and never touches a payer set.
+ * resolves to null and never touches a payer set. A generation this run closed without a
+ * result (`settled-missing:<runId>`) still belongs to it: late recoverable output grades
+ * into the terminal row instead of being dropped.
  */
 export async function readOwnedCaseGeneration(
   db: D1Database,
@@ -1326,9 +1336,18 @@ export async function readOwnedCaseGeneration(
     .prepare(
       `SELECT executor_token, generation FROM benchmark_case_runs
       WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND executor_run_id = ? AND executor_token IS NOT NULL AND status = 'running'`
+        AND executor_run_id = ? AND executor_token IS NOT NULL
+        AND (status = 'running' OR (status = 'failed' AND settlement_id = ?))`
     )
-    .bind(key.engineIdentity, key.model, key.variant, key.rep, key.caseId, runId)
+    .bind(
+      key.engineIdentity,
+      key.model,
+      key.variant,
+      key.rep,
+      key.caseId,
+      runId,
+      settledMissingSettlementId(runId)
+    )
     .first<{ executor_token: string; generation: number }>();
   if (!row) return null;
   return { runId, token: row.executor_token, generation: row.generation };
@@ -1879,21 +1898,17 @@ export async function deferPaidCancellation(
 
 export type LaneCaseCount = { model: string; variant: string; rep: number; n: number };
 
+/** SQL for {@link countCaseResultsByLane}; shared with the settled-lane snapshot batch. */
+export const COUNT_CASE_RESULTS_BY_LANE_SQL = `SELECT model, variant, rep, COUNT(*) AS n
+  FROM case_results WHERE run_id = ? GROUP BY model, variant, rep`;
+
 /** Per-lane case counts for run-completion accounting. Variant is storage form. */
 export async function countCaseResultsByLane(
   db: D1Database,
   runId: string
 ): Promise<LaneCaseCount[]> {
-  return drizzle(db)
-    .select({
-      model: caseResults.model,
-      variant: caseResults.variant,
-      rep: caseResults.rep,
-      n: count(),
-    })
-    .from(caseResults)
-    .where(eq(caseResults.run_id, runId))
-    .groupBy(caseResults.model, caseResults.variant, caseResults.rep);
+  const rows = await db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId).all<LaneCaseCount>();
+  return rows.results;
 }
 
 export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
@@ -2210,6 +2225,34 @@ export async function savePendingDeciderOutput(
   return inserted.meta.changes > 0;
 }
 
+/**
+ * Claim the one grading lease for a durable pending output. An expired still-running
+ * generation stops getting fresh leases: its wait is bounded by the recovery window plus one
+ * active lease, and the settled-run sweep closes it instead of grading forever. Legacy rows,
+ * open generations inside the window, and already-closed generations still grade normally.
+ */
+export const CLAIM_DECIDER_GRADING_SQL = `
+  UPDATE pending_decider_outputs SET grading_token = ?6, grading_lease_until = ?7
+  WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+    AND grading_lease_until <= ?8
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results
+      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      JOIN benchmark_runs AS run ON run.id = ?1
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = ?2
+        AND case_run.variant = ?3
+        AND case_run.rep = ?5
+        AND case_run.case_id = ?4
+        AND case_run.executor_run_id = ?1
+        AND case_run.status = 'running'
+        AND case_run.result_usable = 0
+        AND COALESCE(case_run.started_at, case_run.updated_at) <= ?9
+    )
+`;
 export async function claimDeciderGrading(
   db: D1Database,
   key: PendingDeciderOutputKey,
@@ -2217,16 +2260,18 @@ export async function claimDeciderGrading(
   now: number
 ): Promise<boolean> {
   const result = await db
-    .prepare(`
-      UPDATE pending_decider_outputs SET grading_token = ?6, grading_lease_until = ?7
-      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-        AND grading_lease_until <= ?8
-        AND NOT EXISTS (
-          SELECT 1 FROM case_results
-          WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-        )
-    `)
-    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token, now + 5 * 60_000, now)
+    .prepare(CLAIM_DECIDER_GRADING_SQL)
+    .bind(
+      key.run_id,
+      key.model,
+      key.variant,
+      key.case_id,
+      key.rep,
+      token,
+      now + 5 * 60_000,
+      now,
+      settledPendingRecoveryCutoffIso(now)
+    )
     .run();
   return result.meta.changes > 0;
 }
@@ -2234,15 +2279,16 @@ export async function claimDeciderGrading(
 export async function releaseDeciderGrading(
   db: D1Database,
   key: PendingDeciderOutputKey,
-  token: string
+  token: string,
+  retryAfterMs: number = 0
 ): Promise<void> {
   await db
     .prepare(`
-      UPDATE pending_decider_outputs SET grading_token = NULL, grading_lease_until = 0
+      UPDATE pending_decider_outputs SET grading_token = NULL, grading_lease_until = ?7
       WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
         AND grading_token = ?6
     `)
-    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token)
+    .bind(key.run_id, key.model, key.variant, key.case_id, key.rep, token, retryAfterMs)
     .run();
 }
 
@@ -2253,30 +2299,67 @@ export async function deletePendingDeciderOutput(
   await drizzle(db).delete(pendingDeciderOutputs).where(pendingDeciderOutputPredicate(key));
 }
 
+/** SQL for {@link needsPendingOutputRecovery}; exported for the query-plan test. */
+export const NEEDS_PENDING_OUTPUT_RECOVERY_SQL = `
+  SELECT 1 AS needed FROM benchmark_runs AS run
+  WHERE run.id = ?1 AND (
+    run.status != 'running' OR EXISTS (
+      SELECT 1 FROM run_lane_failures
+      WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND rep = ?5
+    ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE}
+  ) AND EXISTS (
+    SELECT 1 FROM pending_decider_outputs
+    WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+  ) AND NOT EXISTS (
+    SELECT 1 FROM case_results
+    WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
+  )
+`;
+
 export async function needsPendingOutputRecovery(
   db: D1Database,
   key: PendingDeciderOutputKey
 ): Promise<boolean> {
   const row = await db
-    .prepare(`
-      SELECT 1 AS needed FROM benchmark_runs AS run
-      WHERE run.id = ?1 AND (
-        run.status != 'running' OR EXISTS (
-          SELECT 1 FROM run_lane_failures
-          WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND rep = ?5
-        )
-      ) AND EXISTS (
-        SELECT 1 FROM pending_decider_outputs
-        WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-      ) AND NOT EXISTS (
-        SELECT 1 FROM case_results
-        WHERE run_id = ?1 AND model = ?2 AND variant = ?3 AND case_id = ?4 AND rep = ?5
-      )
-    `)
+    .prepare(NEEDS_PENDING_OUTPUT_RECOVERY_SQL)
     .bind(key.run_id, key.model, key.variant, key.case_id, key.rep)
     .first<{ needed: number }>();
   return row !== null;
 }
+
+/** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
+export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
+  SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
+  FROM pending_decider_outputs AS p
+  JOIN benchmark_runs AS run ON run.id = p.run_id
+  WHERE run.router = ?1 AND run.engine_identity = ?2
+    AND p.grading_lease_until <= ?3
+    AND (run.status != 'running' OR EXISTS (
+      SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id
+        AND f.model = p.model AND f.variant = p.variant AND f.rep = p.rep
+    ) OR ${SCHEDULER_SETTLED_RUN_PREDICATE})
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
+        AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
+    )
+    AND ${recoverablePendingOutputPayloadSql('p')}
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      JOIN benchmark_runs AS run ON run.id = p.run_id
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = p.model
+        AND case_run.variant = p.variant
+        AND case_run.rep = p.rep
+        AND case_run.case_id = p.case_id
+        AND case_run.executor_run_id = p.run_id
+        AND case_run.status = 'running'
+        AND case_run.result_usable = 0
+        AND COALESCE(case_run.started_at, case_run.updated_at) <= ?4
+    )
+  ORDER BY CASE WHEN run.status = 'running' THEN 0 ELSE 1 END,
+    p.grading_lease_until ASC, p.run_id, p.model, p.variant, p.case_id, p.rep
+  LIMIT ?5
+`;
 
 export async function listPendingOutputRecoveries(
   db: D1Database,
@@ -2285,25 +2368,8 @@ export async function listPendingOutputRecoveries(
   limit: number
 ): Promise<PendingDeciderOutputKey[]> {
   const rows = await db
-    .prepare(`
-    SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
-    FROM pending_decider_outputs AS p
-    JOIN benchmark_runs AS run ON run.id = p.run_id
-    WHERE run.router = ?1 AND run.engine_identity = ?2
-      AND p.grading_lease_until <= ?3
-      AND (run.status != 'running' OR EXISTS (
-        SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id
-          AND f.model = p.model AND f.variant = p.variant AND f.rep = p.rep
-      ))
-      AND NOT EXISTS (
-        SELECT 1 FROM case_results r WHERE r.run_id = p.run_id AND r.model = p.model
-          AND r.variant = p.variant AND r.case_id = p.case_id AND r.rep = p.rep
-      )
-      AND ${recoverablePendingOutputPayloadSql('p')}
-    ORDER BY p.run_id, p.model, p.variant, p.case_id, p.rep
-    LIMIT ?4
-  `)
-    .bind(router, engineIdentity, Date.now(), limit)
+    .prepare(LIST_PENDING_OUTPUT_RECOVERIES_SQL)
+    .bind(router, engineIdentity, Date.now(), settledPendingRecoveryCutoffIso(Date.now()), limit)
     .all<PendingDeciderOutputKey>();
   return rows.results;
 }
@@ -3261,12 +3327,17 @@ export async function recordLaneFailure(
   await recordLaneFailureStatement(drizzle(db), { ...row, failedAtIso });
 }
 
+/** SQL for {@link listLaneFailures}; shared with the settled-lane snapshot batch. */
+export const LIST_LANE_FAILURES_SQL = `SELECT run_id, model, variant, rep, chunk, shard,
+  failed_at, failure_class FROM run_lane_failures WHERE run_id = ?`;
+
 /** Lane-death records of a run, at (model, variant, rep, chunk, shard) granularity. */
 export async function listLaneFailures(
   db: D1Database,
   runId: string
 ): Promise<RunLaneFailureRow[]> {
-  return drizzle(db).select().from(runLaneFailures).where(eq(runLaneFailures.run_id, runId));
+  const rows = await db.prepare(LIST_LANE_FAILURES_SQL).bind(runId).all<RunLaneFailureRow>();
+  return rows.results;
 }
 
 /**

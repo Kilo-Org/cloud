@@ -31,6 +31,7 @@ import {
 import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
+import { LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL } from './scheduler';
 import {
   finishPaidBenchmarkRequest,
   progressFor,
@@ -658,8 +659,10 @@ describe('dispatch isolation and completion accounting', () => {
         .get()
     ).toEqual({ status: 'pending', run_id: null });
     // One cancelled-slot accounting read per run (the healthy sibling and the isolated
-    // bad one), and none of the retired per-model probes.
-    expect(captured.filter(sql => sql.includes('json_each(chunk.case_ids)'))).toHaveLength(2);
+    // bad one), one scheduled-slot shortfall read for the healthy run only, and none of
+    // the retired per-model probes.
+    expect(captured.filter(sql => sql === LANE_CANCELLED_CASE_COUNTS_SQL)).toHaveLength(2);
+    expect(captured.filter(sql => sql === LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL)).toHaveLength(1);
     expect(captured.filter(sql => sql.includes('AND chunk.model = ?'))).toHaveLength(0);
   });
 });
@@ -1057,7 +1060,8 @@ describe('paid settlement races', () => {
     }
 
     expect(profileRow('vendor/a')).toEqual({ status: 'pending', run_id: null });
-    expect(captured.filter(sql => sql.includes('json_each(chunk.case_ids)'))).toHaveLength(1);
+    expect(captured.filter(sql => sql === LANE_CANCELLED_CASE_COUNTS_SQL)).toHaveLength(1);
+    expect(captured.filter(sql => sql === LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL)).toHaveLength(1);
   });
 });
 

@@ -36,6 +36,21 @@ import type {
   PaidModelRequestState,
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
+import {
+  SCHEDULER_SETTLED_RUN_PREDICATE,
+  SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
+  SCHEDULER_UNSETTLED_CHUNK_PREDICATE,
+} from './scheduler';
+import {
+  livePendingRecoveryCondition,
+  recoverablePendingOutputPayloadSql,
+  settledPendingRecoveryCutoffIso,
+} from './settled-pending-recovery';
+
+export {
+  recoverablePendingOutputPayloadSql,
+  SETTLED_PENDING_RECOVERY_WINDOW_MS,
+} from './settled-pending-recovery';
 
 export type PaidCreditOwner = {
   ownerType: 'user' | 'organization';
@@ -2268,6 +2283,456 @@ export async function readPaidCasePayers(
   return rows.results;
 }
 
+/**
+ * Settlement marker written on case generations a settled run closes without a graded
+ * result. Shared by the close, the late-output owner read, and the completion gate.
+ */
+export function settledMissingSettlementId(runId: string): string {
+  return `settled-missing:${runId}`;
+}
+
+/**
+ * A case generation this run still owns as `running` without a result for the slot: a
+ * settled run leaves these behind when a chunk completed after a billed provider stop.
+ * Read from the executor index, so only this run's claims are visited. A generation whose
+ * durable output is still gradeable (current engine, inside the recovery window) is not
+ * orphaned: recovery owns it.
+ */
+export type OrphanedRunningCaseGenerationRow = {
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+  generation: number;
+  executor_token: string;
+};
+
+export const LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL = `
+  SELECT case_run.engine_identity, case_run.model, case_run.variant, case_run.rep,
+    case_run.case_id, case_run.generation, case_run.executor_token
+  FROM benchmark_case_runs AS case_run
+  WHERE case_run.executor_run_id = ?1
+    AND case_run.status = 'running'
+    AND case_run.result_usable = 0
+    AND case_run.executor_token IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS result
+      WHERE result.run_id = ?1
+        AND result.model = case_run.model
+        AND result.variant = case_run.variant
+        AND result.rep = case_run.rep
+        AND result.case_id = case_run.case_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM pending_decider_outputs AS pending
+      WHERE pending.run_id = ?1
+        AND pending.model = case_run.model
+        AND pending.variant = case_run.variant
+        AND pending.rep = case_run.rep
+        AND pending.case_id = case_run.case_id
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'case_run', pendingAlias: 'pending', engineParam: '?2', cutoffParam: '?3', nowParam: '?4' })})
+`;
+
+export async function readOrphanedRunningCaseGenerations(
+  db: D1Database,
+  runId: string,
+  currentEngineIdentity: string,
+  now: number = Date.now()
+): Promise<OrphanedRunningCaseGenerationRow[]> {
+  const rows = await db
+    .prepare(LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL)
+    .bind(runId, currentEngineIdentity, settledPendingRecoveryCutoffIso(now), now)
+    .all<OrphanedRunningCaseGenerationRow>();
+  return rows.results;
+}
+
+/** One still-running case generation of a settled run, keyed for a guarded close. */
+export type OrphanedSettledCaseRunTarget = {
+  engineIdentity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  caseId: string;
+  generation: number;
+  token: string;
+};
+
+/** The exact key a close target names, read from its JSON element. */
+const closeTargetKeyPredicate = `
+  case_run.engine_identity = json_extract(target.value, '$.engineIdentity')
+    AND case_run.model = json_extract(target.value, '$.model')
+    AND case_run.variant = json_extract(target.value, '$.variant')
+    AND case_run.rep = CAST(json_extract(target.value, '$.rep') AS INTEGER)
+    AND case_run.case_id = json_extract(target.value, '$.caseId')
+`;
+
+/**
+ * Statement 0 of {@link closeOrphanedSettledCaseRunStatements}: close this run's own
+ * generations as `failed` on the exact executor token and generation, never touching a
+ * generation that settled, got a result, or belongs to another run. `executor_run_id`,
+ * `executor_token` and `generation` stay intact so
+ * {@link completePaidCaseStatements} can still grade late recoverable output into the
+ * terminal row.
+ */
+export const CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL = `
+  UPDATE benchmark_case_runs
+  SET status = 'failed', failure_reason = ?5, settled_at = ?2, settlement_id = ?3, updated_at = ?2
+  WHERE rowid IN (
+    SELECT case_run.rowid
+    FROM json_each(?4) AS target
+    CROSS JOIN benchmark_case_runs AS case_run
+    WHERE ${closeTargetKeyPredicate}
+      AND case_run.status = 'running'
+      AND case_run.result_usable = 0
+      AND case_run.executor_run_id = ?1
+      AND case_run.executor_token = json_extract(target.value, '$.token')
+      AND case_run.generation = CAST(json_extract(target.value, '$.generation') AS INTEGER)
+      AND NOT EXISTS (
+        SELECT 1 FROM case_results AS result
+        WHERE result.run_id = ?1
+          AND result.model = case_run.model
+          AND result.variant = case_run.variant
+          AND result.rep = case_run.rep
+          AND result.case_id = case_run.case_id)
+      AND NOT EXISTS (
+        SELECT 1 FROM pending_decider_outputs AS pending
+        WHERE pending.run_id = ?1
+          AND pending.model = case_run.model
+          AND pending.variant = case_run.variant
+          AND pending.rep = case_run.rep
+          AND pending.case_id = case_run.case_id
+          AND ${livePendingRecoveryCondition({ caseRunAlias: 'case_run', pendingAlias: 'pending', engineParam: '?6', cutoffParam: '?7', nowParam: '?8' })})
+  )
+    AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = ?1 AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = ?1 AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+`;
+
+/**
+ * Statement 1 of {@link closeOrphanedSettledCaseRunStatements}: close the payer rows of a
+ * generation this batch just failed. Billing receipts and model requests stay untouched.
+ */
+export const CLOSE_ORPHANED_SETTLED_PAYERS_SQL = `
+  UPDATE benchmark_case_payers
+  SET status = 'closed', updated_at = ?2
+  WHERE rowid IN (
+    SELECT payer.rowid
+    FROM json_each(?4) AS target
+    CROSS JOIN benchmark_case_runs AS case_run
+    CROSS JOIN benchmark_case_payers AS payer
+    WHERE ${closeTargetKeyPredicate}
+      AND case_run.status = 'failed'
+      AND case_run.settlement_id = ?3
+      AND case_run.executor_run_id = ?1
+      AND case_run.executor_token = json_extract(target.value, '$.token')
+      AND case_run.generation = CAST(json_extract(target.value, '$.generation') AS INTEGER)
+      AND payer.engine_identity = case_run.engine_identity
+      AND payer.model = case_run.model
+      AND payer.variant = case_run.variant
+      AND payer.rep = case_run.rep
+      AND payer.case_id = case_run.case_id
+      AND payer.generation = case_run.generation
+      AND payer.status IN ('eligible', 'accepted')
+  )
+`;
+
+/**
+ * Statement 2 of {@link closeOrphanedSettledCaseRunStatements}: the staged request rows of
+ * the closed generation show `failed` instead of waiting on a case that will never grade.
+ */
+export const CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL = `
+  UPDATE paid_benchmark_request_cases
+  SET status = 'failed', reason = ?5, updated_at = ?2
+  WHERE rowid IN (
+    SELECT request_case.rowid
+    FROM json_each(?4) AS target
+    CROSS JOIN benchmark_case_runs AS case_run
+    CROSS JOIN paid_benchmark_request_cases AS request_case
+    WHERE ${closeTargetKeyPredicate}
+      AND case_run.status = 'failed'
+      AND case_run.settlement_id = ?3
+      AND case_run.executor_run_id = ?1
+      AND case_run.executor_token = json_extract(target.value, '$.token')
+      AND case_run.generation = CAST(json_extract(target.value, '$.generation') AS INTEGER)
+      AND request_case.engine_identity = case_run.engine_identity
+      AND request_case.model = case_run.model
+      AND request_case.variant = case_run.variant
+      AND request_case.rep = case_run.rep
+      AND request_case.case_id = case_run.case_id
+      AND request_case.status IN ('queued', 'running')
+  )
+`;
+
+/**
+ * The three statements that close orphaned generations of a settled run in one D1 batch:
+ * the case run, its payers, and its staged request rows. Every statement is driven from the
+ * same JSON targets and seeks by primary key, so no statement scans a table.
+ */
+export function closeOrphanedSettledCaseRunStatements(
+  db: D1Database,
+  input: {
+    runId: string;
+    settlementId: string;
+    reason: string;
+    targets: readonly OrphanedSettledCaseRunTarget[];
+    /** The engine recovery would use now; a retired engine's pending output is not recoverable. */
+    currentEngineIdentity: string;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const now = input.now ?? Date.now();
+  const at = iso(now);
+  const cutoffIso = settledPendingRecoveryCutoffIso(now);
+  const targets = JSON.stringify(
+    input.targets.map(target => ({
+      engineIdentity: target.engineIdentity,
+      model: target.model,
+      variant: target.variant,
+      rep: target.rep,
+      caseId: target.caseId,
+      generation: target.generation,
+      token: target.token,
+    }))
+  );
+  return [
+    db
+      .prepare(CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL)
+      .bind(
+        input.runId,
+        at,
+        input.settlementId,
+        targets,
+        input.reason,
+        input.currentEngineIdentity,
+        cutoffIso,
+        now
+      ),
+    db
+      .prepare(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)
+      .bind(input.runId, at, input.settlementId, targets),
+    db
+      .prepare(CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL)
+      .bind(input.runId, at, input.settlementId, targets, input.reason),
+  ];
+}
+
+/**
+ * The exact open generations of one settled run whose durable output recovery can still
+ * grade: current engine, inside the recovery window, no result yet, and a gradeable
+ * pending payload. An empty answer means recovery has nothing left to wait for.
+ */
+export const LIST_LIVE_PENDING_RECOVERY_FOR_RUN_SQL = `
+  SELECT case_run.model, case_run.variant, case_run.rep, case_run.case_id
+  FROM benchmark_case_runs AS case_run
+  WHERE case_run.executor_run_id = ?1
+    AND case_run.status = 'running'
+    AND case_run.result_usable = 0
+    AND case_run.executor_token IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS result
+      WHERE result.run_id = ?1
+        AND result.model = case_run.model
+        AND result.variant = case_run.variant
+        AND result.rep = case_run.rep
+        AND result.case_id = case_run.case_id
+    )
+    AND EXISTS (
+      SELECT 1 FROM pending_decider_outputs AS pending
+      WHERE pending.run_id = ?1
+        AND pending.model = case_run.model
+        AND pending.variant = case_run.variant
+        AND pending.rep = case_run.rep
+        AND pending.case_id = case_run.case_id
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'case_run', pendingAlias: 'pending', engineParam: '?2', cutoffParam: '?3', nowParam: '?4' })}
+    )
+`;
+
+export type LivePendingRecoveryRow = {
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+};
+
+export async function listLivePendingRecoveryForRun(
+  db: D1Database,
+  runId: string,
+  currentEngineIdentity: string,
+  now: number = Date.now()
+): Promise<LivePendingRecoveryRow[]> {
+  const rows = await db
+    .prepare(LIST_LIVE_PENDING_RECOVERY_FOR_RUN_SQL)
+    .bind(runId, currentEngineIdentity, settledPendingRecoveryCutoffIso(now), now)
+    .all<LivePendingRecoveryRow>();
+  return rows.results;
+}
+
+/**
+ * The one completion transition a settled scheduler run may make. It refuses while any
+ * scheduled work could still settle, while recovery still owes a failed chunk's lane death,
+ * or while ANY generation this run owns is still open without its result — completing then
+ * would strand that generation under a terminal run (a later attempt gets
+ * `PaidCaseAttachedError` and the run refuses cancellation). Leaving the run `running` keeps
+ * the settled-run sweep retrying it, so recovery grades or closes the generation first and
+ * the next pass completes the run, even across an engine rollover.
+ */
+export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
+  UPDATE benchmark_runs
+  SET status = 'completed', completed_at = ?
+  WHERE id = ? AND status = 'running'
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = benchmark_runs.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = benchmark_runs.id
+        AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS orphan
+      WHERE orphan.executor_run_id = benchmark_runs.id
+        AND orphan.status = 'running'
+        AND orphan.result_usable = 0
+        AND orphan.executor_token IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM case_results AS result
+          WHERE result.run_id = benchmark_runs.id
+            AND result.model = orphan.model
+            AND result.variant = orphan.variant
+            AND result.rep = orphan.rep
+            AND result.case_id = orphan.case_id
+        )
+    )
+`;
+
+/** Whether {@link COMPLETE_SETTLED_SCHEDULER_RUN_SQL} completed the run. */
+export async function completeSettledSchedulerRun(
+  db: D1Database,
+  runId: string,
+  now: number = Date.now()
+): Promise<boolean> {
+  const result = await db.prepare(COMPLETE_SETTLED_SCHEDULER_RUN_SQL).bind(iso(now), runId).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+/**
+ * Statement 1 of {@link discardPendingOutputAndCloseOwnedGenerationStatements}: close the
+ * exact generation a run still owns when recovery discards its only durable output, leaving
+ * `executor_run_id`, `executor_token` and `generation` intact. It only applies once the run
+ * is terminal or the lane has dead-lettered, and never while a chunk of that lane is active.
+ */
+export const CLOSE_DISCARDED_CASE_RUN_SQL = `
+  UPDATE benchmark_case_runs
+  SET status = 'failed', failure_reason = ?1, settled_at = ?2, settlement_id = ?3, updated_at = ?2
+  WHERE engine_identity = ?4 AND model = ?5 AND variant = ?6 AND rep = ?7 AND case_id = ?8
+    AND status = 'running' AND result_usable = 0
+    AND executor_run_id = ?9 AND executor_token = ?10 AND generation = ?11
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS result
+      WHERE result.run_id = ?9 AND result.model = ?5 AND result.variant = ?6
+        AND result.rep = ?7 AND result.case_id = ?8
+    )
+    AND EXISTS (
+      SELECT 1 FROM benchmark_runs AS run
+      WHERE run.id = ?9
+        AND (run.status != 'running' OR EXISTS (
+          SELECT 1 FROM run_lane_failures AS failure
+          WHERE failure.run_id = run.id AND failure.model = ?5
+            AND failure.variant = ?6 AND failure.rep = ?7)
+          OR ${SCHEDULER_SETTLED_RUN_PREDICATE})
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.status = 'active' AND chunk.run_id = ?9
+        AND chunk.model = ?5 AND chunk.variant = ?6 AND chunk.rep = ?7
+    )
+`;
+
+/** Statement 2 of the discarded-output close: the closed generation's payers. */
+export const CLOSE_DISCARDED_PAYERS_SQL = `
+  UPDATE benchmark_case_payers
+  SET status = 'closed', updated_at = ?1
+  WHERE engine_identity = ?2 AND model = ?3 AND variant = ?4 AND rep = ?5 AND case_id = ?6
+    AND generation = ?7
+    AND status IN ('eligible', 'accepted')
+    AND EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      WHERE case_run.engine_identity = ?2 AND case_run.model = ?3
+        AND case_run.variant = ?4 AND case_run.rep = ?5 AND case_run.case_id = ?6
+        AND case_run.status = 'failed' AND case_run.settlement_id = ?8
+    )
+`;
+
+/** Statement 3 of the discarded-output close: the closed generation's staged request row. */
+export const CLOSE_DISCARDED_REQUEST_CASES_SQL = `
+  UPDATE paid_benchmark_request_cases
+  SET status = 'failed', reason = ?1, updated_at = ?2
+  WHERE engine_identity = ?3 AND model = ?4 AND variant = ?5 AND rep = ?6 AND case_id = ?7
+    AND status IN ('queued', 'running')
+    AND EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      WHERE case_run.engine_identity = ?3 AND case_run.model = ?4
+        AND case_run.variant = ?5 AND case_run.rep = ?6 AND case_run.case_id = ?7
+        AND case_run.status = 'failed' AND case_run.settlement_id = ?8
+    )
+`;
+
+/**
+ * The atomic batch that drops one pending output recovery can never grade and, when the run
+ * still owns its generation, closes that exact generation (case run, payers, staged request
+ * row). Without the close, a completed run would keep the generation `running` forever.
+ */
+export function discardPendingOutputAndCloseOwnedGenerationStatements(
+  db: D1Database,
+  input: {
+    runId: string;
+    engineIdentity: string;
+    model: string;
+    variant: string;
+    rep: number;
+    caseId: string;
+    reason: string;
+    owned: { token: string; generation: number } | null;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const at = iso(input.now ?? Date.now());
+  const statements = [
+    db
+      .prepare(
+        `DELETE FROM pending_decider_outputs
+        WHERE run_id = ? AND model = ? AND variant = ? AND case_id = ? AND rep = ?`
+      )
+      .bind(input.runId, input.model, input.variant, input.caseId, input.rep),
+  ];
+  if (!input.owned) return statements;
+  const key = [input.engineIdentity, input.model, input.variant, input.rep, input.caseId] as const;
+  const settlementId = settledMissingSettlementId(input.runId);
+  statements.push(
+    db
+      .prepare(CLOSE_DISCARDED_CASE_RUN_SQL)
+      .bind(
+        input.reason,
+        at,
+        settlementId,
+        ...key,
+        input.runId,
+        input.owned.token,
+        input.owned.generation
+      ),
+    db.prepare(CLOSE_DISCARDED_PAYERS_SQL).bind(at, ...key, input.owned.generation, settlementId),
+    db.prepare(CLOSE_DISCARDED_REQUEST_CASES_SQL).bind(input.reason, at, ...key, settlementId)
+  );
+  return statements;
+}
+
 // ---------------------------------------------------------------------------
 // Quotes and requests
 // ---------------------------------------------------------------------------
@@ -2663,20 +3128,6 @@ export function syncPaidRequestCaseDisplayStatements(
       )
       .bind(PAID_CASE_UNUSABLE_REASON, at, input.requestId),
   ];
-}
-
-/**
- * The payload condition under which recovery can ever grade a pending decider output. A
- * result naming an exact unavailable model is skipped without being deleted (only a
- * catalog-load failure stays recoverable), so counting it as live work would defer a paid
- * close forever. One definition, shared by the recovery scan and the terminal paid close.
- */
-export function recoverablePendingOutputPayloadSql(alias: string): string {
-  return `(
-    json_extract(${alias}.payload, '$.result.unavailableModelId') IS NULL
-    OR lower(json_extract(${alias}.payload, '$.result.stderrTail'))
-      LIKE '%failed to load%model catalog%'
-  )`;
 }
 
 /**

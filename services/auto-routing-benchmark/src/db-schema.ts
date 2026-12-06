@@ -947,6 +947,11 @@ export const paidBenchmarkRequestCases = sqliteTable(
       ],
     }),
     index('IX_paid_benchmark_request_cases_status').on(table.request_id, table.status),
+    // Case-key lookup for a settled run that closes a generation without a graded result:
+    // its staged request rows must be found without scanning every live request.
+    index('IX_paid_benchmark_request_cases_case')
+      .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
+      .where(sql`${table.status} IN ('queued', 'running')`),
     // Pair-scoped reconciliation: request, pair, then the status/reason columns the
     // EXISTS/NOT EXISTS pair probes read. Covering, so each probe stops at one row.
     index('IX_paid_benchmark_request_cases_pair').on(

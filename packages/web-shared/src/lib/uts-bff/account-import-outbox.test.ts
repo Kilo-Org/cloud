@@ -1067,7 +1067,7 @@ it('does not start snapshot reads after the deadline, and releases their rows', 
   }
 });
 
-it('releases a delivery the caller cancelled without a receiver cooldown', async () => {
+it('keeps the claim when a cancelled delivery reports budget_exhausted', async () => {
   const ids = ['cancel-a', 'cancel-b'];
   await seedAccounts(ids);
   for (const id of ids) await enqueueUtsAccountImport(id);
@@ -1086,12 +1086,42 @@ it('releases a delivery the caller cancelled without a receiver cooldown', async
   });
   const [state] = await db.select().from(drainState);
   expect(state.next_dispatch_at.getTime() - Date.now()).toBeLessThan(1_500);
-  expect(await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox)).toEqual(
-    [
-      { status: 'pending', claimId: null },
-      { status: 'pending', claimId: null },
-    ]
-  );
+  // The first request was already sent and reported as cancelled, so its claim stays fenced; the
+  // second row never started and releases as work budget.
+  const rows = await db.select({ status: outbox.status, claimId: outbox.claim_id }).from(outbox);
+  expect(rows).toHaveLength(2);
+  expect(rows.filter(row => row.claimId !== null)).toHaveLength(1);
+  expect(rows.every(row => row.status === 'pending')).toBe(true);
+});
+
+it('keeps the claim when an aborting transport reports budget_exhausted', async () => {
+  const id = 'cancel-reported';
+  await seedAccounts([id]);
+  await enqueueUtsAccountImport(id);
+  const tick = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const send: SendUtsImport = async (_snapshot, signal) => {
+    started.resolve();
+    // The transport abandons its in-flight request with the wave and reports it before the drain's
+    // fallback timer can win the race.
+    const aborted = Promise.withResolvers<void>();
+    signal.addEventListener('abort', () => aborted.resolve(), { once: true });
+    await aborted.promise;
+    return { result: { outcome: 'budget_exhausted' }, status: null, retryAfterMs: 0 };
+  };
+  const draining = drainUtsAccounts(all, send, tick.signal);
+  await started.promise;
+  tick.abort();
+  expect(await draining).toMatchObject({
+    claimed_count: 1,
+    completed_count: 0,
+    retry_count: 0,
+    invariant_failure_count: 0,
+  });
+  // The request may already be at UTS, so its claim stays fenced for the claim window.
+  const [row] = await db.select().from(outbox).where(eq(outbox.user_id, id));
+  expect(row).toMatchObject({ status: 'pending', claim_id: expect.any(String) });
+  expect(row.last_outcome).toBeNull();
 });
 
 it('releases rows whose continuity readback the deadline cancelled', async () => {

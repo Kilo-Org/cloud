@@ -154,8 +154,10 @@ function decideDelivery(
         invariantFailure: true,
       };
     case 'budget_exhausted':
-      // The deadline cancelled this call; it says nothing about the receiver.
-      return BUDGET_EXHAUSTED;
+      // The sender gave up on a call that may already be in flight at the receiver; keep the claim
+      // fenced instead of replaying it beside a request UTS may still finish. The drain's own
+      // pre-send cancellations never reach this case; they release as `never_started`.
+      return HELD_IN_FLIGHT;
     case 'unavailable': {
       const retryMs = Math.max(backoff, retryAfterMs);
       const throttled = status === 429;

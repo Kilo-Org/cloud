@@ -39,6 +39,8 @@ import {
   findKiloWebhook,
   hasMRNoteWithMarker,
   GitLabAuthenticationError,
+  GitLabCommitStatusPermissionError,
+  setCommitStatus,
   GitLabProjectAccessTokenPermissionError,
   GitLabWebhookPermissionError,
   getMRDiffRefs,
@@ -2800,6 +2802,56 @@ describe('merge request note reads', () => {
 
     await expect(fetchMRInlineComments('prat-token', 'group/project', 10)).rejects.toThrow(
       'GitLab pagination limit exceeded: MR discussion listing returned more than 100 pages'
+    );
+  });
+});
+
+describe('setCommitStatus', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('names the failed request and project when GitLab denies the status', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: async () => '{"message":"403 Forbidden"}',
+      headers: { get: () => null },
+    });
+
+    const error = await setCommitStatus('test-token', 123, SHA, 'success').catch(
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(GitLabCommitStatusPermissionError);
+    expect(error).toMatchObject({ projectId: 123, sha: SHA, state: 'success', statusCode: 403 });
+    expect((error as Error).message).toContain(`POST /api/v4/projects/123/statuses/${SHA}`);
+    expect((error as Error).message).toContain('403');
+    expect((error as Error).message).toContain('403 Forbidden');
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      expect.objectContaining({ status: 403, projectId: 123, state: 'success' })
+    );
+  });
+
+  it('keeps other failures as plain errors that still name the request', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      text: async () => '{"message":"500 Internal Server Error"}',
+      headers: { get: () => null },
+    });
+
+    const error = await setCommitStatus('test-token', 'group/project', SHA, 'pending').catch(
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(GitLabCommitStatusPermissionError);
+    expect((error as Error).message).toEqual(
+      `GitLab set commit status failed: POST /api/v4/projects/group%2Fproject/statuses/${SHA} returned 500: {"message":"500 Internal Server Error"}`
     );
   });
 });

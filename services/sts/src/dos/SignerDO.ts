@@ -73,8 +73,8 @@ const StoredSigningKeySchema = z.strictObject({
  * Holds the ECDSA P-256 key STS logs in to the manager with (design 4.2, 4.4). The key is generated
  * here and its private half never leaves this object; only the public half is served, at a key-set
  * URL of its own. It signs the login JWT of both manager identities: the refresher's, and the
- * deploy-token object's `minting` one (README "Cloudflare deploy tokens"). Only the signing and
- * JWKS RPCs are public; no caller reaches the signing key.
+ * mint objects' `minting` one (README "Cloudflare deploy tokens"). Only the signing and JWKS RPCs
+ * are public; no caller reaches the signing key.
  */
 export class SignerDO extends DurableObject<Env> {
   readonly #logins: Record<ManagerPrincipal, ManagerLoginClaims>;
@@ -84,8 +84,6 @@ export class SignerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
-    // Both logins from the first deploy that sets MINTING_MANAGER_IDENTITY_ID, before any deploy
-    // switches the deploy-token read to it (README "Cloudflare deploy tokens").
     this.#logins = { refresher: config.manager.login, minting: config.minting.login };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {

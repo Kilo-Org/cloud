@@ -1,4 +1,3 @@
-import { WorkloadNameSchema } from '@kilocode/sts-contracts';
 import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
@@ -47,9 +46,7 @@ import {
 } from '../policy/schema';
 import {
   BuildBundleRequestSchema,
-  legacyBundle,
   type BuildBundleRequest,
-  type FillResult,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
 } from '../types';
@@ -149,8 +146,8 @@ function errorName(error: unknown): string {
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change, reference and duplicate-value audit events. A stub can
  * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundle`, `buildBundleV2`, `refreshAll` and `alarm` is
- * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
+ * `requestWebhookRefresh`, `buildBundleV2`, `refreshAll` and `alarm` is ECMAScript-private: no
+ * caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -213,12 +210,6 @@ export class RefresherDO extends DurableObject<Env> {
     await this.#scheduleAlarm(now, false);
   }
 
-  async buildBundle(workload: string): Promise<FillResult> {
-    const result = await this.#buildBundle(WorkloadNameSchema.parse(workload));
-    if (result.status === 'built') return { status: 'built', ...legacyBundle(result.bundle) };
-    return result.status === 'retry_soon' ? { status: 'unavailable' } : result;
-  }
-
   async buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> {
     const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
     return await this.#buildBundle(workload, fillId);
@@ -230,7 +221,7 @@ export class RefresherDO extends DurableObject<Env> {
    * other folders are current and `/ci` failed within the last refresh interval: a refused `/ci`
    * must not cost a manager read per CI request. With no new read, the last copy is served stale.
    */
-  async #buildBundle(workload: string, fillId?: number): Promise<VersionedFillResult> {
+  async #buildBundle(workload: string, fillId: number): Promise<VersionedFillResult> {
     const policy = this.#policies.get(this.#config.environment, workload);
     if (policy === null) return { status: 'no_policy' };
     const now = Date.now();
@@ -250,7 +241,7 @@ export class RefresherDO extends DurableObject<Env> {
       state.ciFailedAt !== null &&
       now - state.ciFailedAt < REFRESH_INTERVAL_MS;
     if (!ciHeldBack && (state.failures === 0 || now >= state.nextRefreshAt)) {
-      const claim = fillId === undefined ? 'claimed' : this.#claimFill(workload, fillId);
+      const claim = this.#claimFill(workload, fillId);
       const pending = claim === 'claimed' ? this.#readManager() : this.#pendingRead;
       if (pending !== null) {
         const read = await pending;

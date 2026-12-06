@@ -369,24 +369,68 @@ WHERE EXISTS (
 ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
 
 /**
+ * Pre-update form of the reset marker: the row selection the batch's UPDATE will apply is
+ * evaluated inside the same transaction BEFORE that UPDATE, so a row a concurrent writer
+ * moved out of the selection (e.g. bulk requeue to `pending` in the same millisecond)
+ * inserts nothing. `guard.sql` must use numbered parameters ?1..?6 and
+ * `guard.availableSql` ?4, matching the selection bindings of its caller; the marker
+ * parameters follow as ?7..?13.
+ */
+function profileAttemptResetBeforeUpdateSql(guardSql: string, availableSql: string): string {
+  return `
+INSERT INTO profile_attempt_history (
+  router, model, variant, engine_identity, run_id, repetitions, outcome,
+  failure_class, failure_reason, attempted_at
+)
+SELECT ?7, ?8, ?9, ?10, ?11, ?12, 'reset', NULL, NULL, ?13
+WHERE EXISTS (
+  SELECT 1 FROM benchmark_profiles
+  WHERE ${guardSql}
+    AND benchmark_profiles.model = ?8 AND benchmark_profiles.variant = ?9
+    AND (${availableSql})
+)
+ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
+}
+
+/**
  * The one write an explicit re-admission makes to the attempt history. It must be applied
  * in the same batch as the profile UPDATE that clears the failure history: the UPDATE's
  * streak read uses the row's pre-update `first_failed_at`, which the re-admission sets to
  * NULL, so without this marker the next failure would count the pre-admission streak.
+ *
+ * `guard` selects the pre-update form: applied before the profile UPDATE in the batch, the
+ * marker writes only when the UPDATE's own row selection matches, so its existence is
+ * positive proof that this batch re-admitted the row.
  */
 export function profileAdmissionResetStatement(
   db: D1Database,
   input: ProfileFailurePair & {
     repetitions: number;
     /**
-     * The re-admission time. The batch's UPDATE writes it to `requested_at` and
-     * `updated_at`, so the marker only writes for a row carrying this stamp.
+     * The re-admission time. In the post-update form the batch's UPDATE writes it to
+     * `requested_at` and `updated_at`, so the marker only writes for a row carrying this
+     * stamp; the pre-update form checks the row selection instead.
      */
     admittedAt: string;
     /** Distinguishes a re-admission from an earlier one at the same instant. */
     requestId: string;
-  }
+  },
+  guard?: { sql: string; availableSql: string; bindings: readonly unknown[] }
 ): D1PreparedStatement {
+  if (guard) {
+    return db
+      .prepare(profileAttemptResetBeforeUpdateSql(guard.sql, guard.availableSql))
+      .bind(
+        ...guard.bindings,
+        input.router,
+        input.model,
+        input.variant,
+        input.engineIdentity,
+        `admit:${input.admittedAt}:${input.requestId}`,
+        input.repetitions,
+        input.admittedAt
+      );
+  }
   return db
     .prepare(PROFILE_ATTEMPT_RESET_INSERT_SQL)
     .bind(

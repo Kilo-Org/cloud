@@ -366,13 +366,42 @@ describe('profile failure transitions (production migrations and real SQLite)', 
       iso(at)
     );
 
-  const readmit = (at: number) =>
+  const catalogHasPair = BenchmarkModelCatalogSchema.parse({ data: [{ id: pair.model }] });
+  const readmitAt = (repetitions: number, at: number, nowIso = iso(at)) =>
     refreshCurrentProfiles(
       db,
-      { ...current, entries: [pair], mode: 'readmit' },
-      BenchmarkModelCatalogSchema.parse({ data: [{ id: pair.model }] }),
-      iso(at)
+      { ...current, repetitions, entries: [pair], mode: 'readmit' },
+      catalogHasPair,
+      nowIso
     );
+  const readmit = (at: number) => readmitAt(current.repetitions, at);
+
+  /** The current repetition's row is permanent; another repetition count still retryable. */
+  function seedSiblingRepetitions() {
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET status = 'unavailable', failure_reason = 'gone',
+          failure_class = 'catalog_absent', retry_after = NULL
+         WHERE model = ? AND repetitions = 1`
+      )
+      .run(pair.model);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, failure_reason, failure_class, failure_attempts, first_failed_at, retry_after,
+          requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', ?, '', ?, 3, 'failed', 'Down', 'provider_unavailable', 1, ?, ?, ?, ?, 1, 0)`
+      )
+      .run(pair.model, current.engineIdentity, iso(T0), iso(T0 + HOUR), iso(T0), iso(T0));
+  }
+
+  function siblingStatuses() {
+    return sqlite
+      .prepare(
+        `SELECT repetitions, status FROM benchmark_profiles WHERE model = ? ORDER BY repetitions`
+      )
+      .all(pair.model);
+  }
 
   it('counts exactly the rows a backoff-ignoring requeue moves, excluding live chunks', async () => {
     await failedRun('run-1', providerDown, T0);
@@ -415,16 +444,17 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     expect(await requeueNow()).toBe(1);
   });
 
-  it('leaves a bulk-requeued row untouched when its re-admit lands after it', async () => {
+  it('leaves a bulk-requeued row untouched when its re-admit lands in the same millisecond', async () => {
     await failedRun('run-1', providerDown, T0);
+    const instant = iso(T0 + 48 * HOUR);
     expect(
-      await requeueRetryableCurrentProfiles(db, current, 'platform', iso(T0 + 48 * HOUR), {
+      await requeueRetryableCurrentProfiles(db, current, 'platform', instant, {
         ignoreBackoff: true,
       })
     ).toBe(1);
 
-    // A concurrent per-row Re-admit must not match, stamp or reset the pending row.
-    await expect(readmit(T0 + 49 * HOUR)).resolves.toEqual({
+    // Same wall-clock instant: only the row-selection guard can prove this batch matched.
+    await expect(readmitAt(current.repetitions, T0 + 48 * HOUR, instant)).resolves.toEqual({
       refreshed: [],
       unavailable: [],
       skipped: [pair],
@@ -441,6 +471,61 @@ describe('profile failure transitions (production migrations and real SQLite)', 
         .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
         .get()
     ).toEqual({ count: 0 });
+  });
+
+  it('keeps an unavailable sibling repetition when the re-admitted repetition was requeued', async () => {
+    seedSiblingRepetitions();
+    const instant = iso(T0 + HOUR / 2);
+    expect(
+      await requeueRetryableCurrentProfiles(
+        db,
+        { ...current, repetitions: 3 },
+        'platform',
+        instant,
+        { ignoreBackoff: true }
+      )
+    ).toBe(1);
+    expect(siblingStatuses()).toEqual([
+      { repetitions: 1, status: 'unavailable' },
+      { repetitions: 3, status: 'pending' },
+    ]);
+
+    // The current row is pending, so this batch inserted no reset row; without that
+    // proof the sibling clear must not run.
+    await expect(readmitAt(3, T0 + HOUR / 2, instant)).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [pair],
+      refusals: [],
+    });
+    expect(siblingStatuses()).toEqual([
+      { repetitions: 1, status: 'unavailable' },
+      { repetitions: 3, status: 'pending' },
+    ]);
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('clears the unavailable sibling when this batch proves it re-admitted the row', async () => {
+    seedSiblingRepetitions();
+    await expect(readmitAt(3, T0 + HOUR)).resolves.toEqual({
+      refreshed: [pair],
+      unavailable: [],
+      skipped: [],
+      refusals: [],
+    });
+    expect(siblingStatuses()).toEqual([
+      { repetitions: 1, status: 'pending' },
+      { repetitions: 3, status: 'pending' },
+    ]);
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 1 });
   });
 
   it('re-admits a failed row atomically from the re-admit mode', async () => {

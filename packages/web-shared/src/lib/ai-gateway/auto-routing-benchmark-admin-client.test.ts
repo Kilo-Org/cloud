@@ -333,7 +333,7 @@ describe('auto routing benchmark admin client', () => {
     );
   });
 
-  it('re-admits one pair through the readmit mode', async () => {
+  it('re-admits one pair through the dedicated readmit route', async () => {
     mockFetch.mockResolvedValue({
       status: 200,
       ok: true,
@@ -342,12 +342,58 @@ describe('auto routing benchmark admin client', () => {
 
     await readmitBenchmarkProfile({ model: 'vendor/model', variant: null }, 'frontier');
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://benchmark-worker.example.com/admin/registry/refresh?router=frontier');
+    expect(url).toBe('https://benchmark-worker.example.com/admin/registry/readmit?router=frontier');
     expect(JSON.parse(init.body as string)).toEqual({
       router: 'frontier',
       mode: 'readmit',
       entries: [{ model: 'vendor/model', variant: null }],
     });
+  });
+
+  it('falls back once to the legacy refresh route when readmit is missing', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        status: 404,
+        ok: false,
+        json: () => Promise.resolve({ error: 'not found' }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: () => Promise.resolve({ refreshed: [], unavailable: [], skipped: [] }),
+      });
+
+    await expect(
+      readmitBenchmarkProfile({ model: 'vendor/model', variant: null }, 'frontier')
+    ).resolves.toEqual({ status: 200, body: { refreshed: [], unavailable: [], skipped: [] } });
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://benchmark-worker.example.com/admin/registry/readmit?router=frontier',
+      'https://benchmark-worker.example.com/admin/registry/refresh?router=frontier',
+    ]);
+    const [, fallback] = mockFetch.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(fallback.body as string)).toEqual({
+      router: 'frontier',
+      mode: 'refresh',
+      entries: [{ model: 'vendor/model', variant: null }],
+    });
+  });
+
+  it.each([
+    { status: 409, error: 'Selected profiles are running.' },
+    { status: 400, error: 'Invalid profile refresh request' },
+    { status: 503, error: 'D1 unavailable' },
+  ])('does not fall back on a $status from the readmit route', async ({ status, error }) => {
+    mockFetch.mockResolvedValue({
+      status,
+      ok: false,
+      json: () => Promise.resolve({ error }),
+    });
+
+    await expect(
+      readmitBenchmarkProfile({ model: 'vendor/model', variant: null })
+    ).resolves.toEqual({ status, body: { error } });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toContain('/admin/registry/readmit?router=efficient');
   });
 
   it('gets the benchmark routing table', async () => {

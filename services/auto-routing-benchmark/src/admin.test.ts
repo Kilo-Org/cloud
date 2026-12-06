@@ -2167,6 +2167,35 @@ describe('POST /admin/registry/requeue', () => {
   });
 });
 
+describe('POST /admin/registry/readmit', () => {
+  it('pins the dedicated route to readmit even when the body asks for refresh', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const engineIdentity = computeEngineIdentity('decider', 'efficient');
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'a/b', '', ?, 3, 'pending', 't0', 't0', 1, 0)`
+      )
+      .run(engineIdentity);
+
+    const response = await authedPost('/admin/registry/readmit', {
+      entries: [{ model: 'a/b', variant: null }],
+      mode: 'refresh',
+    });
+
+    expect(response.status).toBe(200);
+    // A refresh would have matched the pending row and reported it refreshed; the
+    // dedicated route only performs the failed/unavailable readmit transition.
+    await expect(response.json()).resolves.toEqual({
+      refreshed: [],
+      unavailable: [],
+      skipped: [{ model: 'a/b', variant: null }],
+      refusals: [],
+    });
+  });
+});
+
 describe('GET /admin/routing-table', () => {
   it('returns {table: null, publishedAt: null} when no rows exist', async () => {
     const res = await authedGet('/admin/routing-table');

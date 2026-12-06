@@ -78,7 +78,8 @@ async function legacyHeaders() {
 async function mint(
   variable: SenderSwitch,
   request: CloudAgentScope,
-  resolved: ResolvedSender
+  resolved: ResolvedSender,
+  procedure?: string
 ): Promise<string> {
   if (resolved === 'local-sts') {
     // Dynamic on purpose: a legacy deployment never loads the token client. A development read
@@ -87,7 +88,12 @@ async function mint(
       await import('@kilocode/web-shared/lib/sts-service-tokens');
     const token = await withinBudget(
       stsCallerToken('development', request).catch((error: unknown) => {
-        throw serviceSenderCredentialError(stsTokenFailure(error));
+        // Only the send path classifies this as a retryable credential failure; every other
+        // caller keeps the scope-specific base error it had before the switch.
+        if (procedure === 'sendMessageV2') {
+          throw serviceSenderCredentialError(stsTokenFailure(error));
+        }
+        throw new Error(`No STS service token for ${request.scope}; try again`);
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );
@@ -133,8 +139,10 @@ export async function cloudAgentTrpcHeaders(
       ? procedure === 'prepareSession'
       : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
   const [actionCredential, bypassCredential] = await Promise.all([
-    action && mint(TRPC_SWITCH, action, resolved),
-    bypass ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved) : undefined,
+    action && mint(TRPC_SWITCH, action, resolved, procedure),
+    bypass
+      ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure)
+      : undefined,
   ]);
   return {
     ...(actionCredential && { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: actionCredential }),

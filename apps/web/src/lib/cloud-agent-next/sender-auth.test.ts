@@ -77,6 +77,12 @@ describe('Cloud Agent Next Web sender', () => {
       model: 'fixture-model',
       githubRepo: 'owner/repo',
     });
+  const send = (client: Trpc.CloudAgentNextClient) =>
+    client.sendMessage({
+      cloudAgentSessionId: sessionId,
+      messageId: 'msg_fixture',
+      payload: { type: 'prompt', prompt: 'fixture', mode: 'code', model: 'fixture-model' },
+    });
 
   const sendMessage = (client: Trpc.CloudAgentNextClient) =>
     client.sendMessage({
@@ -197,7 +203,7 @@ describe('Cloud Agent Next Web sender', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('keeps a local STS mint failure typed for the send path', async () => {
+  it('keeps the base local STS error for session preparation', async () => {
     const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL: undefined,
       VERCEL_ENV: undefined,
@@ -213,15 +219,38 @@ describe('Cloud Agent Next Web sender', () => {
 
     await expect(prepare(new CloudAgentNextClient(userBearer))).rejects.toMatchObject({
       cause: {
-        name: 'ServiceSenderCredentialError',
-        failure: { kind: 'unavailable', reason: 'unavailable' },
+        message: 'No STS service token for cloud-agent-next:session.prepare; try again',
       },
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('keeps a local STS denial a refusal', async () => {
+  it('answers an unavailable local send mint as retryable without contacting the Worker', async () => {
+    const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    mint.mockRejectedValueOnce(new Error('fixture local mint failure'));
+    credentialFailure.mockReturnValueOnce({
+      errorName: 'ServiceTokenError',
+      reason: 'unavailable',
+    });
+
+    await expect(
+      send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }))
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cloud Agent is temporarily unavailable. Try again.',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps a local send denial non-retryable', async () => {
     const { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL: undefined,
       VERCEL_ENV: undefined,
@@ -236,7 +265,9 @@ describe('Cloud Agent Next Web sender', () => {
       deniedReason: 'scope_not_allowed',
     });
 
-    await expect(prepare(new CloudAgentNextClient(userBearer))).rejects.toMatchObject({
+    await expect(
+      send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }))
+    ).rejects.toMatchObject({
       cause: {
         name: 'ServiceSenderCredentialError',
         failure: { kind: 'refused', reason: 'scope_not_allowed' },

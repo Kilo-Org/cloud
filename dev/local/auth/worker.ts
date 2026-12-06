@@ -151,7 +151,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: { SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'false' },
   },
   'latency-ingest': {
-    caller: 'latency-ingest',
     feed: true,
     profile: 'local',
     useDevVars: true,
@@ -392,9 +391,10 @@ async function main() {
   // never verifies. The other newly dual-accept Workers read theirs from the STS bundle.
   if (service === 'event-service') {
     const secret = localSharedAppSecret('NEXTAUTH_SECRET');
-    const existing = readFileSync(varsPath, 'utf8');
-    if (secret !== undefined && !/^NEXTAUTH_SECRET=/m.test(existing)) {
-      writeFileSync(varsPath, `${existing}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
+    if (secret !== undefined) {
+      const existing = readFileSync(varsPath, 'utf8');
+      const without = existing.replace(/^NEXTAUTH_SECRET=.*\n?/gm, '');
+      writeFileSync(varsPath, `${without}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
     }
   }
   if (service === 'sts') {

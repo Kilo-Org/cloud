@@ -1841,10 +1841,7 @@ api.post(
     const declaredOrganizationId = bodyParse.data.organization_id;
     // A cutover or scoped rename must name the tenant it committed under; an older sender that
     // omits it is refused before any admission, never defaulted to the current row.
-    if (
-      (c.get('userBearer') === 'uts' || renameArm(c.env) !== 'off') &&
-      declaredOrganizationId === undefined
-    ) {
+    if (declaredOrganizationId === undefined) {
       return c.json({ success: false, error: 'tenant_required' }, 400);
     }
 
@@ -1869,7 +1866,7 @@ api.post(
     }
 
     const stub = getUserConnectionDO(c.env, { kiloUserId });
-    if (renameArm(c.env) !== 'off') {
+    if (renameArm(c.env) === 'ready') {
       // The tenant used for admission comes from the primary SQL row; authorization is then
       // resolved for exactly that tenant, and the Durable Object holds the same decision under
       // its lock through the pending write and the send. A cached organization answer can never

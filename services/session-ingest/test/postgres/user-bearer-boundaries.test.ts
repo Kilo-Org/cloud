@@ -404,9 +404,8 @@ const rename = (title: string, organizationId: string | null = null) => ({
   method: 'POST',
   body: JSON.stringify({ title, organization_id: organizationId }),
 });
-const renameEnv = (selector: string | null = 'legacy-and-uts') =>
+const renameEnv = () =>
   makeEnv({
-    SESSION_INGEST_UTS_RENAME_NOTIFY: selector ?? undefined,
     SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     STS_ENVIRONMENT: 'production',
   });
@@ -465,7 +464,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-only',
         STS_ENVIRONMENT: 'production',
       })
@@ -478,7 +476,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
       })
@@ -494,7 +491,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       })
     );
@@ -514,7 +510,6 @@ describe('Session Ingest personal rename relay', () => {
           renameBearer,
           { ...rename('T'), service },
           makeEnv({
-            SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
             SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
             STS_ENVIRONMENT: 'production',
           })
@@ -526,7 +521,7 @@ describe('Session Ingest personal rename relay', () => {
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
     // Receiver-off negative: the exact accepted request and environment, selector off only.
     expect(
-      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv(null))).status
+      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
     ).toBe(401);
     expect(
       (

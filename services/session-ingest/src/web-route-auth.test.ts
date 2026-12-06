@@ -474,7 +474,6 @@ function scopedUtsEnv(overrides: Record<string, unknown> = {}) {
   return {
     UTS_FEED: utsFixture.feed,
     WORKER_ENV: 'development',
-    SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
     ...overrides,
   };
 }

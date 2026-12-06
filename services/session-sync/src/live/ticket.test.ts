@@ -519,6 +519,29 @@ describe('UTS one-use live tickets', () => {
     );
   });
 
+  it('cannot substitute a direct UTS access token for a legacy mint grant', async () => {
+    const { feed, mint } = await createUtsFixture();
+    const access = await mint({
+      aud: 'session-sync',
+      scope: 'session-sync:grants.exchange',
+      sub: USER,
+      sid: SID,
+    });
+    const sts = stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET });
+    const getBundle = vi.spyOn(sts, 'getBundle');
+    await expect(
+      mintTicket(
+        request(access),
+        { ...utsEnv, UTS_FEED: feed, STS: sts },
+        principal,
+        'session-relay',
+        'viewer',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 401, code: 'invalid_grant' });
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
   it('maps an unavailable store to a retryable refusal and a used ticket to a final one', async () => {
     expect(
       await redeemLiveTicket(

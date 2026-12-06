@@ -234,7 +234,7 @@ function readRouteOf(
 ): { route: 'sessions.read' | 'sessions.read.org'; requestOrg?: string } | null {
   const isRead =
     pathname === '/trpc/getSession' ||
-    (pathname === '/trpc/getPreparationAttempts' && env.UTS_PREPARATION_READ_ACCEPT === 'true');
+    pathname === '/trpc/getPreparationAttempts';
   if (!isRead) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }
@@ -313,23 +313,15 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
     'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
   };
   routes.getPendingInteractions = pendingInteractionsRead;
-  if (env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true') {
-    routes.getPreviewOptions = previewOptionsRead;
-  }
-  if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
-    routes.getMessageResult = orgMessageResultRead;
-  }
+  routes.getPreviewOptions = previewOptionsRead;
+  routes.getMessageResult = orgMessageResultRead;
+  routes.personalMessageResult = personalMessageResultRead;
+  routes.getSessionMessagesPage = personalSessionHistoryHydrate;
   if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
     Object.assign(routes, environmentBuildReaderRoutes);
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
-  }
-  if (env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true') {
-    routes.personalMessageResult = personalMessageResultRead;
-  }
-  if (env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true') {
-    routes.getSessionMessagesPage = personalSessionHistoryHydrate;
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
@@ -629,29 +621,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
           return next();
         }
       }
-      const previewOptionsReadRoute =
-        pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
-      const messageResultReadRoute =
-        pathname === '/trpc/getMessageResult' &&
-        c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
-      const personalMessageResultReadRoute =
-        pathname === '/trpc/getMessageResult' && c.env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true';
-      // With both switches on, an organization-bearing token takes the organization route and
-      // any other token the personal one; neither route falls back to the other's scope.
+      const previewOptionsReadRoute = pathname === '/trpc/getPreviewOptions';
+      // An organization-bearing token takes the organization route and any other token the
+      // personal one; neither route falls back to the other's scope.
       const messageResultTokenOrg =
-        family === 'uts' &&
-        token !== null &&
-        messageResultReadRoute &&
-        personalMessageResultReadRoute
+        family === 'uts' && token !== null
           ? readRoutingClaims(token)?.claims?.org
           : undefined;
-      const messageResultRead =
-        messageResultReadRoute &&
-        (!personalMessageResultReadRoute || messageResultTokenOrg !== undefined);
-      const personalMessageResultRead = personalMessageResultReadRoute && !messageResultRead;
-      const personalHistoryHydrate =
-        pathname === '/trpc/getSessionMessagesPage' &&
-        c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true';
+      const messageResultRead = messageResultTokenOrg !== undefined;
+      const personalMessageResultRead = !messageResultRead;
+      const personalHistoryHydrate = pathname === '/trpc/getSessionMessagesPage';
       // Each personal route decides under its own scope only.
       const personalRoute = personalMessageResultRead
         ? 'getMessageResult'
@@ -673,9 +652,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // under its own signed kilo-api scope and only while the Worker switch is on; the passive
       // read scope never selects it.
       const kiloApiHistoryHydrateOperation =
-        c.req.method === 'GET' &&
-        pathname === '/trpc/getSessionMessagesPage' &&
-        c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true'
+        c.req.method === 'GET' && pathname === '/trpc/getSessionMessagesPage'
           ? 'sessions.history.hydrate'
           : null;
       const kiloApiWriteOperation =

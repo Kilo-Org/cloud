@@ -22,7 +22,6 @@ export type Env = Omit<
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_CALLER_ACCEPT?: string;
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
-  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
   /**
    * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
    * value leaves the legacy heartbeat path without session-row claims; only `on`

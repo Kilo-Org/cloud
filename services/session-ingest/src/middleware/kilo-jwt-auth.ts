@@ -83,8 +83,7 @@ type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
  * mode, or an STS receiver mode that cannot verify the workload proof), which must never fall
  * back to the legacy path.
  */
-export function renameArm(env: Env): 'off' | 'ready' | 'refuse' {
-  if (env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return 'off';
+export function renameArm(env: Env): 'ready' | 'refuse' {
   // The receiver must verify the route's STS workload proof; a dual receiver additionally keeps
   // the shared-secret arm for senders that have not migrated, while the strict one admits only
   // STS. Both can serve the scoped arm.

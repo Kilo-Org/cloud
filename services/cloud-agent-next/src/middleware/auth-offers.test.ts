@@ -132,7 +132,7 @@ describe('UTS allocation-offers admission', () => {
   it('accepts an organization message-result grant only on its own exact GET', async () => {
     const path = '/trpc/getMessageResult';
     const token = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
-    const overrides = { UTS_ORG_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const overrides = {};
     const allowed = await request(token, { path, overrides });
     expect(allowed.response.status).toBe(200);
     expect(await allowed.response.json()).toEqual({

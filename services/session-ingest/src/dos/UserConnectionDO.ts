@@ -1323,7 +1323,6 @@ export class UserConnectionDO extends DurableObject<Env> {
       // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
       // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
       // pre-cutover rows reach this branch.
-      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
 
       this.sendToCli(ws, {
         type: 'system',
@@ -1367,11 +1366,15 @@ export class UserConnectionDO extends DurableObject<Env> {
       } else if (frame.event === 'message.part.updated') {
         frame = { ...frame, event: 'session.transcript.invalidate', data: null };
       } else {
+        this.resyncCliViewers();
         return;
       }
       // JSON may escape any UTF-16 code unit as six ASCII bytes.
       wireBytes = 128 + 6 * (sessionId.length + (parentSessionId?.length ?? 0) + requestIdLength);
-      if (wireBytes > 4096) return;
+      if (wireBytes > 4096) {
+        this.resyncCliViewers();
+        return;
+      }
     }
     const relay: CliRelay = this.cliRelay ?? { generation: 0 };
     const batch = (relay.pending ??= {

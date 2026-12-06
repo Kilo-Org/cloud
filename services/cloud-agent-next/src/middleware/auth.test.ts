@@ -537,7 +537,7 @@ describe('UTS session-reader admission', () => {
 
   it('opts in only an exact message-result GET with its own personal scope', async () => {
     const path = '/trpc/getMessageResult';
-    const overrides = { UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
     expect((await request(token, { path })).response.status).toBe(401);
     expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
@@ -564,7 +564,7 @@ describe('UTS session-reader admission', () => {
 
   it('refuses a personal message-result read that names an organization', async () => {
     const path = '/trpc/getMessageResult';
-    const overrides = { UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
     const headers = { 'x-kilocode-organizationid': '11111111-1111-4111-8111-111111111111' };
     expect((await request(token, { path, overrides, headers })).response.status).toBe(403);
@@ -572,7 +572,7 @@ describe('UTS session-reader admission', () => {
 
   it('admits a personal history page only under its own hydration scope', async () => {
     const path = '/trpc/getSessionMessagesPage';
-    const overrides = { UTS_SESSION_HISTORY_HYDRATE_ACCEPT: 'true' };
+    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:session-history.hydrate' });
     expect((await request(token, { path })).response.status).toBe(401);
     expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
@@ -601,8 +601,6 @@ describe('UTS session-reader admission', () => {
   it('dispatches by the token tenant when both message-result switches are on', async () => {
     const path = '/trpc/getMessageResult';
     const overrides = {
-      UTS_MESSAGE_RESULT_READ_ACCEPT: 'true',
-      UTS_ORG_MESSAGE_RESULT_READ_ACCEPT: 'true',
     };
     const organization = '11111111-1111-4111-8111-111111111111';
     const personal = await mint({ scope: 'cloud-agent-next:message-result.read' });
@@ -635,7 +633,7 @@ describe('UTS session-reader admission', () => {
 
   it('opts in only an exact preview-options GET with its own personal scope', async () => {
     const path = '/trpc/getPreviewOptions';
-    const overrides = { UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' };
+    const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
     expect((await request(token, { path })).response.status).toBe(401);
     expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
@@ -663,7 +661,7 @@ describe('UTS session-reader admission', () => {
   it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
     const path = '/trpc/getPreparationAttempts';
     const token = await mint();
-    const overrides = { UTS_PREPARATION_READ_ACCEPT: 'true' };
+    const overrides = {};
     expect((await request(token, { path })).response.status).toBe(401);
     const { response, secret } = await request(token, { path, overrides });
     expect(await response.json()).toEqual({
@@ -710,7 +708,11 @@ describe('UTS session-reader admission', () => {
 
   const alwaysOnScopes = [
     'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    'cloud-agent-next:message-result.read',
+    'cloud-agent-next:org-message-result.read',
     'cloud-agent-next:pending-interactions.read',
+    'cloud-agent-next:preview-options.read',
+    'cloud-agent-next:session-history.hydrate',
     'cloud-agent-next:sessions.delete',
     'cloud-agent-next:sessions.read',
   ];
@@ -719,20 +721,6 @@ describe('UTS session-reader admission', () => {
     const { response, body } = await metadata();
     expect(response.status).toBe(200);
     expect([...body.scopes_supported].sort()).toEqual(alwaysOnScopes);
-  });
-
-  it('adds the message-result scope only when that dispatch is on', async () => {
-    const { body } = await metadata({ UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' });
-    expect([...body.scopes_supported].sort()).toEqual(
-      [...alwaysOnScopes, 'cloud-agent-next:message-result.read'].sort()
-    );
-  });
-
-  it('adds the preview-options scope only when that dispatch is on', async () => {
-    const { body } = await metadata({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' });
-    expect([...body.scopes_supported].sort()).toEqual(
-      [...alwaysOnScopes, 'cloud-agent-next:preview-options.read'].sort()
-    );
   });
 
   it('takes the organization route for a named organization and carries it into the read', async () => {
@@ -932,7 +920,11 @@ describe('UTS resource metadata', () => {
 
   const alwaysOn = [
     'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    'cloud-agent-next:message-result.read',
+    'cloud-agent-next:org-message-result.read',
     'cloud-agent-next:pending-interactions.read',
+    'cloud-agent-next:preview-options.read',
+    'cloud-agent-next:session-history.hydrate',
     'cloud-agent-next:sessions.delete',
     'cloud-agent-next:sessions.read',
   ];
@@ -1176,7 +1168,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       (
         await request(hydrate, {
           path: '/trpc/getSessionMessagesPage',
-          acceptHistoryHydrate: true,
         })
       ).status
     ).toBe(200);
@@ -1185,7 +1176,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       (
         await request(await mint(), {
           path: '/trpc/getSessionMessagesPage',
-          acceptHistoryHydrate: true,
         })
       ).status
     ).toBe(403);
@@ -1203,7 +1193,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       (
         await request(hydrate, {
           path: '/trpc/getSessionMessagesPage',
-          acceptHistoryHydrate: true,
         })
       ).status
     ).toBe(403);
@@ -1216,13 +1205,11 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       method = 'GET',
       headers = {},
       acceptBotGrants = false,
-      acceptHistoryHydrate = false,
     }: {
       path?: string;
       method?: string;
       headers?: Record<string, string>;
       acceptBotGrants?: boolean;
-      acceptHistoryHydrate?: boolean;
     } = {}
   ) {
     const app = new Hono<HonoContext>();
@@ -1242,9 +1229,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        UTS_PREPARATION_READ_ACCEPT: 'true',
         UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
-        UTS_SESSION_HISTORY_HYDRATE_ACCEPT: acceptHistoryHydrate ? 'true' : undefined,
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,
@@ -1511,7 +1496,6 @@ describe('scoped preview options over the real Worker HTTP route', () => {
     return {
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true',
       PREVIEW_HOST_SUFFIX: 'preview.test',
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
       ...overrides,
@@ -1552,16 +1536,6 @@ describe('scoped preview options over the real Worker HTTP route', () => {
     const body = (await res.json()) as { error: { data: { code: string } } };
     expect(body.error.data.code).toBe('FORBIDDEN');
     expect(validateKiloToken).not.toHaveBeenCalled();
-  });
-
-  it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
-    const res = await (
-      await app()
-    ).fetch(
-      previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }),
-      await env({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: undefined })
-    );
-    expect(res.status).toBe(401);
   });
 
   it('refuses a null live pepper on the worktree-chat route before any session write', async () => {

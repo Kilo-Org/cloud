@@ -163,7 +163,7 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 /**
  * The personal Cloud Agent history hydrate scope is registered but issued only while
  * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`: the paired Cloud Agent receiver accepts it once
- * Track 5D-2 deploys its always-on `UTS_SESSION_HISTORY_HYDRATE_ACCEPT`. The overlay hides exactly
+ * Cloud Agent's session-history hydrate route is always on. The overlay hides exactly
  * that one scope from the existing authorize and token checks; every other entry answers as the
  * deployed registry does.
  */

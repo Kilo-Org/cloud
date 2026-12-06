@@ -2110,7 +2110,7 @@ describe('cli-sessions-v2-router', () => {
         message: 'Cloud Agent could not confirm session deletion',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).not.toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -2282,7 +2282,7 @@ describe('cli-sessions-v2-router', () => {
         cleanup: 'complete',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })

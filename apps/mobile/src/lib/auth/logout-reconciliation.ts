@@ -459,12 +459,12 @@ async function reconcileActivityUnregister(
       registrations: record.activityRegistrations,
     };
   }
-  const tokens: string[] = [];
-  const registrations: ObservedRegistrationVersion[] = [];
-  for (const chunk of activityTokenChunks(record.activityTokens)) {
-    const retained = await reconcileActivityChunk(chunk, record.activityRegistrations);
-    tokens.push(...retained.tokens);
-    registrations.push(...retained.registrations);
-  }
+  const retained = await Promise.all(
+    activityTokenChunks(record.activityTokens).map(chunk =>
+      reconcileActivityChunk(chunk, record.activityRegistrations)
+    )
+  );
+  const tokens = retained.flatMap(chunk => chunk.tokens);
+  const registrations = retained.flatMap(chunk => chunk.registrations);
   return { done: tokens.length === 0, tokens, registrations };
 }

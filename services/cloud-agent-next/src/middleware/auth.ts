@@ -658,9 +658,22 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
       // The personal hydrator is a query (GET /trpc/getSessionMessagesPage). It is admitted only
       // under its own signed kilo-api scope and only while the Worker switch is on; the passive
-      // read scope never selects it.
+      // read scope never selects it. Web routes the organization-bound history page under the
+      // passive read grant, so a token that names its organization selects that route instead.
+      const historyHydrateTokenOrg =
+        family === 'uts' && token !== null && pathname === '/trpc/getSessionMessagesPage'
+          ? readRoutingClaims(token)?.claims?.org
+          : undefined;
+      const kiloApiOrgHistoryReadOperation =
+        c.req.method === 'GET' &&
+        pathname === '/trpc/getSessionMessagesPage' &&
+        historyHydrateTokenOrg !== undefined
+          ? 'sessions.read'
+          : null;
       const kiloApiHistoryHydrateOperation =
-        c.req.method === 'GET' && pathname === '/trpc/getSessionMessagesPage'
+        c.req.method === 'GET' &&
+        pathname === '/trpc/getSessionMessagesPage' &&
+        historyHydrateTokenOrg === undefined
           ? 'sessions.history.hydrate'
           : null;
       const kiloApiWriteOperation =
@@ -695,6 +708,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiWriteOperation ||
           kiloApiReadOperation ||
           kiloApiPrepareOperation ||
+          kiloApiOrgHistoryReadOperation ||
           kiloApiHistoryHydrateOperation)
           ? (botRoute ?? readRoutingClaims(token))
           : undefined;
@@ -706,6 +720,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? (kiloApiPrepareOperation ??
             kiloApiWriteOperation ??
             kiloApiReadOperation ??
+            kiloApiOrgHistoryReadOperation ??
             kiloApiHistoryHydrateOperation)
           : null;
       // sendMessage may look up the model through getSession before submitting a new turn.

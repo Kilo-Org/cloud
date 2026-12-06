@@ -3137,7 +3137,11 @@ export const cliSessionsV2Router = createTRPCRouter({
             workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
             sessionId: hostedCloudSessionId,
             kiloSessionId: session_id,
-            operationKey: input.operationKey ?? randomUUID(),
+            operationKey:
+              input.operationKey ??
+              (ctx.userBearerFamily === 'uts' && session.organization_id === null
+                ? hostedWorkspaceSessionDeleteOperationKey(session_id)
+                : randomUUID()),
           });
           return { success: true, session_id, cleanup: result.cleanup ?? 'complete' };
         } catch (err) {
@@ -3206,6 +3210,11 @@ export const cliSessionsV2Router = createTRPCRouter({
           const result = await client.deleteSession(session.cloud_agent_session_id, session_id);
           if (!result.success) {
             throw new Error('Cloud-agent session deletion was not confirmed');
+          }
+          // A forwarded mobile personal grant leaves the same managed row the browser branch
+          // finalizes, so Session Ingest must take the `/managed-personal` path for it too.
+          if (ctx.userBearerFamily === 'uts' && session.organization_id === null) {
+            scopedManagedCloudId = session.cloud_agent_session_id;
           }
         } catch (err) {
           if (isSessionConflictError(err)) {

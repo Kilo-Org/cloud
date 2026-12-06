@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { withLogTags } from '../../logger.js';
 import { resolveWorkspacePreviewTarget } from '../../preview/workspace-target.js';
@@ -19,6 +20,19 @@ export const listPreviewServices = protectedProcedure
   .output(ListPreviewServicesOutputSchema)
   .query(({ input, ctx }) =>
     withLogTags({ source: 'listPreviewServices' }, async () => {
+      // A forwarded UTS grant's signed tenant is authoritative: an explicit organization that
+      // differs from it is refused before any lookup, and every lookup below uses the verified one.
+      const verifiedOrganizationId = ctx.utsSessionReaderOrganizationId;
+      if (
+        verifiedOrganizationId !== undefined &&
+        input.organizationId !== undefined &&
+        input.organizationId !== verifiedOrganizationId
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
       if (input.cloudAgentSessionId !== undefined) {
         await requireCurrentSessionAccess({
           env: ctx.env,
@@ -33,12 +47,12 @@ export const listPreviewServices = protectedProcedure
         );
       }
 
-      const organizationId = input.organizationId ?? null;
+      const organizationId = verifiedOrganizationId ?? input.organizationId ?? null;
       const target = await resolveWorkspacePreviewTarget({
         env: ctx.env,
         kiloUserId: ctx.userId,
         worktreeId: input.worktreeId,
-        expectedOrganizationId: organizationId ?? ctx.utsSessionReaderOrganizationId ?? null,
+        expectedOrganizationId: organizationId,
       });
       if (target.status === 'ok') {
         return withDORetry(

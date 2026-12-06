@@ -138,9 +138,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.listGitLabRepositories',
       'organizations.cloudAgentNext.listRepositoryBranches',
     ],
-    'kilo-api:cloud-agent.session-history.hydrate': [
-      'cloudAgentNext.getSessionMessagesPage',
-    ],
+    'kilo-api:cloud-agent.session-history.hydrate': ['cloudAgentNext.getSessionMessagesPage'],
     'kilo-api:cloud-agent.sessions.read': [
       'activeSessions.list',
       'activeSessions.listInstances',
@@ -458,9 +456,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cloudAgentNext.listGitHubRepositories',
       'organizations.cloudAgentNext.listGitHubRepositories',
     ],
-    'kilo-api:cloud-agent.session-history.hydrate': [
-      'cloudAgentNext.getSessionMessagesPage',
-    ],
+    'kilo-api:cloud-agent.session-history.hydrate': ['cloudAgentNext.getSessionMessagesPage'],
     'kilo-api:cloud-agent.sessions.read': [
       'activeSessions.list',
       'activeSessions.listInstances',

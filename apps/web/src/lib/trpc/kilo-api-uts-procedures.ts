@@ -3,6 +3,8 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_CLI_CLIENT_ID,
   mcpInvokeProcedureV1,
   mcpInvokeTenantMatches,
   utsScopeEntry,
@@ -152,9 +154,16 @@ export function kiloApiUtsProcedurePolicy(
   // organization procedure without the claim, where the membership check applies.
   const entry = utsScopeEntry(scope);
   if (entry === null) return undefined;
+  // The CLI keeps organizations.write only so its stored grants refresh: the Web procedures that
+  // declare it are mobile and web organization management, which the CLI never calls through a
+  // Web tRPC route. Its guardrail report is the REST route's own scope.
+  const allowedClients =
+    scope === KILO_API_UTS_SCOPES.organizationsWrite
+      ? entry.allowedClients.filter(client => client !== KILO_CLI_CLIENT_ID)
+      : entry.allowedClients;
   return {
     scope,
-    allowedClients: entry.allowedClients,
+    allowedClients,
     ...(entry.requiresSession && { requiresSession: true }),
     ...(signedOrganizationId !== undefined &&
       !entry.accountOnly &&

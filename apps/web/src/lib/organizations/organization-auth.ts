@@ -206,7 +206,9 @@ export async function getAuthorizedOrgContext(
   let utsScope = options.uts;
   if (options.uts !== undefined && options.utsAlternate !== undefined) {
     const headerList = options.requestHeaders ?? (await headers());
-    const presented = presentedUtsScope(extractBearerToken(headerList.get('authorization') ?? '') ?? '');
+    const presented = presentedUtsScope(
+      extractBearerToken(headerList.get('authorization') ?? '') ?? ''
+    );
     if (presented === options.utsAlternate) utsScope = options.utsAlternate;
   }
   const auth = await getUserFromAuthFn({

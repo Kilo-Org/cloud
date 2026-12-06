@@ -103,6 +103,15 @@ test('each Availability Zone keeps its own NAT gateway and its own Elastic IP', 
   );
 });
 
+test('the public addresses, NAT gateways and load balancer wait for the internet gateway', () => {
+  // AWS requires the gateway attachment before an address is allocated in the VPC, and the
+  // public NAT gateways and load balancer need the attachment to become reachable.
+  for (const name of ['EipA', 'EipB', 'NatGatewayA', 'NatGatewayB', 'LoadBalancer']) {
+    assert.equal(resources[name].DependsOn, 'GatewayAttachment', name);
+  }
+  assert.equal(resources.PublicRoute.DependsOn, 'GatewayAttachment');
+});
+
 test('one Auto Scaling group runs in each private subnet and both roll on an AMI update', () => {
   const groups = ofType('AWS::AutoScaling::AutoScalingGroup');
   assert.deepEqual(
@@ -185,8 +194,22 @@ test('the launch template takes the approved AMI, has no public address and requ
 
 test('no SSH, and the load balancer is the only ingress source for the instances', () => {
   const inlineIngress = name => resources[name].Properties.SecurityGroupIngress ?? [];
-  assert.deepEqual(ofType('AWS::EC2::SecurityGroupIngress'), []);
+  const inlineEgress = name => resources[name].Properties.SecurityGroupEgress ?? [];
   assert.deepEqual(ofType('AWS::EC2::KeyPair'), []);
+
+  // The instance ingress is a standalone rule so the two groups cannot form a dependency cycle.
+  // A standalone rule only adds permission; it does not replace the default egress rule.
+  const standaloneIngress = ofType('AWS::EC2::SecurityGroupIngress');
+  assert.equal(standaloneIngress.length, 1);
+  assert.deepEqual(standaloneIngress[0][1].Properties, {
+    Description: 'The load balancer is the only ingress source.',
+    GroupId: ref('InstanceSecurityGroup'),
+    IpProtocol: 'tcp',
+    FromPort: 8080,
+    ToPort: 8080,
+    SourceSecurityGroupId: ref('AlbSecurityGroup'),
+  });
+  assert.deepEqual(ofType('AWS::EC2::SecurityGroupEgress'), []);
 
   const allIngress = [
     ...Object.entries(resources).flatMap(([name, resource]) =>
@@ -194,6 +217,7 @@ test('no SSH, and the load balancer is the only ingress source for the instances
         ? inlineIngress(name).map(rule => ({ name, rule }))
         : []
     ),
+    ...standaloneIngress.map(([, resource]) => ({ name: 'standalone', rule: resource.Properties })),
   ];
   assert.ok(allIngress.length > 0);
   for (const { name, rule } of allIngress) {
@@ -201,8 +225,7 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     assert.notEqual(rule.ToPort, 22, name);
   }
 
-  const albIngress = inlineIngress('AlbSecurityGroup');
-  assert.deepEqual(albIngress, [
+  assert.deepEqual(inlineIngress('AlbSecurityGroup'), [
     {
       Description: 'Public HTTPS only.',
       IpProtocol: 'tcp',
@@ -212,31 +235,23 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     },
   ]);
 
-  const instanceIngress = inlineIngress('InstanceSecurityGroup');
-  assert.deepEqual(instanceIngress, [
+  // The instance holds no inline ingress, so it does not reference the load balancer group.
+  assert.equal(resources.InstanceSecurityGroup.Properties.SecurityGroupIngress, undefined);
+  assert.doesNotMatch(JSON.stringify(resources.InstanceSecurityGroup), /AlbSecurityGroup/);
+
+  // The service port is the only egress the load balancer may use. The rule is inline because
+  // an empty egress list does not remove the default allow-all rule.
+  assert.deepEqual(inlineEgress('AlbSecurityGroup'), [
     {
-      Description: 'The load balancer is the only ingress source.',
+      Description: 'The service port on the private instances only.',
       IpProtocol: 'tcp',
       FromPort: 8080,
       ToPort: 8080,
-      SourceSecurityGroupId: ref('AlbSecurityGroup'),
+      DestinationSecurityGroupId: ref('InstanceSecurityGroup'),
     },
   ]);
-  for (const rule of instanceIngress) assert.equal(rule.CidrIp, undefined);
 
-  // The service port is the only thing the load balancer may reach, and the only ingress
-  // path; the default allow-all egress is removed.
-  assert.deepEqual(resources.AlbSecurityGroup.Properties.SecurityGroupEgress, []);
-  assert.deepEqual(resources.AlbToInstanceEgress.Properties, {
-    Description: 'The service port on the private instances only.',
-    GroupId: ref('AlbSecurityGroup'),
-    IpProtocol: 'tcp',
-    FromPort: 8080,
-    ToPort: 8080,
-    DestinationSecurityGroupId: ref('InstanceSecurityGroup'),
-  });
-
-  const instanceEgress = resources.InstanceSecurityGroup.Properties.SecurityGroupEgress;
+  const instanceEgress = inlineEgress('InstanceSecurityGroup');
   assert.deepEqual(
     instanceEgress.map(rule => [rule.IpProtocol, rule.FromPort, rule.ToPort, rule.CidrIp]),
     [
@@ -245,6 +260,9 @@ test('no SSH, and the load balancer is the only ingress source for the instances
       ['tcp', 53, 53, '10.60.0.2/32'],
     ]
   );
+  // A non-empty inline list is the only form that removes the default allow-all egress rule.
+  assert.ok(inlineEgress('AlbSecurityGroup').length > 0);
+  assert.ok(instanceEgress.length > 0);
 });
 
 test('the internet-facing load balancer terminates TLS on 443 and probes the health path', () => {
@@ -289,7 +307,9 @@ test('the instance role writes only the egress log group and has no S3 access', 
   assert.equal(statements.length, 1);
   const [statement] = statements;
   assert.deepEqual(statement.Action, ['logs:CreateLogStream', 'logs:PutLogEvents']);
-  assert.deepEqual(statement.Resource, { 'Fn::Sub': '${EgressLogGroup.Arn}:*' });
+  // The log group Arn attribute ends with :* for its streams; a second suffix matches nothing.
+  assert.deepEqual(statement.Resource, getAtt('EgressLogGroup', 'Arn'));
+  assert.doesNotMatch(JSON.stringify(statement.Resource), /:\*/);
   for (const action of [statement.Action].flat()) {
     assert.match(action, /^logs:/);
     assert.doesNotMatch(action, /^s3:/);
@@ -302,7 +322,32 @@ test('the instance role writes only the egress log group and has no S3 access', 
 test('a denial metric filter and its alarm count refused requests', () => {
   const filter = resources.DenialMetricFilter.Properties;
   assert.deepEqual(filter.LogGroupName, ref('EgressLogGroup'));
-  assert.match(filter.FilterPattern, /github_egress_denied/);
+  // The CloudWatch agent publishes each journald entry as {"body":{"MESSAGE":"..."}}.
+  assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
+
+  const filterMatch = (pattern, record) => {
+    const parsed = /^\{ \$\.([\w.]+) = "(.*)" \}$/.exec(pattern);
+    assert.ok(parsed, `the test supports the documented JSON filter shape: ${pattern}`);
+    const [, field, glob] = parsed;
+    const value = field.split('.').reduce((node, key) => node?.[key], record);
+    if (typeof value !== 'string') return false;
+    const expression = glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    return new RegExp(`^${expression}$`).test(value);
+  };
+  const journald = message => ({
+    body: { MESSAGE: message, PRIORITY: '6', _SYSTEMD_UNIT: 'github-egress.service' },
+  });
+  assert.equal(
+    filterMatch(filter.FilterPattern, journald(JSON.stringify({ event: 'github_egress_denied' }))),
+    true
+  );
+  assert.equal(
+    filterMatch(filter.FilterPattern, journald(JSON.stringify({ event: 'stream_error' }))),
+    false
+  );
+  // Raw service stdout is not the event the collector publishes.
+  assert.equal(filterMatch(filter.FilterPattern, { event: 'github_egress_denied' }), false);
+
   assert.deepEqual(filter.MetricTransformations, [
     {
       MetricNamespace: 'Kilo/GitHubEgress',
@@ -335,7 +380,9 @@ test('VPC flow logs publish to their own log group', () => {
   assert.equal(flow.ResourceType, 'VPC');
   assert.equal(flow.TrafficType, 'ALL');
   assert.equal(flow.LogDestinationType, 'cloud-watch-logs');
-  assert.deepEqual(flow.LogDestination, getAtt('FlowLogGroup', 'Arn'));
+  // The destination is the log group, not its :* stream ARN.
+  assert.deepEqual(flow.LogGroupName, ref('FlowLogGroup'));
+  assert.equal(flow.LogDestination, undefined);
   assert.deepEqual(flow.DeliverLogsPermissionArn, getAtt('FlowLogRole', 'Arn'));
   assert.equal(resources.FlowLogGroup.Properties.LogGroupName, '/kilo/github-egress-flow-logs');
   assert.equal(resources.FlowLogGroup.Properties.RetentionInDays, 14);
@@ -346,6 +393,26 @@ test('VPC flow logs publish to their own log group', () => {
       Action: 'sts:AssumeRole',
     },
   ]);
+
+  // Writes are scoped to the streams; the group-level describe action needs the bare group ARN.
+  const policy = resources.FlowLogRole.Properties.Policies[0].PolicyDocument.Statement;
+  assert.deepEqual(policy, [
+    {
+      Effect: 'Allow',
+      Action: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+      Resource: getAtt('FlowLogGroup', 'Arn'),
+    },
+    {
+      Effect: 'Allow',
+      Action: ['logs:DescribeLogStreams'],
+      Resource: {
+        'Fn::Sub':
+          'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${FlowLogGroup}',
+      },
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(policy[0].Resource), /:\*/);
+  assert.doesNotMatch(JSON.stringify(policy[1].Resource), /:\*/);
 });
 
 test('CloudTrail and GuardDuty stay off unless the account does not already cover them', () => {

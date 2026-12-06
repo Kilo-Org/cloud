@@ -119,6 +119,10 @@ the port at boot.
    systemctl poweroff
    ```
 
+   The agent publishes each journal entry as a JSON event with the journal fields under `body`;
+   the service line is the string in `body.MESSAGE`. The stack's denial metric filter reads
+   `body.MESSAGE`, so keep this collector configuration when you update the image.
+
 5. Create an AMI from the stopped builder, record its ID for `AmiId`, and terminate the builder.
    The image must not contain `/etc/kilo/github-egress.env`: the stack writes it for each instance.
 
@@ -158,9 +162,11 @@ the port at boot.
 
 `EipA` and `EipB` have `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`. A stack delete
 or an address replacement does not release the two addresses that customers allow-list: both
-allocations stay in the account, tagged `<stack name>-egress-a` and `<stack name>-egress-b`.
+allocations stay in the account.
 
-Find them after a stack delete:
+Record `EgressAddressA` and `EgressAddressB` when you first apply. A replacement creates a new
+allocation with the same `Name` tag as the retained one, so match an address by its public IP
+before you reuse it:
 
 ```sh
 aws ec2 describe-addresses --region us-east-1 \
@@ -168,21 +174,96 @@ aws ec2 describe-addresses --region us-east-1 \
   --query 'Addresses[].{Address:PublicIp,AllocationId:AllocationId,Tags:Tags}'
 ```
 
-To use a retained address in a stack again, import the allocation into the `EipA` or `EipB`
-resource with a CloudFormation import change set. The import needs the allocation in the same
-account and Region, and it needs the `DeletionPolicy` that this template sets. The identifier
-property for an address is listed in the template summary, and the value comes from
-`describe-addresses`:
+CloudFormation cannot import an address and create the rest of the stack in one operation. To
+create the stack again with the retained addresses, import them into an address-only stack, then
+update that stack to the full template.
 
-```sh
-aws cloudformation get-template-summary \
-  --template-body file://services/github-egress/deploy/aws/template.egress.json \
-  --query "ResourceIdentifierSummaries[?ResourceType=='AWS::EC2::EIP']"
-```
+1. Write `eip-only.json`. It holds only the two address resources. The logical IDs, the `Name`
+   tags and the stack name must match the full template:
 
-Then follow [Import existing resources into a CloudFormation stack][import] with this template.
-Run drift detection after the import, and confirm that `EgressAddressA` and `EgressAddressB` still
-match the allow-list entries.
+   ```json
+   {
+     "AWSTemplateFormatVersion": "2010-09-09",
+     "Resources": {
+       "EipA": {
+         "Type": "AWS::EC2::EIP",
+         "DeletionPolicy": "Retain",
+         "UpdateReplacePolicy": "Retain",
+         "Properties": {
+           "Domain": "vpc",
+           "Tags": [{ "Key": "Name", "Value": { "Fn::Sub": "${AWS::StackName}-egress-a" } }]
+         }
+       },
+       "EipB": {
+         "Type": "AWS::EC2::EIP",
+         "DeletionPolicy": "Retain",
+         "UpdateReplacePolicy": "Retain",
+         "Properties": {
+           "Domain": "vpc",
+           "Tags": [{ "Key": "Name", "Value": { "Fn::Sub": "${AWS::StackName}-egress-b" } }]
+         }
+       }
+     }
+   }
+   ```
+
+2. Write `resources-to-import.json` with the public address and allocation ID of each retained
+   allocation from `describe-addresses`:
+
+   ```json
+   [
+     {
+       "ResourceType": "AWS::EC2::EIP",
+       "LogicalResourceId": "EipA",
+       "ResourceIdentifier": {
+         "PublicIp": "203.0.113.10",
+         "AllocationId": "eipalloc-0123456789abcdef0"
+       }
+     },
+     {
+       "ResourceType": "AWS::EC2::EIP",
+       "LogicalResourceId": "EipB",
+       "ResourceIdentifier": {
+         "PublicIp": "203.0.113.11",
+         "AllocationId": "eipalloc-0123456789abcdef1"
+       }
+     }
+   ]
+   ```
+
+3. Create the address-only stack and import the allocations:
+
+   ```sh
+   aws cloudformation create-change-set \
+     --region us-east-1 \
+     --stack-name github-egress \
+     --change-set-name import-addresses \
+     --change-set-type IMPORT \
+     --template-body file://eip-only.json \
+     --resources-to-import file://resources-to-import.json
+   aws cloudformation describe-change-set --region us-east-1 --stack-name github-egress \
+     --change-set-name import-addresses
+   aws cloudformation execute-change-set --region us-east-1 --stack-name github-egress \
+     --change-set-name import-addresses
+   ```
+
+4. Update the stack to the full template. CloudFormation creates the other resources and keeps the
+   two imported allocations, so the NAT gateways use the retained addresses:
+
+   ```sh
+   aws cloudformation update-stack \
+     --region us-east-1 \
+     --stack-name github-egress \
+     --template-body file://services/github-egress/deploy/aws/template.egress.json \
+     --capabilities CAPABILITY_IAM \
+     --parameter-overrides \
+       AmiId=ami-0123456789abcdef0 \
+       CertificateArn=arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000 \
+       PublicUrl=https://egress.example.com
+   ```
+
+5. Run drift detection and confirm that `EgressAddressA` and `EgressAddressB` still match the
+   recorded allow-list entries.
 
 A replacement allocates a new address and keeps the old allocation. The old address is no longer
 attached to a NAT gateway, so update the allow list with the new `EgressAddressA` or
@@ -192,8 +273,6 @@ you no longer need:
 ```sh
 aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789abcdef0
 ```
-
-[import]: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/import-resources.html
 
 ## After the apply
 

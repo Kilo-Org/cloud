@@ -284,6 +284,7 @@
     },
     "EipA": {
       "Type": "AWS::EC2::EIP",
+      "DependsOn": "GatewayAttachment",
       "DeletionPolicy": "Retain",
       "UpdateReplacePolicy": "Retain",
       "Properties": {
@@ -300,6 +301,7 @@
     },
     "EipB": {
       "Type": "AWS::EC2::EIP",
+      "DependsOn": "GatewayAttachment",
       "DeletionPolicy": "Retain",
       "UpdateReplacePolicy": "Retain",
       "Properties": {
@@ -316,6 +318,7 @@
     },
     "NatGatewayA": {
       "Type": "AWS::EC2::NatGateway",
+      "DependsOn": "GatewayAttachment",
       "Properties": {
         "AllocationId": {
           "Fn::GetAtt": ["EipA", "AllocationId"]
@@ -335,6 +338,7 @@
     },
     "NatGatewayB": {
       "Type": "AWS::EC2::NatGateway",
+      "DependsOn": "GatewayAttachment",
       "Properties": {
         "AllocationId": {
           "Fn::GetAtt": ["EipB", "AllocationId"]
@@ -446,22 +450,17 @@
             "CidrIp": "0.0.0.0/0"
           }
         ],
-        "SecurityGroupEgress": []
-      }
-    },
-    "AlbToInstanceEgress": {
-      "Type": "AWS::EC2::SecurityGroupEgress",
-      "Properties": {
-        "Description": "The service port on the private instances only.",
-        "GroupId": {
-          "Ref": "AlbSecurityGroup"
-        },
-        "IpProtocol": "tcp",
-        "FromPort": 8080,
-        "ToPort": 8080,
-        "DestinationSecurityGroupId": {
-          "Ref": "InstanceSecurityGroup"
-        }
+        "SecurityGroupEgress": [
+          {
+            "Description": "The service port on the private instances only.",
+            "IpProtocol": "tcp",
+            "FromPort": 8080,
+            "ToPort": 8080,
+            "DestinationSecurityGroupId": {
+              "Ref": "InstanceSecurityGroup"
+            }
+          }
+        ]
       }
     },
     "InstanceSecurityGroup": {
@@ -471,17 +470,6 @@
         "VpcId": {
           "Ref": "Vpc"
         },
-        "SecurityGroupIngress": [
-          {
-            "Description": "The load balancer is the only ingress source.",
-            "IpProtocol": "tcp",
-            "FromPort": 8080,
-            "ToPort": 8080,
-            "SourceSecurityGroupId": {
-              "Ref": "AlbSecurityGroup"
-            }
-          }
-        ],
         "SecurityGroupEgress": [
           {
             "Description": "GitHub and the STS JWKS endpoint leave through the NAT gateway.",
@@ -507,8 +495,24 @@
         ]
       }
     },
+    "InstanceIngressFromAlb": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "Description": "The load balancer is the only ingress source.",
+        "GroupId": {
+          "Ref": "InstanceSecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 8080,
+        "ToPort": 8080,
+        "SourceSecurityGroupId": {
+          "Ref": "AlbSecurityGroup"
+        }
+      }
+    },
     "LoadBalancer": {
       "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "DependsOn": "GatewayAttachment",
       "Properties": {
         "Type": "application",
         "Scheme": "internet-facing",
@@ -630,7 +634,7 @@
                   "Effect": "Allow",
                   "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
                   "Resource": {
-                    "Fn::Sub": "${EgressLogGroup.Arn}:*"
+                    "Fn::GetAtt": ["EgressLogGroup", "Arn"]
                   }
                 }
               ]
@@ -798,7 +802,7 @@
         "LogGroupName": {
           "Ref": "EgressLogGroup"
         },
-        "FilterPattern": "{ $.event = \"github_egress_denied\" }",
+        "FilterPattern": "{ $.body.MESSAGE = \"*github_egress_denied*\" }",
         "MetricTransformations": [
           {
             "MetricNamespace": "Kilo/GitHubEgress",
@@ -866,13 +870,16 @@
               "Statement": [
                 {
                   "Effect": "Allow",
-                  "Action": [
-                    "logs:CreateLogStream",
-                    "logs:DescribeLogStreams",
-                    "logs:PutLogEvents"
-                  ],
+                  "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
                   "Resource": {
-                    "Fn::Sub": "${FlowLogGroup.Arn}:*"
+                    "Fn::GetAtt": ["FlowLogGroup", "Arn"]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": ["logs:DescribeLogStreams"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${FlowLogGroup}"
                   }
                 }
               ]
@@ -890,8 +897,8 @@
         "ResourceType": "VPC",
         "TrafficType": "ALL",
         "LogDestinationType": "cloud-watch-logs",
-        "LogDestination": {
-          "Fn::GetAtt": ["FlowLogGroup", "Arn"]
+        "LogGroupName": {
+          "Ref": "FlowLogGroup"
         },
         "DeliverLogsPermissionArn": {
           "Fn::GetAtt": ["FlowLogRole", "Arn"]

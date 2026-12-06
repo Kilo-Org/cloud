@@ -25,7 +25,7 @@ import type { SandboxGrantAccess } from './store';
  * step calls, and the broker mint the sandbox's credential broker calls.
  *
  * Both routes take `POST` with an STS token for audience `uts` and their own scope, from the
- * `cloud-agent-next` workload, and answer 404 while `UTS_SANDBOX_GRANT_ROUTES` is not `on`.
+ * `cloud-agent-next` workload.
  */
 export type SandboxRouteDeps = {
   config: UtsConfig;

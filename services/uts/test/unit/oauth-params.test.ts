@@ -391,6 +391,18 @@ describe('clients', () => {
     expect(identifyClient('__proto__')).toEqual({ kind: 'unknown' });
   });
 
+  it('register kilo-pi as a desktop device-grant client on the CLI loopback callback', () => {
+    const identity = identifyClient('kilo-pi');
+    if (identity.kind !== 'first_party') throw new Error('kilo-pi is first-party');
+    expect(identity.client).toMatchObject({
+      clientClass: 'desktop',
+      deviceGrant: true,
+      attestation: 'none',
+    });
+    expect(isRegisteredRedirect(identity.client, 'http://127.0.0.1:4200/callback')).toBe(true);
+    expect(isRegisteredRedirect(identity.client, 'http://127.0.0.1:4200/other')).toBe(false);
+  });
+
   it('allow the CLI any loopback port on its callback path, and nothing else', () => {
     const identity = identifyClient('kilo-cli');
     if (identity.kind !== 'first_party') throw new Error('kilo-cli is first-party');

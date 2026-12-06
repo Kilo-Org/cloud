@@ -212,7 +212,6 @@ export function oauthDeps(
     sign: signerAccess(env, config),
     scopes: testScopes,
     publish: recordingPublisher().publish,
-    homeWidget: { status: 'off' },
     tickets: { config, tickets: unexpectedStore },
     clients: async () => {
       throw new Error('unexpected client lookup');
@@ -227,7 +226,6 @@ export function oauthDeps(
       sign: signerAccess(env, config),
       scopes: testScopes,
       publish: recordingPublisher().publish,
-      bridge: { status: 'off' },
       windows: new Map(),
       now: Date.now,
     },

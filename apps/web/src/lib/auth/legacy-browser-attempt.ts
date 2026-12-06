@@ -85,7 +85,7 @@ const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
-  mode: z.enum(['issue', 'reauth', 'link', 'signup']),
+  mode: z.enum(['issue', 'reauth', 'link']),
   linkFingerprint: fingerprintSchema.optional(),
   openAiLink: openAiLinkSchema.optional(),
 });
@@ -111,13 +111,8 @@ export const legacyBrowserFactsSchema = z.strictObject({
   utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
-  signup: z.literal(true).optional(),
 });
 
-export function isBrowserSignupReturn(path: string): boolean {
-  const url = new URL(path, 'https://web.invalid');
-  return url.pathname === '/users/after-sign-in' && url.searchParams.get('signup') === 'true';
-}
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
 
 type AttemptContext = {
@@ -193,7 +188,6 @@ export async function parkLegacyBrowserVerification(
     ...facts,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
-    ...(attempt.mode === 'signup' ? { signup: true as const } : {}),
   } satisfies LegacyBrowserFacts;
   const lifetime = 120;
   if (attempt.savedStart !== null) {
@@ -347,6 +341,16 @@ async function reauthAdmits(selected: BrowserAuthorityRead): Promise<boolean> {
   );
 }
 
+/**
+ * A pre-deploy sign-up attempt whose stored `mode` no longer parses: its browser restarts at the
+ * create entry instead of receiving an unavailable JSON response.
+ */
+function retiredSignupAttempt(facts: unknown, provider: string): boolean {
+  if (typeof facts !== 'object' || facts === null) return false;
+  const saved = facts as { mode?: unknown; provider?: unknown };
+  return saved.mode === 'signup' && saved.provider === provider;
+}
+
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],
@@ -399,11 +403,7 @@ async function runLegacyBrowserAttempt(
   const oauth = oauthProviders.safeParse(provider);
   const credentials = credentialProviders.safeParse(provider).success;
   const openai = provider === 'openai';
-  const setup = browserSessionSetup(
-    undefined,
-    undefined,
-    mode === 'issue' || mode === 'signup' ? 'issue' : 'existing'
-  );
+  const setup = browserSessionSetup(undefined, undefined, mode === 'issue' ? 'issue' : 'existing');
   if (setup === null) return browserSessionResponse({ status: 503 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
@@ -444,8 +444,6 @@ async function runLegacyBrowserAttempt(
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && !(await reauthAdmits(selected))) return unavailable();
-      if (mode === 'signup' && selected.kind !== 'initial' && selected.kind !== 'ended')
-        return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
@@ -470,7 +468,6 @@ async function runLegacyBrowserAttempt(
         body === null ? undefined : onlyString(body.getAll('callbackUrl')),
         setup.appOrigin
       );
-      if (mode === 'signup' && !isBrowserSignupReturn(returnPath)) return unavailable();
       const pendingLink = mode === 'link' ? await peekAccountLinkingSession() : undefined;
       if (mode === 'link') {
         if (pendingLink?.session.targetProvider !== provider) return unavailable();
@@ -608,13 +605,14 @@ async function runLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
+      if (!facts.success) {
+        return retiredSignupAttempt(row.facts, oauth.data)
+          ? browserSessionResponse({ status: 303, location: '/users/sign_up' })
+          : unavailable();
+      }
+      if (facts.data.provider !== oauth.data) return unavailable();
       const savedAppleReauth = oauth.data === 'apple' && facts.data.mode === 'reauth';
-      if (
-        facts.data.mode !== mode &&
-        !(mode === 'link' && (facts.data.mode === 'signup' || savedAppleReauth))
-      )
-        return unavailable();
+      if (facts.data.mode !== mode && !(mode === 'link' && savedAppleReauth)) return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
       if (
         facts.data.mode === 'link' &&
@@ -647,25 +645,19 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'signup' && provider !== 'email') return unavailable();
-      if (mode === 'signup' || mode === 'reauth') {
+      if (mode === 'reauth') {
         const form = await request
           .clone()
           .formData()
           .catch(() => null);
         const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
-        if (callbackUrl !== undefined || mode === 'signup') {
+        if (callbackUrl !== undefined) {
           returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
-        }
-        if (mode === 'signup' && (returnPath === undefined || !isBrowserSignupReturn(returnPath))) {
-          return unavailable();
         }
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && !(await reauthAdmits(selected))) return unavailable();
-      if (mode === 'signup' && selected.kind !== 'initial' && selected.kind !== 'ended')
-        return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||

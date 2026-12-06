@@ -107,9 +107,9 @@ it('does not replace a refused Event mint with a cached Chat credential', async 
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });
 
-it('rejects an untagged Chat response', async () => {
+it('keeps accepting the legacy untagged Chat response until installed clients drain', async () => {
   mockFetch.mockResolvedValueOnce(tokenResponse('chat-token', 60 * 60 * 1000));
-  await expect(getKiloChatToken()).rejects.toThrow('Unexpected token issuer');
+  await expect(getKiloChatToken()).resolves.toBe('chat-token');
 });
 
 it('rejects an untagged Event response', async () => {

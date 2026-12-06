@@ -51,6 +51,7 @@ jest.mock('@/lib/bot-identity', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/bot/platform-helpers');
 jest.mock('@/lib/bot/platforms', () => ({ getBotPlatform: jest.fn() }));
+jest.mock('@/lib/bot-grants', () => ({ enrollBotGrant: jest.fn(async () => 'linked') }));
 jest.mock('@kilocode/worker-utils/account-access', () => ({
   ...jest.requireActual('@kilocode/worker-utils/account-access'),
   isOrganizationMember: jest.fn(async () => true),
@@ -94,6 +95,7 @@ function verifiedToken(identity: PlatformIdentity = slackIdentity) {
   return {
     contextKey: 'context-key',
     identity,
+    installation: { id: 'integration-1', organizationId: null },
     thread: {
       _type: 'chat:Thread' as const,
       adapterName: 'slack',
@@ -160,6 +162,7 @@ beforeEach(() => {
     authFailedResponse: null,
   } as never);
   mockedGetPlatformIntegration.mockResolvedValue({
+    id: 'integration-1',
     owned_by_user_id: 'kilo-user-id',
     owned_by_organization_id: null,
   } as never);

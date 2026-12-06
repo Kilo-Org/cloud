@@ -42,7 +42,10 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
-import { hasPendingPushUnregister } from '@/lib/auth/logout-reconciliation';
+import {
+  awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
+} from '@/lib/auth/logout-reconciliation';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
@@ -641,7 +644,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       }
       // A cleanup record that still owes this token an unregister owns its
       // row: registering now would let that retry delete the fresh row, the
-      // same race the automatic reconciliation parks on.
+      // same race the automatic reconciliation parks on. Wait out any
+      // in-flight cleanup first, then check what is still owed.
+      await awaitLogoutReconciliationSettled();
       if (utsUserId !== undefined && (await hasPendingPushUnregister(utsUserId, token))) {
         toast.error(t('notifications.registrationFailed'));
         return;

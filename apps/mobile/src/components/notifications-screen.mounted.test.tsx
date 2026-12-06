@@ -205,6 +205,7 @@ vi.mock('@/lib/notifications', () => ({
   registerForPushNotifications,
 }));
 vi.mock('@/lib/auth/logout-reconciliation', () => ({
+  awaitLogoutReconciliationSettled: () => Promise.resolve(),
   hasPendingPushUnregister: () => Promise.resolve(false),
 }));
 vi.mock('@/lib/trpc', () => ({

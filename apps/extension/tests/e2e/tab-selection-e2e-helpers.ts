@@ -87,8 +87,11 @@ const isStoredConversationsShape = (value: unknown): value is StoredConversation
 export const getActiveConversationSelectedTabId = async (
   page: Page
 ): Promise<number | undefined> => {
-  const storage = await getExtensionStorage(page, ['kiloAgentConversations']);
-  const storeValue = storage['kiloAgentConversations'];
+  const storage = await getExtensionStorage(page, [
+    'kiloAgentConversations',
+    'kiloAgentConversations:user-1',
+  ]);
+  const storeValue = storage['kiloAgentConversations'] ?? storage['kiloAgentConversations:user-1'];
 
   if (!isStoredConversationsShape(storeValue) || storeValue.conversations === undefined) {
     return;

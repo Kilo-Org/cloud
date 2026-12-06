@@ -43,14 +43,21 @@ export const utsCredential = (
   target: UtsTarget,
   account: UtsAccount,
   signal?: AbortSignal,
-  organizationId?: string
+  organization?: { readonly account: UtsAccount; readonly organizationId: string }
 ): AccountCredential => ({
   apiBaseUrl: target.resource,
   identity: `uts:${account.grantId}`,
   tokenFor: (scope, path) => {
     const controller = signal ?? new AbortController().signal;
-    return organizationId !== undefined && isOrganizationProcedure(path)
-      ? utsOrgAccessToken(target, organizationId, scope, account, controller)
+    return organization !== undefined && isOrganizationProcedure(path)
+      ? utsOrgAccessToken(
+          target,
+          account.subject,
+          organization.organizationId,
+          scope,
+          organization.account,
+          controller
+        )
       : utsAccessToken(target, scope, { account, signal: controller });
   },
 });

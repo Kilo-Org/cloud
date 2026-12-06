@@ -22,10 +22,11 @@ import type {
 import { setAccountScope } from '@/src/shared/account-scope';
 import {
   LEGACY_ACCOUNT_FENCE_KEY,
-  clearAccountStorage,
   migrateAccountStorage,
+  quarantineAccountStorage,
 } from '@/src/shared/account-storage';
 import { resetAnalyticsUser } from '@/src/shared/analytics';
+import { clearUtsOrgSessions } from '@/src/shared/uts-org-session';
 import { readSession, sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
@@ -34,6 +35,7 @@ import { clearAccountScopedState } from './account-state';
 import { Shell, ShellHeader, SignedOutHeaderActions } from './auth-shell';
 import { SignedInView } from './auth-views';
 import { useAnalyticsIdentity } from './use-analytics-identity';
+import type { SignInSource } from './use-analytics-identity';
 
 type Operation = 'authorizing' | 'checking';
 type ViewState = AccountState | { kind: Operation } | { kind: 'signingOut' };
@@ -285,7 +287,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   }, [state]);
 
   /* Analytics follows the confirmed transitions, never a pending view state. */
-  const signInSource = useRef<'stored_session'>('stored_session');
+  const signInSource = useRef<SignInSource>('stored_session');
   useAnalyticsIdentity({
     email: state.kind === 'signedIn' ? state.email : undefined,
     signInSource,
@@ -329,6 +331,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           return true;
         }
         await clearAccountScopedState(queryClient, active.subject ?? null);
+        await clearUtsOrgSessions(target, active.subject ?? null);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
         /* The cleaning state stays; Retry resumes the same intent and nothing may mount. */
@@ -512,8 +515,13 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           }
           try {
             if (legacyFence === true) {
-              /* Unowned data of the device-code account: clear it, never adopt it. */
-              await clearAccountStorage(storage, null);
+              /*
+               * The device-code account is unnamed. Data a marker already assigns to this
+               * subject stays; everything unowned moves to a quarantine prefix, never deleted.
+               */
+              await (owner !== null && owner.subject === grant.subject
+                ? migrateAccountStorage(storage, grant.subject)
+                : quarantineAccountStorage(storage, grant.subject));
               await storage.removeItem(LEGACY_ACCOUNT_FENCE_KEY);
             } else {
               await migrateAccountStorage(storage, grant.subject);
@@ -596,6 +604,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       if (!mounted.current || operation.current !== null) {
         return;
       }
+      signInSource.current = kind === 'authorizing' ? 'uts' : 'stored_session';
       const capture = new AbortController();
       operation.current = capture;
       update({ kind });
@@ -628,6 +637,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     operation.current = capture;
     void (async () => {
       let proceed = false;
+      let switchCleanup = false;
       try {
         await withStoresLock(async () => {
           const pending = await readPendingIntent();
@@ -635,8 +645,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
             return;
           }
-          if (pending !== null && !(await runBarrier(pending, null))) {
-            return;
+          if (pending !== null) {
+            switchCleanup = pending.reason === 'switch';
+            if (!(await runBarrier(pending, null))) {
+              return;
+            }
           }
           const remaining = await readPendingIntent();
           if (remaining !== null) {
@@ -652,12 +665,17 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           operation.current = null;
         }
       }
-      /* A fenced replay already settled the panel; re-checking would clean another account. */
-      if (proceed && stateRef.current.kind !== 'signedOut') {
-        run('checking');
+      if (proceed) {
+        /* A switch cleanup resumes its active grant; every other replay still checks. */
+        const stored = switchCleanup
+          ? await readSession(target.environment).catch(() => null)
+          : undefined;
+        if (!switchCleanup || stored?.kind === 'active') {
+          run('checking');
+        }
       }
     })();
-  }, [run, runBarrier, update, withStoresLock]);
+  }, [run, runBarrier, target.environment, update, withStoresLock]);
 
   /* Sign-out names the exact grant: an unidentified grant gets no action at all. */
   const signOut = useCallback(

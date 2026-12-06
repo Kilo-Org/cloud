@@ -59,11 +59,12 @@ export const UTS_TARGETS = {
  * every request) sign in with production UTS: there is no switch and no legacy alternative.
  */
 export function isLocalBuild(): boolean {
+  // A production bundle never reads the test switch: production is pinned unconditionally.
+  if (import.meta.env.MODE === 'production') {
+    return false;
+  }
   // The local backend E2E build sets this so its unpacked Chrome/Firefox callback is accepted.
-  return (
-    import.meta.env.VITE_EXTENSION_LOCAL_E2E === '1' ||
-    (import.meta.env.MODE !== 'production' && import.meta.env.MODE !== 'e2e')
-  );
+  return import.meta.env.VITE_EXTENSION_LOCAL_E2E === '1' || import.meta.env.MODE !== 'e2e';
 }
 
 /** The UTS target this build signs in with. */

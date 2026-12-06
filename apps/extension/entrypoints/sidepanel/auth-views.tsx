@@ -73,9 +73,14 @@ export const SignedInView = ({
   }, []);
 
   const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
-  const orgGrant = useOrgGrant(target, agentsOrgId);
+  const orgGrant = useOrgGrant(target, grant.subject, agentsOrgId);
   const agentsCredential =
-    agentsOrgId === null ? credential : utsCredential(target, grant, undefined, agentsOrgId);
+    agentsOrgId !== null && orgGrant.grant !== null
+      ? utsCredential(target, grant, undefined, {
+          account: orgGrant.grant,
+          organizationId: agentsOrgId,
+        })
+      : credential;
 
   return (
     <AccountCredentialProvider value={credential}>
@@ -108,8 +113,8 @@ export const SignedInView = ({
           data-mode={mode}
         >
           {agentsOrgId !== null && orgGrant.state !== 'ready' ? (
-            <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-3 px-4 py-6 text-center">
-              <h2 className="type-heading text-foreground">Organization access required</h2>
+            <div className="mx-4 mt-3 flex flex-col gap-2 rounded-xl border border-border bg-surface-raised p-3">
+              <p className="type-label text-foreground">Organization repositories need access</p>
               <p className="type-body text-foreground-muted">
                 Authorize this organization to use its Cloud Agents, sessions and repositories.
               </p>
@@ -117,25 +122,26 @@ export const SignedInView = ({
                 <p className="type-body text-foreground-muted">Checking organization access...</p>
               ) : (
                 <button
-                  className="type-label h-9 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover disabled:opacity-60"
+                  className="type-label h-9 self-start rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover disabled:opacity-60"
                   disabled={orgGrant.state === 'authorizing'}
-                  onClick={orgGrant.handleAuthorize}
+                  onClick={() => {
+                    orgGrant.onAuthorize();
+                  }}
                   type="button"
                 >
                   {orgGrantButtonLabel(orgGrant.state)}
                 </button>
               )}
             </div>
-          ) : (
-            <ExtensionAgentsProvider
-              credential={agentsCredential}
-              isActive={mode === 'agents'}
-              key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.state}`}
-              organizationId={agentsOrgId}
-            >
-              <AgentsMode />
-            </ExtensionAgentsProvider>
-          )}
+          ) : null}
+          <ExtensionAgentsProvider
+            credential={agentsCredential}
+            isActive={mode === 'agents'}
+            key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
+            organizationId={agentsOrgId}
+          >
+            <AgentsMode />
+          </ExtensionAgentsProvider>
         </div>
       </Shell>
     </AccountCredentialProvider>

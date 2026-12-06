@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { clearAccountStorage, migrateAccountStorage } from './account-storage';
+import {
+  clearAccountStorage,
+  migrateAccountStorage,
+  quarantineAccountStorage,
+} from './account-storage';
 import type { AccountStorageArea } from './account-storage';
 
 /* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
@@ -104,5 +108,26 @@ describe('account storage on sign-out', () => {
       'kiloAgentDrafts:user-1',
       'kiloRemoteMcpServers:user-1',
     ]);
+  });
+});
+
+describe('legacy store quarantine', () => {
+  it('moves unowned account data aside and keeps device settings', async () => {
+    const { local, storage } = createLocalStorage({
+      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
+      kiloAgentConversations: { conversations: [{ title: 'old' }] },
+      kiloAgentDrafts: { draft: true },
+      kiloLocalAgentSettings: { enabled: true },
+    });
+
+    await quarantineAccountStorage(storage, 'user-1');
+
+    expect(local.get('kiloAgentConversations')).toBeUndefined();
+    expect(local.get('kiloAgentDrafts')).toBeUndefined();
+    expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
+      conversations: [{ title: 'old' }],
+    });
+    expect(local.get('kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(local.get('kiloAccountOwner')).toStrictEqual({ grantId: 'grant-1', subject: 'user-1' });
   });
 });

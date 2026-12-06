@@ -45,7 +45,10 @@ describe('account credential', () => {
       UTS_TARGETS.production,
       { grantId: 'grant-1', subject: 'subject-1' },
       undefined,
-      '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b'
+      {
+        account: { grantId: 'org-grant-1', subject: 'subject-1' },
+        organizationId: '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b',
+      }
     );
 
     await expect(
@@ -63,9 +66,10 @@ describe('account credential', () => {
 
     expect(utsOrgAccessToken).toHaveBeenCalledWith(
       UTS_TARGETS.production,
+      'subject-1',
       '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b',
       'kilo-api:cloud-agent.sessions.read',
-      { grantId: 'grant-1', subject: 'subject-1' },
+      { grantId: 'org-grant-1', subject: 'subject-1' },
       expect.any(AbortSignal)
     );
     expect(utsAccessToken).toHaveBeenCalledWith(

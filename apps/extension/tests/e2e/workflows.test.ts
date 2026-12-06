@@ -149,7 +149,8 @@ const hasStoredAutoApprovedSave = async (
   sidePanel: Page,
   expectedWorkflowId: string
 ): Promise<boolean> => {
-  const store = (await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) as
+  const store = ((await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) ??
+    (await readExtensionLocalStorage(sidePanel, `${AGENT_CONVERSATIONS_KEY}:user-1`))) as
     | {
         conversations?: { events?: { ok?: boolean; type?: string; value?: unknown }[] }[];
       }

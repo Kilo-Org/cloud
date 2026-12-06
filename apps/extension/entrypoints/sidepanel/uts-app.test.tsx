@@ -70,8 +70,12 @@ vi.mock('./account-state', () => ({
 
 vi.mock('@/src/shared/account-storage', () => ({
   LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
-  clearAccountStorage: () => Promise.resolve(),
   migrateAccountStorage: () => state.migrate(),
+  quarantineAccountStorage: () => Promise.resolve(),
+}));
+
+vi.mock('@/src/shared/uts-org-session', () => ({
+  clearUtsOrgSessions: () => Promise.resolve(),
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({

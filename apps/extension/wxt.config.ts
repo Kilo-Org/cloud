@@ -14,6 +14,10 @@ if (posthogApiKey === undefined || posthogApiKey.trim().length === 0) {
 // See https://wxt.dev/api/config.html
 export default defineConfig({
   manifest: ({ browser }) => ({
+    // A fixed test key keeps the local-E2E extension id (and its callback) stable across runs.
+    ...(browser === 'chrome' && process.env['VITE_EXTENSION_E2E_KEY'] !== undefined
+      ? { key: process.env['VITE_EXTENSION_E2E_KEY'] }
+      : {}),
     action: {
       default_title: 'Kilo',
     },

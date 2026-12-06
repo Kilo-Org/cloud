@@ -9,9 +9,9 @@
  * `workflow-create-benchmark.md` in this directory.
  *
  * Security contract:
- * - The panel signs in with UTS. A throwaway profile starts with no session, so
- *   the run seeds one UTS grant (fixture issuer and endpoints) before the panel
- *   opens; a batch whose panel still cannot mount stops as an `auth` blocker. The throwaway
+ * - The panel signs in with UTS, so the run never writes a credential into the
+ *   browser profile: the launched profile must carry an issuer-backed session,
+ *   and a batch without one stops as an `auth` blocker. The throwaway
  *   profile is deleted and its absence verified after every attempt. When
  *   cleanup cannot confirm the directory is gone, the blocker leads with the
  *   operator action and names the directory: blocker.json keeps the capped
@@ -34,7 +34,6 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   readExtensionLocalStorage,
-  seedExtensionAuth,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
 import {
@@ -875,9 +874,6 @@ const openAuthenticatedSidePanel = async (
 ): Promise<Page> => {
   const sidePanel = await context.newPage();
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  // A throwaway profile holds no grant: seed the UTS account this run uses.
-  await seedExtensionAuth(sidePanel);
-  await sidePanel.reload();
   await ensureSignedInPanel(sidePanel, budget);
   return sidePanel;
 };

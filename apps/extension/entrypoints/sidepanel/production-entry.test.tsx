@@ -7,6 +7,8 @@ import { UTS_TARGETS } from '@/src/shared/uts-target';
 import { ProductionEntry } from './production-entry';
 
 const state = vi.hoisted(() => ({
+  failRead: false,
+  failWrite: false,
   removed: [] as string[],
   retired: undefined as unknown,
   session: undefined as unknown,
@@ -16,11 +18,19 @@ const state = vi.hoisted(() => ({
 
 vi.mock('#imports', () => ({
   storage: {
-    getItem: async () => state.retired,
+    getItem: async () => {
+      if (state.failRead) {
+        throw new Error('storage unavailable');
+      }
+      return state.retired;
+    },
     removeItem: async (key: string) => {
       state.removed.push(key);
     },
     setItem: async (key: string, value: unknown) => {
+      if (state.failWrite) {
+        throw new Error('storage unavailable');
+      }
       state.written[key] = value;
     },
   },
@@ -45,6 +55,8 @@ vi.mock('./uts-app', () => ({
 }));
 
 beforeEach(() => {
+  state.failRead = false;
+  state.failWrite = false;
   state.removed = [];
   state.retired = undefined;
   state.session = undefined;
@@ -69,6 +81,25 @@ describe('side-panel entry', () => {
     expect(await screen.findByText('UTS panel')).toBeTruthy();
     expect(state.written).toStrictEqual({ 'local:kiloLegacyAccountFence': true });
     expect(state.removed).toStrictEqual(['local:kiloAuth']);
+  });
+
+  it('refuses to admit when the legacy credential cannot be read', async () => {
+    state.failRead = true;
+
+    render(<ProductionEntry target={UTS_TARGETS.production} />);
+
+    expect(await screen.findByText('Session unavailable')).toBeTruthy();
+    expect(state.removed).toStrictEqual([]);
+  });
+
+  it('keeps the legacy credential when its ownership fence cannot be written', async () => {
+    state.retired = { token: 'token-1' };
+    state.failWrite = true;
+
+    render(<ProductionEntry target={UTS_TARGETS.production} />);
+
+    expect(await screen.findByText('Session unavailable')).toBeTruthy();
+    expect(state.removed).toStrictEqual([]);
   });
 
   it('mounts the UTS panel for a stored grant', async () => {

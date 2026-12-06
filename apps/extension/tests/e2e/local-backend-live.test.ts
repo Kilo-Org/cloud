@@ -303,9 +303,14 @@ const getExtensionStorage = (page: Page, keys: string[]): Promise<Record<string,
   }, keys);
 
 const getStoredConversationSnapshot = async (page: Page): Promise<string> => {
-  const storage = await getExtensionStorage(page, ['kiloAgentConversations']);
+  const storage = await getExtensionStorage(page, [
+    'kiloAgentConversations',
+    'kiloAgentConversations:user-1',
+  ]);
 
-  return JSON.stringify(storage['kiloAgentConversations'] ?? null);
+  return JSON.stringify(
+    storage['kiloAgentConversations'] ?? storage['kiloAgentConversations:user-1'] ?? null
+  );
 };
 
 const waitForStoredConversationSnapshot = async (
@@ -383,7 +388,11 @@ test('live local backend keeps frontier conversations stable across modes, reloa
     await expectSelectedModelId(sidePanel, frontierModel);
     await expect(sidePanel.getByLabel(/Danger mode/u)).toBeVisible();
     await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner', 'kiloAgentConversations'])
+      getExtensionStorage(sidePanel, [
+        'kiloAccountOwner',
+        'kiloAgentConversations',
+        'kiloAgentConversations:user-1',
+      ])
     ).resolves.toHaveProperty('kiloAccountOwner');
 
     await sidePanel.screenshot({
@@ -395,7 +404,11 @@ test('live local backend keeps frontier conversations stable across modes, reloa
     await sidePanel.getByRole('button', { name: 'Sign out' }).click();
     await expect(sidePanel.getByRole('button', { name: 'Sign in' })).toBeVisible();
     await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner', 'kiloAgentConversations'])
+      getExtensionStorage(sidePanel, [
+        'kiloAccountOwner',
+        'kiloAgentConversations',
+        'kiloAgentConversations:user-1',
+      ])
     ).resolves.toStrictEqual({});
 
     expect(requests.some(request => request.model === frontierModel)).toBe(true);
@@ -593,7 +606,11 @@ test('live local backend aborts an active frontier request on logout', async () 
     expect(outcomes.some(outcome => outcome.status === 'failed')).toBe(true);
     expect(outcomes.some(outcome => outcome.status === 'finished')).toBe(false);
     await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner', 'kiloAgentConversations'])
+      getExtensionStorage(sidePanel, [
+        'kiloAccountOwner',
+        'kiloAgentConversations',
+        'kiloAgentConversations:user-1',
+      ])
     ).resolves.toStrictEqual({});
   } finally {
     await context.close();
@@ -689,7 +706,11 @@ test('live local backend recovers after side panel reload during an active reque
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeVisible();
     await expectSelectedModelId(sidePanel, frontierModel);
     await expect(
-      getExtensionStorage(sidePanel, ['kiloAccountOwner', 'kiloAgentConversations'])
+      getExtensionStorage(sidePanel, [
+        'kiloAccountOwner',
+        'kiloAgentConversations',
+        'kiloAgentConversations:user-1',
+      ])
     ).resolves.toHaveProperty('kiloAccountOwner');
 
     await expect.poll(() => outcomes.length, { timeout: 30_000 }).toBeGreaterThan(0);
@@ -818,7 +839,10 @@ test('live local backend preserves and deletes frontier conversations through hi
     );
 
     const storageSnapshot = JSON.stringify(
-      await getExtensionStorage(sidePanel, ['kiloAgentConversations'])
+      await getExtensionStorage(sidePanel, [
+        'kiloAgentConversations',
+        'kiloAgentConversations:user-1',
+      ])
     );
 
     expect(storageSnapshot).toContain('LOCAL_HISTORY_REOPEN');

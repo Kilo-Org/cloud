@@ -55,6 +55,8 @@ const main = () => {
     ...resolveE2ePorts(payload, process.env),
     EXTENSION_LOCAL_BACKEND_E2E: '1',
     NODE_ENV: 'production',
+    VITE_EXTENSION_E2E_KEY:
+      'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoMMbIZ3m+W8ylkd5MMpwurO2KFSvjWKICEEY6+g5G5s7iTm8JejjubTFypLIaaIWJubPRbdcMtHaoh0OixGjalM6Tj7vxBBYoN8MIMvjaLhGAZ51rb4eLfVVfVwDvEqo+SuZuLGAK+Nt6seae5PPV7dWSjvDqAsCCvehdSVR24JlaoAXAm2jzzS/Lxrn+iu/RoXRuU0RJLkBdtP/m7jnjE+eoRic027YxRVJmowiBxg1Y5p/CPk+fVhXbV6ofCSyMig+gAUw3Mxr1d7uS/mkrC3TBdnSqGIcbMLOT1HGf2ZbxQuZrt90snrm3QkVI5KP4B5HXIm6ZaXyqCSAh4Ce4QIDAQAB',
     VITE_EXTENSION_LOCAL_E2E: '1',
   };
 

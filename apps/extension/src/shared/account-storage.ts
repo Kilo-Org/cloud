@@ -86,3 +86,30 @@ export const migrateAccountStorage = async (
   );
   await storageArea.removeItems(moves.map(([base]) => base));
 };
+
+/*
+ * Unowned stores of an account UTS cannot name (the device-code build) are recoverable by hand,
+ * so an upgrade moves them under a per-subject quarantine prefix instead of deleting them. Device
+ * settings and the lifecycle markers stay where they are.
+ */
+export const quarantineAccountStorage = async (
+  storageArea: AccountStorageArea,
+  subject: string
+): Promise<void> => {
+  const snapshot = await storageArea.snapshot('local');
+  const unowned = Object.keys(snapshot)
+    .map((key): LocalStorageKey => `local:${key}`)
+    .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))
+    .filter(key => !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key))
+    .filter(key => scopedKeyAccount(key) === null);
+  await Promise.all(
+    unowned.map(async key => {
+      const base = key.slice('local:'.length);
+      await storageArea.setItem(
+        `local:kiloQuarantined:${subject}:${base}` as LocalStorageKey,
+        snapshot[base]
+      );
+    })
+  );
+  await storageArea.removeItems(unowned);
+};

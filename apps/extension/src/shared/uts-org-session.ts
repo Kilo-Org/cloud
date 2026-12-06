@@ -1,9 +1,21 @@
 import type { UtsTarget } from './uts-target';
-import { authorize, generateDeviceKey, mintTokens, UtsAuthError } from './uts-auth-wire';
+import {
+  authorize,
+  generateDeviceKey,
+  mintTokens,
+  revokeGrant,
+  UtsAuthError,
+} from './uts-auth-wire';
 import type { UtsAuthFailure } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_ORG_AGENT_SCOPES } from './uts-scopes';
-import { readOrgSession, utsOrgSessionStore, writeOrgSession } from './uts-org-session-store';
+import {
+  clearOrgSessions,
+  listOrgSessions,
+  readOrgSession,
+  utsOrgSessionStore,
+  writeOrgSession,
+} from './uts-org-session-store';
 import type { UtsAccount } from './uts-session';
 
 export type UtsOrgSessionStatus =
@@ -24,21 +36,42 @@ interface CachedOrgToken {
 }
 
 const orgTokens = new Map<string, CachedOrgToken>();
-const cacheKey = (target: UtsTarget, organizationId: string, scope: string): string =>
-  `${target.environment}\n${organizationId}\n${scope}`;
+// eslint-disable-next-line max-params -- the four parts of the cache identity are separate keys
+const cacheKey = (target: UtsTarget, accountId: string, organizationId: string, scope: string) =>
+  `${target.environment}\n${accountId}\n${organizationId}\n${scope}`;
+
+async function clearOrgGrant(
+  target: UtsTarget,
+  accountId: string,
+  organizationId: string
+): Promise<void> {
+  await writeOrgSession(target.environment, { accountId, organizationId });
+}
 
 /**
- * The stored organization's grant, checked against the issuer: one refresh mints the pair of
- * scopes the grant carries and proves the token still names this organization and account.
+ * The stored organization's grant, checked against the issuer: a refresh mints the pair of
+ * scopes the grant carries and proves the token still names this account and organization.
+ * A record whose exchange failed is revoked here, so it cannot block the next authorization.
  */
+// eslint-disable-next-line max-params -- target, account, organization and abort signal are separate inputs
 async function checkOrgGrant(
   target: UtsTarget,
+  accountId: string,
   organizationId: string,
   signal: AbortSignal
 ): Promise<UtsOrgSessionStatus> {
-  const current = await readOrgSession(target.environment, organizationId);
+  const current = await readOrgSession(target.environment, accountId, organizationId);
   if (current === undefined) {
     return { kind: 'signedOut' };
+  }
+  if (current.kind === 'revoking') {
+    try {
+      await revokeGrant(target, current.refreshToken);
+      await clearOrgGrant(target, accountId, organizationId);
+      return { kind: 'signedOut' };
+    } catch {
+      return { kind: 'unavailable' };
+    }
   }
   try {
     const minted = await mintTokens(target, current.keys, {
@@ -53,7 +86,7 @@ async function checkOrgGrant(
       throw new UtsAuthError('issuer');
     }
     for (const [scope, token] of minted.tokens) {
-      orgTokens.set(cacheKey(target, organizationId, scope), {
+      orgTokens.set(cacheKey(target, accountId, organizationId, scope), {
         expiresAt: token.expiresAt,
         grantId: current.account.grantId,
         token: token.token,
@@ -62,7 +95,7 @@ async function checkOrgGrant(
     if (minted.refreshToken !== undefined) {
       await writeOrgSession(
         target.environment,
-        organizationId,
+        { accountId, organizationId },
         {
           account: current.account,
           keys: current.keys,
@@ -82,37 +115,41 @@ async function checkOrgGrant(
     };
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
-      await writeOrgSession(target.environment, organizationId);
+      await clearOrgGrant(target, accountId, organizationId);
       return { kind: 'signedOut', reason: 'expired' };
     }
     return { kind: 'unavailable' };
   }
 }
 
+// eslint-disable-next-line max-params -- target, account, organization and abort signal are separate inputs
 export function checkUtsOrgSession(
   target: UtsTarget,
+  accountId: string,
   organizationId: string,
   signal: AbortSignal
 ): Promise<UtsOrgSessionStatus> {
   return navigator.locks.request(utsOrgSessionStore(target.environment), { signal }, () =>
-    checkOrgGrant(target, organizationId, signal)
+    checkOrgGrant(target, accountId, organizationId, signal)
   );
 }
 
 /**
  * One organization's authorization: the issuer receives the organization id and exactly the two
- * Cloud Agent scopes, so the resulting grant can act only in that organization.
+ * Cloud Agent scopes, so the resulting grant can act only in that organization. A grant that
+ * cannot be persisted is compensated with a revoke, or kept for a retry.
  */
-// eslint-disable-next-line max-params -- target, browser identity, organization and abort signal are separate boundary inputs
+// eslint-disable-next-line max-params -- target, browser identity, account, organization and abort signal are boundary inputs
 export function signInUtsOrg(
   target: UtsTarget,
   identity: Parameters<typeof authorize>[1],
+  accountId: string,
   organizationId: string,
   signal: AbortSignal
 ): Promise<UtsOrgSessionStatus> {
   return navigator.locks.request(utsOrgSessionStore(target.environment), { signal }, async () => {
-    if ((await readOrgSession(target.environment, organizationId)) !== undefined) {
-      return checkOrgGrant(target, organizationId, signal);
+    if ((await readOrgSession(target.environment, accountId, organizationId)) !== undefined) {
+      return checkOrgGrant(target, accountId, organizationId, signal);
     }
     try {
       const keys = await generateDeviceKey();
@@ -123,23 +160,44 @@ export function signInUtsOrg(
         organizationId,
         scopes: EXTENSION_ORG_AGENT_SCOPES,
       });
-      if (minted.refreshToken === undefined) {
+      const { refreshToken } = minted;
+      if (refreshToken === undefined) {
         throw new UtsAuthError('issuer');
       }
-      await writeOrgSession(
-        target.environment,
-        organizationId,
-        {
-          account: { grantId: minted.account.grantId, subject: minted.account.subject },
-          keys,
-          kind: 'active',
-          organizationId,
-          refreshToken: minted.refreshToken,
-        },
-        signal
-      );
+      try {
+        await writeOrgSession(
+          target.environment,
+          { accountId, organizationId },
+          {
+            account: { grantId: minted.account.grantId, subject: minted.account.subject },
+            keys,
+            kind: 'active',
+            organizationId,
+            refreshToken,
+          },
+          signal
+        );
+      } catch {
+        try {
+          await revokeGrant(target, refreshToken);
+          await clearOrgGrant(target, accountId, organizationId);
+        } catch {
+          await writeOrgSession(
+            target.environment,
+            { accountId, organizationId },
+            {
+              accountId,
+              grantId: minted.account.grantId,
+              kind: 'revoking',
+              organizationId,
+              refreshToken,
+            }
+          );
+        }
+        return { kind: 'signedOut' };
+      }
       for (const [scope, token] of minted.tokens) {
-        orgTokens.set(cacheKey(target, organizationId, scope), {
+        orgTokens.set(cacheKey(target, accountId, organizationId, scope), {
           expiresAt: token.expiresAt,
           grantId: minted.account.grantId,
           token: token.token,
@@ -159,24 +217,26 @@ export function signInUtsOrg(
 }
 
 /** One organization-scoped access token for one receiver, from the stored organization grant. */
-// eslint-disable-next-line max-params -- target, organization, scope, expected account and abort signal are separate inputs
+// eslint-disable-next-line max-params -- target, account, organization, scope, expected grant and abort signal are separate inputs
 export function utsOrgAccessToken(
   target: UtsTarget,
+  accountId: string,
   organizationId: string,
   scope: ExtensionUtsScope,
   expected: UtsAccount,
   signal: AbortSignal
 ): Promise<string> {
   return navigator.locks.request(utsOrgSessionStore(target.environment), { signal }, async () => {
-    const current = await readOrgSession(target.environment, organizationId);
+    const current = await readOrgSession(target.environment, accountId, organizationId);
     if (
       current === undefined ||
+      current.kind !== 'active' ||
       current.account.grantId !== expected.grantId ||
       current.account.subject !== expected.subject
     ) {
       throw new UtsAuthError('expired');
     }
-    const cached = orgTokens.get(cacheKey(target, organizationId, scope));
+    const cached = orgTokens.get(cacheKey(target, accountId, organizationId, scope));
     if (
       cached !== undefined &&
       cached.grantId === expected.grantId &&
@@ -184,34 +244,54 @@ export function utsOrgAccessToken(
     ) {
       return cached.token;
     }
-    const minted = await mintTokens(target, current.keys, {
-      fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
-      organizationId,
-      scopes: [scope],
-    });
-    if (
-      minted.account.grantId !== expected.grantId ||
-      minted.account.subject !== expected.subject
-    ) {
-      throw new UtsAuthError('issuer');
-    }
-    const token = minted.tokens.get(scope);
-    if (token === undefined) {
-      throw new UtsAuthError('issuer');
-    }
-    if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
-      await writeOrgSession(
-        target.environment,
+    try {
+      const minted = await mintTokens(target, current.keys, {
+        fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
         organizationId,
-        { ...current, refreshToken: minted.refreshToken },
-        signal
-      );
+        scopes: [scope],
+      });
+      if (
+        minted.account.grantId !== expected.grantId ||
+        minted.account.subject !== expected.subject
+      ) {
+        throw new UtsAuthError('issuer');
+      }
+      const token = minted.tokens.get(scope);
+      if (token === undefined) {
+        throw new UtsAuthError('issuer');
+      }
+      if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
+        await writeOrgSession(
+          target.environment,
+          { accountId, organizationId },
+          { ...current, refreshToken: minted.refreshToken },
+          signal
+        );
+      }
+      orgTokens.set(cacheKey(target, accountId, organizationId, scope), {
+        expiresAt: token.expiresAt,
+        grantId: expected.grantId,
+        token: token.token,
+      });
+      return token.token;
+    } catch (error) {
+      if (error instanceof UtsAuthError && error.reason === 'expired') {
+        await clearOrgGrant(target, accountId, organizationId);
+      }
+      throw error;
     }
-    orgTokens.set(cacheKey(target, organizationId, scope), {
-      expiresAt: token.expiresAt,
-      grantId: expected.grantId,
-      token: token.token,
-    });
-    return token.token;
   });
+}
+
+/** Retires every organization grant of an account at sign-out or an account switch. */
+export async function clearUtsOrgSessions(
+  target: UtsTarget,
+  accountId: string | null
+): Promise<void> {
+  if (accountId === null) {
+    return;
+  }
+  const records = await listOrgSessions(target.environment, accountId);
+  await Promise.allSettled(records.map(record => revokeGrant(target, record.refreshToken)));
+  await clearOrgSessions(target.environment, accountId);
 }

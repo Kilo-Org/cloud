@@ -3,8 +3,9 @@ import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
- * One environment's organization grants. Each selected organization has its own record under its
- * own id, so two organizations never share a device key, refresh credential or cached token.
+ * One environment's organization grants. Each grant is keyed by the account that authorized it
+ * and the organization id, so two accounts or two organizations never share a device key,
+ * refresh credential or cached token.
  */
 export function utsOrgSessionStore(environment: UtsEnvironment): string {
   return `kilo-uts-org-${environment}`;
@@ -17,16 +18,48 @@ const keysSchema = z.object({
   publicKey: z.instanceof(CryptoKey).refine(key => key.type === 'public'),
 });
 
-const recordSchema = z.object({
-  account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
-  keys: z.unknown(),
-  kind: z.literal('active'),
-  organizationId: z.uuid(),
-  refreshToken: FirstPartyRefreshTokenSchema,
-});
+const recordSchema = z.discriminatedUnion('kind', [
+  z.object({
+    account: z.object({ grantId: z.uuid(), subject: z.string().min(1) }),
+    keys: z.unknown(),
+    kind: z.literal('active'),
+    organizationId: z.uuid(),
+    refreshToken: FirstPartyRefreshTokenSchema,
+  }),
+  z.object({
+    accountId: z.string().min(1),
+    grantId: z.uuid().nullable().optional(),
+    kind: z.literal('revoking'),
+    organizationId: z.uuid(),
+    refreshToken: FirstPartyRefreshTokenSchema,
+  }),
+]);
 
 type StoredRecord = z.infer<typeof recordSchema>;
-export type OrgSessionRecord = Omit<StoredRecord, 'keys'> & { keys: CryptoKeyPair };
+export type OrgSessionRecord =
+  | (Omit<Extract<StoredRecord, { kind: 'active' }>, 'keys'> & { keys: CryptoKeyPair })
+  | Extract<StoredRecord, { kind: 'revoking' }>;
+
+export function orgRecordKey(accountId: string, organizationId: string): string {
+  return `${accountId}:${organizationId}`;
+}
+
+const changes = new Map<UtsEnvironment, BroadcastChannel>();
+
+export function orgSessionChanges(environment: UtsEnvironment): BroadcastChannel {
+  const existing = changes.get(environment);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const channel = new BroadcastChannel(utsOrgSessionStore(environment));
+  changes.set(environment, channel);
+  return channel;
+}
+
+function notify(environment: UtsEnvironment): void {
+  // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin
+  orgSessionChanges(environment).postMessage('changed');
+}
 
 function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
@@ -55,14 +88,26 @@ function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   return promise;
 }
 
+function parsedRecord(stored: unknown): OrgSessionRecord | undefined {
+  if (stored === undefined) {
+    return undefined;
+  }
+  const parsed = recordSchema.parse(stored);
+  return parsed.kind === 'revoking' ? parsed : { ...parsed, keys: keysSchema.parse(parsed.keys) };
+}
+
 export async function readOrgSession(
   environment: UtsEnvironment,
+  accountId: string,
   organizationId: string
 ): Promise<OrgSessionRecord | undefined> {
   const database = await openStore(environment);
   try {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-    const request = database.transaction(objectStore).objectStore(objectStore).get(organizationId);
+    const request = database
+      .transaction(objectStore)
+      .objectStore(objectStore)
+      .get(orgRecordKey(accountId, organizationId));
     request.addEventListener(
       'success',
       () => {
@@ -77,21 +122,29 @@ export async function readOrgSession(
       },
       { once: true }
     );
-    const stored = await promise;
-    if (stored === undefined) {
-      return;
+    const record = parsedRecord(await promise);
+    if (
+      record === undefined ||
+      record.organizationId !== organizationId ||
+      (record.kind === 'active' && record.account.subject !== accountId)
+    ) {
+      return undefined;
     }
-    const parsed = recordSchema.parse(stored);
-    return { ...parsed, keys: keysSchema.parse(parsed.keys) };
+    return record;
   } finally {
     database.close();
   }
 }
 
-// eslint-disable-next-line max-params -- environment, organization, record and abort signal are separate inputs
+export interface OrgRecordIdentity {
+  readonly accountId: string;
+  readonly organizationId: string;
+}
+
+// eslint-disable-next-line max-params -- identity, record and abort signal are separate inputs
 export async function writeOrgSession(
   environment: UtsEnvironment,
-  organizationId: string,
+  identity: OrgRecordIdentity,
   record?: OrgSessionRecord,
   signal?: AbortSignal
 ): Promise<void> {
@@ -116,13 +169,131 @@ export async function writeOrgSession(
       { once: true }
     );
     const store = transaction.objectStore(objectStore);
+    const key = orgRecordKey(identity.accountId, identity.organizationId);
     if (checked === undefined) {
-      store.delete(organizationId);
+      store.delete(key);
     } else {
-      store.put(checked, organizationId);
+      store.put(checked, key);
     }
     await promise;
   } finally {
     database.close();
   }
+  /* A rotation is not a state change; only a cleared grant re-prompts the panel. */
+  if (record === undefined) {
+    notify(environment);
+  }
+}
+
+/** Every organization grant of one account, for a remote retirement before deletion. */
+export async function listOrgSessions(
+  environment: UtsEnvironment,
+  accountId: string
+): Promise<readonly OrgSessionRecord[]> {
+  const database = await openStore(environment);
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<unknown[]>();
+    const transaction = database.transaction(objectStore);
+    const request = transaction.objectStore(objectStore).getAll();
+    transaction.addEventListener(
+      'complete',
+      () => {
+        resolve(request.result);
+      },
+      { once: true }
+    );
+    transaction.addEventListener(
+      'error',
+      () => {
+        reject(transaction.error);
+      },
+      { once: true }
+    );
+    const records = await promise;
+    return records.flatMap(value => {
+      const parsed = parsedRecord(value);
+      if (parsed === undefined) {
+        return [];
+      }
+      const subject = parsed.kind === 'active' ? parsed.account.subject : parsed.accountId;
+      return subject === accountId ? [parsed] : [];
+    });
+  } finally {
+    database.close();
+  }
+}
+
+/** Removes every organization grant of one account, for sign-out or an account switch. */
+export async function clearOrgSessions(
+  environment: UtsEnvironment,
+  accountId: string | null
+): Promise<void> {
+  if (accountId === null) {
+    return;
+  }
+  const database = await openStore(environment);
+  try {
+    const { promise, resolve, reject } = Promise.withResolvers<{
+      keys: IDBValidKey[];
+      values: unknown[];
+    }>();
+    const transaction = database.transaction(objectStore, 'readwrite');
+    const store = transaction.objectStore(objectStore);
+    const keysRequest = store.getAllKeys();
+    const valuesRequest = store.getAll();
+    transaction.addEventListener(
+      'complete',
+      () => {
+        resolve({ keys: keysRequest.result, values: valuesRequest.result });
+      },
+      { once: true }
+    );
+    transaction.addEventListener(
+      'error',
+      () => {
+        reject(transaction.error);
+      },
+      { once: true }
+    );
+    const { keys, values } = await promise;
+    const removing: IDBValidKey[] = [];
+    for (const [index, key] of keys.entries()) {
+      const record = recordSchema.safeParse(values[index]);
+      if (record.success) {
+        const owned =
+          record.data.kind === 'active'
+            ? record.data.account.subject === accountId
+            : record.data.accountId === accountId;
+        if (owned) {
+          removing.push(key);
+        }
+      }
+    }
+    if (removing.length === 0) {
+      return;
+    }
+    const deletion = Promise.withResolvers<void>();
+    const deleteTransaction = database.transaction(objectStore, 'readwrite');
+    deleteTransaction.addEventListener(
+      'complete',
+      () => {
+        deletion.resolve();
+      },
+      { once: true }
+    );
+    deleteTransaction.addEventListener(
+      'abort',
+      () => {
+        deletion.reject(deleteTransaction.error);
+      },
+      { once: true }
+    );
+    for (const key of removing) {
+      deleteTransaction.objectStore(objectStore).delete(key);
+    }
+    await deletion.promise;
+  } finally {
+    database.close();
+  }
+  notify(environment);
 }

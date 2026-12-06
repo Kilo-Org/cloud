@@ -30,11 +30,35 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
        */
       const retired = await Promise.resolve(
         storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY)
-      ).catch(() => null);
-      if (retired !== null && retired !== undefined) {
-        await Promise.resolve(storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true)).catch(() => {});
+      ).then(
+        value => value,
+        () => 'unreadable' as const
+      );
+      if (retired === 'unreadable') {
+        if (active.current) {
+          setEntry({ kind: 'unreadable' });
+        }
+        return;
       }
-      await Promise.resolve(storage.removeItem(RETIRED_AUTH_STORAGE_KEY)).catch(() => {});
+      if (retired !== null && retired !== undefined) {
+        try {
+          await Promise.resolve(storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true));
+        } catch {
+          /* Without a durable fence the old account cannot be told apart: refuse to admit. */
+          if (active.current) {
+            setEntry({ kind: 'unreadable' });
+          }
+          return;
+        }
+      }
+      try {
+        await Promise.resolve(storage.removeItem(RETIRED_AUTH_STORAGE_KEY));
+      } catch {
+        if (active.current) {
+          setEntry({ kind: 'unreadable' });
+        }
+        return;
+      }
       const session = await readSession(target.environment).then(
         (stored): boolean | 'unreadable' => stored !== undefined,
         (): 'unreadable' => 'unreadable'

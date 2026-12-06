@@ -346,7 +346,7 @@ const fixtureAccessToken = (origin: string, scope: string): string => {
     JSON.stringify({
       aud: scope.slice(0, scope.indexOf(':')),
       client_id: 'kilo-extension',
-      env: 'production',
+      env: 'development',
       exp: now + 3600,
       iat: now,
       iss: origin,
@@ -672,7 +672,7 @@ const seedFirefoxAuth = async (driver: WebDriver): Promise<void> => {
         'verify',
       ]);
       const opened = Promise.withResolvers<IDBDatabase>();
-      const request = indexedDB.open('kilo-uts-account-production', 1);
+      const request = indexedDB.open('kilo-uts-account-development', 1);
       request.addEventListener(
         'upgradeneeded',
         () => {
@@ -917,11 +917,18 @@ const waitForStoredFirefoxConversationText = async (
           ).browser;
 
           browserApi?.storage?.local
-            ?.get(['kiloAgentConversation', 'kiloAgentConversations'])
+            ?.get([
+              'kiloAgentConversation',
+              'kiloAgentConversations',
+              'kiloAgentConversations:user-1',
+            ])
             .then(items => {
               done(
                 JSON.stringify({
-                  conversations: items['kiloAgentConversations'] ?? null,
+                  conversations:
+                    items['kiloAgentConversations'] ??
+                    items['kiloAgentConversations:user-1'] ??
+                    null,
                   legacyConversation: items['kiloAgentConversation'] ?? null,
                 }).includes(expectedText)
               );
@@ -3314,11 +3321,14 @@ const scenarios: FirefoxScenario[] = [
           await waitUntil(
             session.driver,
             async () => {
-              const stored = await readFirefoxStorage(session.driver, ['kiloAgentConversations']);
+              const stored = await readFirefoxStorage(session.driver, [
+                'kiloAgentConversations',
+                'kiloAgentConversations:user-1',
+              ]);
 
-              return JSON.stringify(stored['kiloAgentConversations'] ?? null).includes(
-                '"selectedTabId"'
-              );
+              return JSON.stringify(
+                stored['kiloAgentConversations'] ?? stored['kiloAgentConversations:user-1'] ?? null
+              ).includes('"selectedTabId"');
             },
             'Timed out waiting for the panel to persist its conversation target'
           );

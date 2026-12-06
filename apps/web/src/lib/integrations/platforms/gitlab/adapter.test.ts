@@ -53,6 +53,7 @@ import {
   revokeProjectAccessToken,
   updateProjectWebhook,
   fetchMRInlineComments,
+  setCommitStatus,
   GITLAB_LISTING_TIMEOUT_MS,
   GITLAB_REQUEST_TIMEOUT_MS,
   GITLAB_ACCESS_LEVELS,
@@ -1925,6 +1926,76 @@ describe('provider failure content', () => {
       projectId: 123,
       mrIid: 7,
     });
+  });
+});
+
+describe('setCommitStatus', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  it('returns set for an applied status', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, text: async () => '{}' });
+
+    await expect(
+      setCommitStatus('test-token', 123, 'abc123def456', 'running', { description: 'in progress' })
+    ).resolves.toBe('set');
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v4/projects/123/statuses/abc123def456'),
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[setCommitStatus] Set commit status', {
+      projectId: 123,
+      sha: 'abc123de',
+      state: 'running',
+      description: 'in progress',
+    });
+  });
+
+  it('accepts a repeated running state that GitLab refuses to transition', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({
+          message:
+            'Cannot transition status via :run from :running (Reason(s): Status cannot transition via "run")',
+        }),
+    });
+
+    await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).resolves.toBe(
+      'already-running'
+    );
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Commit status already running',
+      { projectId: 123, sha: 'abc123de', state: 'running' }
+    );
+  });
+
+  it('still fails a running 400 that is not the duplicate transition', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({ message: 'State is missing' }),
+    });
+
+    await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).rejects.toThrow(
+      'GitLab set commit status failed: 400'
+    );
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 400,
+        message: 'State is missing',
+        projectId: 123,
+        sha: 'abc123de',
+        state: 'running',
+      }
+    );
   });
 });
 

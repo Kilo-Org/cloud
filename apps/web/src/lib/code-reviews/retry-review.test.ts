@@ -128,7 +128,7 @@ beforeEach(() => {
     metadata: null,
   } as never);
   mockedCreateCheckRun.mockResolvedValue(990);
-  mockedSetCommitStatus.mockResolvedValue(undefined);
+  mockedSetCommitStatus.mockResolvedValue('set');
   mockedGitLabProjectToken.mockResolvedValue('project-token');
   mockedGitLabToken.mockResolvedValue('group-token');
   mockedGetAgentConfig.mockResolvedValue({

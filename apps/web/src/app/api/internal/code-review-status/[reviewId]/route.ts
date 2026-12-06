@@ -1254,7 +1254,14 @@ async function updatePRGateCheck(
       }
     );
   } else if (platform === PLATFORM.GITLAB) {
-    // GitLab: update commit status
+    // GitLab: update commit status. GitLab cannot apply a second 'running'
+    // status: its run event only moves pending -> running, and a repeated post
+    // answers 400. The orchestrator sends a running callback before session
+    // preparation and again after it to record the session, so the later
+    // callback finds the review already running and only adds metadata. The
+    // commit status was set by the first.
+    if (reviewStatus === 'running' && review.status === 'running') return;
+
     const instanceUrl = getGitLabInstanceUrl(integration);
     const projectId = review.platform_project_id;
     const accessToken =
@@ -1263,7 +1270,7 @@ async function updatePRGateCheck(
 
     const state = mapStatusToGitLabState(reviewStatus, gateResult);
 
-    await setCommitStatus(
+    const outcome = await setCommitStatus(
       accessToken,
       projectId ?? review.repo_full_name,
       review.head_sha,
@@ -1282,7 +1289,7 @@ async function updatePRGateCheck(
 
     logExceptInTest(
       `[code-review-status] Updated commit status for GitLab MR ${review.repo_full_name}!${review.pr_number}`,
-      { state }
+      { state, outcome }
     );
   }
 }

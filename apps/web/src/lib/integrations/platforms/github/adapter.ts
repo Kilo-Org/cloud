@@ -27,6 +27,8 @@ import {
 import { assertGitHubInstallationDeletable } from './protected-installation';
 import { gitHubEgressFetchForInstallation } from './egress';
 import { createGitHubOctokit } from './octokit';
+import { fetchGitHubBranchRefSha } from './branch-ref';
+import { encodeGitHubPath } from './safe-paths';
 
 export type { GitHubAppType } from './app-selector';
 
@@ -1168,12 +1170,12 @@ export async function fetchGitHubRootTextFileAtRef(params: {
 }): Promise<string | null> {
   const { token, owner, repo, path, ref } = params;
   const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
 
   try {
-    const { data } = await octokit.repos.getContent({
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
       owner,
       repo,
-      path,
       ref,
       request: { signal: AbortSignal.timeout(10_000) },
     });
@@ -1220,13 +1222,13 @@ export async function fetchGitHubRepositoryDefaultBranchSha(params: {
 }): Promise<string> {
   const branch = await fetchGitHubRepositoryDefaultBranch(params);
   const octokit = createGitHubOctokit({ auth: params.token, egress: params.egress });
-  const { data } = await octokit.git.getRef({
+  return fetchGitHubBranchRefSha({
+    octokit,
     owner: params.owner,
     repo: params.repo,
-    ref: `heads/${branch}`,
-    request: { signal: AbortSignal.timeout(10_000) },
+    branch,
+    signal: AbortSignal.timeout(10_000),
   });
-  return data.object.sha;
 }
 
 export async function fetchGitHubRepositorySize(params: {
@@ -1258,11 +1260,12 @@ export async function createGitHubBranch(params: {
 }): Promise<void> {
   const { token, owner, repo, branchName, baseBranch } = params;
   const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
-  const { data: baseRef } = await octokit.git.getRef({
+  const baseSha = await fetchGitHubBranchRefSha({
+    octokit,
     owner,
     repo,
-    ref: `heads/${baseBranch}`,
-    request: { signal: AbortSignal.timeout(10_000) },
+    branch: baseBranch,
+    signal: AbortSignal.timeout(10_000),
   });
 
   try {
@@ -1270,7 +1273,7 @@ export async function createGitHubBranch(params: {
       owner,
       repo,
       ref: `refs/heads/${branchName}`,
-      sha: baseRef.object.sha,
+      sha: baseSha,
       request: { signal: AbortSignal.timeout(10_000) },
     });
   } catch (error) {
@@ -1298,13 +1301,13 @@ export async function createOrUpdateGitHubRootTextFile(params: {
 }): Promise<void> {
   const { token, owner, repo, path, branch, message, content } = params;
   const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
   let sha: string | undefined;
 
   try {
-    const { data } = await octokit.repos.getContent({
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
       owner,
       repo,
-      path,
       ref: branch,
       request: { signal: AbortSignal.timeout(10_000) },
     });
@@ -1327,10 +1330,9 @@ export async function createOrUpdateGitHubRootTextFile(params: {
     }
   }
 
-  await octokit.repos.createOrUpdateFileContents({
+  await octokit.request(`PUT /repos/{owner}/{repo}/contents/${encodedPath}`, {
     owner,
     repo,
-    path,
     branch,
     message,
     content: Buffer.from(content, 'utf8').toString('base64'),

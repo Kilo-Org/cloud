@@ -8,21 +8,31 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { COUNT_CASE_RESULTS_BY_LANE_SQL, completePaidCaseStatements } from './db';
+import { COUNT_CASE_RESULTS_BY_LANE_SQL } from './db';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL,
   CLOSE_ORPHANED_SETTLED_PAYERS_SQL,
   CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL,
+  COMPLETE_SETTLED_SCHEDULER_RUN_SQL,
+  LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL,
+  settledMissingSettlementId,
 } from './paid-case-store';
-import { dispatchScheduler, finalizeRunIfComplete, getRunState } from './run';
+import {
+  acceptContainerCaseResult,
+  computeEngineIdentity,
+  dispatchScheduler,
+  finalizeRunIfComplete,
+  getRunState,
+  processJob,
+} from './run';
 import {
   SCHEDULER_SETTLED_RUNS_SQL,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SETTLED_INCOMPLETE_LANE_FAILURE_SQL,
 } from './scheduler';
 
-const ENGINE = 'engine-test';
+const ENGINE = computeEngineIdentity('decider', 'efficient');
 const NOW = '2026-12-05T15:25:22.795Z';
 const RUN_ID = 'frontier-decider-2026-12-05T15-25-22-795Z-55751fe3';
 const MODELS = ['vendor/complete', 'vendor/missing', 'vendor/dead'];
@@ -335,6 +345,63 @@ function billingRows(): { requests: unknown[]; usage: unknown[] } {
   };
 }
 
+function insertExecution(input: {
+  runId: string;
+  model: string;
+  caseId: string;
+  token: string;
+}): void {
+  sqlite
+    .prepare(
+      `INSERT INTO scheduler_executions (
+        run_id, model, variant, rep, case_id, token, started_at, prompt_revision
+      ) VALUES (?, ?, '', 0, ?, ?, 0, ?)`
+    )
+    .run(input.runId, input.model, input.caseId, input.token, ACTIVE_MEASUREMENT_REVISION);
+}
+
+function insertPendingOutput(input: {
+  runId: string;
+  model: string;
+  caseId: string;
+  payload: Record<string, unknown>;
+}): void {
+  sqlite
+    .prepare(
+      `INSERT INTO pending_decider_outputs (
+        run_id, model, variant, case_id, rep, payload, prompt_revision
+      ) VALUES (?, ?, '', ?, 0, ?, ?)`
+    )
+    .run(
+      input.runId,
+      input.model,
+      input.caseId,
+      JSON.stringify(input.payload),
+      ACTIVE_MEASUREMENT_REVISION
+    );
+}
+
+function pendingRows(runId: string): unknown[] {
+  return sqlite
+    .prepare(
+      `SELECT model, case_id FROM pending_decider_outputs WHERE run_id = ? ORDER BY model, case_id`
+    )
+    .all(runId);
+}
+
+function caseResult(
+  runId: string,
+  model: string,
+  caseId: string
+): Record<string, unknown> | undefined {
+  return sqlite
+    .prepare(
+      `SELECT score, error, timed_out, exit_code FROM case_results
+      WHERE run_id = ? AND model = ? AND variant = '' AND rep = 0 AND case_id = ?`
+    )
+    .get(runId, model, caseId);
+}
+
 function profile(model: string): Record<string, unknown> | undefined {
   return sqlite
     .prepare(
@@ -530,62 +597,66 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(runStatus(runId)).toBe('running');
   });
 
-  it('closes this run’s orphaned paid generation without touching billing or foreign claims', async () => {
-    const runId = insertRun({ models: ['vendor/complete', 'vendor/missing'] });
-    insertChunk(runId, 'vendor/complete', 0, ['case-a'], 'completed');
-    insertChunk(runId, 'vendor/complete', 1, ['case-b'], 'completed');
-    insertCaseResult(runId, 'vendor/complete', 'case-a');
-    insertCaseResult(runId, 'vendor/complete', 'case-b');
-    insertChunk(runId, 'vendor/missing', 0, ['case-a'], 'completed');
-    insertChunk(runId, 'vendor/missing', 1, ['case-b'], 'completed');
-    insertCaseResult(runId, 'vendor/missing', 'case-a');
+  it('closes this run’s orphaned paid generation and grades its late output through recovery', async () => {
+    const cases = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION);
+    const caseIds = cases.map(benchCase => benchCase.id);
+    const benchCase = cases.find(candidate => {
+      if ('probe' in candidate || candidate.check.kind !== 'exact') return false;
+      return (
+        candidate.requiredToolCalls === undefined && candidate.id !== 'supp-agent-term-pwd-base'
+      );
+    });
+    if (!benchCase || benchCase.check.kind !== 'exact') throw new Error('need an exact case');
+    const runId = insertRun({ models: ['vendor/late'] });
+    insertChunk(runId, 'vendor/late', 0, caseIds, 'completed');
+    for (const caseId of caseIds) {
+      if (caseId !== benchCase.id) insertCaseResult(runId, 'vendor/late', caseId);
+    }
     insertCaseRun({
-      model: 'vendor/missing',
-      caseId: 'case-b',
+      model: 'vendor/late',
+      caseId: benchCase.id,
       generation: 7,
       executorRunId: runId,
       executorToken: 'tok-1',
     });
     insertCaseRun({
-      model: 'vendor/complete',
-      caseId: 'case-a',
+      model: 'vendor/other',
+      caseId: 'case-z',
       generation: 1,
       executorRunId: 'other-run',
       executorToken: 'tok-other',
     });
-    insertPayer({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
+    insertExecution({ runId, model: 'vendor/late', caseId: benchCase.id, token: 'tok-1' });
+    insertPayer({ model: 'vendor/late', caseId: benchCase.id, generation: 7 });
     insertRequest();
-    insertRequestCase({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
-    insertModelRequest({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
-    insertAttemptUsage({ model: 'vendor/missing', caseId: 'case-b', generation: 7 });
+    insertRequestCase({ model: 'vendor/late', caseId: benchCase.id, generation: 7 });
+    insertModelRequest({ model: 'vendor/late', caseId: benchCase.id, generation: 7 });
+    insertAttemptUsage({ model: 'vendor/late', caseId: benchCase.id, generation: 7 });
     const before = billingRows();
 
     await dispatchScheduler(env);
 
-    expect(caseRun('vendor/missing', 'case-b')).toMatchObject({
+    expect(caseRun('vendor/late', benchCase.id)).toMatchObject({
       status: 'failed',
       generation: 7,
       executor_run_id: runId,
       executor_token: 'tok-1',
       result_usable: 0,
-      settlement_id: `settled-missing:${runId}`,
+      settlement_id: settledMissingSettlementId(runId),
       failure_reason: 'Settled benchmark run ended without a graded case result.',
     });
     // Another run's claim on a different case is untouched.
-    expect(caseRun('vendor/complete', 'case-a')).toMatchObject({
+    expect(caseRun('vendor/other', 'case-z')).toMatchObject({
       status: 'running',
       executor_run_id: 'other-run',
     });
     expect(
-      sqlite
-        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/missing'`)
-        .get()
+      sqlite.prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/late'`).get()
     ).toEqual({ status: 'closed' });
     expect(
       sqlite
         .prepare(
-          `SELECT status, reason FROM paid_benchmark_request_cases
-          WHERE model = 'vendor/missing'`
+          `SELECT status, reason FROM paid_benchmark_request_cases WHERE model = 'vendor/late'`
         )
         .get()
     ).toEqual({
@@ -598,23 +669,57 @@ describe('settled scheduler lanes missing case results (production migrations)',
       { event: 'benchmark_settled_orphaned_case_runs_closed', runId, closed: 1 },
     ]);
 
-    // Late recoverable output still grades into the terminal generation.
-    await env.BENCH_DB.batch(
-      completePaidCaseStatements(env.BENCH_DB, {
-        key: {
-          engineIdentity: ENGINE,
-          model: 'vendor/missing',
-          variant: '',
-          rep: 0,
-          caseId: 'case-b',
+    // The real container callback stores durable output and queues the recovery job.
+    const accepted = await acceptContainerCaseResult(env, {
+      execution: {
+        runId,
+        model: 'vendor/late',
+        variant: '',
+        rep: 0,
+        caseId: benchCase.id,
+        token: 'tok-1',
+      },
+      outcome: {
+        kind: 'completed',
+        response: {
+          exitCode: 0,
+          durationMs: 5,
+          stdoutLines: [
+            JSON.stringify({
+              type: 'text',
+              part: { text: benchCase.check.value, time: { end: 1 } },
+            }),
+          ],
+          stderrTail: '',
         },
-        generation: { runId, token: 'tok-1', generation: 7 },
-        resultUsable: true,
-        settlementId: 'late-grade',
-      })
-    );
-    expect(caseRun('vendor/missing', 'case-b')).toMatchObject({
+      },
+    });
+    expect(accepted).toBe(true);
+    expect(pendingRows(runId)).toEqual([{ model: 'vendor/late', case_id: benchCase.id }]);
+
+    await processJob(env, {
+      runId,
+      kind: 'decider',
+      model: 'vendor/late',
+      rep: 0,
+      caseIds: [benchCase.id],
+      recoverOutput: true,
+    });
+
+    // The recovery job graded the late output into the closed generation.
+    expect(caseResult(runId, 'vendor/late', benchCase.id)).toMatchObject({
+      score: 1,
+      error: null,
+      timed_out: 0,
+      exit_code: 0,
+    });
+    expect(pendingRows(runId)).toEqual([]);
+    expect(caseRun('vendor/late', benchCase.id)).toMatchObject({
       status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+      executor_run_id: runId,
+      executor_token: 'tok-1',
+      generation: 7,
       result_usable: 1,
     });
   });
@@ -682,6 +787,211 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(emitted('benchmark_settled_lane_missing_results')).toEqual([]);
   });
 
+  it('leaves a recoverable pending generation to recovery instead of closing it', async () => {
+    const runId = insertRun({ models: ['vendor/recoverable'] });
+    insertChunk(runId, 'vendor/recoverable', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/recoverable', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/recoverable', 'case-a');
+    insertCaseRun({
+      model: 'vendor/recoverable',
+      caseId: 'case-b',
+      generation: 2,
+      executorRunId: runId,
+      executorToken: 'tok-pending',
+    });
+    insertPendingOutput({
+      runId,
+      model: 'vendor/recoverable',
+      caseId: 'case-b',
+      payload: {
+        result: {
+          text: '',
+          exitCode: 0,
+          durationMs: 1,
+          costUsd: 0,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          eventCount: 0,
+          lastEventTypes: [],
+          timedOut: false,
+          stderrTail: '',
+        },
+        retried: false,
+      },
+    });
+    insertPayer({ model: 'vendor/recoverable', caseId: 'case-b', generation: 2 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/recoverable', caseId: 'case-b', generation: 2 });
+
+    await dispatchScheduler(env);
+
+    // Recovery owns this generation: it stays open for its late grade.
+    expect(caseRun('vendor/recoverable', 'case-b')).toMatchObject({
+      status: 'running',
+      executor_run_id: runId,
+      result_usable: 0,
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/recoverable'`)
+        .get()
+    ).toEqual({ status: 'eligible' });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/recoverable'`
+        )
+        .get()
+    ).toEqual({ status: 'queued' });
+    expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([]);
+    // A recoverable generation never blocks completion; recovery grades it afterwards.
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('closes a pending generation recovery can never grade', async () => {
+    const runId = insertRun({ models: ['vendor/unrecoverable'] });
+    insertChunk(runId, 'vendor/unrecoverable', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/unrecoverable', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/unrecoverable', 'case-a');
+    insertCaseRun({
+      model: 'vendor/unrecoverable',
+      caseId: 'case-b',
+      generation: 2,
+      executorRunId: runId,
+      executorToken: 'tok-dead-pending',
+    });
+    insertPendingOutput({
+      runId,
+      model: 'vendor/unrecoverable',
+      caseId: 'case-b',
+      payload: {
+        result: {
+          text: '',
+          exitCode: 0,
+          durationMs: 1,
+          costUsd: 0,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          eventCount: 0,
+          lastEventTypes: [],
+          timedOut: false,
+          unavailableModelId: 'vendor/unrecoverable',
+          stderrTail: '',
+        },
+        retried: false,
+      },
+    });
+    insertPayer({ model: 'vendor/unrecoverable', caseId: 'case-b', generation: 2 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/unrecoverable', caseId: 'case-b', generation: 2 });
+
+    await dispatchScheduler(env);
+
+    // A result naming an exact unavailable model is never gradeable, so it must not strand
+    // the case: the close still terminalizes it.
+    expect(caseRun('vendor/unrecoverable', 'case-b')).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+      result_usable: 0,
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/unrecoverable'`)
+        .get()
+    ).toEqual({ status: 'closed' });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/unrecoverable'`
+        )
+        .get()
+    ).toEqual({ status: 'failed' });
+    expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([
+      { event: 'benchmark_settled_orphaned_case_runs_closed', runId, closed: 1 },
+    ]);
+    expect(runStatus(runId)).toBe('completed');
+  });
+
+  it('defers completion while an unrecoverable orphan generation is still open', async () => {
+    const runId = insertRun({ models: ['vendor/missing', 'vendor/dead'] });
+    insertChunk(runId, 'vendor/missing', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/missing', 1, ['case-b'], 'completed');
+    insertCaseResult(runId, 'vendor/missing', 'case-a');
+    insertLaneFailure(runId, 'vendor/dead', 0, 'ambiguous_execution');
+    insertChunk(runId, 'vendor/dead', 0, ['case-a'], 'failed');
+    insertChunk(runId, 'vendor/dead', 1, ['case-b'], 'queued');
+    insertCaseRun({
+      model: 'vendor/missing',
+      caseId: 'case-b',
+      generation: 3,
+      executorRunId: runId,
+      executorToken: 'tok-race',
+    });
+    // The dead lane's sibling chunk becomes live after the settled snapshot but before the
+    // close batch, exactly like a `startChunk` racing into the finalization window.
+    env.BENCH_DB = hookBeforeBatchContaining(
+      env.BENCH_DB,
+      CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL,
+      () => {
+        sqlite
+          .prepare(
+            `UPDATE scheduler_chunks SET status = 'active', slot = NULL, token = NULL,
+              lease_until = ?
+            WHERE run_id = ? AND model = 'vendor/dead' AND chunk = 1`
+          )
+          .run(Date.now() + 3_600_000, runId);
+      }
+    );
+
+    await dispatchScheduler(env);
+
+    // The close wrote nothing and the run must not complete over the open generation.
+    expect(runStatus(runId)).toBe('running');
+    expect(caseRun('vendor/missing', 'case-b')).toMatchObject({ status: 'running' });
+    expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([]);
+    expect(emitted('benchmark_settled_run_completion_deferred')).toEqual([
+      { event: 'benchmark_settled_run_completion_deferred', runId, purpose: 'platform' },
+    ]);
+
+    // Recovery settles the racing sibling, then the next pass closes and completes.
+    sqlite
+      .prepare(
+        `UPDATE scheduler_chunks SET status = 'failed', lease_until = 0
+        WHERE run_id = ? AND model = 'vendor/dead' AND chunk = 1`
+      )
+      .run(runId);
+
+    await dispatchScheduler(env);
+
+    expect(runStatus(runId)).toBe('completed');
+    expect(caseRun('vendor/missing', 'case-b')).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+      executor_run_id: runId,
+      executor_token: 'tok-race',
+      generation: 3,
+    });
+    expect(emitted('benchmark_settled_orphaned_case_runs_closed')).toEqual([
+      { event: 'benchmark_settled_orphaned_case_runs_closed', runId, closed: 1 },
+    ]);
+    expect(profile('vendor/missing')).toMatchObject({
+      status: 'failed',
+      failure_class: 'ambiguous_execution',
+    });
+    expect(profile('vendor/dead')).toMatchObject({
+      status: 'failed',
+      failure_class: 'ambiguous_execution',
+    });
+    expect(attempts(runId)).toEqual([
+      { model: 'vendor/dead', outcome: 'failed' },
+      { model: 'vendor/missing', outcome: 'progress' },
+    ]);
+  });
+
   it('plans the settled-lane insert on indexes only', () => {
     const detail = plan(SETTLED_INCOMPLETE_LANE_FAILURE_SQL);
     expect(detail).not.toMatch(/SCAN (scheduler_chunks|chunk)\b/);
@@ -713,11 +1023,30 @@ describe('settled scheduler lanes missing case results (production migrations)',
       expect(closeDetail).not.toMatch(/SCAN (paid_benchmark_request_cases|request_case)\b/);
       expect(closeDetail).not.toMatch(/SCAN (scheduler_chunks|chunk|failed_chunk)\b/);
       expect(closeDetail).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (pending_decider_outputs|pending)\b/);
       expect(closeDetail).toMatch(/SEARCH case_run USING/);
     }
     expect(plan(CLOSE_ORPHANED_SETTLED_PAYERS_SQL)).toMatch(/SEARCH payer USING/);
     expect(plan(CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL)).toMatch(
       /SEARCH request_case USING (?:COVERING )?INDEX IX_paid_benchmark_request_cases_case/
     );
+  });
+
+  it('plans the orphan read and the guarded completion on indexes only', () => {
+    const orphanRead = plan(LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL);
+    expect(orphanRead).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+    expect(orphanRead).not.toMatch(/SCAN (case_results|result)\b/);
+    expect(orphanRead).not.toMatch(/SCAN (pending_decider_outputs|pending)\b/);
+    expect(orphanRead).toMatch(
+      /SEARCH case_run USING (?:COVERING )?INDEX IX_benchmark_case_runs_executor/
+    );
+
+    const completion = plan(COMPLETE_SETTLED_SCHEDULER_RUN_SQL);
+    expect(completion).not.toMatch(/SCAN (scheduler_chunks|chunk|failed_chunk)\b/);
+    expect(completion).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
+    expect(completion).not.toMatch(/SCAN (benchmark_case_runs|orphan)\b/);
+    expect(completion).not.toMatch(/SCAN (case_results|result)\b/);
+    expect(completion).not.toMatch(/SCAN (pending_decider_outputs|pending)\b/);
+    expect(completion).toMatch(/SEARCH benchmark_runs USING/);
   });
 });

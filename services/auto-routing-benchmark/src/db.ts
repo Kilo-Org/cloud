@@ -60,7 +60,11 @@ import {
 } from './reasoning-effort';
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
-import { platformCoverageStatements, recoverablePendingOutputPayloadSql } from './paid-case-store';
+import {
+  platformCoverageStatements,
+  recoverablePendingOutputPayloadSql,
+  settledMissingSettlementId,
+} from './paid-case-store';
 import { ACTIVE_MEASUREMENT_REVISION } from './measurement-revision';
 import {
   aliasReadinessClearSql,
@@ -1317,7 +1321,9 @@ export async function laneCancelledCaseCounts(
 /**
  * The generation of a case run this run is executing right now, if any. A result written
  * by this run settles exactly that generation; an adopted result (executed by another run)
- * resolves to null and never touches a payer set.
+ * resolves to null and never touches a payer set. A generation this run closed without a
+ * result (`settled-missing:<runId>`) still belongs to it: late recoverable output grades
+ * into the terminal row instead of being dropped.
  */
 export async function readOwnedCaseGeneration(
   db: D1Database,
@@ -1328,9 +1334,18 @@ export async function readOwnedCaseGeneration(
     .prepare(
       `SELECT executor_token, generation FROM benchmark_case_runs
       WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
-        AND executor_run_id = ? AND executor_token IS NOT NULL AND status = 'running'`
+        AND executor_run_id = ? AND executor_token IS NOT NULL
+        AND (status = 'running' OR (status = 'failed' AND settlement_id = ?))`
     )
-    .bind(key.engineIdentity, key.model, key.variant, key.rep, key.caseId, runId)
+    .bind(
+      key.engineIdentity,
+      key.model,
+      key.variant,
+      key.rep,
+      key.caseId,
+      runId,
+      settledMissingSettlementId(runId)
+    )
     .first<{ executor_token: string; generation: number }>();
   if (!row) return null;
   return { runId, token: row.executor_token, generation: row.generation };

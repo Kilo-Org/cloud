@@ -2273,9 +2273,18 @@ export async function readPaidCasePayers(
 }
 
 /**
+ * Settlement marker written on case generations a settled run closes without a graded
+ * result. Shared by the close, the late-output owner read, and the completion gate.
+ */
+export function settledMissingSettlementId(runId: string): string {
+  return `settled-missing:${runId}`;
+}
+
+/**
  * A case generation this run still owns as `running` without a result for the slot: a
  * settled run leaves these behind when a chunk completed after a billed provider stop.
- * Read from the executor index, so only this run's claims are visited.
+ * Read from the executor index, so only this run's claims are visited. A generation whose
+ * durable output can still be graded is not orphaned: recovery owns it.
  */
 export type OrphanedRunningCaseGenerationRow = {
   engine_identity: string;
@@ -2302,6 +2311,14 @@ export const LIST_ORPHANED_RUNNING_CASE_GENERATIONS_SQL = `
         AND result.variant = case_run.variant
         AND result.rep = case_run.rep
         AND result.case_id = case_run.case_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM pending_decider_outputs AS pending
+      WHERE pending.run_id = ?1
+        AND pending.model = case_run.model
+        AND pending.variant = case_run.variant
+        AND pending.rep = case_run.rep
+        AND pending.case_id = case_run.case_id
+        AND ${recoverablePendingOutputPayloadSql('pending')})
 `;
 
 export async function readOrphanedRunningCaseGenerations(
@@ -2363,6 +2380,14 @@ export const CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL = `
           AND result.variant = case_run.variant
           AND result.rep = case_run.rep
           AND result.case_id = case_run.case_id)
+      AND NOT EXISTS (
+        SELECT 1 FROM pending_decider_outputs AS pending
+        WHERE pending.run_id = ?1
+          AND pending.model = case_run.model
+          AND pending.variant = case_run.variant
+          AND pending.rep = case_run.rep
+          AND pending.case_id = case_run.case_id
+          AND ${recoverablePendingOutputPayloadSql('pending')})
   )
     AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
     AND NOT EXISTS (
@@ -2468,6 +2493,63 @@ export function closeOrphanedSettledCaseRunStatements(
       .prepare(CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL)
       .bind(input.runId, at, input.settlementId, targets, input.reason),
   ];
+}
+
+/**
+ * The one completion transition a settled scheduler run may make. It refuses while any
+ * scheduled work could still settle, while recovery still owes a failed chunk's lane death,
+ * or while an unrecoverable generation this run owns is still open — completing then would
+ * strand that generation under a terminal run (a later attempt gets `PaidCaseAttachedError`
+ * and the run refuses cancellation). A generation with recoverable durable output is left
+ * to recovery, which closes it by grading.
+ */
+export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
+  UPDATE benchmark_runs
+  SET status = 'completed', completed_at = ?
+  WHERE id = ? AND status = 'running'
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = benchmark_runs.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = benchmark_runs.id
+        AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS orphan
+      WHERE orphan.executor_run_id = benchmark_runs.id
+        AND orphan.status = 'running'
+        AND orphan.result_usable = 0
+        AND orphan.executor_token IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM case_results AS result
+          WHERE result.run_id = benchmark_runs.id
+            AND result.model = orphan.model
+            AND result.variant = orphan.variant
+            AND result.rep = orphan.rep
+            AND result.case_id = orphan.case_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM pending_decider_outputs AS pending
+          WHERE pending.run_id = benchmark_runs.id
+            AND pending.model = orphan.model
+            AND pending.variant = orphan.variant
+            AND pending.rep = orphan.rep
+            AND pending.case_id = orphan.case_id
+            AND ${recoverablePendingOutputPayloadSql('pending')}
+        )
+    )
+`;
+
+/** Whether {@link COMPLETE_SETTLED_SCHEDULER_RUN_SQL} completed the run. */
+export async function completeSettledSchedulerRun(
+  db: D1Database,
+  runId: string,
+  now: number = Date.now()
+): Promise<boolean> {
+  const result = await db.prepare(COMPLETE_SETTLED_SCHEDULER_RUN_SQL).bind(iso(now), runId).run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 // ---------------------------------------------------------------------------

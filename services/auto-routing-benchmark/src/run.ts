@@ -118,6 +118,7 @@ import {
   cancelPaidCaseStatements,
   claimPaidCaseStatements,
   closeOrphanedSettledCaseRunStatements,
+  completeSettledSchedulerRun,
   paidUnfundedStopOutcome,
   platformCoverageStatements,
   pausePaidUnfundedCaseStatements,
@@ -128,6 +129,7 @@ import {
   readLiveRequestPairStatement,
   readOrphanedRunningCaseGenerations,
   readReusedRequestPairStatement,
+  settledMissingSettlementId,
   failUnreconciledServingPairStatements,
   readPaidBenchmarkRequest,
   readPaidCaseRun,
@@ -4785,12 +4787,13 @@ async function closeOrphanedSettledCaseRuns(
       token: row.executor_token,
     }));
   if (targets.length === 0) return;
-  const settlementId = `settled-missing:${runId}`;
+  const settlementId = settledMissingSettlementId(runId);
   const reason = 'Settled benchmark run ended without a graded case result.';
+  let closed = 0;
   // One batch covers a bounded slice of the run's own slots; each statement seeks by
   // primary key, so a wide run stays a bounded transaction.
   for (let index = 0; index < targets.length; index += 50) {
-    await env.BENCH_DB.batch(
+    const results = await env.BENCH_DB.batch(
       closeOrphanedSettledCaseRunStatements(env.BENCH_DB, {
         runId,
         settlementId,
@@ -4798,14 +4801,48 @@ async function closeOrphanedSettledCaseRuns(
         targets: targets.slice(index, index + 50),
       })
     );
+    closed += results[0]?.meta.changes ?? 0;
   }
+  if (closed > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_settled_orphaned_case_runs_closed',
+        runId,
+        closed,
+      })
+    );
+  }
+}
+
+/**
+ * The completion transition both decider branches use: a scheduler-initialized run completes
+ * only through the guarded SQL (settled work, no unrecorded death, no open unrecoverable
+ * generation), while legacy work keeps its unconditional update. Returns false when the run
+ * must stay open for the settled-run sweep to retry.
+ */
+async function completeSettledDeciderRun(
+  env: Env,
+  runId: string,
+  initialized: boolean,
+  purpose: BenchmarkRunPurpose
+): Promise<boolean> {
+  if (!initialized) {
+    await markRunCompleted(env.BENCH_DB, runId);
+    return true;
+  }
+  if (await completeSettledSchedulerRun(env.BENCH_DB, runId)) return true;
+  const current = await env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?')
+    .bind(runId)
+    .first<{ status: string }>();
+  if (current?.status !== 'running') return true;
   console.warn(
     JSON.stringify({
-      event: 'benchmark_settled_orphaned_case_runs_closed',
+      event: 'benchmark_settled_run_completion_deferred',
       runId,
-      closed: targets.length,
+      purpose,
     })
   );
+  return false;
 }
 
 export async function finalizeRunIfComplete(
@@ -5134,7 +5171,9 @@ export async function finalizeRunIfComplete(
       if (accounting.initialized && deadLanes.length > 0) {
         await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys);
       }
-      await markRunCompleted(env.BENCH_DB, runId);
+      if (!(await completeSettledDeciderRun(env, runId, accounting.initialized, state.purpose))) {
+        return;
+      }
       console.log(
         JSON.stringify({
           event: 'benchmark_paid_run_completed',
@@ -5250,7 +5289,9 @@ export async function finalizeRunIfComplete(
     if (accounting.initialized && deadLanes.length > 0) {
       await closeOrphanedSettledCaseRuns(env, runId, deadLaneKeys);
     }
-    await markRunCompleted(env.BENCH_DB, runId);
+    if (!(await completeSettledDeciderRun(env, runId, accounting.initialized, state.purpose))) {
+      return;
+    }
     console.log(
       JSON.stringify({
         event: 'benchmark_decider_run_completed',

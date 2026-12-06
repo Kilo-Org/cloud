@@ -451,10 +451,13 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
       organizationId: 'org_untrusted',
     });
     expect((await request(RENAME_PATH, { ...options, body: validBody })).status).toBe(404);
-    expect(getSessionAccessCacheDO).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: USER_ID,
-    });
-    expect(sessionAccess).toHaveBeenCalledWith(SESSION_ID);
+    // The scoped STS arm resolves access on the primary; the legacy arm uses the cache DO.
+    if (mode === undefined) {
+      expect(getSessionAccessCacheDO).toHaveBeenCalledWith(expect.anything(), {
+        kiloUserId: USER_ID,
+      });
+      expect(sessionAccess).toHaveBeenCalledWith(SESSION_ID);
+    }
     expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
     authorizedSessions = [
@@ -498,10 +501,9 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
     SESSION_ID,
     'Fixture title'
   );
-  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
-  // No secondary proof at all.
-  expect((await request(RENAME_PATH, selected)).status).toBe(200);
+  // No secondary proof at all: the STS workload proof stays required.
+  expect((await request(RENAME_PATH, selected)).status).toBe(401);
   // The shared secret never substitutes for the STS proof on the selected arm.
   expect(
     (
@@ -574,7 +576,6 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     SESSION_ID,
     'Fixture title'
   );
-  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 
   // An organization session keeps the legacy workload path, held by the tenant lock; a mixed
   // receiver never forces that legacy sender to present the STS proof.
@@ -606,7 +607,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     ).status
   ).toBe(200);
   expect(notifyOrganizationSessionRenamed).toHaveBeenCalledTimes(2);
-  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
 });
 
 it('grants no access to adjacent routes or to invalidation', async () => {

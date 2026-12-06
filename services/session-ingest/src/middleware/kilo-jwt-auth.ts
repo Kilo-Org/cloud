@@ -470,12 +470,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   // The rename route never falls back: an opted-in arm the Worker cannot serve refuses, and a
   // UTS-only user receiver closes the legacy path even while the scoped selector is off.
   const renamePost = c.req.raw.method === 'POST' && SESSION_RENAME_NOTIFY_PATH.test(c.req.path);
-  if (
-    renamePost &&
-    route === undefined &&
-    renameArm(c.env) === 'refuse' &&
-    isUtsFamily(token)
-  ) {
+  if (renamePost && route === undefined && renameArm(c.env) === 'refuse' && isUtsFamily(token)) {
     return refuseUtsBearer();
   }
   if (!token && websocketUpgrade) {

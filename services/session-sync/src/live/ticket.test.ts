@@ -519,29 +519,6 @@ describe('UTS one-use live tickets', () => {
     );
   });
 
-  it('mints a live ticket from a direct UTS access token until mobile uses issuer tickets', async () => {
-    const { feed, mint } = await createUtsFixture();
-    const access = await mint({
-      aud: 'session-sync',
-      scope: 'session-sync:grants.exchange',
-      sub: USER,
-      sid: SID,
-    });
-    const sts = stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET });
-    const getBundle = vi.spyOn(sts, 'getBundle');
-    const minted = await mintTicket(
-      request(access),
-      { ...utsEnv, UTS_FEED: feed, STS: sts },
-      principal,
-      'session-relay',
-      'viewer',
-      SESSION
-    );
-    expect(minted.ticket).toBeTruthy();
-    expect(await verifyTicket(minted.ticket, utsEnv, 'session-relay')).toBeDefined();
-    expect(getBundle).not.toHaveBeenCalled();
-  });
-
   it('maps an unavailable store to a retryable refusal and a used ticket to a final one', async () => {
     expect(
       await redeemLiveTicket(

@@ -74,6 +74,7 @@ export async function botInferenceAuthorization(input: {
   }
   const environment = utsDeploymentEnvironment();
   if (environment === null || environment === 'staging') throw unavailable();
+  const stsEnvironment = environment;
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
@@ -88,7 +89,7 @@ export async function botInferenceAuthorization(input: {
       const grantId = await untilAborted(lookupBotGrant(binding), signal, unavailable);
       if (!grantId) throw new BotInferenceReconnectRequired();
       const caller = await untilAborted(
-        stsCallerToken(environment, exchangeRequest),
+        stsCallerToken(stsEnvironment, exchangeRequest),
         signal,
         unavailable
       );

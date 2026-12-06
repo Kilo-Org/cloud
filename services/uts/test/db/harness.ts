@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-contracts';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { expect, inject, vi } from 'vitest';
-import { identityStoreTypes } from '../../src/db/client';
+import { IdentityStore, identityStoreTypes } from '../../src/db/client';
+import { renewReadiness } from '../../src/subjects/readiness-store';
 import { type LoginRole, databaseUrl, withAdmin } from './connection';
 
 /**
@@ -152,13 +154,19 @@ export function loginPassword(): string {
 }
 
 export async function renewWebReadiness(client: pg.Client, environment: string): Promise<void> {
-  const { rows } = await client.query<{ ready: boolean }>(
-    `SELECT ready FROM uts.renew_web_authority_readiness(
-      $1, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000, txid_current()
-    )`,
-    [environment]
+  const { rows } = await client.query<{ accept_by: string; generation: string }>(
+    `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000 AS accept_by,
+            txid_current()::text AS generation`
   );
-  if (!rows[0]?.ready) throw new Error('The fixture could not renew Web authority readiness');
+  const acceptBy = Number(rows[0]?.accept_by);
+  const generation = Number(rows[0]?.generation);
+  if (
+    !(await renewReadiness(new IdentityStore(client), environment as UtsEnvironment, {
+      accept_by: acceptBy,
+      generation,
+    }))
+  )
+    throw new Error('The fixture could not renew Web authority readiness');
 }
 
 /**

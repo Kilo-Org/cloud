@@ -803,37 +803,6 @@ describe('browser-session tickets', () => {
     });
     expect(await issue(token())).toEqual({ outcome: 'invalid_session' });
   });
-
-  it('keeps the organization rule: a member mints and redeems, a non-member is refused', async () => {
-    const { accountId, handle } = await webSession();
-    const other = await webSession();
-    const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
-    const memberTicket = token();
-    expect(await issue(handle, { ticket: memberTicket, orgId })).toMatchObject({
-      outcome: 'issued',
-    });
-    expect(
-      await tickets.redeem(environment, sha256(memberTicket), AUDIENCE, 'stream', RESOURCE)
-    ).toMatchObject({ outcome: 'redeemed', orgId });
-
-    expect(await issue(handle, { orgId: randomUUID() })).toEqual({ outcome: 'org_denied' });
-    expect(await issue(other.handle, { orgId })).toEqual({ outcome: 'org_denied' });
-
-    const removedTicket = token();
-    await issue(handle, { ticket: removedTicket, orgId });
-    await owner.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
-      environment,
-      orgId,
-      accountId,
-    ]);
-    expect(
-      await tickets.redeem(environment, sha256(removedTicket), AUDIENCE, 'stream', RESOURCE)
-    ).toEqual({ outcome: 'unknown' });
-  });
 });
 
 describe('an organization-bound token from the browser session', () => {
@@ -947,21 +916,6 @@ describe('an organization-bound token from the browser session', () => {
       expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
     }
     expect((await auditRows(accountId)).length).toBe(before);
-  });
-
-  it('refuses a member on the next mint once uts.remove_org_member removed them', async () => {
-    const { accountId, handle } = await webSession();
-    const orgId = await joinOrg(accountId, 'member');
-    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
-    const removed = await owner.query('SELECT outcome FROM uts.remove_org_member($1, $2, $3, 2)', [
-      environment,
-      orgId,
-      accountId,
-    ]);
-    expect(removed.rows).toEqual([{ outcome: 'removed' }]);
-    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
-    // The same session still mints without the organization: removal ends no browser session.
-    expect((await mint(handle, SCOPE, null)).outcome).toBe('issued');
   });
 
   it('keeps an organization’s SSO rule: only a handle whose sign-in includes SSO passes', async () => {

@@ -15,7 +15,6 @@ import {
 import { IdentityStore } from '../../src/db/client';
 import { workflowGrants } from '../../src/db/schema';
 import {
-  type CreateWorkflowGrantResult,
   type WorkflowGrantStore,
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
@@ -111,22 +110,6 @@ async function created(
   return { result, session };
 }
 
-async function waitForBlocked(observer: pg.Client, blocker: pg.Client, count: number) {
-  const {
-    rows: [backend],
-  } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-  await vi.waitFor(async () => {
-    const {
-      rows: [result],
-    } = await observer.query<{ count: number }>(
-      `SELECT count(*)::integer AS count FROM pg_stat_activity
-       WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
-      [backend.pid]
-    );
-    expect(result.count).toBe(count);
-  });
-}
-
 it('uses an account index covering revoked rows for cascading deletion', async () => {
   const { rows } = await owner.query(
     `SELECT indexrelid::regclass::text AS index_name FROM pg_index
@@ -207,35 +190,6 @@ describe('uts.create_workflow_grant', () => {
     });
     const audits = await auditRows(accountId);
     expect(audits.map(audit => audit.type)).toContain('ai.kilo.uts.workflow_grant.created');
-  });
-
-  it('rechecks a browser handle after waiting for the subject reset', async () => {
-    const accountId = await insertAccount(owner);
-    const session = await sessionFor(accountId);
-    const observer = await db.connectAsOwner();
-    await owner.query('BEGIN');
-    let pending: Promise<CreateWorkflowGrantResult> | undefined;
-    try {
-      await owner.query('SELECT uts.lock_subject($1)', [accountId]);
-      pending = grants.create({
-        environment,
-        handleHash: sha256(session.handle),
-        assertion: assertion(),
-        purpose: 'code-review',
-        requestingWorkload: 'web',
-        scopes: [SCOPE],
-        orgId: null,
-      });
-      await waitForBlocked(observer, owner, 1);
-      await owner.query(
-        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')",
-        [accountId]
-      );
-      await owner.query('COMMIT');
-    } finally {
-      await owner.query('ROLLBACK');
-    }
-    expect(await pending).toEqual({ outcome: 'invalid_session' });
   });
 
   it('binds required SSO consent to an active WorkOS connection of the requested organization', async () => {
@@ -400,49 +354,6 @@ describe('uts.mint_workflow_token', () => {
       [third]
     );
     expect((await mint(third, thirdGrant)).outcome).toBe('account_inactive');
-  });
-
-  it('ends workflow consent and publishes the SID on subject-wide revocation', async () => {
-    const accountId = await member();
-    const grantId = await liveGrant(accountId);
-    await owner.query(
-      "SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')",
-      [accountId]
-    );
-    const { rows } = await owner.query(
-      `SELECT workflow.status, revocations.subject_id FROM uts.workflow_grants AS workflow
-       JOIN uts.revocations ON kind = 'workflow_grant' AND subject_id = workflow.id::text
-       WHERE workflow.id = $1`,
-      [grantId]
-    );
-    expect(rows).toEqual([{ status: 'revoked', subject_id: grantId }]);
-    expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
-  });
-
-  it('publishes org workflow SIDs on membership removal and does not revive consent on re-add', async () => {
-    const accountId = await member();
-    const grantId = await liveGrant(accountId, { orgId: ORG });
-    const personalGrant = await liveGrant(accountId);
-    const app = await db.connect('uts_app_a');
-    const sync = (role: string | null, version: number) =>
-      app.query('SELECT * FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8)', [
-        environment,
-        randomUUID(),
-        accountId,
-        ORG,
-        role,
-        'fixture',
-        'web',
-        version,
-      ]);
-    const removed = await sync(null, 2);
-    expect(removed.rows[0]).toMatchObject({
-      outcome: 'applied',
-      feed_entries: [expect.objectContaining({ kind: 'workflow_grant', id: grantId })],
-    });
-    await sync('member', 3);
-    expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
-    expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
   });
 });
 

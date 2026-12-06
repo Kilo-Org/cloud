@@ -653,10 +653,16 @@ describe('shared exchanged token (D10)', () => {
     it('bounds a stalled cache delete in invalidate() by deadlineMs', async () => {
       const { cache, held, gated } = heldCache();
       const { exchange } = fakeExchange({ budget: 100 });
-      const settings = { jitterMs: 1, claim: false, deadlineMs: 50 };
-      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+      const settings = { jitterMs: 1, claim: false, deadlineMs: 200 };
+      const seeded = await new SharedExchangedToken(cache, { settings }).get(
+        BASE_TOKEN,
+        AUDIENCE,
+        exchange
+      );
+      expect(seeded.status).toBe('ok');
       const instance = new SharedExchangedToken(cache, { settings });
       const cached = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(cached).toMatchObject({ status: 'ok', report: { source: 'cache' } });
       const token = cached.status === 'ok' ? cached.token : '';
 
       gated.deleted = true;

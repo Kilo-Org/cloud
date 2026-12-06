@@ -40,6 +40,7 @@ export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getSessionMetadataSummary: 'Session summary is temporarily unavailable',
   getSession: 'Session state is temporarily unavailable',
   getMessageResult: 'Message result is temporarily unavailable',
+  getTurnResult: 'Turn result is temporarily unavailable',
   getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
   getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
 } as const;

@@ -39,8 +39,10 @@ vi.mock('../logger.js', () => {
     warn: vi.fn(),
     error: vi.fn(),
     withFields: vi.fn(),
+    withTags: vi.fn(),
   };
   logger.withFields.mockReturnValue(logger);
+  logger.withTags.mockReturnValue(logger);
   return {
     logger,
     withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),
@@ -370,6 +372,91 @@ describe('UTS session-reader admission', () => {
     }
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('admits hosted personal send and turn result only under their own scope', async () => {
+    const read = await mint({ client_id: 'kilo-cli' });
+    const write = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const boundWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    for (const [token, path, method, status] of [
+      [write, '/trpc/send', 'POST', 200],
+      [read, '/trpc/send', 'POST', 403],
+      [boundWrite, '/trpc/send', 'POST', 403],
+      [read, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 200],
+      [write, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 403],
+      [boundWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 403],
+    ] as const) {
+      const { response, internalToken } = await request(token, { path, method });
+      expect(response.status, `${method} ${path}`).toBe(status);
+      if (status === 200) expect(internalToken).toBeDefined();
+      else expect(internalToken).toBeUndefined();
+    }
+  });
+
+  it('refuses an organization request on the personal send and turn-result routes', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const personalWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+    });
+    const boundWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+      org: organization,
+    });
+    for (const [token, path, method] of [
+      [personalWrite, '/trpc/send', 'POST'],
+      [personalWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET'],
+      [boundWrite, '/trpc/send', 'POST'],
+      [boundWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET'],
+    ] as const) {
+      const { response, internalToken } = await request(token, {
+        path,
+        method,
+        headers: { 'x-kilocode-organizationid': organization },
+      });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect(internalToken).toBeUndefined();
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('logs a fixed label for a refused unknown path that carries an id', async () => {
+    const token = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const id = `ses_${crypto.randomUUID()}`;
+    const app = new Hono<HonoContext>();
+    app.all('*', async c => {
+      const hosted = await hostedCliAuth(c, new URL(c.req.url));
+      return hosted instanceof Response ? hosted : c.notFound();
+    });
+    const response = await app.request(
+      `/kilo/session/${id}/unknown`,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` } },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'uts-only',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env
+    );
+    expect(response.status).toBe(403);
+    expect(logger.withTags).toHaveBeenCalledWith({ path: 'unknown' });
+    expect(logger.withFields).toHaveBeenCalledWith({
+      event: 'cloud_agent_next_hosted_cli_refused',
+      operation: 'unknown',
+      reason: 'operation_not_permitted',
+    });
+    const logged = JSON.stringify([
+      vi.mocked(logger.withTags).mock.calls,
+      vi.mocked(logger.withFields).mock.calls,
+      vi.mocked(logger.warn).mock.calls,
+    ]);
+    expect(logged).not.toContain(id);
+    expect(logged).not.toContain('/kilo/session');
   });
 
   it('keeps a lookup outage retryable and admits the next request without changing credentials', async () => {

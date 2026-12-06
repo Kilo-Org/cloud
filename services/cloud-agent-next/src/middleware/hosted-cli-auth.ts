@@ -9,6 +9,7 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import type { HostedTenant } from '../hosted-tenant.js';
+import { logger } from '../logger.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 
@@ -23,7 +24,9 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'GET /trpc/getHostedWorkspacePullRequest': 'read',
   'GET /trpc/getHostedWorkspacePullRequestFile': 'read',
   'GET /trpc/listHostedWorkspaceProfiles': 'read',
+  'GET /trpc/getHostedTurnResult': 'read',
   'POST /trpc/start': 'write',
+  'POST /trpc/send': 'write',
   'POST /trpc/createHostedWorkspace': 'write',
   'POST /trpc/createHostedWorkspaceSession': 'write',
   'POST /trpc/continueHostedWorkspace': 'write',
@@ -33,6 +36,14 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'POST /trpc/clearHostedWorkspacePersonalDefaultProfile': 'write',
   'POST /trpc/deleteWorktree': 'delete',
 };
+
+// These act for the caller's personal sessions only. An organization header is refused here,
+// before any session read or queue write; without one, the `org: 'forbidden'` route contract
+// already refuses a credential that carries an organization claim.
+const personalOnlyOperations: ReadonlySet<string> = new Set([
+  'GET /trpc/getHostedTurnResult',
+  'POST /trpc/send',
+]);
 
 const scopes = {
   read: 'cloud-agent-next:sessions.read',
@@ -55,31 +66,118 @@ const gate = createUtsUserGate({
   } satisfies Record<string, UtsUserRoute>,
 });
 
-function operation(method: string, url: URL) {
+type CallerRoute = {
+  method: 'GET' | 'POST';
+  pattern: RegExp;
+  access: 'read' | 'write';
+  label: string;
+};
+
+// Refusal log lines use these labels, never the caller path, because a path can hold an ID.
+const callerRoutes: readonly CallerRoute[] = [
+  { method: 'GET', pattern: /^\/kilo\/session$/, access: 'read', label: 'GET /kilo/session' },
+  {
+    method: 'GET',
+    pattern: /^\/kilo\/session\/[\w-]+$/,
+    access: 'read',
+    label: 'GET /kilo/session/:id',
+  },
+  {
+    method: 'GET',
+    pattern: /^\/kilo\/session\/[\w-]+\/message$/,
+    access: 'read',
+    label: 'GET /kilo/session/:id/message',
+  },
+  {
+    method: 'GET',
+    pattern: /^\/kilo\/session\/[\w-]+\/todo$/,
+    access: 'read',
+    label: 'GET /kilo/session/:id/todo',
+  },
+  {
+    method: 'GET',
+    pattern: /^\/kilo\/session\/[\w-]+\/diff$/,
+    access: 'read',
+    label: 'GET /kilo/session/:id/diff',
+  },
+  { method: 'GET', pattern: /^\/kilo\/question$/, access: 'read', label: 'GET /kilo/question' },
+  { method: 'GET', pattern: /^\/kilo\/permission$/, access: 'read', label: 'GET /kilo/permission' },
+  { method: 'GET', pattern: /^\/kilo\/event$/, access: 'read', label: 'GET /kilo/event' },
+  {
+    method: 'GET',
+    pattern: /^\/kilo\/cloud-agent\/event$/,
+    access: 'read',
+    label: 'GET /kilo/cloud-agent/event',
+  },
+  {
+    method: 'POST',
+    pattern: /^\/kilo\/session\/[\w-]+\/prompt_async$/,
+    access: 'write',
+    label: 'POST /kilo/session/:id/prompt_async',
+  },
+  {
+    method: 'POST',
+    pattern: /^\/kilo\/session\/[\w-]+\/abort$/,
+    access: 'write',
+    label: 'POST /kilo/session/:id/abort',
+  },
+  {
+    method: 'POST',
+    pattern: /^\/kilo\/session\/[\w-]+\/command$/,
+    access: 'write',
+    label: 'POST /kilo/session/:id/command',
+  },
+  {
+    method: 'POST',
+    pattern: /^\/kilo\/question\/[\w-]+\/reply$/,
+    access: 'write',
+    label: 'POST /kilo/question/:id/reply',
+  },
+  {
+    method: 'POST',
+    pattern: /^\/kilo\/question\/[\w-]+\/reject$/,
+    access: 'write',
+    label: 'POST /kilo/question/:id/reject',
+  },
+  {
+    method: 'POST',
+    pattern: /^\/kilo\/permission\/[\w-]+\/reply$/,
+    access: 'write',
+    label: 'POST /kilo/permission/:id/reply',
+  },
+];
+
+function operation(
+  method: string,
+  url: URL
+): { access: 'read' | 'write' | 'delete'; label: string } | undefined {
   const { pathname } = url;
   if (pathname.startsWith('/trpc/')) {
     if (url.searchParams.has('batch') || (method === 'POST' && url.search !== '')) return;
-    return procedures[`${method} ${pathname}`];
+    const label = `${method} ${pathname}`;
+    const access = procedures[label];
+    return access === undefined ? undefined : { access, label };
   }
-  if (
-    method === 'GET' &&
-    /^\/kilo\/(?:session(?:\/[\w-]+(?:\/(?:message|todo|diff))?)?|question|permission|event|cloud-agent\/event)$/.test(
-      pathname
-    )
-  )
-    return 'read';
-  if (
-    method === 'POST' &&
-    /^\/kilo\/(?:session\/[\w-]+\/(?:prompt_async|abort|command)|question\/[\w-]+\/(?:reply|reject)|permission\/[\w-]+\/reply)$/.test(
-      pathname
-    )
-  )
-    return 'write';
+  const caller = callerRoutes.find(
+    route => route.method === method && route.pattern.test(pathname)
+  );
+  return caller === undefined ? undefined : { access: caller.access, label: caller.label };
 }
 
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
+
+function logRefusal(label: string, reason: string) {
+  logger
+    .withTags({ path: label })
+    .withFields({
+      event: 'cloud_agent_next_hosted_cli_refused',
+      operation: label,
+      reason,
+    })
+    .warn('Hosted CLI operation refused');
+}
 
 /** A routing hint only. The gate verifies all claims before the caller can reach a handler. */
 function isHostedCliToken(token: string): boolean {
@@ -98,13 +196,21 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   const token = extractBearerToken(authorization);
   if (!token || !isHostedCliToken(token)) return;
 
+  const operationKey = `${c.req.method} ${url.pathname}`;
   const route = operation(c.req.method, url);
-  if (!route) return refusal(403, 'Credential does not permit this hosted operation');
+  if (!route) {
+    logRefusal('unknown', 'operation_not_permitted');
+    return refusal(403, 'Credential does not permit this hosted operation');
+  }
   const rawOrg = c.req.header('x-kilocode-organizationid');
   const requestOrg =
     rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
   if (rawOrg !== undefined && requestOrg === undefined) {
     return refusal(400, 'Invalid organization id');
+  }
+  if (rawOrg !== undefined && personalOnlyOperations.has(operationKey)) {
+    logRefusal(route.label, 'organization_not_permitted');
+    return refusal(403, 'Credential does not permit this hosted operation');
   }
   const ctx = requestContext(c);
   try {
@@ -112,9 +218,12 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
     const decision =
       requestOrg === undefined
-        ? await gate.decide(token, feedEnv, route, waitUntil)
-        : await gate.decide(token, feedEnv, `${route}.org`, waitUntil, requestOrg);
-    if (decision.kind === 'refused') return decision.response;
+        ? await gate.decide(token, feedEnv, route.access, waitUntil)
+        : await gate.decide(token, feedEnv, `${route.access}.org`, waitUntil, requestOrg);
+    if (decision.kind === 'refused') {
+      logRefusal(route.label, decision.reason);
+      return decision.response;
+    }
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }
@@ -175,6 +284,13 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         ),
     };
   } catch {
+    logger
+      .withTags({ path: route.label })
+      .withFields({
+        event: 'cloud_agent_next_hosted_cli_auth_failed',
+        reason: 'credential_exchange_failed',
+      })
+      .warn('Hosted CLI authentication failed');
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
 }

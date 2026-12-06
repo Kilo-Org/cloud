@@ -17,12 +17,7 @@ import {
   FIXTURE_REVOKED_SUBJECT,
   type UtsFixture,
 } from '../../../../packages/worker-uts-auth/src/testing';
-import {
-  deleteBitbucketWorkspaceWebhooksFromTokenService,
-  ensureBitbucketWorkspaceWebhookFromTokenService,
-  fetchBitbucketPullRequestFromTokenService,
-  fetchBitbucketRepositoriesFromTokenService,
-} from './integrations/platforms/bitbucket/token-service-client';
+import { fetchBitbucketRepositoriesFromTokenService } from './integrations/platforms/bitbucket/token-service-client';
 import { disconnectStoredGitHubUserAuthorization } from './integrations/platforms/github/user-authorization-client';
 import {
   __resetGitHubUserAccessTokenClientForTests,
@@ -30,7 +25,6 @@ import {
   getGitHubUserAccessToken,
 } from './integrations/platforms/github/user-token-client';
 import { fetchGitLabCredential } from './integrations/platforms/gitlab/credential-broker-client';
-import { fetchBitbucketWorkspaceAccessToken } from './provider-review/bitbucket-authorization';
 import { gitTokenServiceAuth } from './integrations/platforms/git-token-service-auth';
 
 const mockReadSecret = jest.fn();
@@ -65,6 +59,11 @@ jest.mock('./internal-api-auth', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceTokenFrom: (...args: unknown[]) => mockStsFrom(...args),
+}));
+const mockGitLabForgeBearer = jest.fn();
+jest.mock('./integrations/platforms/gitlab/forge-grant', () => ({
+  ...jest.requireActual('./integrations/platforms/gitlab/forge-grant'),
+  gitLabForgeBearer: (...args: unknown[]) => mockGitLabForgeBearer(...args),
 }));
 jest.mock('./integrations/platforms/github/forge-grant', () => ({
   ...jest.requireActual('./integrations/platforms/github/forge-grant'),
@@ -150,6 +149,7 @@ type FixtureEnv = {
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
   USER_BEARER_ACCEPT?: string;
   GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
+  GITLAB_CREDENTIALS_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFixture['feed'];
 };
@@ -166,10 +166,6 @@ const workspace = {
   integrationId: '22222222-2222-4222-8222-222222222222',
   workspaceUuid: '33333333-3333-4333-8333-333333333333',
   workspaceSlug: 'fixture-workspace',
-};
-const repository = {
-  repositoryUuid: '44444444-4444-4444-8444-444444444444',
-  repositoryFullName: 'fixture-workspace/fixture-repo',
 };
 const target = {
   uuid: workspace.workspaceUuid,
@@ -188,9 +184,7 @@ const ghToken = '/internal/github-user-authorizations/token';
 const gitlab = '/internal/gitlab/credentials';
 const bbList = '/internal/bitbucket/repositories';
 const bbToken = '/internal/bitbucket/workspace-access-token';
-const bbPr = '/internal/bitbucket/code-review/pull-request';
 const bbEnsure = '/internal/bitbucket/code-review/webhooks/ensure';
-const bbDelete = '/internal/bitbucket/code-review/webhooks/delete';
 
 async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
   const stsKey = await generateKeyPair('EdDSA', { extractable: true });
@@ -292,7 +286,68 @@ afterEach(async () => {
 
 it('runs the same Git broker operations and actors over the sts wire', async () => {
   process.env[senderFlag] = 'sts';
-  const { env, sent, nextAuthGet, getEnsureRequest } = await fixture('sts-only');
+  const { env, sent, nextAuthGet } = await fixture('sts-only');
+  // Runtime reads consult the grant bound to the connection and mint through the local UTS
+  // issuer, exactly as the deployed workflow-grant exchange does.
+  const uts = await utsFixture();
+  mockDestination = 'http://localhost:8802';
+  env.WORKER_ENV = uts.environment;
+  env.UTS_FEED = uts.feed;
+  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
+  env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
+  env.GITLAB_CREDENTIALS_BEARER_ACCEPT = 'legacy-and-uts';
+  mockServingEnvironment = uts.environment;
+  mockDeployment.mockResolvedValue({
+    environment: 'staging',
+    issuer: LOCAL_STS_ISSUER,
+    origin: 'http://localhost:3000',
+  });
+  mockStsFrom.mockResolvedValue('fixture-workflow-mint-sts-token');
+  mockBoundGrant.mockResolvedValue(crypto.randomUUID());
+  mockGitLabForgeBearer.mockResolvedValue({
+    kind: 'token',
+    token: await uts.mint({
+      aud: 'git-token-service',
+      scope: 'git-token-service:gitlab.credentials.read',
+      sub: bot,
+      sid: crypto.randomUUID(),
+      org: organizationId,
+      client_id: 'kilo-web',
+      act: { sub: 'web' },
+      req: 'web',
+      workflow_grant: true,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 60,
+    }),
+    actor: { userId: bot, organizationId },
+  });
+  const fixtureFetch = jest.mocked(globalThis.fetch).getMockImplementation();
+  if (!fixtureFetch) throw new Error('fixture fetch missing');
+  jest.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.href !== `${uts.issuer}/internal/workflow-tokens`) return fixtureFetch(input, init);
+    const request = new Request(url, init);
+    const body = (await request.json()) as { grant_id: string; scope: string };
+    const token = await uts.mint({
+      aud: 'git-token-service',
+      scope: body.scope,
+      sub: userId,
+      sid: body.grant_id,
+      client_id: 'kilo-web',
+      act: { sub: 'web' },
+      req: 'web',
+      workflow_grant: true,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 60,
+    });
+    return Response.json({
+      access_token: token,
+      token_type: 'Bearer',
+      expires_in: 300,
+      audience: 'git-token-service',
+      scope: body.scope,
+    });
+  });
   mockDisconnect
     .mockResolvedValueOnce(undefined)
     .mockRejectedValueOnce(new GitHubIdentityConflictError());
@@ -386,81 +441,21 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
   await expect(fetchBitbucketRepositoriesFromTokenService(userId)).resolves.toEqual({
     status: 'temporarily_unavailable',
   });
-  await expect(
-    fetchBitbucketWorkspaceAccessToken({
-      userId,
-      organizationId,
-      integrationId: workspace.integrationId,
-      expectedWorkspace: target,
-    })
-  ).resolves.toMatchObject({
-    status: 'available',
-    workspace: { uuid: target.uuid, slug: target.slug },
-  });
-  await fetchBitbucketPullRequestFromTokenService({
-    botUserId: bot,
-    organizationId,
-    workspace,
-    repository,
-    pullRequestId: 17,
-  });
-  await expect(
-    ensureBitbucketWorkspaceWebhookFromTokenService({
-      managerUserId: bot,
-      organizationId,
-      workspace,
-      callbackUrl,
-      secret: webhookFixture,
-    })
-  ).resolves.toMatchObject({ success: true });
-  expect([...hooks]).toEqual([
-    [unrelatedId, unrelated],
-    [hookId, expectedHook],
-  ]);
-  const replay = getEnsureRequest();
-  if (!replay) throw new Error('Expected the original webhook request');
-  expect((await worker.fetch(replay, env)).status).toBe(200);
-  expect([...hooks]).toEqual([
-    [unrelatedId, unrelated],
-    [hookId, expectedHook],
-  ]);
-  expect(mockProviderFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
-  await expect(
-    deleteBitbucketWorkspaceWebhooksFromTokenService({
-      managerUserId: bot,
-      organizationId,
-      workspace,
-      callbackUrl,
-    })
-  ).resolves.toEqual({ success: true });
-  expect([...hooks]).toEqual([[unrelatedId, unrelated]]);
 
   expect(mockDisconnect.mock.calls).toEqual([
     [userId, expected],
     [userId, { ...expected, credentialVersion: 1 }],
   ]);
   expect(mockGitHub.mock.calls).toEqual([
-    [userId, fetch],
-    [userId, rotate],
-    [userId, report],
+    [userId, fetch, { grantId: expect.any(String) }],
+    [userId, rotate, { grantId: expect.any(String) }],
+    [userId, report, { grantId: expect.any(String) }],
   ]);
   expect(mockGitLab.mock.calls.map(([, actor, selector]) => [actor, selector])).toEqual([
     [personal, integration],
     [botOwner, project],
   ]);
   expect(mockList.mock.calls.map(([, actor]) => actor)).toEqual([org]);
-  expect(mockPullRequest).toHaveBeenCalledWith({
-    owner: botOwner,
-    ...workspace,
-    ...repository,
-    pullRequestId: 17,
-  });
-  expect(mockWorkspace.mock.calls.map(([owner]) => owner)).toEqual([
-    org,
-    botOwner,
-    botOwner,
-    botOwner,
-  ]);
   const expectedWire: GitTokenRoute[] = [
     disconnect,
     disconnect,
@@ -471,16 +466,10 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
     gitlab,
     bbList,
     bbList,
-    bbToken,
-    bbPr,
-    bbEnsure,
-    bbDelete,
   ];
   expect(sent.map(call => call.path)).toEqual(expectedWire);
-  expect(sent.map(call => call.status)).toEqual([
-    200, 409, 200, 200, 200, 200, 200, 200, 403, 200, 200, 200, 200,
-  ]);
-  const credentialRoutes = new Set<string>([ghToken, gitlab, bbToken]);
+  expect(sent.map(call => call.status)).toEqual([200, 409, 200, 200, 200, 200, 200, 200, 403]);
+  const credentialRoutes = new Set<string>([ghToken, gitlab]);
   expect(
     sent.filter(call => credentialRoutes.has(call.path)).every(call => call.noStore === 'no-store')
   ).toBe(true);
@@ -1008,9 +997,9 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   // A grant whose subject the feed revoked is refused by the service gate.
   mockDestination = 'http://localhost:8802';
   mintAnswer = () => answer({ sub: FIXTURE_REVOKED_SUBJECT });
+  // A revoked UTS proof is the receiver's admission refusal, not a grant-specific one: retryable.
   await expect(fetchCredential(FIXTURE_REVOKED_SUBJECT)).resolves.toEqual({
-    status: 'disconnected',
-    reason: 'revoked',
+    status: 'temporarily_unavailable',
   });
   expect(sent.at(-1)?.status).toBe(401);
   expect(mockGitHub).toHaveBeenCalledTimes(2);

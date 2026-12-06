@@ -1010,7 +1010,7 @@ export function getOrCreateProjectAccessToken(
   projectId: string | number,
   actor: GitLabCredentialActor
 ): Promise<string> {
-  return getValidGitLabProjectAccessToken(integration, projectId, actor);
+  return provisionGitLabProjectAccessToken(integration, projectId, actor, false);
 }
 
 export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {

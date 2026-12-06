@@ -31,16 +31,17 @@ export default async function RedirectPage({
   );
 
   // Every editor target hands the client a marker and starts its own sign-in flow, so this page
-  // never creates a credential.
+  // never creates a credential. The manual `web` target is its own source, not the default editor.
+  const returnSource = urlScheme === 'web' ? 'web' : editor.source;
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
-    `/users/sign_in?callbackPath=${encodeURIComponent(editorReturnPath(editor.source, params.path))}`
+    `/users/sign_in?callbackPath=${encodeURIComponent(editorReturnPath(returnSource, params.path))}`
   );
 
   if (user.has_validation_stytch === null) {
     // account-status does stytch verification and redirects to welcome when that's done
     redirect(
       `/account-verification?callbackPath=${encodeURIComponent(
-        editorReturnPath(editor.source, params.path)
+        editorReturnPath(returnSource, params.path)
       )}`
     );
   }

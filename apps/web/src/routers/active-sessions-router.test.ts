@@ -977,14 +977,13 @@ describe('active-sessions-router', () => {
       mockWorkerUrl = 'http://localhost:8821';
     });
 
-    it('refuses an explicit tenant selection when the scoped roster is off', async () => {
-      process.env.SESSION_INGEST_LIVE_ROSTER = 'off';
+    it('refuses the scoped roster without a UTS browser session', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch');
-      const caller = await utsCaller();
+      const caller = await createCallerForUser(regularUser.id);
 
-      await expect(caller.activeSessions.list({ organizationId: null })).rejects.toMatchObject({
-        code: 'PRECONDITION_FAILED',
-      });
+      await expect(
+        caller.activeSessions.scopedRoster({ organizationId: null })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 

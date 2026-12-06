@@ -672,6 +672,7 @@ function buildServiceDefs(): ServiceDef[] {
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'O11Y_ALERTING_SENDER_AUTH=sts',
           'O11Y_API_METRICS_SENDER_AUTH=sts',
+          'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
           'USER_DATA_EXPORT_SENDER_AUTH=sts',
           'MODEL_EVAL_INGEST_SENDER_AUTH=sts',
           'SECURITY_AUTO_ANALYSIS_SENDER_AUTH=sts',

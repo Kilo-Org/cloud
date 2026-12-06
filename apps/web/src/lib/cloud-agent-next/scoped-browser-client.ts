@@ -112,11 +112,13 @@ export async function createScopedCloudAgentClient(
       signal,
       unavailable
     );
+    // Only an organization that requires SSO is held to it; a member of an organization without
+    // SSO keeps reading its own organization-bound data.
     if (
-      sso === null ||
-      session.value.sso_organization !== sso.id ||
-      session.value.sso_connection === undefined ||
-      !sso.connectionIds.includes(session.value.sso_connection)
+      sso !== null &&
+      (session.value.sso_organization !== sso.id ||
+        session.value.sso_connection === undefined ||
+        !sso.connectionIds.includes(session.value.sso_connection))
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Sign in with this organization’s SSO' });
     }

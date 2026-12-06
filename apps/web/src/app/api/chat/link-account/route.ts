@@ -1,6 +1,6 @@
 import { getBot, restoreBotThread } from '@/lib/bot';
 import { getBotState } from '@/lib/bot/state';
-import { botGrantEnrollmentEnabled, enrollBotGrant } from '@/lib/bot-grants';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -192,7 +192,6 @@ export async function GET(request: Request) {
   }
   if (
     identity.platform === 'slack' &&
-    botGrantEnrollmentEnabled() &&
     (linkPayload.installation?.id !== access.integration.id ||
       linkPayload.installation.organizationId !== access.integration.owned_by_organization_id)
   )
@@ -207,7 +206,7 @@ export async function GET(request: Request) {
     Kilo account: <strong>${escapeHtml(user.google_user_email)}</strong>
   </p>
   <p>Only continue if you asked Kilo for this link in your own ${escapeHtml(identity.platform)} conversation.</p>
-  ${identity.platform === 'slack' && botGrantEnrollmentEnabled() ? '<p>By linking, you allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this workspace, until you unlink or lose access.</p>' : ''}
+  ${identity.platform === 'slack' ? '<p>By linking, you allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this workspace, until you unlink or lose access.</p>' : ''}
   <form method="post" action="${LINK_ACCOUNT_PATH}">
     <input type="hidden" name="token" value="${escapeHtml(token)}">
     <button type="submit" style="font:inherit;padding:8px 16px">Link account</button>
@@ -285,7 +284,7 @@ export async function POST(request: Request) {
     );
   }
 
-  if (identity.platform === 'slack' && botGrantEnrollmentEnabled()) {
+  if (identity.platform === 'slack') {
     if (
       linkPayload.installation?.id !== access.integration.id ||
       linkPayload.installation.organizationId !== access.integration.owned_by_organization_id

@@ -63,6 +63,8 @@ export type GitHubUserAccessTokenResponse = z.infer<typeof GitHubUserAccessToken
 
 export type GitHubUserAccessTokenConnected = z.infer<typeof GitHubUserAccessTokenConnectedSchema>;
 
+const GitHubTokenRefusalSchema = z.object({ error: z.string() }).loose();
+
 export type GitHubUserAccessTokenResult =
   | { status: 'connected'; credential: GitHubUserAccessTokenConnected }
   | { status: 'disconnected'; reason: 'not_connected' | 'revoked' }
@@ -157,7 +159,6 @@ async function callTokenService(
   if (mint.kind !== 'ok') return { status: 'temporarily_unavailable' };
   const utsBearer: string = mint.token;
   let response: Response;
-  let sts: boolean;
   try {
     const { headers, redirect } = await gitTokenServiceAuth(
       path,
@@ -166,7 +167,6 @@ async function callTokenService(
       requestBody,
       utsBearer
     );
-    sts = redirect === 'error';
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: {
@@ -181,14 +181,21 @@ async function callTokenService(
   } catch {
     return { status: 'temporarily_unavailable' };
   }
-  if (response.status === 401 || response.status === 403) {
-    // The service refused the grant: revoked, ended, or no longer bound to this connection.
-    await response.body?.cancel().catch(() => undefined);
-    return { status: 'disconnected', reason: 'revoked' };
+  if (response.status === 403) {
+    // Only the receiver's grant-specific refusal means the connection lost its grant. Every other
+    // 403 is a pre-dispatch STS/UTS refusal and must stay retryable.
+    const refusal = await response
+      .json()
+      .then((body: unknown) => GitHubTokenRefusalSchema.safeParse(body).data?.error)
+      .catch(() => undefined);
+    return refusal === 'grant_not_bound'
+      ? { status: 'disconnected', reason: 'revoked' }
+      : { status: 'temporarily_unavailable' };
   }
-  if (!sts && (response.status === 400 || response.status === 401)) {
-    // Preserve the legacy response mapping. STS errors do not describe GitHub connection state.
-    return { status: 'disconnected', reason: 'not_connected' };
+  if (response.status === 401) {
+    // A 401 is the admission gate refusing the caller credential, not the GitHub connection.
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 'temporarily_unavailable' };
   }
   if (!response.ok) {
     return { status: 'temporarily_unavailable' };
@@ -209,22 +216,37 @@ async function callTokenService(
   return { status: 'disconnected', reason: parsed.data.reason };
 }
 
+/**
+ * A cached credential is served only while the account still holds the bound `git-forge` grant.
+ * A revoked, ended or unbound grant drops the entry and answers `revoked`, so caching can never
+ * outlive the authorization that minted it.
+ */
+async function cachedCredentialWithLiveGrant(
+  kiloUserId: string
+): Promise<GitHubUserAccessTokenResult | null> {
+  const cached = readCache(kiloUserId);
+  if (!cached) return null;
+  const grantId = await boundGitHubForgeGrant(kiloUserId).catch(() => undefined);
+  if (grantId === undefined) return { status: 'temporarily_unavailable' };
+  if (grantId === null) {
+    cacheForUser(kiloUserId, null);
+    return { status: 'disconnected', reason: 'revoked' };
+  }
+  return { status: 'connected', credential: cached };
+}
+
 export async function getGitHubUserAccessToken(
   kiloUserId: string,
   op: GitHubUserAccessTokenOp
 ): Promise<GitHubUserAccessTokenResult> {
   if (op.op === 'fetch') {
-    const cached = readCache(kiloUserId);
-    if (cached) {
-      return { status: 'connected', credential: cached };
-    }
+    const cached = await cachedCredentialWithLiveGrant(kiloUserId);
+    if (cached !== null) return cached;
     return enqueueForUser(kiloUserId, async () => {
       // Re-check cache after acquiring the queue slot in case a previous
       // operation populated it while we were waiting.
-      const cachedAfterWait = readCache(kiloUserId);
-      if (cachedAfterWait) {
-        return { status: 'connected', credential: cachedAfterWait } as const;
-      }
+      const cachedAfterWait = await cachedCredentialWithLiveGrant(kiloUserId);
+      if (cachedAfterWait !== null) return cachedAfterWait;
       const result = await callTokenService(kiloUserId, op);
       if (result.status === 'connected') {
         cacheForUser(kiloUserId, result.credential);

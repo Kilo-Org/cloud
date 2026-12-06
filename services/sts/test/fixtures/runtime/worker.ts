@@ -17,7 +17,7 @@ import { TokenSignerDO as StsTokenSignerDO, type TokenJwks } from '../../../src/
 import { MANAGER_JWKS_PATH, readConfig, type Env } from '../../../src/env';
 import { handleRequest, MANAGER_WEBHOOK_PATH } from '../../../src/http';
 import { IdentityVerifier } from '../../../src/identity/verify';
-import { workloadPolicyHash } from '../../../src/policy';
+import { policyIndex } from '../../../src/policy';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
 import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
@@ -191,7 +191,7 @@ export class RefresherDO extends StsRefresherDO {
         missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
         fetchedAt: new Date().toISOString(),
         generation: 0,
-        policyHash: await workloadPolicyHash('staging', workload),
+        policyHash: await policyIndex.workloadHash('staging', workload),
         stale: false,
       },
     };
@@ -205,7 +205,7 @@ async function readBundle(env: ProbeEnv): Promise<Response> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await workloadPolicyHash('staging', 'o11y'),
+    policyHash: await policyIndex.workloadHash('staging', 'o11y'),
     stale: false,
     generation: 1,
   });

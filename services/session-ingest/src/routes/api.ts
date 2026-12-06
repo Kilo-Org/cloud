@@ -1841,7 +1841,7 @@ api.post(
     const declaredOrganizationId = bodyParse.data.organization_id;
     // A cutover or scoped rename must name the tenant it committed under; an older sender that
     // omits it is refused before any admission, never defaulted to the current row.
-    if (declaredOrganizationId === undefined) {
+    if (c.get('userBearer') === 'uts' && declaredOrganizationId === undefined) {
       return c.json({ success: false, error: 'tenant_required' }, 400);
     }
 

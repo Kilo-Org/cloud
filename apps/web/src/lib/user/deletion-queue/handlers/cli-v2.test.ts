@@ -4,7 +4,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   );
   return {
     ...actual,
-    SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
+    // Read at each use, so a production test can pin the canonical receiver origin.
+    get SESSION_INGEST_WORKER_URL() {
+      return process.env.SESSION_INGEST_WORKER_URL_FOR_TEST ?? 'https://test-ingest.example.com';
+    },
   };
 });
 
@@ -18,6 +21,7 @@ jest.mock('@kilocode/web-shared/lib/service-sender-sts', () => ({
 }));
 
 import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import {
@@ -87,6 +91,7 @@ describe('handleCliV2Sessions', () => {
         SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
+        SESSION_INGEST_WORKER_URL_FOR_TEST: SESSION_INGEST_PRODUCTION_ORIGIN,
       });
       const fixtureBearer = 'synthetic-workload-assertion';
       const mint = jest.mocked(serviceSenderToken).mockReset();
@@ -150,7 +155,7 @@ describe('handleCliV2Sessions', () => {
       });
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       expect(fetchSpy).toHaveBeenCalledWith(
-        'https://test-ingest.example.com/internal/account-erasure/delete-leaf',
+        `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/account-erasure/delete-leaf`,
         expect.objectContaining({
           method: 'POST',
           redirect: 'error',
@@ -178,6 +183,7 @@ describe('handleCliV2Sessions', () => {
       };
       delete env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH;
       if (mode !== undefined) env.SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH = mode;
+      env.SESSION_INGEST_WORKER_URL_FOR_TEST = SESSION_INGEST_PRODUCTION_ORIGIN;
       jest.replaceProperty(process, 'env', env);
       const user = await insertTestUser();
       const sessionId = newSessionId(`pinned-${mode ?? 'unset'}`);
@@ -206,6 +212,31 @@ describe('handleCliV2Sessions', () => {
       });
     }
   );
+
+  it('refuses a non-canonical ingest origin in confirmed production', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SESSION_INGEST_WORKER_URL_FOR_TEST: 'https://untrusted-ingest.example.com',
+    });
+    const user = await insertTestUser();
+    const sessionId = newSessionId('untrusted-origin');
+    await insertSession(user.id, sessionId);
+    const mint = jest.mocked(serviceSenderToken).mockReset();
+    const fetchSpy = mockDeletionFetch();
+
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({ kind: 'needs_attention', errorCode: 'configuration_missing' });
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 
   describe.each([
     { name: 'disabled', enabled: false },

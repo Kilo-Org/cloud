@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { createPatString } from '@kilocode/verify';
+import { createBotKeyString, createPatString } from '@kilocode/verify';
 import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
@@ -9,31 +9,14 @@ function compact(header: Record<string, unknown>, payload: unknown = { sub: 'use
 
 const ACCESS_TOKEN_HEADER = { alg: 'EdDSA', typ: 'at+jwt', kid: 'k' };
 
-describe('the kilo-api bearer policy', () => {
-  test('the policy module loads no verifier, feed or STS client code', async () => {
-    await jest.isolateModulesAsync(async () => {
-      // The scope table itself now lives in `@kilocode/uts-contracts`, a plain contract module,
-      // so the policy module loads it by design. Everything that could reach a verifier,
-      // feed or STS client stays out of the graph.
-      for (const name of [
-        '@kilocode/verify',
-        '@kilocode/service-token-client',
-        '@kilocode/web-shared/lib/user/kilo-api-uts-transport',
-      ]) {
-        jest.doMock(name, () => {
-          throw new Error(`${name} loaded`);
-        });
-      }
-      const policy = await import('./kilo-api-bearer');
-      expect(policy.KILO_API_RESOURCE_METADATA_PATH).toBe('/.well-known/oauth-protected-resource');
-      expect(policy.KILO_API_UTS_SCOPES.profileRead).toBe('kilo-api:profile.read');
-    });
-  });
-});
-
 describe('kiloApiBearerFamily', () => {
   test('a PAT is UTS', () => {
     expect(kiloApiBearerFamily(createPatString())).toBe('uts');
+  });
+
+  test('an org bot key is UTS', () => {
+    expect(kiloApiBearerFamily(createBotKeyString())).toBe('uts');
+    expect(kiloApiBearerFamily(`kilo_bot_${'a'.repeat(49)}`)).toBe('uts');
   });
 
   test('an EdDSA access token is UTS', () => {

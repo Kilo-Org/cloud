@@ -16,12 +16,6 @@ import {
   stsSecretReadFailureReason,
 } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
-/**
- * @deprecated Use `KILO_TOKEN_VERSION`. One test file outside this change holds
- * the only remaining caller, so the name stays until that file moves.
- */
-export { KILO_TOKEN_VERSION as JWT_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
-
 const jwtSigningAlgorithm = 'HS256';
 
 /**

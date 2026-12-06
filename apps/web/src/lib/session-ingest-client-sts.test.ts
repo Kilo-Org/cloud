@@ -161,7 +161,7 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
     expect(mockFetch).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       'session ingest invalidate: no STS token; request refused',
-      { errorName: 'Error' }
+      { variable: 'SESSION_INGEST_SENDER_AUTH', errorName: 'Error' }
     );
   });
 

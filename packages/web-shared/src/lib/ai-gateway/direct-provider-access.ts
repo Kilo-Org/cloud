@@ -8,7 +8,10 @@ import {
   readGatewayBalance,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import {
+  resolveOrganizationDefaultModelDecision,
+  resolveOrganizationMemberModelDecision,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
 export type DirectProviderAccessResult =
   | { rejection: NextResponse; access?: never }
@@ -24,9 +27,13 @@ export async function checkDirectProviderAccess(params: {
   provider: string;
   isFreeUsage: boolean;
   hasByok: boolean;
+  /** An organization bot key pays from the organization alone. */
+  organizationBot?: boolean;
 }): Promise<DirectProviderAccessResult> {
-  const { user, organizationId, model, provider } = params;
-  const account = await readGatewayBalance(user, organizationId, model);
+  const { user, organizationId, model, provider, organizationBot } = params;
+  const account = await readGatewayBalance(user, organizationId, model, {
+    organizationBot: organizationBot === true,
+  });
   const { balance, plan, payer } = account;
 
   // Answered without the full credits response, which reads payment and top-up
@@ -37,6 +44,7 @@ export async function checkDirectProviderAccess(params: {
       organizationId,
       account,
       exempt: params.isFreeUsage || params.hasByok,
+      organizationBot: organizationBot === true,
     })
   ) {
     return {
@@ -51,12 +59,17 @@ export async function checkDirectProviderAccess(params: {
   }
 
   if (organizationId) {
-    const { decision } = await resolveOrganizationMemberModelDecision({
-      organizationId,
-      kiloUserId: user.id,
-      modelId: model,
-      fromDb: readDb,
-    });
+    const decision =
+      organizationBot === true
+        ? await resolveOrganizationDefaultModelDecision({ organizationId, modelId: model })
+        : (
+            await resolveOrganizationMemberModelDecision({
+              organizationId,
+              kiloUserId: user.id,
+              modelId: model,
+              fromDb: readDb,
+            })
+          ).decision;
     if (
       !decision.allowed ||
       (decision.eligibleProviderRoutes && !decision.eligibleProviderRoutes.has(provider))

@@ -88,6 +88,7 @@ describe('bearer family', () => {
     const fixture = await createUtsFixture();
     expect(userBearerFamily(await read(fixture))).toBe('uts');
     expect(userBearerFamily(`kilo_pat_${'a'.repeat(49)}`)).toBe('uts');
+    expect(userBearerFamily(`kilo_bot_${'a'.repeat(49)}`)).toBe('uts');
     expect(userBearerFamily(LEGACY_TOKEN)).toBe('legacy');
     expect(userBearerFamily('not-a-jwt')).toBe('legacy');
     expect(userBearerFamily('!!.e30.c2ln')).toBe('legacy');

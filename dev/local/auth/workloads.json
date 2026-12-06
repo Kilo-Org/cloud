@@ -51,16 +51,12 @@
     "scopes": []
   },
   "kilo-chat-local": {
-    "secrets": [
-      "NEXTAUTH_SECRET"
-    ],
+    "secrets": ["NEXTAUTH_SECRET"],
     "scopes": []
   },
   "kilo-mcp": {
     "secrets": [],
-    "scopes": [
-      "uts:token-exchange"
-    ]
+    "scopes": ["uts:token-exchange"]
   },
   "kiloclaw-billing": {
     "secrets": [],
@@ -68,51 +64,30 @@
   },
   "security-auto-analysis": {
     "secrets": [],
-    "scopes": [
-      "web:security-notifications.lifecycle",
-      "cloud-agent-next:session.prepare"
-    ]
+    "scopes": ["web:security-notifications.lifecycle", "cloud-agent-next:session.prepare"]
   },
   "cloudflare-security-sync": {
     "secrets": [],
-    "scopes": [
-      "web:security-notifications.dispatch"
-    ]
+    "scopes": ["web:security-notifications.dispatch"]
   },
   "cloudflare-webhook-agent-ingest": {
     "secrets": [],
-    "scopes": [
-      "cloud-agent-next:session.prepare",
-      "cloud-agent-next:balance.bypass"
-    ]
+    "scopes": ["cloud-agent-next:session.prepare", "cloud-agent-next:balance.bypass"]
   },
   "session-ingest": {
-    "secrets": [
-      "NEXTAUTH_SECRET",
-      "INTERNAL_API_SECRET",
-      "SESSION_SHARE_JWT_SECRET"
-    ],
+    "secrets": ["NEXTAUTH_SECRET", "INTERNAL_API_SECRET", "SESSION_SHARE_JWT_SECRET"],
     "scopes": []
   },
   "session-sync": {
-    "secrets": [
-      "SESSION_SYNC_SECRET",
-      "NEXTAUTH_SECRET"
-    ],
+    "secrets": ["SESSION_SYNC_SECRET", "NEXTAUTH_SECRET"],
     "scopes": []
   },
   "user-data-export": {
-    "secrets": [
-      "NEXTAUTH_SECRET"
-    ],
-    "scopes": [
-      "web:user-data-exports.ready"
-    ]
+    "secrets": ["NEXTAUTH_SECRET"],
+    "scopes": ["web:user-data-exports.ready"]
   },
   "cloud-agent-next": {
-    "secrets": [
-      "AGENT_ENV_VARS_PRIVATE_KEY"
-    ],
+    "secrets": ["AGENT_ENV_VARS_PRIVATE_KEY"],
     "scopes": [
       "web:byoc-credentials.read",
       "web:byoc-credentials.write",
@@ -144,15 +119,10 @@
       "SIGNIN_LINKEDIN_CLIENT_SECRET",
       "UTS_RUNTIME_DELEGATION_PEPPER"
     ],
-    "scopes": [
-      "web:uts-sign-in.resolve",
-      "web:uts-sign-in.create"
-    ]
+    "scopes": ["web:uts-sign-in.resolve", "web:uts-sign-in.create"]
   },
   "web": {
-    "secrets": [
-      "UTS_KILO_WEB_CLIENT_KEY"
-    ],
+    "secrets": ["UTS_KILO_WEB_CLIENT_KEY"],
     "scopes": [
       "uts-feed:revocation.read",
       "uts:accounts.import",
@@ -181,14 +151,13 @@
     ]
   },
   "ai-gateway": {
-    "secrets": [
-      "OPENROUTER_API_KEY"
-    ],
+    "secrets": ["OPENROUTER_API_KEY"],
     "scopes": [
       "uts-feed:revocation.read",
       "o11y:api-metrics.write",
       "auto-routing:decide",
-      "auto-routing-benchmark:routing-tables.read"
+      "auto-routing-benchmark:routing-tables.read",
+      "uts:bot-keys.lookup"
     ]
   },
   "dev-stack": {
@@ -205,9 +174,7 @@
     ]
   },
   "event-service": {
-    "secrets": [
-      "NEXTAUTH_SECRET"
-    ],
+    "secrets": ["NEXTAUTH_SECRET"],
     "scopes": []
   }
 }

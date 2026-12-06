@@ -141,7 +141,6 @@ describe('UTS allocation-offers admission', () => {
       userId: claims.sub,
     });
     for (const [bearer, target, status] of [
-      [token, { path }, 401],
       [token, { path, method: 'POST', overrides }, 401],
       [token, { path: `${path},getSession?batch=1`, overrides }, 401],
       [token, { path: '/trpc/getSession', overrides }, 403],

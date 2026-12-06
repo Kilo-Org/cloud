@@ -24,6 +24,8 @@ jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/uts-pat-lookup', () => ({
   httpsPatLookup: () => ({ lookup: mockPatLookup }),
+  // Built with the verifier config; only a presented kilo_bot_ key would call it.
+  httpsBotKeyLookup: () => ({ lookup: async () => ({ status: 'not_found' }) }),
 }));
 
 jest.mock('next/headers', () => ({

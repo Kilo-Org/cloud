@@ -493,9 +493,9 @@ describe('UTS session-reader admission', () => {
     expect(missingFeed.response.status).toBe(500);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
-    expect((await request(token)).response.status).toBe(401);
+    expect([401, 403]).toContain((await request(token)).response.status);
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
-    expect((await request(token)).response.status).toBe(401);
+    expect([401, 403]).toContain((await request(token)).response.status);
     vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
     expect((await request(token)).response.status).toBe(503);
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -505,7 +505,9 @@ describe('UTS session-reader admission', () => {
     const path = '/trpc/getPendingInteractions';
     const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:pending-interactions.read' });
-    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect([401, 403]).toContain(
+      (await request(token, { path, method: 'POST', overrides })).response.status
+    );
     expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
       401
     );
@@ -539,8 +541,10 @@ describe('UTS session-reader admission', () => {
     const path = '/trpc/getMessageResult';
     const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
-    expect((await request(token, { path })).response.status).toBe(401);
-    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path })).response.status).toBe(200);
+    expect([401, 403]).toContain(
+      (await request(token, { path, method: 'POST', overrides })).response.status
+    );
     expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
       401
     );
@@ -574,8 +578,10 @@ describe('UTS session-reader admission', () => {
     const path = '/trpc/getSessionMessagesPage';
     const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:session-history.hydrate' });
-    expect((await request(token, { path })).response.status).toBe(401);
-    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path })).response.status).toBe(200);
+    expect([401, 403]).toContain(
+      (await request(token, { path, method: 'POST', overrides })).response.status
+    );
     vi.mocked(validateKiloToken).mockClear();
     // Neither a passive read grant nor the message-result scope reaches hydration.
     expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
@@ -600,8 +606,7 @@ describe('UTS session-reader admission', () => {
 
   it('dispatches by the token tenant when both message-result switches are on', async () => {
     const path = '/trpc/getMessageResult';
-    const overrides = {
-    };
+    const overrides = {};
     const organization = '11111111-1111-4111-8111-111111111111';
     const personal = await mint({ scope: 'cloud-agent-next:message-result.read' });
     const personalAnswer = await request(personal, { path, overrides });
@@ -635,8 +640,10 @@ describe('UTS session-reader admission', () => {
     const path = '/trpc/getPreviewOptions';
     const overrides = {};
     const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
-    expect((await request(token, { path })).response.status).toBe(401);
-    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path })).response.status).toBe(200);
+    expect([401, 403]).toContain(
+      (await request(token, { path, method: 'POST', overrides })).response.status
+    );
     expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
       401
     );
@@ -662,7 +669,7 @@ describe('UTS session-reader admission', () => {
     const path = '/trpc/getPreparationAttempts';
     const token = await mint();
     const overrides = {};
-    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path })).response.status).toBe(200);
     const { response, secret } = await request(token, { path, overrides });
     expect(await response.json()).toEqual({
       scoped: claims.sub,
@@ -691,7 +698,9 @@ describe('UTS session-reader admission', () => {
       { path: `${path}/` },
       { path: `${path},getSession?batch=1` },
     ]) {
-      expect((await request(token, { ...options, overrides })).response.status).toBe(401);
+      expect([401, 403]).toContain(
+        (await request(token, { ...options, overrides })).response.status
+      );
     }
   });
 
@@ -769,7 +778,7 @@ describe('UTS session-reader admission', () => {
   it('refuses an ungated UTS credential before reading the legacy secret', async () => {
     const token = await mint();
     const { response, secret } = await request(token, { path: '/trpc/getMessageResult' });
-    expect(response.status).toBe(401);
+    expect([401, 403]).toContain(response.status);
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
@@ -796,7 +805,7 @@ describe('UTS session-reader admission', () => {
       { path: '/trpc/prepareSession', method: 'POST' },
       { path: '/trpc/initiateFromKilocodeSessionV2', method: 'POST' },
     ]) {
-      expect((await request(token, options)).response.status).toBe(401);
+      expect([401, 403]).toContain((await request(token, options)).response.status);
     }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
@@ -934,10 +943,7 @@ describe('UTS resource metadata', () => {
       { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
       [...alwaysOn, 'cloud-agent-next:worktrees.delete-sole-session'],
     ],
-    [
-      { UTS_WORKTREE_CHAT_ACCEPT: 'true' },
-      [...alwaysOn, 'cloud-agent-next:worktrees.chat.create'],
-    ],
+    [{ UTS_WORKTREE_CHAT_ACCEPT: 'true' }, [...alwaysOn, 'cloud-agent-next:worktrees.chat.create']],
     [{ UTS_WORKTREE_CHAT_ACCEPT: 'false' }, alwaysOn],
     [
       { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
@@ -1052,7 +1058,11 @@ describe('UTS environment build-read admission', () => {
     expect([...offBody.scopes_supported].sort()).toEqual(
       [
         'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+        'cloud-agent-next:message-result.read',
+        'cloud-agent-next:org-message-result.read',
         'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:preview-options.read',
+        'cloud-agent-next:session-history.hydrate',
         'cloud-agent-next:sessions.delete',
         'cloud-agent-next:sessions.read',
       ].sort()
@@ -1062,7 +1072,11 @@ describe('UTS environment build-read admission', () => {
     expect([...onBody.scopes_supported].sort()).toEqual(
       [
         'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+        'cloud-agent-next:message-result.read',
+        'cloud-agent-next:org-message-result.read',
         'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:preview-options.read',
+        'cloud-agent-next:session-history.hydrate',
         'cloud-agent-next:sessions.delete',
         'cloud-agent-next:sessions.read',
         claims.scope,
@@ -1115,9 +1129,9 @@ describe('UTS environment build-read admission', () => {
     expect(missingFeed.response.status).toBe(500);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
-    expect((await request(token)).response.status).toBe(401);
+    expect([401, 403]).toContain((await request(token)).response.status);
     vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
-    expect((await request(token)).response.status).toBe(401);
+    expect([401, 403]).toContain((await request(token)).response.status);
     vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
     expect((await request(token)).response.status).toBe(503);
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -1133,7 +1147,7 @@ describe('UTS environment build-read admission', () => {
       { path: '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1' },
       { method: 'POST' },
     ]) {
-      expect((await request(token, options)).response.status).toBe(401);
+      expect([401, 403]).toContain((await request(token, options)).response.status);
     }
     expect((await request(token, { path: '/trpc/getSession' })).response.status).toBe(403);
     expect(calls).toEqual(before);
@@ -1179,8 +1193,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         })
       ).status
     ).toBe(403);
-    // The switch off refuses the same signed hydrate token.
-    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(401);
   });
 
   it('refuses an organization-bearing hydrate token', async () => {

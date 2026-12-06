@@ -232,9 +232,7 @@ function readRouteOf(
   env: HonoContext['Bindings'],
   requestOrg: string | undefined
 ): { route: 'sessions.read' | 'sessions.read.org'; requestOrg?: string } | null {
-  const isRead =
-    pathname === '/trpc/getSession' ||
-    pathname === '/trpc/getPreparationAttempts';
+  const isRead = pathname === '/trpc/getSession' || pathname === '/trpc/getPreparationAttempts';
   if (!isRead) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }
@@ -623,13 +621,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       }
       const previewOptionsReadRoute = pathname === '/trpc/getPreviewOptions';
       // An organization-bearing token takes the organization route and any other token the
-      // personal one; neither route falls back to the other's scope.
+      // personal one; neither route falls back to the other's scope. The path is required, or
+      // every GET on the Worker would select a message-result route.
+      const messageResultPath = pathname === '/trpc/getMessageResult';
       const messageResultTokenOrg =
-        family === 'uts' && token !== null
+        family === 'uts' && token !== null && messageResultPath
           ? readRoutingClaims(token)?.claims?.org
           : undefined;
-      const messageResultRead = messageResultTokenOrg !== undefined;
-      const personalMessageResultRead = !messageResultRead;
+      const messageResultRead = messageResultPath && messageResultTokenOrg !== undefined;
+      const personalMessageResultRead = messageResultPath && !messageResultRead;
       const personalHistoryHydrate = pathname === '/trpc/getSessionMessagesPage';
       // Each personal route decides under its own scope only.
       const personalRoute = personalMessageResultRead

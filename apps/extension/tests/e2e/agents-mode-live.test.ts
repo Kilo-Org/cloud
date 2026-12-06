@@ -52,9 +52,10 @@ const signInToUts = async ({
   });
 
   await expect(async () => {
-    const confirmation = confirmLocalUtsApp(context);
-    await sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 });
-    await confirmation;
+    await Promise.all([
+      confirmLocalUtsApp(context),
+      sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 }),
+    ]);
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 90_000 });
 

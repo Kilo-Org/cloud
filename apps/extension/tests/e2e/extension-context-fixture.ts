@@ -779,12 +779,29 @@ function localMailbox(): string {
  * that window and press its same-origin Continue button.
  */
 export const confirmLocalUtsApp = async (context: BrowserContext): Promise<void> => {
-  const page = await context.waitForEvent('page', { timeout: 15_000 });
+  const issuer = loopbackOrigin(process.env['UTS_ISSUER'] ?? 'http://localhost:8800', 'UTS_ISSUER');
+  const isExtensionAuthorize = (candidate: string): boolean => {
+    try {
+      const url = new URL(candidate);
+      return (
+        url.origin === issuer.origin &&
+        url.pathname === '/authorize' &&
+        url.searchParams.get('client_id') === 'kilo-extension'
+      );
+    } catch {
+      return false;
+    }
+  };
+  const page = await context.waitForEvent('page', {
+    predicate: candidate =>
+      candidate.url() === 'about:blank' || isExtensionAuthorize(candidate.url()),
+    timeout: 15_000,
+  });
+  await page.waitForURL(url => isExtensionAuthorize(url.href), { timeout: 15_000 });
   await page.waitForLoadState('domcontentloaded');
   const continueButton = page.locator('#confirm-app');
-  if ((await continueButton.count()) > 0) {
-    await continueButton.click({ timeout: 10_000 });
-  }
+  await continueButton.waitFor({ state: 'visible', timeout: 15_000 });
+  await continueButton.click({ timeout: 10_000 });
 };
 
 export const establishLocalUtsSession = async (

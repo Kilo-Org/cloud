@@ -172,6 +172,7 @@ async function readIdentityHint(): Promise<string | undefined> {
   }
 }
 
+/** Restores the stored grant. Every caller holds the auth-transition queue. */
 export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
@@ -236,13 +237,24 @@ export function ensureMobileGrantRestored(): Promise<boolean> {
   }
   headlessRestore ??= (async () => {
     try {
-      const epoch = currentAuthEpoch();
-      const session = await restoreMobileGrant(epoch, () => isCurrentAuthEpoch(epoch));
-      if (session === null) {
-        return false;
-      }
-      publishMobileGrant(session, epoch);
-      return true;
+      // The restore writes the grant id it learns, so it holds the auth-transition queue like the
+      // provider's restore and every sign-in, renewal and sign-out: a sign-out queued behind it
+      // cannot be undone by that write, and one ordered before it wins.
+      return await chainSave('auth-transition', async () => {
+        if (active !== undefined) {
+          return true;
+        }
+        if (isSignOutTeardownActive()) {
+          return false;
+        }
+        const epoch = currentAuthEpoch();
+        const session = await restoreMobileGrant(epoch, () => isCurrentAuthEpoch(epoch));
+        if (session === null) {
+          return false;
+        }
+        publishMobileGrant(session, epoch);
+        return true;
+      });
     } catch {
       return false;
     } finally {
@@ -302,9 +314,9 @@ export async function persistMobileGrant(
 }
 
 /**
- * Writes the issuer's grant id into the stored record when it is missing or has moved. The caller
- * already holds the auth-transition queue (a restore runs inside it), so a sign-out ordered behind
- * that step cannot be overwritten by this write.
+ * Writes the issuer's grant id into the stored record when it is missing or has moved. Every
+ * caller holds the auth-transition queue: the provider's restore and the headless restore both run
+ * inside it, so a sign-out ordered behind that step cannot be overwritten by this write.
  */
 async function rememberGrantIdLocked(refreshToken: string, grantId: string): Promise<void> {
   if (grantId === '') {

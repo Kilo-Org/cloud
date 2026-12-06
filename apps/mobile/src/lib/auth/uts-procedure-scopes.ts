@@ -243,6 +243,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'reviewMemory.updateProposal': 'kilo-api:code-reviews.write',
   // kilo-api:delivery.manage
   'user.getMyPushTokens': 'kilo-api:delivery.manage',
+  'user.lookupDeliveryRegistrations': 'kilo-api:delivery.manage',
   'user.registerActivityToken': 'kilo-api:delivery.manage',
   'user.registerPushToken': 'kilo-api:delivery.manage',
   'user.unregisterActivityToken': 'kilo-api:delivery.manage',

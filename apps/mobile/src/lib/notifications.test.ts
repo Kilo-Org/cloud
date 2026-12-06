@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => ({
   startTokenListeners: new Set<(event: { activityPushToStartToken: string }) => void>(),
   registerActivityToken: vi.fn(),
   unregisterActivityToken: vi.fn(),
+  lookupDeliveryRegistrations: vi.fn(),
   refreshActiveSessionsFromPush: vi.fn(),
   activeSessionsList: vi.fn(),
   defineTask: vi.fn(),
@@ -210,6 +211,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       registerActivityToken: { mutate: mocks.registerActivityToken },
       unregisterActivityToken: { mutate: mocks.unregisterActivityToken },
+      lookupDeliveryRegistrations: { query: mocks.lookupDeliveryRegistrations },
     },
     activeSessions: { list: { query: mocks.activeSessionsList } },
   },
@@ -3310,6 +3312,22 @@ describe('cold iOS background delivery', () => {
       },
     ]);
     const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
+    // A retry reads the row's current version, then retires exactly that version.
+    mocks.lookupDeliveryRegistrations.mockResolvedValue({
+      expo: null,
+      activity: [
+        {
+          token: 'failed-activity-token',
+          sessionId: null,
+          id: 'registration-failed',
+          updatedAt: '1',
+        },
+      ],
+    });
+    mocks.unregisterActivityToken.mockImplementation(() => {
+      rows.delete('failed-activity-token');
+      return Promise.resolve({ success: true, pendingRegistrationIds: [] });
+    });
     await attemptLogoutReconciliation('u1');
     expect(rows).toEqual(
       new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])

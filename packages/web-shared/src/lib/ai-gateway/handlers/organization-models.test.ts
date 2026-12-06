@@ -138,6 +138,11 @@ describe('GET /api/organizations/[id]/models', () => {
     expect(listAvailableModels).toHaveBeenCalledWith({
       organizationId: 'org-1',
     });
+    // The route takes a UTS bearer for the organization's catalog read, not only the legacy one.
+    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
+      scope: 'kilo-api:organizations.read',
+      organizationId: 'org-1',
+    });
     await expect(response.json()).resolves.toEqual({
       data: [{ ...efficientModel, autoRouting: { models: [allowedModel.id] } }, allowedModel],
     });

@@ -39,6 +39,7 @@ const cleanupMock = vi.hoisted(() => {
 });
 
 const trpcMock = vi.hoisted(() => ({
+  lookupDeliveryRegistrations: { query: vi.fn() },
   unregisterPushToken: { mutate: vi.fn() },
   unregisterActivityToken: { mutate: vi.fn() },
 }));
@@ -258,7 +259,7 @@ describe('attemptLogoutReconciliation', () => {
     ]);
   });
 
-  it('unregisters each recorded activity token and clears the record when all succeed', async () => {
+  it('retires each recorded activity token by its current registration version', async () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
@@ -267,18 +268,37 @@ describe('attemptLogoutReconciliation', () => {
         activityRegistrations: [],
       }),
     ];
-    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: [
+        { token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' },
+        { token: 'activity-2', sessionId: 'session-2', id: 'registration-2', updatedAt: '20' },
+      ],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+      success: true,
+      pendingRegistrationIds: [],
+    });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ token: 'activity-1' });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ token: 'activity-2' });
+    // A record written before versions were persisted names none: the attempt reads them, and
+    // never sends the token form a UTS delivery grant refuses.
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith({
+      activityTokens: ['activity-1', 'activity-2'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [
+        { id: 'registration-1', updatedAt: '10' },
+        { id: 'registration-2', updatedAt: '20' },
+      ],
+    });
     expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
-  it('keeps the record when any recorded activity token unregister rejects', async () => {
+  it('keeps the record when the activity unregister rejects', async () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
@@ -287,20 +307,61 @@ describe('attemptLogoutReconciliation', () => {
         activityRegistrations: [],
       }),
     ];
-    trpcMock.unregisterActivityToken.mutate
-      .mockResolvedValueOnce({ success: true })
-      .mockRejectedValueOnce(new Error('server 500'));
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: [
+        { token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' },
+        { token: 'activity-2', sessionId: null, id: 'registration-2', updatedAt: '20' },
+      ],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockRejectedValue(new Error('server 500'));
 
     const outcome = await attemptLogoutReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       makeRecord({
         pushLookupPending: false,
         needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
         activityRegistrations: [],
+      }),
+    ]);
+  });
+
+  it('retains only the activity registrations the server reports pending', async () => {
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-1', 'activity-2'],
+        activityRegistrations: [],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: [
+        { token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' },
+        { token: 'activity-2', sessionId: null, id: 'registration-2', updatedAt: '20' },
+      ],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+      success: false,
+      pendingRegistrationIds: ['registration-2'],
+    });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+      makeRecord({
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-2'],
+        activityRegistrations: [
+          { token: 'activity-2', sessionId: null, id: 'registration-2', updatedAt: '20' },
+        ],
       }),
     ]);
   });
@@ -318,12 +379,21 @@ describe('attemptLogoutReconciliation', () => {
       }),
     ];
     trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: null,
+      activity: [{ token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' }],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+      success: true,
+      pendingRegistrationIds: [],
+    });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ token: 'activity-1' });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [{ id: 'registration-1', updatedAt: '10' }],
+    });
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       {
         userId: 'u1',

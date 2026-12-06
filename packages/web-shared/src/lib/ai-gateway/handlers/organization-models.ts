@@ -7,6 +7,7 @@ import {
   isGatewayCiBotAccountId,
   isGatewayCiBotWorkload,
   KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
@@ -237,14 +238,20 @@ export async function handleOrganizationModelsRequest(
       );
     }
   }
-  return handleTRPCRequest<OpenRouterModelsResponse>(request, async caller => {
-    const result = await caller.organizations.settings.listAvailableModels({
-      organizationId,
-      audience: audience.data,
-    });
-    return {
-      ...result,
-      data: await addAutoRoutingModels(result.data),
-    };
-  });
+  return handleTRPCRequest<OpenRouterModelsResponse>(
+    request,
+    async caller => {
+      const result = await caller.organizations.settings.listAvailableModels({
+        organizationId,
+        audience: audience.data,
+      });
+      return {
+        ...result,
+        data: await addAutoRoutingModels(result.data),
+      };
+    },
+    // The mobile app reads this catalogue through a UTS token bound to the organization, the same
+    // read the opted-in tRPC procedure admits.
+    { scope: KILO_API_UTS_SCOPES.organizationsRead, organizationId }
+  );
 }

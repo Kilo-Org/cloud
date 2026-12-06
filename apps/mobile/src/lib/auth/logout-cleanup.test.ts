@@ -21,6 +21,7 @@ const trpcMock = vi.hoisted(() => ({
   revokeCurrentDeviceSession: { mutate: vi.fn() },
   unregisterPushToken: { mutate: vi.fn() },
   unregisterActivityToken: { mutate: vi.fn() },
+  lookupDeliveryRegistrations: { query: vi.fn() },
 }));
 
 const deliveryMock = vi.hoisted(() => ({
@@ -1004,6 +1005,17 @@ describe('unregisterActivityTokensAndTombstone', () => {
         return { success: true };
       });
       trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+      trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+        expo: null,
+        activity: [
+          {
+            token: 'earlier-activity',
+            sessionId: null,
+            id: 'registration-earlier',
+            updatedAt: '1',
+          },
+        ],
+      });
       deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['later-activity'] });
 
       // Keep the auth epoch unchanged, as an organization switch does.

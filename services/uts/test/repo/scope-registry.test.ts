@@ -509,7 +509,7 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it('requires third-party consent for the only grant that can obtain a call token', () => {
+  it('reserves the call token to third-party consent and the mobile app', () => {
     const app = {
       kind: 'third_party',
       clientId: 'https://client.example.com/oauth/client.json',
@@ -518,7 +518,17 @@ describe('the UTS scope registry', () => {
     expect(clientScopeRefusal([KILO_API_MCP_CALL_SCOPE], app, utsScopeEntry)).toBe(
       KILO_API_MCP_CALL_SCOPE
     );
+    // The mobile app's own Kilo tools server holds the invoke scope; no other first-party client
+    // can obtain a call token through its grant.
+    expect(
+      clientScopeRefusal(
+        [KILO_MCP_CATALOG_INVOKE_SCOPE],
+        { kind: 'first_party', clientId: 'kilo-mobile' },
+        utsScopeEntry
+      )
+    ).toBeNull();
     for (const { clientId } of UTS_FIRST_PARTY_CLIENTS) {
+      if (clientId === 'kilo-mobile') continue;
       expect(
         clientScopeRefusal(
           [KILO_MCP_CATALOG_INVOKE_SCOPE],

@@ -1907,6 +1907,45 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
     });
 
+    it('keeps the confirmation write failure free of bound identifiers', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        head_sha: 'invented-sha-9c1f',
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'running' }));
+      mockRecordGitLabRunningStatus.mockRejectedValueOnce(
+        new Error(`write failed for ${REVIEW_ID} ${review.head_sha}: sensitive-write-detail`)
+      );
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Failed to record GitLab running status',
+        { reason: 'write_failed' }
+      );
+      const stableCall = logExceptInTest.mock.calls.find(
+        ([message]) => message === '[code-review-status] Failed to record GitLab running status'
+      );
+      expect(JSON.stringify(stableCall)).not.toContain(REVIEW_ID);
+      expect(JSON.stringify(stableCall)).not.toContain('invented-sha-9c1f');
+      expect(JSON.stringify(stableCall)).not.toContain('sensitive-write-detail');
+    });
+
     it('posts running for a migrated merge-commit head after the old commit ran', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({

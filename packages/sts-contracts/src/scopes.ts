@@ -221,15 +221,6 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
 } as const;
 
 /**
- * Authorizes the web app's `/api/internal/claude-billing/payer-state` route. Only the `ai-gateway`
- * workload may send it.
- */
-export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
-  audience: 'web',
-  scope: 'web:claude-billing.payer-state.read',
-} as const;
-
-/**
  * The notifications Worker reads the glanceable agents snapshot from the web app
  * (`/api/internal/glanceable-agents-snapshot`). Only the `notifications` workload may send it.
  */
@@ -265,6 +256,25 @@ export const STS_WEB_BYOC_CREDENTIALS_WRITE = {
 export const STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH = {
   audience: 'web',
   scope: 'web:hosted-workspace-pull-requests.refresh',
+} as const;
+
+/**
+ * Cloud Agent asks the web app to authorize a bot grant before it starts a session
+ * (`/api/internal/work-grants/authorize-cloud-agent-bot`). Only the `cloud-agent-next` workload
+ * may send it.
+ */
+export const STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE = {
+  audience: 'web',
+  scope: 'web:cloud-agent-bot.authorize',
+} as const;
+
+/**
+ * The AI gateway, Cloud Agent and UTS ask the web app to validate a bot link
+ * (`/api/internal/work-grants/validate-bot-link`).
+ */
+export const STS_WEB_BOT_LINK_VALIDATE = {
+  audience: 'web',
+  scope: 'web:bot-link.validate',
 } as const;
 
 /**
@@ -926,18 +936,17 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_USAGE_RECORD_BENCHMARK_GRADER.scope,
       STS_WEB_USAGE_RECORD_CLASSIFIER.scope,
       STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope,
-      STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ.scope,
       STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope,
       STS_WEB_BYOC_CREDENTIALS_READ.scope,
       STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
-      'web:cloud-agent-bot.authorize',
+      STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE.scope,
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',
       'web:cloud-agent-automation.authorize',
-      'web:bot-link.validate',
+      STS_WEB_BOT_LINK_VALIDATE.scope,
       'web:uts-sign-in.resolve',
       'web:uts-sign-in.create',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,

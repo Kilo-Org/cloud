@@ -43,6 +43,7 @@ const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 /** Edges whose production receiver is STS-only: Vercel production ignores their switch. */
 const PRODUCTION_PINNED: Record<string, true> = {
+  SECURITY_SYNC_SENDER_AUTH: true,
   SECURITY_AUTO_ANALYSIS_SENDER_AUTH: true,
   MODEL_EVAL_INGEST_SENDER_AUTH: true,
   WEBHOOK_AGENT_INGEST_SENDER_AUTH: true,
@@ -637,7 +638,8 @@ describe.each(EDGES)('$name', edge => {
 describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'))(
   '$name production origin',
   edge => {
-    test('explicit legacy rollback still works at the configured origin', async () => {
+    test('outside production an explicit legacy switch still works at the configured origin', async () => {
+      setRuntime(STAGING);
       mockFetch.mockImplementation(async () => edge.answer());
       const call = await load(edge, 'legacy', SECRET, {
         SECURITY_SYNC_WORKER_URL: 'https://security-sync.test.example.com',

@@ -166,7 +166,7 @@ describe('UTS grants of the shipped web policy', () => {
 
   it('requires the web deployment target on the mint and bundle routes', async () => {
     const stub = getBundleStub(env, config, 'web');
-    await stub.putBundle({
+    await stub.putBundleV2({
       workload: 'web',
       secrets: {
         UTS_KILO_WEB_CLIENT_KEY: { value: 'fixture-value', version: 1, id: 'fixture-id' },
@@ -175,6 +175,7 @@ describe('UTS grants of the shipped web policy', () => {
       policyHash: await workloadPolicyHash('staging', 'web'),
       fetchedAt: new Date().toISOString(),
       stale: false,
+      generation: 1,
     });
     const preview = await kilocodeToken('kilocode-app', WEB_PROJECT_ID);
     const mint = await postShipped(preview, { tokens: [UTS_GRANTS[0]] });

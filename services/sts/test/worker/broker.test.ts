@@ -53,13 +53,14 @@ function bindingContext(caller: string): ExecutionContext {
 
 describe('SecretsBroker', () => {
   it('answers a plain copy and disposes the bundle object result', async () => {
-    await getBundleStub(env, config, 'o11y').putBundle({
+    await getBundleStub(env, config, 'o11y').putBundleV2({
       workload: 'o11y',
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
       policyHash: await workloadPolicyHash('staging', 'o11y'),
       stale: false,
+      generation: 1,
     });
 
     // Wraps the real stub so the test sees the real RPC result and its workerd disposer.

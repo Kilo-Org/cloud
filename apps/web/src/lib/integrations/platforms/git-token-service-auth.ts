@@ -29,6 +29,10 @@ const PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 
+function confirmedProduction(): boolean {
+  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+}
+
 export async function gitTokenServiceAuth(
   path: GitTokenRoute,
   kiloUserId: string,
@@ -36,8 +40,9 @@ export async function gitTokenServiceAuth(
   body?: string,
   utsBearer?: string
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
+  // Confirmed Vercel production always sends only an STS token, whatever the switch says.
   const sender = resolveServiceSenderAuth({
-    auth: process.env[SENDER_AUTH],
+    auth: confirmedProduction() ? 'sts' : process.env[SENDER_AUTH],
     url: GIT_TOKEN_SERVICE_API_URL,
     runtime: process.env,
   });

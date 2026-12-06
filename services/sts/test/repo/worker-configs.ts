@@ -176,7 +176,6 @@ export const STS_CLASS_NAMES: readonly string[] = [
   'DenialDO',
   'TokenSignerDO',
   'TokenKeySetDO',
-  'LeaseDO',
   'DeployTokenDO',
   'GithubAppTokenDO',
   'DbMigrationLeaseDO',
@@ -377,7 +376,7 @@ const SecretsStoreSecretSchema = z.strictObject({
   secret_name: z.string(),
 });
 
-/** A Hyperdrive binding: STS sweeps replicas through the ones `LEASE_REPLICA_SWEEP_BINDINGS` names. */
+/** A Hyperdrive binding: the DB migration lease objects connect through the named ones. */
 const HyperdriveBindingSchema = z.strictObject({
   binding: z.string(),
   id: z.string(),
@@ -1260,8 +1259,8 @@ export function internalWorkerProblems(configs: readonly WorkerConfig[]): string
  * block, and `readConfig` refuses every request when one is missing or malformed (a bad kid in
  * `TOKEN_SIGNING_KIDS_REVOKED`, say), so each block must pass `EnvVarsSchema` on its own, and its
  * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`), or the
- * local block's own loopback issuer, which only a local run serves. Each replica
- * `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
+ * local block's own loopback issuer, which only a local run serves. Each
+ * `DB_MIGRATION_LEASE_TARGETS` Hyperdrive binding must exist in the same block.
  */
 export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -1280,13 +1279,6 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         );
       }
       const hyperdrive = new Set((block.bindings.hyperdrive ?? []).map(entry => entry.binding));
-      for (const replica of vars.data.LEASE_REPLICA_SWEEP_BINDINGS) {
-        if (!hyperdrive.has(replica)) {
-          problems.push(
-            `${block.where}: LEASE_REPLICA_SWEEP_BINDINGS names ${replica}, which is no Hyperdrive binding of this block`
-          );
-        }
-      }
       for (const [targetName, targetConfig] of Object.entries(
         vars.data.DB_MIGRATION_LEASE_TARGETS
       )) {

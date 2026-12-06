@@ -80,6 +80,7 @@ import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
+import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
 import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
@@ -1028,10 +1029,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: ctx.storage,
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
-      getWebhookCallbackSenderAuth: () =>
-        this.env.ENVIRONMENT === 'production'
-          ? 'sts'
-          : this.env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST,
+      getWebhookCallbackSenderAuth: () => webhookCallbackSenderAuth(this.env),
       getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
         return this.eventQueries.getRecentAssistantAnswersForUserMessage(

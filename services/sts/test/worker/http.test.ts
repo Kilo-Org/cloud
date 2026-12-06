@@ -110,16 +110,20 @@ describe('bundle HTTP route', () => {
       run: null,
     });
     const now = vi.spyOn(Date, 'now').mockReturnValue(start);
-    const body = new ReadableStream<Uint8Array>({
-      // `pull`, so the clock moves only once `handleRequest` starts reading the body.
-      pull(controller) {
-        controller.enqueue(new TextEncoder().encode('{}'));
-        // The upload itself outlived the attestation: exactly `exp` plus the verifier's tolerance,
-        // the first instant `jose` refuses the claim.
-        now.mockReturnValue(start + 60_000);
-        controller.close();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        // `pull`, so the clock moves only once `handleRequest` starts reading the body.
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode('{}'));
+          // The upload itself outlived the attestation: exactly `exp` plus the verifier's
+          // tolerance, the first instant `jose` refuses the claim.
+          now.mockReturnValue(start + 60_000);
+          controller.close();
+        },
       },
-    });
+      // A pull runs only when the reader asks for bytes, never on construction.
+      { highWaterMark: 0 }
+    );
 
     const response = await handleRequest(
       new Request(`${config.issuer}/v1/bundle`, {

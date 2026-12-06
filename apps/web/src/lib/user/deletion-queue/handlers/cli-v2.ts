@@ -191,10 +191,11 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     productionOrigin: SESSION_SYNC_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
+  // The requests must hit one path separator, so a local base drops its trailing slashes.
   const sessionSyncEraseBaseUrl =
     sessionSyncSender.kind === 'sts' && sessionSyncSender.environment === 'production'
       ? SESSION_SYNC_PRODUCTION_ORIGIN
-      : SESSION_SYNC_WORKER_URL;
+      : SESSION_SYNC_WORKER_URL.replace(/\/+$/, '');
   // A refused switch is a configuration fault like a missing secret, not a transient one: the step
   // needs attention rather than retries.
   if (sessionSyncSender.kind === 'refused') {

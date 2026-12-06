@@ -146,6 +146,14 @@ export type CallbackAuth =
       terminal?: true;
     };
 
+/**
+ * The Webhook Agent Ingest receiver's sender switch. Production pins it to STS, so a missing or
+ * stale var can never send the shared callback token; only another environment reads its own var.
+ */
+export function webhookCallbackSenderAuth(env: CallbackSenderAuthEnv): string | undefined {
+  return env.ENVIRONMENT === 'production' ? 'sts' : env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
+}
+
 export function selectWebhookCallbackAuth(
   configured: string | undefined,
   target: CallbackTarget

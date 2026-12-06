@@ -853,8 +853,8 @@ audience `usage-ingest`, scope `usage-ingest:sts.canary`, key set from `STS_URL`
 answers 204 or the section 7 refusal (401 `invalid_token`, 403 `insufficient_scope`, 503
 `temporarily_unavailable`). It answers 503 while `STS_URL` or `STS_ENVIRONMENT` is not configured
 or the two disagree: `STS_ENVIRONMENT` must be the environment `STS_ISSUERS` names `STS_URL` under,
-and an issuer outside `STS_ISSUERS` is accepted on a loopback host whatever the environment (the
-runtime test's stand-in). Each
+and outside production an issuer outside `STS_ISSUERS` is accepted on a loopback host (the local
+run and the runtime test's stand-in). Each
 outcome logs `sts_canary_verify_accepted` or `sts_canary_verify_refused` (status, error, reason,
 the run id), never the token. The route works whether or not the flag is on.
 

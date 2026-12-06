@@ -216,13 +216,20 @@ const webhookAgentSender = resolveServiceSenderAuth({
 /**
  * The one destination of both control requests and advertised inbound URLs: a confirmed production
  * deployment sends only to the Worker's own origin, and only when the sender accepted it; elsewhere
- * the configured URL passes the internal-service rule. Anything else is unconfigured, so a
- * non-canonical production `WEBHOOK_AGENT_URL` is refused rather than advertised. Read per call, so
- * the resolved destination always names the configuration in force.
+ * the configured URL passes the internal-service rule and keeps its path. A refused switch has no
+ * destination in any deployment, so nothing is sent and no inbound URL is advertised. Anything else
+ * is unconfigured, so a non-canonical production `WEBHOOK_AGENT_URL` is refused rather than
+ * advertised. Read per call, so the resolved destination always names the configuration in force.
  */
 function webhookAgentBaseUrl(): string | null {
+  // A refused switch sends nothing anywhere: no destination is advertised either, so callers
+  // answer 503 rather than fail at the credential read on every request.
+  if (webhookAgentSender.kind === 'refused') return null;
   if (!isConfirmedProductionRuntime()) {
-    return parseInternalServiceUrl(WEBHOOK_AGENT_URL)?.origin ?? null;
+    const url = parseInternalServiceUrl(WEBHOOK_AGENT_URL);
+    if (url === null) return null;
+    // Keep a configured path (a preview proxy or a path-prefixed Worker), not just its origin.
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
   }
   return webhookAgentSender.kind === 'sts' ? WEBHOOK_AGENT_PRODUCTION_ORIGIN : null;
 }

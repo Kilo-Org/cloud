@@ -173,6 +173,28 @@ test('retries a 503 after its retryAfterSeconds and a transport error after 5 s'
   assert.deepEqual(result.sleeps, ['7', '5']);
 });
 
+test('retries a pre-operation 408 and succeeds on the next attempt', () => {
+  const result = run({
+    sts: [{ status: 408, body: { error: 'request_timeout' } }, { status: 200, body: bundle() }],
+  });
+  assert.equal(result.status, 0, result.stdout);
+  assert.deepEqual(result.sleeps, ['5']);
+  assert.match(result.output, /E2E_ACCESS_CLIENT_ID<<ghadelimiter_/);
+});
+
+test('fails after three pre-operation 408s without writing outputs or masking a value', () => {
+  const result = run({
+    sts: [408, 408, 408].map(status => ({ status, body: { error: 'request_timeout' } })),
+  });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.sleeps, ['5', '5']);
+  assert.match(result.stdout, /request_timeout/);
+  assert.match(result.stdout, /after 3 attempts/);
+  assert.equal(result.output, '');
+  assert.ok(!result.stdout.includes(CLIENT_ID), 'no bundle value reached the log');
+  assert.ok(!result.stdout.includes(CLIENT_SECRET), 'no bundle value reached the log');
+});
+
 test('refuses an undeclared key, another STS origin and a missing OIDC permission', () => {
   for (const [inputs, message] of [
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],

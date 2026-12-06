@@ -51,17 +51,31 @@ export function stsCanaryVerifyTarget(
     : { url: `${target.origin}${STS_CANARY_VERIFY_PATH}`, environment: target.environment };
 }
 
+/**
+ * The RFC 9728 §3.1 protected-resource document for the canary route, the shape
+ * `resolveStsCanaryDiscovery` builds. It is spelled out here so this module's configuration
+ * contract does not depend on the resolver's implementation type.
+ */
+type StsCanaryDocument = {
+  resource: string;
+  authorization_servers: [string];
+  scopes_supported: [string];
+  bearer_methods_supported: ['header'];
+};
+
 export type StsCanaryConfiguration = {
   environment: StsEnvironment;
   metadataUrl: string;
   verifyUrl: string;
+  /** The RFC 9728 §3.1 document the metadata route serves for this deployment. */
+  document: StsCanaryDocument;
 };
 
 /**
- * The canary's discovery and verify destination together, or `null` when this deployment must not
- * run it. Both sides must name the same STS environment: a production deployment configured with
- * the staging `STS_URL` would otherwise verify staging tokens and probe production, and the reverse
- * likewise.
+ * The canary's discovery document, metadata URL and verify destination together, or `null` when
+ * this deployment must not run it. Both sides must name the same STS environment: a production
+ * deployment configured with the staging `STS_URL` would otherwise verify staging tokens and probe
+ * production, and the reverse likewise.
  */
 export function stsCanaryConfiguration(
   runtime: VercelRuntime,
@@ -78,6 +92,7 @@ export function stsCanaryConfiguration(
     environment: discovery.environment,
     metadataUrl: discovery.metadataUrl,
     verifyUrl: verify.url,
+    document: discovery.document,
   };
 }
 

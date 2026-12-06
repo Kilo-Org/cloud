@@ -5,6 +5,7 @@ import {
   callbackAuth,
   callbackRouteOf,
   selectWebhookCallbackAuth,
+  webhookCallbackSenderAuth,
 } from './callback-auth.js';
 import { deliverCallbackJob } from './delivery.js';
 import type { ExecutionCallbackPayload } from './types.js';
@@ -164,7 +165,13 @@ describe('callbackAuth', () => {
           'X-Webhook-Callback-Capability-Expires-At': String(Date.now() + 60_000),
         },
       };
-      const pinned = selectWebhookCallbackAuth('sts', target);
+      const pinned = selectWebhookCallbackAuth(
+        webhookCallbackSenderAuth({
+          ENVIRONMENT: 'production',
+          CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST,
+        }),
+        target
+      );
       expect(pinned).toBe('sts');
 
       expect(
@@ -192,6 +199,21 @@ describe('callbackAuth', () => {
       });
     }
   );
+
+  it('reads the webhook switch only outside production', () => {
+    for (const value of [undefined, '', 'legacy', 'sts']) {
+      expect(webhookCallbackSenderAuth({ CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: value })).toBe(
+        value
+      );
+      expect(
+        webhookCallbackSenderAuth({
+          ENVIRONMENT: 'production',
+          CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: value,
+        })
+      ).toBe('sts');
+    }
+    expect(webhookCallbackSenderAuth({})).toBeUndefined();
+  });
 
   it('does not switch webhook delivery to STS with only the Web switch enabled', async () => {
     const STS = mintBinding();

@@ -910,6 +910,30 @@ describe('handleCliV2Sessions', () => {
     ]);
   });
 
+  it('trims trailing slashes from the local Session Sync base', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SESSION_SYNC_WORKER_URL_FOR_TEST: 'http://127.0.0.1:8820/',
+    });
+    const user = await insertTestUser();
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 202 }));
+
+    await expect(
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(),
+        context: handlerContext(),
+      })
+    ).resolves.toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `http://127.0.0.1:8820/internal/users/${encodeURIComponent(user.id)}/erase`,
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
   it('keeps an accepted erasure checkpoint during ingest retries', async () => {
     const user = await insertTestUser();
     const sessionId = newSessionId('synccheckpoint');

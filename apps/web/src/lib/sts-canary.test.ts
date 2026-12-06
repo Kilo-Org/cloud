@@ -742,6 +742,12 @@ describe('stsCanaryConfiguration', () => {
       metadataUrl:
         'https://app.kilo.ai/.well-known/oauth-protected-resource/api/internal/sts-canary',
       verifyUrl: 'https://usage-ingest.engineering-e11.workers.dev/sts-canary/verify',
+      document: {
+        resource: 'https://app.kilo.ai/api/internal/sts-canary',
+        authorization_servers: ['https://sts.kiloapps.io'],
+        scopes_supported: ['web:sts.canary'],
+        bearer_methods_supported: ['header'],
+      },
     });
   });
 
@@ -758,6 +764,12 @@ describe('stsCanaryConfiguration', () => {
       metadataUrl:
         'https://staging-app.kilo.ai/.well-known/oauth-protected-resource/api/internal/sts-canary',
       verifyUrl: 'https://usage-ingest-staging.engineering-e11.workers.dev/sts-canary/verify',
+      document: {
+        resource: 'https://staging-app.kilo.ai/api/internal/sts-canary',
+        authorization_servers: ['https://sts-staging.kiloapps.io'],
+        scopes_supported: ['web:sts.canary'],
+        bearer_methods_supported: ['header'],
+      },
     });
   });
 

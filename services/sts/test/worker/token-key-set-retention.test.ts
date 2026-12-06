@@ -45,6 +45,37 @@ function storedAlarm(): Promise<number | null> {
   return runInDurableObject(keySet(), (_instance, state) => state.storage.getAlarm());
 }
 
+/** Blocks the first `documentName` digest of `message` until the returned release is called. */
+function holdDigest(message: string) {
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let blocked = false;
+  vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+    if (!blocked && new TextDecoder().decode(data as Uint8Array) === message) {
+      blocked = true;
+      entered.resolve();
+      await release.promise;
+    }
+    return await digest(algorithm, data);
+  });
+  return { entered: entered.promise, release: () => release.resolve(), wasBlocked: () => blocked };
+}
+
+/** Restarts the object with the list's document unread, as a background rebuild leaves it. */
+async function restartUnread(revokedKids: string): Promise<void> {
+  const name = await documentName(revokedKids);
+  await runInDurableObject(keySet(), async (_instance, state) => {
+    const document = await state.storage.get<Record<string, unknown>>(name);
+    if (document === undefined) throw new Error(`no stored document for ${revokedKids}`);
+    await state.storage.put(name, { ...document, read: false });
+  });
+  // A separate turn, so the write above is committed before the restart.
+  await runInDurableObject(keySet(), (_instance, state) => state.abort('restart')).catch(
+    () => undefined
+  );
+}
+
 it('keeps the retry backoff when a read arrives after a failed refresh', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   await keySet().read([]);
@@ -236,37 +267,46 @@ it('keeps the most recently stored lists across a restart', async () => {
   expect(await storedLists()).toEqual([second, third].sort());
 });
 
-it('keeps a list stored again while its eviction resolves the storage key', async () => {
+it('writes no read mark for a list a newer read evicted while the mark resolved', async () => {
   const [first, second, third] = [unusedKid(), unusedKid(), unusedKid()];
   await keySet().read([first]);
   await keySet().read([second]);
+  // A document left unread by a rebuild takes its read mark on the next read.
+  await restartUnread(first);
 
-  // Hold the eviction's digest for the oldest list. Storing the third list starts the trim.
-  const digest = crypto.subtle.digest.bind(crypto.subtle);
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  let gate = false;
-  let blocked = false;
-  vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
-    const message = new TextDecoder().decode(data as Uint8Array);
-    if (gate && !blocked && message === first) {
-      blocked = true;
-      entered.resolve();
-      await release.promise;
-    }
-    return await digest(algorithm, data);
+  const held = holdDigest(first);
+  const { lists } = await runInDurableObject(keySet(), async (instance, state) => {
+    const marking = instance.read([first]);
+    await held.entered;
+    // A read of a third list trims the first list while its mark resolves the digest.
+    await instance.read([third]);
+    held.release();
+    expect(await marking).toMatchObject({ status: 'ok' });
+    await state.storage.deleteAlarm();
+    const documents = [
+      ...(await state.storage.list<{ revokedKids: string }>({ prefix: DOCUMENT_PREFIX })).values(),
+    ];
+    return { lists: documents.map(document => document.revokedKids).sort() };
   });
+  expect(held.wasBlocked()).toBe(true);
+  // The evicted list stayed evicted: at most `KEPT_LISTS` documents, never the first list again.
+  expect(lists).toEqual([second, third].sort());
+});
 
-  const { lists, firstDocument } = await runInDurableObject(keySet(), async (instance, state) => {
-    gate = true;
-    const evicting = instance.read([third]);
-    await entered.promise;
-    // While the eviction resolves the key, a change note stores a new revision of the first
-    // list. That revision is the one storage must keep, never the one the eviction deletes: the
-    // trim moves on to the next oldest list and still ends with `KEPT_LISTS` lists.
+it('keeps a change note revision a resolved read mark would have overwritten', async () => {
+  const [first, second] = [unusedKid(), unusedKid()];
+  await keySet().read([first]);
+  await keySet().read([second]);
+  await restartUnread(first);
+
+  const held = holdDigest(first);
+  const { firstDocument, lists } = await runInDurableObject(keySet(), async (instance, state) => {
+    const marking = instance.read([first]);
+    await held.entered;
+    // The change note marks every held document stale while the mark resolves its digest.
     await instance.invalidate(0);
-    release.resolve();
-    await evicting;
+    held.release();
+    expect(await marking).toMatchObject({ status: 'ok' });
     await state.storage.deleteAlarm();
     const documents = [
       ...(
@@ -280,8 +320,8 @@ it('keeps a list stored again while its eviction resolves the storage key', asyn
       firstDocument: documents.find(document => document.revokedKids === first),
     };
   });
-  expect(blocked).toBe(true);
-  expect(lists).toEqual([first, third].sort());
-  // The surviving first-list document is the change note's revision, not the evicted one.
+  expect(held.wasBlocked()).toBe(true);
+  expect(lists).toEqual([first, second].sort());
+  // The change note's stale revision won: the mark wrote nothing back over it.
   expect(firstDocument).toMatchObject({ stale: true });
 });

@@ -94,8 +94,6 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     const now = Math.floor(Date.now() / 1000);
     const automation = 'scope' in reservation.binding;
     if (
-      (automation ? env.UTS_AUTOMATION_WORK_GRANT_ACCEPT : env.UTS_BOT_WORK_GRANT_ACCEPT) !==
-        'true' ||
       reservation.deadline <= now ||
       reservation.sessionId !== sessionId ||
       ctx.id.name !== sessionDoName(reservation.binding.subject, reservation.sessionId)

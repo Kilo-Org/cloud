@@ -6,10 +6,11 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
   STS_DENIED_PROBE,
-  STS_ENVIRONMENTS,
+  type STS_ENVIRONMENTS,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_SANDBOX_GRANT_ISSUE,
   STS_UTS_SANDBOX_TOKEN_MINT,
@@ -24,7 +25,7 @@ import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import { getBundleStub } from '../../src/dos/stubs';
 import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
-import { workloadPolicyHash } from '../../src/policy';
+import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import {
   defaultMintAuthority,
@@ -171,7 +172,7 @@ describe('UTS grants of the shipped web policy', () => {
         UTS_KILO_WEB_CLIENT_KEY: { value: 'fixture-value', version: 1, id: 'fixture-id' },
       },
       missing: [],
-      policyHash: await workloadPolicyHash('staging', 'web'),
+      policyHash: await policyIndex.workloadHash('staging', 'web'),
       fetchedAt: new Date().toISOString(),
       stale: false,
       generation: 1,
@@ -480,21 +481,26 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
   );
 });
 
-describe('UTS feed and PAT lookup grants of the shipped Web and AI Gateway policies', () => {
+describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and AI Gateway policies', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
   const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
 
-  it('grants the custom-staging Gateway the feed and PAT lookup over HTTP', async () => {
-    const response = await postShipped(
-      await kilocodeToken('kilocode-ai-gateway', GATEWAY_PROJECT_ID, GATEWAY_STAGING_ID),
-      { tokens: [FEED, STS_UTS_PAT_LOOKUP] }
+  it('grants the custom-staging Gateway the feed and both lookups over HTTP', async () => {
+    const token = await kilocodeToken(
+      'kilocode-ai-gateway',
+      GATEWAY_PROJECT_ID,
+      GATEWAY_STAGING_ID
     );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      status: 'ok',
-      tokens: [FEED, STS_UTS_PAT_LOOKUP].map(entry => ({ status: 'issued', ...entry })),
-    });
+    // One token per audience in a call, so the two `uts` lookups go in separate calls.
+    for (const lookup of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
+      const response = await postShipped(token, { tokens: [FEED, lookup] });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: 'ok',
+        tokens: [FEED, lookup].map(entry => ({ status: 'issued', ...entry })),
+      });
+    }
   });
 
   it('denies it every other audience and scope', async () => {
@@ -534,30 +540,37 @@ describe('UTS feed and PAT lookup grants of the shipped Web and AI Gateway polic
     expect(await issuedRows()).toEqual([]);
   });
 
-  it.each([FEED, STS_UTS_PAT_LOOKUP])('allows production Gateway $scope', async entry => {
-    // The fixture only runs a staging signer. An unavailable result here means policy passed.
-    expect(await mintAsShipped('production', 'ai-gateway', entry)).toEqual({
-      status: 'unavailable',
-      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-    });
-    expect(await issuedRows()).toEqual([]);
-    expect(await flushedDenials()).toEqual([]);
-  });
+  it.each([FEED, STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP])(
+    'allows production Gateway $scope',
+    async entry => {
+      // The fixture only runs a staging signer. An unavailable result here means policy passed.
+      expect(await mintAsShipped('production', 'ai-gateway', entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      expect(await issuedRows()).toEqual([]);
+      expect(await flushedDenials()).toEqual([]);
+    }
+  );
 
-  it('denies PAT lookup to production and custom-staging Web', async () => {
-    expect(await mintAsShipped('production', 'web', STS_UTS_PAT_LOOKUP)).toMatchObject({
-      status: 'ok',
-      tokens: [{ status: 'denied', ...STS_UTS_PAT_LOOKUP, reason: 'scope_not_allowed' }],
-    });
-    const response = await postShipped(
-      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
-      { tokens: [STS_UTS_PAT_LOOKUP] }
-    );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      status: 'ok',
-      tokens: [{ status: 'denied', ...STS_UTS_PAT_LOOKUP }],
-    });
+  it('denies PAT and org bot key lookups to production and custom-staging Web', async () => {
+    for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
+      expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
+    for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
+      const response = await postShipped(
+        await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
+        { tokens: [entry] }
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry }],
+      });
+    }
     expect(await issuedRows()).toEqual([]);
   });
 

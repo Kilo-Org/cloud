@@ -24,11 +24,10 @@ import {
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
  *
- * `BOT_TOKEN_MINT_SECRET` has no production read either: production mints every bot token at UTS
- * over `uts:bot-token.mint` and pins `BENCHMARK_BOT_MINT_SENDER_AUTH=sts`, so only the
- * non-production legacy Web-mint arm reads it from its local STS bundle. The policy no longer
- * grants it. Nothing reads the bindings below in production: they are the rollback copies the
- * policy/reader name check and the copier table's retained entries still track.
+ * `BOT_TOKEN_MINT_SECRET` has no read either: catalog and split-debug bot tokens are minted at UTS
+ * over `uts:bot-token.mint` in every environment, and no Web-mint arm remains. The policy does not
+ * grant it. Nothing reads the bindings below in production: the policy/reader name check and the
+ * copier table's retained entries still track them.
  */
 export const BINDINGS = {
   BENCHMARK_CASE_CAPABILITY_SECRET: 'BENCHMARK_CASE_CAPABILITY_SECRET',

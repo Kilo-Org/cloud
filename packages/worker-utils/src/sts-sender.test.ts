@@ -81,6 +81,10 @@ describe('readStsToken', () => {
         binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 })),
         TARGET
       )
-    ).toEqual({ kind: 'unavailable', reason: 'token_unavailable' });
+    ).toMatchObject({
+      kind: 'unavailable',
+      reason: 'token_unavailable',
+      retryAfterSeconds: expect.any(Number),
+    });
   });
 });

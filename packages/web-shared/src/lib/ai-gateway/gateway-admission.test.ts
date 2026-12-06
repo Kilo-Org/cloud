@@ -1,3 +1,7 @@
+import {
+  ORGANIZATION_BOT_ID,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
@@ -220,14 +224,21 @@ describe('readGatewayBalance', () => {
       balance: 3,
     });
     expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
-      ['org-1', user, readDb, 'usage'],
+      ['org-1', user, readDb, 'usage', false],
     ]);
   });
 
   it('reads a free model balance from the replica without usage funding', async () => {
     await readGatewayBalance(user, undefined, 'vendor/model:free');
     expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
-      [undefined, user, readDb, undefined],
+      [undefined, user, readDb, undefined, false],
+    ]);
+  });
+
+  it('reads an organization bot balance from the organization alone', async () => {
+    await readGatewayBalance(user, 'org-1', 'openai/gpt-4o', { organizationBot: true });
+    expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
+      ['org-1', user, readDb, 'usage', true],
     ]);
   });
 });
@@ -813,5 +824,42 @@ describe('resolveOrganizationGatewaySettings', () => {
     });
 
     expect(getRuntimeOrganizationFeatures).not.toHaveBeenCalled();
+  });
+});
+
+describe('the organization bot principal', () => {
+  const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
+  const bot = {
+    kind: 'signed-in',
+    user,
+    organizationId: 'org-1',
+    botId: ORGANIZATION_BOT_ID,
+    cloudAgentRuntimeProxied: false,
+  } as const;
+
+  it('publishes usage under the organization bot id and no posthog identity', () => {
+    const { context } = gatewayUsageContextBase(request, bot, { requestStartedAt: 0 });
+    expect(context).toMatchObject({
+      kiloUserId: organizationBotUsageUserId('org-1'),
+      organizationId: 'org-1',
+      posthog_distinct_id: undefined,
+      prior_microdollar_usage: 0,
+    });
+  });
+
+  it('counts free-model requests against the organization bot bucket', async () => {
+    jest.mocked(isFreeModelRateLimited).mockResolvedValue(false);
+    await expect(
+      freeModelRateLimitRejection({
+        request,
+        caller: bot,
+        model: 'vendor/model:free',
+        feature: null,
+      })
+    ).resolves.toBeNull();
+    expect(isFreeModelRateLimited).toHaveBeenCalledWith(request, {
+      kind: 'account',
+      kiloUserId: organizationBotUsageUserId('org-1'),
+    });
   });
 });

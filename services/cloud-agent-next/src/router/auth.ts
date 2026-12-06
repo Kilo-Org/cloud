@@ -283,13 +283,8 @@ export const internalApiProtectedProcedure = t.procedure.use(
       observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
       return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
     }
-    if (
-      ctx.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
-      admission.method === 'sts' &&
-      (admission.workload === 'security-auto-analysis' ||
-        admission.workload === 'cloudflare-webhook-agent-ingest')
-    )
-      throw botGrantDenied();
+    // Security Auto Analysis and Webhook Agent Ingest still send the STS + legacy control bearer
+    // pair until they migrate to UTS work grants, so both admissions stay valid here.
     // Preparation may carry the caller's verified UTS write grant instead of a Kilo token; the
     // grant is never ctx.authToken, so code that verifies a Kilo credential cannot receive it.
     if (!ctx.userId || (!ctx.authToken && ctx.utsPrepareBearer === undefined)) {

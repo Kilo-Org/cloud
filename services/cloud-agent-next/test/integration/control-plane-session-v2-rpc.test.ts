@@ -1632,7 +1632,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       createdOnPlatform: 'slack',
     };
     await runInDurableObject(stub, async (instance, state) => {
-      const { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT } = instance.env;
+      const { SESSION_INGEST } = instance.env;
       const rows = new Set<string>();
       const publish = vi.fn(async () => {
         rows.add(ownership.sessionId);
@@ -1642,7 +1642,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         };
       });
       Object.assign(instance.env, {
-        UTS_BOT_WORK_GRANT_ACCEPT: 'true',
         SESSION_INGEST: { createSessionForCloudAgent: publish },
       });
       instance.sandboxPeerFor = () => null;
@@ -1743,7 +1742,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         expect(await state.storage.get('bot_runtime_lease')).toBeUndefined();
         expect(await state.storage.get('bot_runtime_stop')).toBeUndefined();
       } finally {
-        Object.assign(instance.env, { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT });
+        Object.assign(instance.env, { SESSION_INGEST });
       }
     });
   });
@@ -3084,7 +3083,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
 
     readFence.mockRejectedValue(Object.assign(new Error('sandbox RPC reset'), { retryable: true }));
     await runInDurableObject(sessionStub, async instance => {
-      const resolution = instance.resolveRuntimeCredentialProxyGrant(handle);
+      const resolution = instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api');
       await expect(resolution).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const error = await resolution.catch((caught: unknown) => caught);
       expect(shouldCaptureCloudAgentException(error)).toBe(false);
@@ -3124,7 +3123,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           value: () => Promise.reject(error),
           configurable: true,
         });
-        return await instance.resolveRuntimeCredentialProxyGrant(handle);
+        return await instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api');
       });
 
     // An unrecognized grant failure keeps the retryable 503 answer. A sibling

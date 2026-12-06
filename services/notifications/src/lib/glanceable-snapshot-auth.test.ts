@@ -217,6 +217,7 @@ describe('glanceableSnapshotAuth', () => {
     expect(await glanceableSnapshotAuth(env, WEB_PRODUCTION_ORIGIN, lifetime())).toEqual({
       kind: 'unavailable',
       reason: 'token_unavailable',
+      retryAfterSeconds: 5,
     });
   });
 });

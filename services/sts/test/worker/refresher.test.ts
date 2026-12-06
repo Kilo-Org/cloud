@@ -3,6 +3,7 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { SNAPSHOT_FILL_MAX_AGE_MS } from '../../src/constants';
 import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../../src/crypto/aes';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
@@ -1464,6 +1465,40 @@ describe('manager webhooks', () => {
 
     await refresher.requestWebhookRefresh();
     expect((await refresherState()).webhook_refresh_at).toBeNull();
+  });
+
+  it('clears a queued webhook refresh when a read fails, so it cannot bypass the backoff', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const manager = installManager({ secrets: MANAGER });
+    const start = Date.now();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(start);
+      const refresher = getRefresherStub(env, config);
+      await refresher.refreshAll();
+
+      await refresher.requestWebhookRefresh();
+      expect((await refresherState()).webhook_refresh_at).not.toBeNull();
+
+      // A fill past the snapshot's freshness reads the manager, which now fails: the queued window
+      // comes before the backoff that failure sets, so it must not survive it.
+      manager.setReadStatus(500);
+      vi.setSystemTime(start + SNAPSHOT_FILL_MAX_AGE_MS + 1);
+      await buildBundle(refresher, 'o11y');
+
+      const failed = await refresherState();
+      expect(failed.failures).toBe(1);
+      expect(failed.webhook_refresh_at).toBeNull();
+      expect(failed.next_refresh_at).toBeGreaterThan(Date.now());
+
+      // The alarm the queued window armed fires inside the backoff: it must not refresh, so the
+      // failure count stays at one instead of collecting a second from the same outage.
+      vi.setSystemTime(start + 31_000);
+      await runDurableObjectAlarm(refresher);
+      expect((await refresherState()).failures).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hands out one stable webhook secret', async () => {

@@ -18,6 +18,7 @@ import {
   UTS_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
+  UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
@@ -124,11 +125,13 @@ describe('deployed STS callers', () => {
     });
   });
 
-  it('admits Web for consent retirement and account import or read in production', async () => {
+  it('admits Web for consent retirement, account import or read and authority writes in production', async () => {
     for (const scope of [
       UTS_ACCOUNT_IMPORT_SCOPE,
       UTS_ACCOUNT_CHECK_SCOPE,
       UTS_WORK_GRANT_REVOKE_SCOPE,
+      UTS_AUTHORITY_SCOPE,
+      UTS_SUBJECT_OPERATIONS.revoke.scope,
     ]) {
       const token = await stsToken('web', scope, { environment: 'production' });
       expect(await callers('production').serviceTokens(`Bearer ${token}`, scope)).toEqual({
@@ -153,9 +156,9 @@ describe('deployed STS callers', () => {
     ).toMatchObject({ status: 'workload_refused' });
   });
 
-  it('keeps production closed on every other internal scope and for another workload', async () => {
+  it('keeps the app-events read closed in production and refuses another workload', async () => {
     const { serviceTokens } = callers('production');
-    for (const scope of [UTS_AUTHORITY_SCOPE, UTS_APP_EVENTS_SCOPE, 'uts:subjects.revoke']) {
+    for (const scope of [UTS_APP_EVENTS_SCOPE]) {
       const token = await stsToken('web', scope, { environment: 'production' });
       expect(await serviceTokens(`Bearer ${token}`, scope)).toEqual({
         status: 'workload_refused',
@@ -209,10 +212,10 @@ describe('deployed STS callers', () => {
     expect(
       await callers('staging').serviceTokens(`Bearer ${intruder}`, UTS_AUTHORITY_SCOPE)
     ).toEqual({ status: 'workload_refused', workload: 'cloud-agent' });
-    const web = await stsToken('web', UTS_AUTHORITY_SCOPE, { environment: 'production' });
-    expect(await callers('production').serviceTokens(`Bearer ${web}`, UTS_AUTHORITY_SCOPE)).toEqual(
-      { status: 'workload_refused', workload: 'web' }
-    );
+    const web = await stsToken('web', UTS_APP_EVENTS_SCOPE, { environment: 'production' });
+    expect(
+      await callers('production').serviceTokens(`Bearer ${web}`, UTS_APP_EVENTS_SCOPE)
+    ).toEqual({ status: 'workload_refused', workload: 'web' });
   });
 
   it('hands the bot-token route any service workload on its scope, in every environment, and leaves the allow-list to its policies', async () => {

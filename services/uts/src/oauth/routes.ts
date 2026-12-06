@@ -17,8 +17,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
-import { legacyBridgeKeys, webClientKeys } from '../bff/client-auth';
-import { type WebClientDeps, noSsoAuthority, workspaceAdmissionScopes } from '../bff/deps';
+import { webClientKeys } from '../bff/client-auth';
+import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
 import { handleBrowserSessionRequest } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
@@ -29,11 +29,7 @@ import { isolateSignerKeys, newKeyCopyState, shardSignerKeys } from '../exchange
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
-import {
-  type HomeWidgetService,
-  handleHomeWidgetExchange,
-  homeWidgetService,
-} from '../home-widget/exchange';
+import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -49,9 +45,10 @@ import {
   handleDeviceSignOut,
 } from '../signin/device/verification';
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
+import { turnstileCheck } from '../signin/email/turnstile';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
-import { signInResolver } from '../signin/lazy-import';
+import { signInResolver, signUpCreator } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
@@ -61,6 +58,7 @@ import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
+import { handleSignUpRequest } from '../signin/signup/routes';
 import { signInAccess } from '../signin/store';
 import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
@@ -133,8 +131,6 @@ export type OAuthDeps = {
   thirdParty: ThirdPartyAccess;
   /** The RFC 8693 broker exchange; null until an STS token verifier is wired. */
   exchange: ExchangeService | null;
-  /** The home-widget exchange's switch (src/home-widget/exchange.ts). */
-  homeWidget: HomeWidgetService;
   /**
    * The secret-reading deps, built on first use in the request, so the refresh, revocation,
    * introspection, ticket and browser-session routes never wait for STS.
@@ -186,7 +182,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
-  const scopes = workspaceAdmissionScopes(options.scopes, env);
+  const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
   const signInStore = signInAccess(binding.connectionString, ctx);
@@ -197,6 +193,7 @@ export function oauthService(
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
     const resolve = signInResolver(env.STS, config, ctx);
+    const create = signUpCreator(env.STS, config, ctx);
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
@@ -205,6 +202,19 @@ export function oauthService(
         settings,
         store: methodStore,
         resolve,
+        create,
+        ...(settings.mail.status === 'on'
+          ? {
+              turnstile: turnstileCheck(
+                settings.mail.turnstile,
+                new URL(config.endpoints.issuer).hostname,
+                platformFetch
+              ),
+            }
+          : {}),
+        ...(settings.emailHashKey.status === 'on'
+          ? { emailHashKey: settings.emailHashKey.hashKey }
+          : {}),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,
@@ -260,12 +270,6 @@ export function oauthService(
         sign: signer,
         scopes,
         publish,
-        // The authority check stays closed until the identity store holds SSO authority data. The
-        // bridge verifies only under its own key set, so it also needs `KILO_WEB_BRIDGE_JWKS`.
-        bridge:
-          env.LEGACY_BRIDGE_ENABLED === 'true'
-            ? { status: 'on', authority: noSsoAuthority, keys: () => legacyBridgeKeys(env) }
-            : { status: 'off' },
         windows: handleWindows,
         now: Date.now,
       },
@@ -287,24 +291,18 @@ export function oauthService(
               windows: exchangeWindows,
               now: Date.now,
               get work() {
-                if (env.UTS_WORK_SOURCES !== 'on') return undefined;
                 return {
                   store: workSources(binding.connectionString, ctx),
-                  securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
+                  securityEnabled: true,
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
-              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
-                ? {
-                    runtime: {
-                      store: runtimeDelegations(binding.connectionString, ctx),
-                      pepper: (id: string) => delegationPepper(secrets, id),
-                    },
-                  }
-                : {}),
+              runtime: {
+                store: runtimeDelegations(binding.connectionString, ctx),
+                pepper: (id: string) => delegationPepper(secrets, id),
+              },
             },
-      homeWidget: homeWidgetService(env),
       secretDeps: () => {
         secretDeps ??= buildSecretDeps();
         return secretDeps;
@@ -385,10 +383,8 @@ export async function handleOAuthRequest(
         attestation: async () => (await deps.secretDeps()).attestation,
         webClient: (tokenRequest, grantType, params) =>
           handleWebClientToken(tokenRequest, grantType, params, deps.web),
-        homeWidgetGrant:
-          deps.homeWidget.status === 'on'
-            ? (tokenRequest, params) => handleHomeWidgetExchange(tokenRequest, params, deps)
-            : null,
+        homeWidgetGrant: (tokenRequest, params) =>
+          handleHomeWidgetExchange(tokenRequest, params, deps),
       });
     case UTS_REVOKE_PATH:
       return await handleRevoke(request, deps);
@@ -409,7 +405,8 @@ export async function handleOAuthRequest(
   const signInMethod =
     (await handleProviderRequest(request, pathname, signIn.methods)) ??
     (await handleSsoRequest(request, pathname, signIn.methods)) ??
-    (await handleEmailRequest(request, pathname, signIn.methods));
+    (await handleEmailRequest(request, pathname, signIn.methods)) ??
+    (await handleSignUpRequest(request, pathname, signIn.methods));
   if (signInMethod !== null) return signInMethod;
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:

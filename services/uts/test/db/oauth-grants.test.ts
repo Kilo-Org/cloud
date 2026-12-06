@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema, OCSF_CLASS } from '@kilocode/sts-contracts';
 import {
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   TokenResponseSchema,
   UTS_ENDPOINTS,
   utsScopeEntry,
@@ -759,6 +760,77 @@ describe('first-party refresh', () => {
       ...overrides,
     });
 
+  it('requires current target SSO for CLI organization permission-policy codes and grants', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const browserSessionId = randomUUID();
+    const authTime = new Date();
+    const scopes = [KILO_API_UTS_SCOPES.permissionPolicyRead];
+    const amr = ['sso'] as const;
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)`,
+      [orgId, connection, workosOrg]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at) VALUES ($1, $2, 'verified', $3, now())`,
+      [orgId, `${randomUUID()}.example.org`, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at) VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
+      [browserSessionId, accountId, randomBytes(32), authTime]
+    );
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: randomBytes(32),
+        client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+        accountId,
+        browserSessionId,
+        redirectUri: 'http://127.0.0.1:4100/callback',
+        audiences: ['kilo-api'],
+        scopes,
+        orgId,
+        codeChallenge: token(),
+        authTime,
+        amr,
+      })
+    ).toEqual({ outcome: 'access_denied' });
+    await owner.query(
+      `UPDATE uts.browser_sessions b SET sso_connection_id = s.workos_connection_id, sso_organization_id = s.workos_organization_id, selected_sso_activation = s.selected_sso_activation FROM uts.sso_connections s WHERE b.id = $1 AND s.org_id = $2`,
+      [browserSessionId, orgId]
+    );
+    const issue = () =>
+      issueFirstPartyCode(accountId, { browserSessionId, orgId, authTime, amr }, scopes);
+    const code = await issue();
+    const pending = await issue();
+    const exchanged = exchangeInput(code);
+    expect(await grants.exchangeCode(exchanged)).toMatchObject({ outcome: 'issued', orgId });
+    const grant = {
+      grantId: exchanged.grantId,
+      jkt: code.jkt,
+      refreshToken: exchanged.refreshToken,
+    };
+    expect(await refresh(grant)).toMatchObject({ outcome: 'issued', orgId, scopes });
+    await owner.query(
+      `UPDATE uts.sso_connections SET workos_organization_id = $1 WHERE org_id = $2`,
+      [`org_${randomUUID()}`, orgId]
+    );
+    expect(await grants.exchangeCode(exchangeInput(pending))).toMatchObject({
+      outcome: 'invalid_grant',
+    });
+    expect(await refresh(grant)).toEqual({ outcome: 'invalid_grant' });
+  });
+
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
     const accountId = await insertAccount(owner);
     const grantId = randomUUID();
@@ -816,7 +888,9 @@ describe('first-party refresh', () => {
       deviceCodeGrant: async () => ({ status: 'off' }),
       webClient: async () => null,
       exchange: null,
-      homeWidgetGrant: null,
+      homeWidgetGrant: async () => {
+        throw new Error('unexpected home-widget exchange');
+      },
       attestation: async () => ({ kind: 'unavailable' }),
     };
     const response = await handleToken(

@@ -13,3 +13,10 @@ identity:
 audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: read
+    maxPerHour: 4

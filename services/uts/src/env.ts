@@ -121,6 +121,10 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
+  /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
+  extensionReleaseClient: boolean;
+  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
+  extensionSelectedOrg?: true;
   /** Serves the `kilo-web` authorization without creating UTS-only accounts. */
   webBrowserSignIn?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -139,8 +143,6 @@ export type UtsConfig = {
 
 export type Env = {
   UTS_ENVIRONMENT: string;
-  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
-  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
@@ -165,38 +167,14 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /** `on` admits account import and authority sync; every other value leaves them paused. */
-  UTS_AUTHORITY_SYNC_MODE?: string;
-  /** `on` admits Web's ensure of the fixed internal bots; every other value answers 404. */
-  UTS_INTERNAL_BOT_ENSURE_MODE?: string;
-  /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
-  UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
-  /** `on` lets Web prepare and resolve a durable subject authority hold. */
-  UTS_AUTHORITY_HOLD_MODE?: string;
-  UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
-  /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
-  UTS_WEB_AUTHORITY_CALLERS?: string;
+  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
+  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
+  /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
-  UTS_WORK_SOURCES?: string;
-  UTS_SECURITY_WORK_GRANTS?: string;
-  UTS_BOT_RUNTIME_DELEGATIONS?: string;
-  UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
-  UTS_WORKTREE_RUNTIME_GRANTS?: string;
-  UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
-  UTS_DISCORD_RUN_STREAMS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
-  /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
-  UTS_SANDBOX_GRANT_ROUTES?: string;
-  /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */
-  UTS_SESSION_INGEST_RUNTIME_MINT?: string;
-  UTS_PREVIEW_SESSION_ROUTES?: string;
-  /**
-   * `on` serves Cloud Agent runtime delegation: its exchange, renew and revoke routes, and its cron
-   * step. Absent or `off` answers before any SQL.
-   */
-  UTS_RUNTIME_DELEGATION_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_WEB_ACCOUNT_COPY?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
@@ -211,11 +189,6 @@ export type Env = {
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
-  /**
-   * `on` serves the `kilo-web` browser sign-in;
-   * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
-   */
-  UTS_BROWSER_SESSIONS?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -249,19 +222,6 @@ export type Env = {
    */
   KILO_WEB_CLIENT_JWKS?: string;
   /**
-   * The public keys of the legacy bridge's subject tokens (`KiloBridgeJwksSchema`): one or two
-   * Ed25519 JWKs as JSON, never a `KILO_WEB_CLIENT_JWKS` key. The bridge serves only where both
-   * this and `LEGACY_BRIDGE_ENABLED` are set (src/bff/client-auth.ts).
-   */
-  KILO_WEB_BRIDGE_JWKS?: string;
-  /** `true` turns on the `kilo-web` legacy bridge (src/bff/token.ts); anything else keeps it off. */
-  LEGACY_BRIDGE_ENABLED?: string;
-  /**
-   * `true` offers the home-widget exchange at the token endpoint (src/home-widget/exchange.ts);
-   * absent keeps it off, and any other value keeps it off and is logged.
-   */
-  HOME_WIDGET_GRANT_ENABLED?: string;
-  /**
    * The bot-token mint's policies (src/bot-token/policy.ts): a JSON array per environment. Absent
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
    */
@@ -292,12 +252,14 @@ export function readConfig(env: Env): UtsConfig {
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(env.UTS_BROWSER_SESSIONS === 'on' ? { webBrowserSignIn: true as const } : {}),
+    webBrowserSignIn: true,
     jurisdiction: vars.DO_JURISDICTION,
     relyingParty: { rpId: vars.WEBAUTHN_RP_ID, origins: vars.WEBAUTHN_ORIGINS },
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
+    extensionReleaseClient: true,
+    extensionSelectedOrg: true,
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'
@@ -320,22 +282,4 @@ export function patLookupsInFlight(env: Env): number {
   return connections === undefined
     ? MAX_PAT_LOOKUPS_IN_FLIGHT
     : Math.min(MAX_PAT_LOOKUPS_IN_FLIGHT, 3 * connections);
-}
-
-export function runtimeDelegationSurface(
-  env: Pick<
-    Env,
-    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
-  >,
-  environment: UtsConfig['environment']
-) {
-  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
-  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
-  return {
-    runtime,
-    botStore,
-    botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on',
-    // Keep Stop and its cleanup available when workspace issuance is rolled back.
-    workspaceRevoke: environment !== 'staging' && (runtime || botStore),
-  };
 }

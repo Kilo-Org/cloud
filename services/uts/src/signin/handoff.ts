@@ -5,16 +5,27 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
+  UTS_SIGNIN_MODE_SIGNUP,
 } from '@kilocode/uts-contracts';
-import type { AuthorizationHandoff } from '../oauth/authorize';
+import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
+import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
 import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import { confirmAppPage, idpSsoPage, messagePage, signInPage, unavailablePage } from './pages';
+import {
+  cliOrgSsoPage,
+  confirmAppPage,
+  idpSsoPage,
+  messagePage,
+  signInPage,
+  unavailablePage,
+} from './pages';
 import type { SsoConfig } from './providers/config';
 import type { SsoConnectionCard } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
@@ -173,6 +184,110 @@ function tooLongSignInRequest(): { status: 'interaction'; response: Response } {
   };
 }
 
+async function cliOrgHandoff(
+  request: Request,
+  pending: PendingAuthorization,
+  deps: SignInDeps,
+  orgId: string
+): Promise<HandoffResult> {
+  const url = new URL(request.url);
+  const sessionToken = sessionCookieValue(request);
+  const resumed = url.searchParams.has(CLI_ORG_SSO_CONTINUATION);
+  const refused = { status: 'refused', error: 'access_denied' } as const;
+  if (resumed) {
+    const continuation = sessionToken === null ? null : cliOrgSsoContinuation(url, sessionToken);
+    if (continuation === null || continuation === 'refused') return refused;
+    if (continuation === 'denied') return { status: 'denied' };
+    if (continuation === 'unavailable')
+      return { status: 'refused', error: 'temporarily_unavailable' };
+  }
+  try {
+    const preflight =
+      sessionToken === null
+        ? ({ kind: 'anonymous' } as const)
+        : await deps.signIn(async store =>
+            store.cliOrgPreflight(await sha256(sessionToken), orgId)
+          );
+    if (preflight.kind === 'not_member') return refused;
+    if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
+    if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
+    const requested = `${url.pathname}${url.search}`;
+    if (preflight.kind === 'anonymous') {
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      return {
+        status: 'interaction',
+        response: signInPage(signInChoices(deps.methods, request, returnTo)),
+      };
+    }
+    const { session } = preflight;
+    const stage = preflight.kind === 'needs_sso' ? `sso:${preflight.activation}` : 'consent';
+    const binding = await authorizationFormBinding(`${stage}:${session.sessionId}`, request);
+    if (!isSameOriginPost(request)) {
+      return {
+        status: 'interaction',
+        response:
+          preflight.kind === 'needs_sso'
+            ? cliOrgSsoPage(orgId, binding, pending.redirectUri)
+            : confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes, {
+                organizationId: orgId,
+                binding,
+                allowDenial: true,
+              }),
+      };
+    }
+    const body = await readBoundedText(request.body, 256);
+    const form = new URLSearchParams(body ?? '');
+    const confirmations = form.getAll('confirmation');
+    const decisions = form.getAll('decision');
+    if (confirmations.length !== 1 || confirmations[0] !== binding) return refused;
+    if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
+    if (decisions.length !== 0) return refused;
+    if (preflight.kind === 'needs_sso') {
+      const sso = deps.methods.settings.sso;
+      if (sso.status !== 'on') {
+        return {
+          status: 'refused',
+          error: sso.status === 'unavailable' ? 'temporarily_unavailable' : 'server_error',
+        };
+      }
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      const start = await beginConnectionFlow(
+        request,
+        deps.methods,
+        sso,
+        { orgId, sessionId: session.sessionId, activation: preflight.activation },
+        returnTo,
+        'page'
+      );
+      if (start.kind === 'started') return { status: 'interaction', response: start.response };
+      return start.kind === 'changed'
+        ? refused
+        : { status: 'refused', error: 'temporarily_unavailable' };
+    }
+    return {
+      status: 'approved',
+      approval: {
+        clientKind: 'first_party',
+        accountId: session.accountId,
+        browserSessionId: session.sessionId,
+        authTime: session.authTime,
+        amr: session.amr,
+        orgId,
+      },
+    };
+  } catch (error) {
+    return {
+      status: 'refused',
+      error:
+        classifyFailure(error, 'authorize') === 'retryable'
+          ? 'temporarily_unavailable'
+          : 'server_error',
+    };
+  }
+}
+
 /**
  * The authorization hand-off of the sign-in pages. Without a session the user sees the sign-in
  * page at the authorization URL, which reloads it once the user signed in. A first-party client is
@@ -201,6 +316,12 @@ function tooLongSignInRequest(): { status: 'interaction'; response: Response } {
  */
 export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): AuthorizationHandoff {
   return async (request, pending) => {
+    if (
+      pending.orgHint !== null &&
+      isCliOrgPermissionPolicy(pending.client.clientId, pending.orgHint, pending.scopes)
+    ) {
+      return cliOrgHandoff(request, pending, deps, pending.orgHint);
+    }
     if (pending.client.kind === 'third_party' && consent === null) return { status: 'denied' };
     let session: BrowserSession | null;
     const selectedOrganization =
@@ -270,6 +391,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       explicitChoice ||
       namedPostRejected ||
       (pending.ssoConnectionId !== undefined && choice === null);
+    // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
+    // return path is built, so an invalid or repeated value never reaches it.
+    const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
+    const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
+    if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
     const reuse =
       ordinaryOnly || (cardPost && choice !== null)
         ? false
@@ -292,7 +418,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested) return tooLongSignInRequest();
-      const choices = signInChoices(deps.methods, request, returnTo, pending.signInHint);
+      const choices = signInChoices(
+        deps.methods,
+        request,
+        returnTo,
+        pending.signInHint,
+        signUpMode ? 'signup' : undefined
+      );
       return { status: 'interaction', response: signInPage(choices) };
     }
     if (pending.client.kind === 'third_party') {

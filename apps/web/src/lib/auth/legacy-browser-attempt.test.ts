@@ -148,7 +148,7 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' | 'signup' = 'issue',
+  mode: 'issue' | 'reauth' = 'issue',
   cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
@@ -248,11 +248,11 @@ function finish(
   );
 }
 
-test('a signup callback retains create-only intent without issuing a session', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
-  const state = 'signed-out-signup-state';
-  const path = '/users/after-sign-in?signup=true';
-  const started = await start('github', state, path, 'signup');
+test('a stored signup OAuth attempt restarts at the create entry without a session', async () => {
+  const state = 'retired-signup-state';
+  const started = await start('github', state);
+  const [row] = [...stored.values()];
+  row.facts = { ...(row.facts as Record<string, unknown>), mode: 'signup' };
   const callback = await finish(
     'github',
     state,
@@ -260,12 +260,9 @@ test('a signup callback retains create-only intent without issuing a session', a
     true,
     'link'
   );
-  expect(callback.status).toBe(302);
-  expect(callback.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
-  expect(callback.headers.getSetCookie()).toEqual([
-    expect.stringContaining('kilo-web-sign-in-proof-'),
-  ]);
-  expect([...stored.values()][0]?.facts).toMatchObject({ signup: true, returnPath: path });
+  expect(callback.status).toBe(303);
+  expect(callback.headers.get('location')).toBe('/users/sign_up');
+  expect(callback.headers.getSetCookie()).toEqual([]);
 });
 
 test.each(['old first', 'old last'])(

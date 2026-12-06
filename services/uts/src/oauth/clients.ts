@@ -64,6 +64,17 @@ export const FIRST_PARTY_CLIENTS: ReadonlyMap<string, FirstPartyClient> = new Ma
     },
   ],
   [
+    'kilo-pi',
+    {
+      clientId: 'kilo-pi',
+      name: 'Kilo Pi',
+      clientClass: 'desktop',
+      redirect: { kind: 'loopback', path: '/callback' },
+      deviceGrant: true,
+      attestation: 'none',
+    },
+  ],
+  [
     'kilo-mobile',
     {
       clientId: 'kilo-mobile',

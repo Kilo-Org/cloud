@@ -128,6 +128,15 @@ const EXPECTED: Expected[] = [
     carveOut: true,
   },
   {
+    workload: 'ci-cloud-agent-e2e',
+    stsEnvironment: 'production',
+    environment: 'cloud-agent-e2e',
+    workflow: 'cloud-agent-e2e.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['E2E_ACCESS_CLIENT_ID', 'E2E_ACCESS_CLIENT_SECRET'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-mcp-release',
     stsEnvironment: 'production',
     environment: 'release-kilo-mcp',
@@ -453,6 +462,28 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
       workload,
       provider: 'github',
       run: { jobWorkflowRef: pinned(file), runId: '4242' },
+    });
+  });
+
+  it('accepts the direct cloud-agent-e2e job by its workflow file, not job_workflow_ref', async () => {
+    expect(policyIndex.get('production', 'ci-cloud-agent-e2e')?.identity).toMatchObject({
+      directWorkflow: true,
+    });
+    const { verify } = await fixture('production');
+    const { job_workflow_ref: _jobWorkflowRef, ...withoutJobWorkflow } = claims(
+      'cloud-agent-e2e',
+      'cloud-agent-e2e.yml',
+      'workflow_dispatch'
+    );
+    expect(await verify(withoutJobWorkflow)).toMatchObject({
+      status: 'verified',
+      workload: 'ci-cloud-agent-e2e',
+    });
+
+    const { workflow_ref: _workflowRef, ...withoutWorkflow } = withoutJobWorkflow;
+    expect(await verify(withoutWorkflow)).toMatchObject({ status: 'denied' });
+    expect(await verify({ ...withoutJobWorkflow, workflow_ref: pinned('ci.yml') })).toMatchObject({
+      status: 'denied',
     });
   });
 

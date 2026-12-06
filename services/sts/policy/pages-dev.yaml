@@ -1,7 +1,6 @@
 # The pages-dev Worker (services/pages/wrangler.jsonc), the Pages app built from nteract/nteract.
-# Production only: one deployment, and no staging STS serves it. PAGES_KILO_EXCHANGE_SECRET resolves
-# from /workloads/pages-dev; NOTEBOOK_CLOUD_APP_SESSION_KEYS resolves from /shared. The two Slack
-# keys stay Worker secrets under Exception #2 and are never granted here.
+# Production only: one deployment, and no staging STS serves it. PAGES_KILO_EXCHANGE_SECRET and the
+# two Slack keys resolve from /workloads/pages-dev; NOTEBOOK_CLOUD_APP_SESSION_KEYS from /shared.
 workload: pages-dev
 environments:
   - production
@@ -10,3 +9,12 @@ identity:
 secrets:
   - PAGES_KILO_EXCHANGE_SECRET
   - NOTEBOOK_CLOUD_APP_SESSION_KEYS
+  - PAGES_SLACK_BOT_TOKEN
+  - PAGES_SLACK_SIGNING_SECRET
+# The Worker exchanges a sign-in code and searches organization members at the web app's
+# pages-auth routes with its own STS token (U1), instead of presenting the shared deployment secret.
+audiences:
+  - web
+scopes:
+  - web:pages-auth.exchange
+  - web:pages-auth.organization-members.read

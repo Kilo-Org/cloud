@@ -327,7 +327,6 @@ try {
       ...config,
       vars: {
         ...config.vars,
-        UTS_BROWSER_SESSIONS: 'on',
         UTS_WEB_ACCOUNT_COPY: 'on',
         SIGNIN_GOOGLE_CLIENT_ID: clients.google,
         SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
@@ -401,6 +400,7 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
+      // Web still gates browserSessionSetup() on its own switch; UTS itself no longer reads it.
       UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_ACCOUNT_COPY: 'on',
       UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
@@ -507,18 +507,18 @@ try {
         assert.equal(await open(page, google), 303);
       });
     });
-    await scenario('unknown Google identity reaches normal signup', async (page, context) => {
-      const identity = { ...google, subject: randomUUID(), email: email('new') };
-      assert.equal(await open(page, identity), 303);
-      await page.waitForURL(
-        url =>
-          url.origin === web &&
-          url.pathname === '/users/sign_in' &&
-          url.searchParams.get('signup') === 'true'
-      );
-      await page.getByRole('heading', { name: 'Create your account' }).waitFor();
-      await noLink(context, identity, 0);
-    });
+    await scenario(
+      'unknown Google identity reaches a terminal signup page',
+      async (page, context) => {
+        const identity = { ...google, subject: randomUUID(), email: email('new') };
+        assert.equal(await open(page, identity), 503);
+        await page.getByRole('heading', { name: 'Create your Kilo account' }).waitFor();
+        await page
+          .getByText('New account sign-up is unavailable on this server right now.')
+          .waitFor();
+        await noLink(context, identity, 0);
+      }
+    );
     await scenario('same email and different Google subject cannot link', async (page, context) => {
       const identity = { ...google, subject: randomUUID() };
       assert.equal(await open(page, identity), 409);

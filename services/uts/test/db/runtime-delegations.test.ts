@@ -79,7 +79,7 @@ import { IdentityStore } from '../../src/db/client';
 import { serializeList } from '../../src/revocation/entries';
 import { readFeedEntries } from '../../src/revocation/store';
 import type { SignerAccess } from '../../src/token/mint';
-import { runtimeDelegationSurface, type UtsConfig } from '../../src/env';
+import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
 import { handleDiscordStream } from '../../src/tickets/discord-stream';
 import { deployedStsCallers } from '../../src/sts-callers';
@@ -1245,25 +1245,17 @@ it.each(
     );
   }
   await invalidGrant(await register(`workspace_${randomUUID()}`));
-  const rolledBack = runtimeDelegationSurface(
-    { UTS_RUNTIME_DELEGATION_MODE: 'on', UTS_WORK_SOURCES: 'on' },
-    environment
-  );
   const revokeAfterRollback = () =>
     act(id, {
       operation: 'revoke',
-      botRenewalEnabled: rolledBack.botIssue,
-      ...(rolledBack.workspaceRevoke
-        ? {
-            botRuntime: {
-              config,
-              sign: signRuntime,
-              publish,
-              store: botRuntimeDelegations(db.url('uts_app_a'), context),
-              validateLink: async () => 'invalid',
-            },
-          }
-        : {}),
+      botRenewalEnabled: true,
+      botRuntime: {
+        config,
+        sign: signRuntime,
+        publish,
+        store: botRuntimeDelegations(db.url('uts_app_a'), context),
+        validateLink: async () => 'invalid',
+      },
     });
   if (job.stopDuringIssue) {
     const pending = register();

@@ -82,7 +82,7 @@ function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Respo
 
 /**
  * The revocation feed over HTTPS, for Vercel and Fly verifiers (design 5.6), in every environment
- * behind the switch and the caller check of `src/https-auth.ts`. The answers carry the feed's
+ * behind the caller check of `src/https-auth.ts`. The answers carry the feed's
  * names, so a shared cache keeps none (`private`); the caller's own cache may revalidate:
  *
  * - head: `no-cache` with a weak `ETag` of the head's time and list hash; an `If-None-Match` that
@@ -183,9 +183,9 @@ async function revocationFeed(
 }
 
 /**
- * The key set is public. The feed paths answer 503 with `Retry-After` while the switch is off or
- * no STS issuer is set, then 401 or 403 without a valid STS token of an admitted workload; only an
- * admitted request reads the feed.
+ * The key set is public. The feed paths answer 503 with `Retry-After` while no STS issuer is set,
+ * then 401 or 403 without a valid STS token of an admitted workload; only an admitted request
+ * reads the feed.
  */
 export async function handleRequest(
   request: Request,

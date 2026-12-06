@@ -842,6 +842,22 @@ const SIGN_IN_METHOD_CHANGE_REFUSAL_STATUS: Record<SignInMethodChangeRefusal, TR
   codeSendFailed: 'INTERNAL_SERVER_ERROR',
 };
 
+// A new provider row is an authority change Web must hold. Refuse it before a
+// code email or a linking session exists, so a held account cannot spend either.
+async function assertLinkNotBlockedByAuthorityHold(
+  userId: string,
+  provider: AuthProviderId
+): Promise<void> {
+  if (!(await requiresWebAuthorityHold(userId))) return;
+  const providers = await getUserAuthProviders(userId);
+  if (!providers.some(row => row.provider === provider)) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: new WebAuthorityHoldUnavailable().message,
+    });
+  }
+}
+
 function signInMethodChangeRefused(refusal: SignInMethodChangeRefusal): TRPCError {
   return new TRPCError({
     code: SIGN_IN_METHOD_CHANGE_REFUSAL_STATUS[refusal],
@@ -870,6 +886,18 @@ async function signInMethodChangeBinding(
   // A session signed in before browser sessions had ids can not bind a code;
   // signing in again gives it one.
   if (!session.webSessionId) {
+    throw signInMethodChangeRefused('sessionReauthRequired');
+  }
+  // A UTS session outlives a rollback that stops serving UTS. In that state the
+  // NextAuth provider start refuses a live UTS authority, so refuse here before
+  // a code is created and the proof is lost. OpenAI connects use the scoped
+  // route and stay available.
+  if (
+    change === 'link' &&
+    provider !== 'openai' &&
+    session.browserSessionFamily === 'uts' &&
+    !servesUtsBrowserSignIn()
+  ) {
     throw signInMethodChangeRefused('sessionReauthRequired');
   }
   const refusal = await authorizeSignInMethodChange({ user: session.user, change, provider });
@@ -1265,6 +1293,7 @@ export const userRouter = createTRPCRouter({
           }
 
           const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
+          await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
           await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
 
           try {
@@ -1351,6 +1380,9 @@ export const userRouter = createTRPCRouter({
         });
       }
       const binding = await signInMethodChangeBinding(ctx, input.change, input.provider);
+      if (input.change === 'link') {
+        await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
+      }
       if (input.change === 'unlink') {
         // No code is sent for an unlink that would be refused.
         assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));

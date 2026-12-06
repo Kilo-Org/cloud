@@ -383,11 +383,7 @@ describe('unknown kid', () => {
     advance(JWKS_RETRY_MS + 1);
     const duringCooldown = await verifyWith(stranger);
     expect(duringCooldown).toMatchObject({ ok: false, status: 503, reason: 'jwks_unavailable' });
-    if (!duringCooldown.ok && duringCooldown.retryAfterSeconds !== undefined) {
-      expect(duringCooldown.retryAfterSeconds).toBeGreaterThan(60);
-    } else {
-      expect.unreachable('expected retryAfterSeconds on 503');
-    }
+    expect(!duringCooldown.ok && Number(duringCooldown.headers['retry-after'])).toBeGreaterThan(60);
     expect(h.stsJwks.calls).toBe(2);
 
     // Once the scheduled refresh becomes due, the next lookup joins it and admits the key.

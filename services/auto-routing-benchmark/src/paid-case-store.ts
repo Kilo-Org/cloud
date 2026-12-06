@@ -3088,7 +3088,18 @@ export async function readPaidBenchmarkProgress(
   }
 ): Promise<PaidBenchmarkProgress> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
-  const cursor = input.cursor ? decodeCursor(input.cursor) : null;
+  // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
+  // decode error only means something once the request is known to exist.
+  let cursor: ReturnType<typeof decodeCursor> | null = null;
+  if (input.cursor) {
+    try {
+      cursor = decodeCursor(input.cursor);
+    } catch (error) {
+      const exists = await readPaidBenchmarkRequest(db, input.requestId);
+      if (!exists) return { status: 'empty' };
+      throw error;
+    }
+  }
   const cursorPredicate = cursor
     ? `AND (
         engine_identity > ? OR

@@ -1100,6 +1100,21 @@ describe('terminal-incomplete paid close', () => {
     expect(progress).toMatchObject({ status: 'paused', counts: { queued: 0, paused: 2 } });
   });
 
+  it('answers empty for a missing request even with a malformed cursor', async () => {
+    const db = sqliteD1(sqlite);
+
+    await expect(
+      readPaidBenchmarkProgress(db, { requestId: 'missing-id', cursor: 'not-a-valid-cursor' })
+    ).resolves.toEqual({ status: 'empty' });
+
+    // An existing request still reports its cursor error: the empty answer is only for a
+    // request that does not exist.
+    insertRequest('request-1', { status: 'active', planCases: 0 });
+    await expect(
+      readPaidBenchmarkProgress(db, { requestId: 'request-1', cursor: 'not-a-valid-cursor' })
+    ).rejects.toThrow();
+  });
+
   it('groups the counts once per active poll even with a live run', async () => {
     const runId = paidRunIdForRequest('efficient', 'request-1');
     insertRun(runId, { status: 'running' });

@@ -25,6 +25,7 @@ import { eq, sql } from 'drizzle-orm';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { customRouterBenchmarksRouter } from './custom-router-benchmarks-router';
 import { lockOwner } from '@/lib/auto-routing-custom-routers';
 
@@ -662,6 +663,26 @@ describe('customRouterBenchmarks', () => {
     const caller = await createCallerForUser(user.id);
     await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  test('maps an overloaded worker to the retryable unavailable state naming the wait', async () => {
+    await createRouter({ userId: user.id });
+    mockedQuote.mockResolvedValue({
+      ok: false,
+      status: 503,
+      error: {
+        code: null,
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      },
+      retryAfterSeconds: 5,
+    });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Benchmark service is temporarily overloaded. Try again in 5s.',
+      cause: expect.any(RetryAfterError),
     });
   });
 });

@@ -5,7 +5,39 @@ import { autoRoutingCredential, type AutoRoutingSenderRoute } from './auto-routi
 export type WorkerAdminResult<T> = {
   status: number;
   body: T;
+  /** Whole seconds a worker asked the caller to wait, from a valid `Retry-After` reply. */
+  retryAfterSeconds?: number;
 };
+
+/** The longest wait a worker admin reply may ask a caller to honour. */
+const MAX_RETRY_AFTER_SECONDS = 3600;
+
+/**
+ * The validated `Retry-After` of a worker admin reply: whole seconds in `[1, 3600]`. Any other
+ * value (an HTTP date, zero, a huge number) is ignored, so a malformed header never becomes a
+ * bogus client delay.
+ */
+export function parseRetryAfterSeconds(
+  headers: { get?: (name: string) => string | null } | undefined
+): number | undefined {
+  const raw = headers?.get?.('retry-after') ?? null;
+  if (raw === null || !/^\d+$/.test(raw)) return undefined;
+  const seconds = Number(raw);
+  return seconds >= 1 && seconds <= MAX_RETRY_AFTER_SECONDS ? seconds : undefined;
+}
+
+/**
+ * The response init an admin route returns for a worker reply: the worker's `Retry-After` is
+ * forwarded so a busy service stays retryable through the web proxy.
+ */
+export function workerAdminResponseInit(result: { status: number; retryAfterSeconds?: number }): {
+  status: number;
+  headers?: HeadersInit;
+} {
+  return result.retryAfterSeconds === undefined
+    ? { status: result.status }
+    : { status: result.status, headers: { 'retry-after': String(result.retryAfterSeconds) } };
+}
 
 export const ErrorBodySchema = z.object({ error: z.string(), message: z.string().optional() });
 export type ErrorBody = z.infer<typeof ErrorBodySchema>;
@@ -107,9 +139,11 @@ export function createWorkerAdminFetch(options: {
             return undefined;
           })
         );
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
         return {
           status: response.status,
           body: parsed.success ? parsed.data : { error: `Request failed: ${response.status}` },
+          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
         };
       }
       return { status: response.status, body: schema.parse(await response.json()) };

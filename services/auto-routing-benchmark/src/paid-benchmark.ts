@@ -55,13 +55,14 @@ import {
   enqueuePaidCaseBatchStatements,
   enqueuePaidPoolPinsStatement,
   failPaidBenchmarkRequestStatements,
-  markPaidCaseReusedStatements,
+  markPaidCasesReusedBatchStatements,
   paidCaseRunId,
   paidUnfundedStopOutcome,
   pausePaidBenchmarkRequestStatements,
   pausePaidUnfundedCaseStatements,
   readPaidCaseRun,
   readPaidBenchmarkProgress,
+  recountStagedSlotsStatement,
   readPaidBenchmarkQuote,
   readPaidBenchmarkRequest,
   startPaidBenchmarkRequestStatements,
@@ -299,11 +300,17 @@ export async function stagePaidBenchmarkRequest(
   // plan spans the same pairs batch after batch, so it is read once per pair per pass instead
   // of once per slice (which would be one D1 query per batch on a fully covered pool).
   const platformOwnership = new Map<string, boolean>();
-  let counts = await readRequestCounts(db, request.id);
-  if (counts.total === 0 && isPinOnlyPlan(plan) && !(await readServingPairsStillReady(db, plan)))
+  // One count before the loop, then the recount's `RETURNING` row after every slice. The old
+  // per-slice `readRequestCounts` grouped every staged row on every batch of a wide pool.
+  const first = await db
+    .prepare('SELECT COUNT(*) AS n FROM paid_benchmark_request_cases WHERE request_id = ?')
+    .bind(request.id)
+    .first<{ n: number }>();
+  let stagedCount = Number(first?.n ?? 0);
+  if (stagedCount === 0 && isPinOnlyPlan(plan) && !(await readServingPairsStillReady(db, plan)))
     return { status: 'aborted', reason: SERVING_EVIDENCE_GONE_REASON };
-  while (counts.total < total && budget > 0) {
-    const start = counts.total;
+  while (stagedCount < total && budget > 0) {
+    const start = stagedCount;
     // The slice is the smaller of one D1-bound batch and what this request still has budget
     // for, so a tick can never stage past the share it was offered.
     const sliceSize = Math.min(STAGE_BATCH_SLOTS, budget, total - start);
@@ -321,6 +328,8 @@ export async function stagePaidBenchmarkRequest(
       byPairIndex.set(slot.pairIndex, group);
     }
     const statements: D1PreparedStatement[] = [];
+    // Reused and serving slots are written once for the whole slice, not once per slot.
+    const reusedBatch: { key: PaidCaseKey; coveredByKilo: boolean }[] = [];
     for (const [pairIndex, group] of byPairIndex) {
       const pair = plan.pairs[pairIndex];
       if (!pair) throw new Error('paid benchmark plan slice lost its pair');
@@ -329,14 +338,7 @@ export async function stagePaidBenchmarkRequest(
         // store is never asked about it, so a v3 probe draw or a new revision cannot create a
         // new measured job here.
         for (const slot of group)
-          statements.push(
-            ...markPaidCaseReusedStatements(db, {
-              key: planSlotKey(plan, slot),
-              requestId: request.id,
-              coveredByKilo: false,
-              now: options.now,
-            })
-          );
+          reusedBatch.push({ key: planSlotKey(plan, slot), coveredByKilo: false });
         continue;
       }
       const resolvedPair = { model: pair.model, variant: variantFromStorage(pair.variant) };
@@ -396,8 +398,9 @@ export async function stagePaidBenchmarkRequest(
           })
       );
 
-      const measurable: PaidCaseKey[] = [];
-      const reusedSlots: { key: PaidCaseKey; covered: boolean }[] = [];
+      // Covered slots join the same batch as measurable ones: the store's enqueue writes
+      // the row either way, and the quote's covered bit rides on the case itself.
+      const measurable: (PaidCaseKey & { coveredByKilo?: boolean })[] = [];
       // Kilo's ownership of this pair is one fact about the pair, read once per slice: asking
       // it per covered slot cost one D1 query per slot (thousands in a wide covered pool), which
       // alone could exhaust an invocation's query budget. Only a slice that has a covered slot
@@ -432,11 +435,11 @@ export async function stagePaidBenchmarkRequest(
               status: 'aborted',
               reason: `A reused result for ${pair.model} is no longer available; request a new estimate.`,
             };
-          reusedSlots.push({ key, covered });
+          reusedBatch.push({ key, coveredByKilo: covered });
           continue;
         }
         if (reusable.has(bit)) {
-          reusedSlots.push({ key, covered });
+          reusedBatch.push({ key, coveredByKilo: covered });
           continue;
         }
         if (covered) {
@@ -454,22 +457,7 @@ export async function stagePaidBenchmarkRequest(
           // approved covered bit travels with the slot: even if platform membership falls
           // between staging and the permit, the store's selection/admit guard refuses to make
           // this plan the payer, so the slot can never become a silent user charge.
-          statements.push(
-            ...enqueuePaidCaseBatchStatements(db, {
-              requestId: request.id,
-              cases: [{ ...key, coveredByKilo: true }],
-              // The same canonical eligibility the planner applied: without it the store's
-              // reuse predicate could advertise a pre-invalidation or below-minimum draw as
-              // free work the controller never agreed to reuse.
-              eligibility: {
-                router: plan.router,
-                engineIdentity: plan.engineIdentity,
-                minimumRevisions: minimums,
-              },
-              reclaim: true,
-              now: options.now,
-            })
-          );
+          measurable.push({ ...key, coveredByKilo: true });
           continue;
         }
         measurable.push(key);
@@ -485,28 +473,44 @@ export async function stagePaidBenchmarkRequest(
               minimumRevisions: minimums,
             },
             reclaim: true,
-            now: options.now,
-          })
-        );
-      for (const reused of reusedSlots)
-        statements.push(
-          ...markPaidCaseReusedStatements(db, {
-            key: reused.key,
-            requestId: request.id,
-            coveredByKilo: reused.covered,
+            recount: false,
             now: options.now,
           })
         );
     }
-    await db.batch(statements);
+    if (reusedBatch.length > 0)
+      statements.push(
+        ...markPaidCasesReusedBatchStatements(db, {
+          requestId: request.id,
+          cases: reusedBatch,
+          recount: false,
+          now: options.now,
+        })
+      );
+    // Exactly one recount per slice, last in the batch so its `RETURNING` row is the new
+    // staged count and no separate aggregate read is needed.
+    statements.push(recountStagedSlotsStatement(db, { requestId: request.id, now: options.now }));
+    const batchResults = await db.batch(statements);
     budget -= slice.length;
-    counts = await readRequestCounts(db, request.id);
+    const lastRow = batchResults[batchResults.length - 1]?.results?.[0];
+    const recounted =
+      typeof lastRow === 'object' && lastRow !== null && 'staged_cases' in lastRow
+        ? lastRow.staged_cases
+        : undefined;
+    if (typeof recounted === 'number' && Number.isSafeInteger(recounted)) {
+      stagedCount = recounted;
+    } else {
+      // No row came back: the request stopped being `preparing` under us, so the loop ends
+      // on the durable count instead of assuming its own writes applied.
+      const current = await readRequestCounts(db, request.id);
+      stagedCount = current.total;
+    }
   }
   return {
     status: 'staged',
-    staged: counts.total,
+    staged: stagedCount,
     total,
-    complete: counts.total >= total,
+    complete: stagedCount >= total,
   };
 }
 
@@ -518,11 +522,15 @@ async function activateIfFullyStaged(
   env: PaidBenchmarkEnv,
   request: PaidBenchmarkRequestRow,
   plan: PaidBenchmarkPlan,
-  now?: number
+  now?: number,
+  /** The staged count a caller just read, so activation skips a duplicate aggregate scan. */
+  stagedCount?: number
 ): Promise<PaidBenchmarkRequestRow> {
   if (request.status !== 'preparing') return request;
-  const counts = await readRequestCounts(env.BENCH_DB, request.id);
-  if (counts.total < planSlotCount(plan)) return request;
+  const staged = stagedCount ?? (await readRequestCounts(env.BENCH_DB, request.id)).total;
+  if (staged < planSlotCount(plan)) return request;
+  // The activation UPDATE itself requires `staged_cases = plan_cases`, so a stale or
+  // optimistic count can never activate a partially written plan.
   await env.BENCH_DB.batch(
     activatePaidBenchmarkRequestStatements(env.BENCH_DB, { requestId: request.id, now })
   );
@@ -553,7 +561,7 @@ async function activateIfFullyStaged(
 async function launchPaidRun(
   env: PaidBenchmarkEnv,
   requestId: string
-): Promise<'started' | 'attached' | 'retryable' | 'failed'> {
+): Promise<'started' | 'already_running' | 'attached' | 'retryable' | 'failed'> {
   let outcome: Awaited<ReturnType<typeof startPaidRequestRun>>;
   try {
     outcome = await startPaidRequestRun(env, requestId);
@@ -597,7 +605,8 @@ async function launchPaidRun(
     );
     return 'retryable';
   }
-  if (outcome.runId !== null) return 'started';
+  if (outcome.runId !== null)
+    return outcome.skipped.includes('run_exists') ? 'already_running' : 'started';
   // The unavailable-plan close already failed the request durably, inside its own guard.
   if (outcome.skipped.includes('plan_unavailable')) return 'failed';
   if (outcome.skipped.includes('pairs_claimed')) return 'attached';
@@ -627,7 +636,27 @@ export async function finishPaidBenchmarkRequest(
   await env.BENCH_DB.batch(
     syncPaidRequestCaseDisplayStatements(env.BENCH_DB, { requestId: request.id, now: options.now })
   );
-  const counts = await readRequestCounts(env.BENCH_DB, request.id);
+  return settleActiveRequestWithCounts(
+    env,
+    request,
+    plan,
+    await readRequestCounts(env.BENCH_DB, request.id),
+    options
+  );
+}
+
+/**
+ * Settle one active request from counts already read for it. Returns the same `request` object
+ * when nothing needed writing (so a caller holding an exact snapshot can answer with it), and a
+ * freshly read row whenever it closed, settled or completed the request.
+ */
+async function settleActiveRequestWithCounts(
+  env: PaidBenchmarkEnv,
+  request: PaidBenchmarkRequestRow,
+  plan: PaidBenchmarkPlan,
+  counts: RequestCounts,
+  options: { now?: number }
+): Promise<PaidBenchmarkRequestRow | null> {
   if (counts.total < planSlotCount(plan)) return request;
   if (counts.queued > 0 || counts.running > 0) {
     // The status read below is only a cheap gate: `counts` may be stale by a settle that also
@@ -701,7 +730,7 @@ async function finishTerminalPaidRequest(
  * activate once fully staged, and settle when every slot is terminal. This never creates a
  * request; it only continues one the owner already confirmed.
  */
-async function progressFor(
+export async function progressFor(
   env: PaidBenchmarkEnv,
   request: PaidBenchmarkRequestRow,
   plan: PaidBenchmarkPlan,
@@ -723,9 +752,40 @@ async function progressFor(
         })
       );
       current = (await readPaidBenchmarkRequest(env.BENCH_DB, current.id)) ?? current;
-    } else current = await activateIfFullyStaged(env, current, plan, options.now);
+    } else current = await activateIfFullyStaged(env, current, plan, options.now, staged.staged);
   }
-  await finishPaidBenchmarkRequest(env, current, plan, { now: options.now });
+  // Any other status is honestly reported from one atomic snapshot: its status, counts and
+  // cases must agree while another invocation may be committing rows.
+  if (current.status !== 'active')
+    return readPaidBenchmarkProgress(env.BENCH_DB, {
+      requestId: request.id,
+      cursor: options.cursor,
+    });
+  // Display rows follow the canonical runs before the snapshot; the snapshot itself is atomic.
+  await env.BENCH_DB.batch(
+    syncPaidRequestCaseDisplayStatements(env.BENCH_DB, { requestId: current.id, now: options.now })
+  );
+  const snapshot = await readPaidBenchmarkProgress(env.BENCH_DB, {
+    requestId: request.id,
+    cursor: options.cursor,
+  });
+  if (snapshot.status !== 'active') return snapshot;
+  const { queued, running, reused, done, failed, paused } = snapshot.counts;
+  const counts: RequestCounts = {
+    total: queued + running + reused + done + failed + paused,
+    queued,
+    running,
+    reused,
+    done,
+    failed,
+    paused,
+  };
+  const settled = await settleActiveRequestWithCounts(env, current, plan, counts, {
+    now: options.now,
+  });
+  // No write was needed: the snapshot is still exact, so the live poll answers it as-is. A
+  // settle that did write is reported from a fresh atomic read of the committed rows.
+  if (settled === current) return snapshot;
   return readPaidBenchmarkProgress(env.BENCH_DB, {
     requestId: request.id,
     cursor: options.cursor,
@@ -1636,9 +1696,19 @@ async function reconcileOnePaidRequest(
       summary.failed.push(request.id);
       return;
     }
-    await launchPaidRun(env, current.id);
-    current = (await readPaidBenchmarkRequest(env.BENCH_DB, current.id)) ?? current;
+    const launch = await launchPaidRun(env, current.id);
     summary.staged += 1;
+    // A launch that created a run, attached live measurement, or reconciled pairs can have
+    // moved display rows. A run that already exists, a transport retry, and a permanent
+    // refusal leave exactly the rows the settle above read, so re-settling them only adds
+    // a duplicate scan of every staged row to every tick. The refusal itself is the one
+    // terminal outcome the settle would have reported, so record it here.
+    if (launch === 'failed') {
+      summary.failed.push(request.id);
+      return;
+    }
+    if (launch === 'already_running' || launch === 'retryable') return;
+    current = (await readPaidBenchmarkRequest(env.BENCH_DB, current.id)) ?? current;
     // A resumed run may already have finished every slot (or the run may have completed
     // instantly for a fully reused plan), so settle it in the same pass.
     const settled = await finishPaidBenchmarkRequest(env, current, plan, { now });
@@ -1706,7 +1776,7 @@ async function reconcileOnePaidRequest(
       }
       // Activation runs in the same pass that wrote the last slot: a request that just became
       // fully staged is activated now, so no window exists between the two states.
-      current = await activateIfFullyStaged(env, current, plan, now);
+      current = await activateIfFullyStaged(env, current, plan, now, staged.staged);
     }
   }
   summary.staged += 1;

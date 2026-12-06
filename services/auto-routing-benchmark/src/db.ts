@@ -183,7 +183,9 @@ export async function getConfigRows(
   deciderModels: ConfigDeciderModelRow[];
 }> {
   const orm = drizzle(db);
-  const [configRows, classifierRows, deciderRows] = await Promise.all([
+  // One D1 batch instead of three round trips: the config page is read on every settings
+  // load, and each separate query is visible as load on the shared benchmark database.
+  const [configRows, classifierRows, deciderRows] = await orm.batch([
     orm.select().from(benchmarkConfig).where(eq(benchmarkConfig.router, router)).limit(1),
     orm.select().from(configClassifierModels).where(eq(configClassifierModels.router, router)),
     orm.select().from(configDeciderModels).where(eq(configDeciderModels.router, router)),
@@ -1266,6 +1268,27 @@ export async function quarantineProfileClaimsForRuns(
 }
 
 /**
+ * Cancelled-and-unusable case counts per lane of one run.
+ *
+ * The join order is load-bearing: SQLite reorders a plain `JOIN benchmark_case_runs` ahead
+ * of `json_each`, which then seeks only four of the five case-run primary-key columns and
+ * scans more rows than D1's per-window resource limit allows. Forcing the case-run join
+ * after the planned slots keeps the five-column PK seek for every planned case.
+ */
+export const LANE_CANCELLED_CASE_COUNTS_SQL = `SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
+  FROM benchmark_runs AS run
+  CROSS JOIN scheduler_chunks AS chunk
+  CROSS JOIN json_each(chunk.case_ids) AS planned
+  CROSS JOIN benchmark_case_runs AS case_run
+  WHERE run.id = ?
+    AND chunk.run_id = run.id
+    AND case_run.engine_identity = run.engine_identity
+    AND case_run.model = chunk.model AND case_run.variant = chunk.variant
+    AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
+    AND case_run.status IN ('cancelled', 'paused') AND case_run.result_usable = 0
+  GROUP BY chunk.model, chunk.variant, chunk.rep`;
+
+/**
  * Slots a paid lane no longer has to produce because their case run was cancelled (a
  * payer paused or the platform run was cancelled) and holds no usable result. They are
  * subtracted from the lane's materialized expectation so the run settles instead of
@@ -1276,19 +1299,7 @@ export async function laneCancelledCaseCounts(
   runId: string
 ): Promise<Map<string, number>> {
   const rows = await db
-    .prepare(
-      `SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
-      FROM benchmark_runs AS run
-      CROSS JOIN scheduler_chunks AS chunk
-      CROSS JOIN json_each(chunk.case_ids) AS planned
-      JOIN benchmark_case_runs AS case_run
-        ON case_run.engine_identity = run.engine_identity
-        AND case_run.model = chunk.model AND case_run.variant = chunk.variant
-        AND case_run.rep = chunk.rep AND case_run.case_id = planned.value
-      WHERE chunk.run_id = ? AND run.id = chunk.run_id
-        AND case_run.status IN ('cancelled', 'paused') AND case_run.result_usable = 0
-      GROUP BY chunk.model, chunk.variant, chunk.rep`
-    )
+    .prepare(LANE_CANCELLED_CASE_COUNTS_SQL)
     .bind(runId)
     .all<{ model: string; variant: string; rep: number; n: number }>();
   return new Map(

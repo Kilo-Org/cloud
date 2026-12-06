@@ -9,6 +9,7 @@ import {
   getBenchmarkRegistry,
   requeueBenchmarkRegistry,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -25,7 +26,7 @@ export async function GET(request?: NextRequest) {
   );
   if (!router.success) return NextResponse.json({ error: 'Invalid router' }, { status: 400 });
   const result = await getBenchmarkRegistry(router.data);
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
 /** Requeue failed registry rows of the selected queue(s). */
@@ -51,6 +52,6 @@ export const POST = auditedAdminRoute(
     addAdminAuditMetadata({ scope, router });
 
     const result = await requeueBenchmarkRegistry(scope, router);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

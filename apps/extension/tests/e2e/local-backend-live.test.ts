@@ -197,10 +197,14 @@ const signInToUts = async ({
   await establishLocalUtsSession(context, localBackendUrl);
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
   await expect(async () => {
-    await Promise.all([
+    const results = await Promise.allSettled([
       confirmLocalUtsApp(context),
       sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 }),
     ]);
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure !== undefined && failure.status === 'rejected') {
+      throw failure.reason instanceof Error ? failure.reason : new Error(String(failure.reason));
+    }
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 90_000 });
 };

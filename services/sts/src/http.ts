@@ -10,6 +10,7 @@ import {
   STS_FETCHED_AT_HEADER,
   STS_GITHUB_APP_TOKEN_HTTP_PATH,
   STS_STALE_HEADER,
+  STS_TOKEN_HTTP_PATH,
   bundleResultHttpStatus,
   cloudflareDeployTokenResultHttpStatus,
   cloudflareDeployTokenRevokeResultHttpStatus,
@@ -34,6 +35,7 @@ import {
   DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
+  JWKS_SNAPSHOT_CACHE_MS,
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
@@ -52,10 +54,11 @@ import {
 } from './deploy-tokens/serve';
 import { recordGithubAppTokenDenial, serveGithubAppToken } from './github-app-tokens/serve';
 import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
+import { errorName } from './dos/common';
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
-import { importSnapshotKey, JWKS_SNAPSHOT_PATH, signJwksSnapshot } from './jwks-snapshot';
+import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
 import {
   IdentityVerifier,
   type DeniedReason,
@@ -64,20 +67,12 @@ import {
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
-import { callWithDeadline } from './rpc';
-import {
-  defaultMintAuthority,
-  serveMint,
-  type MintAuthority,
-  type MintCaller,
-} from './tokens/mint';
+import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
+import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
-
-/** A caller outside the account posts a mint request here with its provider OIDC token. */
-export const TOKEN_HTTP_PATH = '/v1/token';
 
 /** The key set changes only when the signer key does, so an isolate serves it from memory. */
 const JWKS_CACHE_MS = 5 * 60 * 1000;
@@ -196,23 +191,21 @@ export async function readCappedText(request: Request, limit: number): Promise<s
   return text + decoder.decode();
 }
 
-type BodyRead =
-  | { status: 'ok'; value: BundleRequest }
-  | { status: 'invalid' }
-  | { status: 'too_large' };
+/**
+ * The body a route hands its serve: a parsed document of the route's own type, or why it is not
+ * one. A route with its own schema supplies its reader; the default reads JSON and, when allowed,
+ * an empty body as `{}`.
+ */
+type BodyRead<Body> = { status: 'ok'; body: Body } | { status: 'invalid_request' };
 
-async function readBundleRequest(request: Request): Promise<BodyRead> {
-  const text = await readCappedText(request, BUNDLE_REQUEST_MAX_BODY_BYTES);
-  if (text === null) return { status: 'too_large' };
-  if (text.trim() === '') return { status: 'ok', value: {} };
-  let document: unknown;
+function jsonBody(text: string, emptyBodyIsObject: boolean): BodyRead<unknown> {
+  const source = text === '' ? (emptyBodyIsObject ? '{}' : null) : text;
+  if (source === null) return { status: 'invalid_request' };
   try {
-    document = JSON.parse(text);
+    return { status: 'ok', body: JSON.parse(source) as unknown };
   } catch {
-    return { status: 'invalid' };
+    return { status: 'invalid_request' };
   }
-  const parsed = BundleRequestSchema.safeParse(document);
-  return parsed.success ? { status: 'ok', value: parsed.data } : { status: 'invalid' };
 }
 
 /**
@@ -235,8 +228,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     'sts.getJwks'
   );
   // A plain copy (nested values are plain data after structured clone), then the result's disposer.
-  const jwks: ManagerJwks = { keys: fetched.keys };
-  fetched[Symbol.dispose]?.();
+  const jwks: ManagerJwks = plainCopy(fetched);
   jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
   return jsonResponse(jwks, 200, 'public, max-age=300');
 }
@@ -284,10 +276,7 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
     if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
       console.warn('sts: token key set could not be loaded', {
         outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
-        reason:
-          outcome.status === 'failed' && outcome.error instanceof Error
-            ? outcome.error.name
-            : 'none',
+        reason: deadlineFailureReason(outcome),
       });
       return null;
     }
@@ -330,32 +319,15 @@ let signedSnapshotCache:
 
 /**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
- * with the dedicated Ed25519 key as a compact JWS (`application/jose`). `issued_at` is fixed
- * before any key read, and `expires_at` is exactly the contract's maximum lifetime later. An
- * environment without a key version serves the route off (404); an enabled route whose secret is
- * absent or cannot be imported answers 503, never a partial or unsigned body. Neither the secret
- * nor a parser error is logged.
+ * by the key-set object's dedicated Ed25519 key as a compact JWS (`application/jose`), with
+ * `issued_at` fixed before any key read and `expires_at` exactly the contract's maximum lifetime
+ * later. An environment without a key version serves the route off (404); an enabled route whose
+ * key-set object cannot sign answers 503, never a partial or unsigned body.
  */
 async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   const keyVersion = config.jwksSnapshotKeyVersion;
   if (keyVersion === null) {
     return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } });
-  }
-
-  if (config.jwksSnapshotSigner === 'worker') {
-    const issuedAt = Date.now();
-    const key = await importSnapshotKey(env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8);
-    if (key === null) return unavailableResponse();
-    const keys = await tokenKeySetKeys(env, config);
-    if (keys === null) return unavailableResponse();
-    const jws = await signJwksSnapshot({
-      issuer: config.issuer,
-      keyVersion,
-      issuedAt,
-      keys,
-      signingKey: key,
-    });
-    return jws === null ? unavailableResponse() : snapshotResponse(jws);
   }
 
   const revokedKids = config.revokedTokenKids.join(',');
@@ -389,7 +361,7 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
       version: keyVersion,
       revokedKids,
       jws,
-      expiresAt: Math.min(cacheUntil, Date.now() + 5_000),
+      expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_CACHE_MS),
     };
   }
   return snapshotResponse(jws);
@@ -402,12 +374,43 @@ function snapshotResponse(jws: string): Response {
   });
 }
 
+/** Maps a mint route's answer; a verifier refusal is the same 401 as a bad token. */
+function mintRouteResponse(result: MintResult | RouteRefusal): Response {
+  switch (result.status) {
+    case 'denied':
+      return mintResponse({ status: 'identity_rejected' });
+    case 'invalid_request':
+      return mintResponse({ status: 'invalid_request' });
+    default:
+      return mintResponse(result);
+  }
+}
+
+/** Maps a bundle route's answer, keeping its own 400 and `unavailable` shapes. */
+function bundleRouteResponse(result: BundleResult | RouteRefusal): Response {
+  switch (result.status) {
+    case 'denied':
+      return bundleResponse({ status: 'denied', reason: result.reason });
+    case 'invalid_request':
+      return jsonResponse({ error: 'invalid_request' }, 400, 'no-store');
+    case 'unavailable':
+      return 'reason' in result
+        ? bundleResponse(result)
+        : bundleResponse({
+            status: 'unavailable',
+            reason: 'internal',
+            retryAfterSeconds: result.retryAfterSeconds,
+          });
+    default:
+      return bundleResponse(result);
+  }
+}
+
 /**
- * `POST /v1/token`: a provider OIDC token in `Authorization`, a mint request as the body. A token
- * that did not verify is refused and only logged. A verified identity the verifier refused (its
- * binding failed, its policy is for another environment, or no policy here names it) is refused
- * whole and audited as one token denial with the verifier's own reason; its name never reaches
- * the policy check. The body is read only after the token verified.
+ * `POST /v1/token`: a provider OIDC token in `Authorization`, a mint request as the body. A verified
+ * identity the verifier refused is refused whole and audited as one token denial with the
+ * verifier's own reason; its name never reaches the policy check. The body is read only after the
+ * token verified.
  */
 async function tokenRequest(
   request: Request,
@@ -416,71 +419,41 @@ async function tokenRequest(
   config: StsConfig,
   authority: MintAuthority
 ): Promise<Response> {
-  const token = bearerToken(request);
-  if (token.length === 0) return mintResponse({ status: 'identity_rejected' });
-
-  const started = performance.now();
-  const outcome = await identityVerifier(config, authority.policies).verify(token);
-  if (outcome.status === 'unavailable') {
-    console.warn('sts: token provider lookup failed; no token is returned', {
-      stage: outcome.stage,
-      outcome: outcome.outcome,
-      elapsedMs: Math.round(performance.now() - started),
-      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
-    });
-    return mintResponse({ status: 'unavailable', retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS });
-  }
-  if (outcome.status === 'denied') {
-    const { subject } = outcome;
-    if (subject === undefined) {
-      console.warn('sts: token request refused: token not verified', {
-        environment: config.environment,
-        reason: outcome.reason,
-      });
-    } else {
+  return await oidcRoute<unknown, MintResult>(request, ctx, config, authority.policies, {
+    route: 'token',
+    maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
+    denyIdentity: (subject, reason, waitUntil) => {
       const hop = recordDenial(env, config, {
         kind: 'token',
         channel: 'http',
-        reason: outcome.reason,
-        actor: subject.actor,
-        claims: { provider: subject.provider, ...subject.claims },
+        reason,
+        actor: subject.workload,
+        claims: subject.claims,
       });
-      if (hop !== null) ctx.waitUntil(hop);
-    }
-    return mintResponse({ status: 'identity_rejected' });
-  }
-  const caller: MintCaller = {
-    channel: 'http',
-    workload: outcome.workload,
-    identity: outcome.provider,
-    vercelTarget: outcome.vercelTarget,
-    attestationExp: outcome.attestationExp,
-    claims: { provider: outcome.provider },
-  };
-
-  const text = await readCappedText(request, TOKEN_REQUEST_MAX_BODY_BYTES);
-  if (text === null) {
-    return new Response(JSON.stringify({ status: 'invalid_request' } satisfies MintResult), {
-      status: 413,
-      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-    });
-  }
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    return mintResponse({ status: 'invalid_request' });
-  }
-  return mintResponse(
-    await serveMint(env, config, {
-      caller,
-      request: body,
-      waitUntil: promise => ctx.waitUntil(promise),
-      authority,
-    })
-  );
+      if (hop !== null) waitUntil(hop);
+    },
+    serve: (caller, body, waitUntil) =>
+      serveMint(env, config, {
+        caller: {
+          channel: 'http',
+          workload: caller.workload,
+          identity: caller.provider,
+          ...(caller.vercelTarget === undefined ? {} : { vercelTarget: caller.vercelTarget }),
+          attestationExp: caller.attestationExp,
+          claims: caller.claims,
+        },
+        request: body,
+        waitUntil,
+        authority,
+      }),
+    respond: mintRouteResponse,
+  });
 }
 
+/**
+ * `POST /v1/bundle`: a provider OIDC token in `Authorization`, a bundle request as the body. Same
+ * prefix as every route; the body is validated as a bundle request before the hop.
+ */
 async function bundleRequest(
   request: Request,
   env: Env,
@@ -488,49 +461,39 @@ async function bundleRequest(
   config: StsConfig,
   authority: MintAuthority
 ): Promise<Response> {
-  const token = bearerToken(request);
-  if (token.length === 0) {
-    return bundleResponse({ status: 'denied', reason: 'identity_rejected' });
-  }
-
-  const outcome = await identityVerifier(config, authority.policies).verify(token);
-  if (outcome.status === 'denied') {
-    if (outcome.subject === undefined) {
-      console.warn('sts: bundle request refused: token not verified', {
-        environment: config.environment,
-        reason: outcome.reason,
-      });
-    } else {
+  return await oidcRoute<BundleRequest, BundleResult>(request, ctx, config, authority.policies, {
+    route: 'bundle',
+    maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
+    tooLargeResponse: () => jsonResponse({ error: 'too_large' }, 413, 'no-store'),
+    readBody: text => {
+      if (text.trim() === '') return { status: 'ok', body: {} };
+      let document: unknown;
+      try {
+        document = JSON.parse(text);
+      } catch {
+        return { status: 'invalid_request' };
+      }
+      const parsed = BundleRequestSchema.safeParse(document);
+      return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
+    },
+    denyIdentity: (subject, reason, waitUntil) => {
       const hop = recordDenial(env, config, {
+        kind: 'bundle',
         channel: 'http',
-        reason: outcome.reason,
-        actor: outcome.subject.actor,
-        claims: { provider: outcome.subject.provider, ...outcome.subject.claims },
+        reason,
+        actor: subject.workload,
+        claims: subject.claims,
       });
-      if (hop !== null) ctx.waitUntil(hop);
-    }
-  }
-  if (outcome.status === 'unavailable') {
-    return bundleResponse({
-      status: 'unavailable',
-      reason: 'internal',
-      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
-    });
-  }
-  if (outcome.status === 'denied') {
-    return bundleResponse({ status: 'denied', reason: outcome.reason });
-  }
-
-  const body = await readBundleRequest(request);
-  if (body.status === 'too_large') return jsonResponse({ error: 'too_large' }, 413, 'no-store');
-  if (body.status === 'invalid') return jsonResponse({ error: 'invalid_request' }, 400, 'no-store');
-  return bundleResponse(
-    await serveBundle(env, config, outcome.workload, body.value, {
-      channel: 'http',
-      run: outcome.run,
-      vercelTarget: outcome.vercelTarget,
-    })
-  );
+      if (hop !== null) waitUntil(hop);
+    },
+    serve: (caller: VerifiedHttpCaller, body: BundleRequest) =>
+      serveBundle(env, config, caller.workload, body, {
+        channel: 'http',
+        run: caller.run,
+        vercelTarget: caller.vercelTarget,
+      }),
+    respond: bundleRouteResponse,
+  });
 }
 
 /** Maps a deploy-token answer to its HTTP response; exported for the response-shape tests. */
@@ -564,8 +527,8 @@ function noStoreJson(result: object, status: number): Response {
   return new Response(JSON.stringify(result), { status, headers });
 }
 
-/** The answers the deploy-token routes give before their own logic runs. */
-type CallerRefusal =
+/** The answers a route gives before its own logic runs. */
+type RouteRefusal =
   | { status: 'denied'; reason: DeniedReason }
   | { status: 'unavailable'; retryAfterSeconds: number }
   | { status: 'invalid_request' };
@@ -575,38 +538,61 @@ type VerifiedHttpCaller = {
   workload: string;
   provider: IdentityProvider;
   run: GithubRun | null;
+  vercelTarget?: string;
+  attestationExp: number;
   claims: Record<string, string>;
 };
 
 /**
- * `POST /v1/ci/cloudflare-deploy-token` and its `/revoke`: a provider OIDC token in `Authorization`
- * (a GitHub deploy job), a JSON body. As on `/v1/token`, a token that did not verify is refused
- * and only logged, a verified identity the verifier refused is audited as a denial of the route's
- * kind with the verifier's reason, and the body (at most `maxBodyBytes`) is read only after the
- * token verified. The deploy-token mint takes an empty body as `{}`.
+ * How a route reads its body: its own reader, typed to the body its `serve` takes, or the default
+ * JSON reader. A route picks one; the two never combine.
  */
-async function oidcRoute<Result>(
+type RouteBodyHandler<Body, Result> =
+  | {
+      readBody: (text: string) => BodyRead<Body>;
+      emptyBodyIsObject?: never;
+      serve: (
+        caller: VerifiedHttpCaller,
+        body: Body,
+        waitUntil: (promise: Promise<unknown>) => void
+      ) => Promise<Result>;
+    }
+  | {
+      readBody?: never;
+      emptyBodyIsObject?: boolean;
+      serve: (
+        caller: VerifiedHttpCaller,
+        body: unknown,
+        waitUntil: (promise: Promise<unknown>) => void
+      ) => Promise<Result>;
+    };
+
+/**
+ * Every route that authenticates a provider OIDC token in `Authorization` and then reads a JSON
+ * body: `/v1/token`, `/v1/bundle`, the Cloudflare deploy-token mint and revoke, the GitHub App
+ * token, and the DB migration lease mint and revoke. A token that did not verify is refused and
+ * only logged; a verified identity the verifier refused is audited as a denial of the route's
+ * kind with the verifier's reason; and the body (at most `maxBodyBytes`) is read only after the
+ * token verified. `Body` is the route's parsed body: its own reader produces it, or the default
+ * JSON reader yields `unknown`.
+ */
+async function oidcRoute<Body, Result>(
   request: Request,
-  env: Env,
   ctx: ExecutionContext,
   config: StsConfig,
   policies: PolicyIndex,
   route: {
     route: string;
     maxBodyBytes: number;
-    emptyBodyIsObject: boolean;
+    /** A body above `maxBodyBytes`; the default is the CI routes' 413 shape. */
+    tooLargeResponse?: () => Response;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
       waitUntil: (promise: Promise<unknown>) => void
     ) => void;
-    serve: (
-      caller: VerifiedHttpCaller,
-      body: unknown,
-      waitUntil: (promise: Promise<unknown>) => void
-    ) => Promise<Result>;
-    respond: (result: Result | CallerRefusal) => Response;
-  }
+    respond: (result: Result | RouteRefusal) => Response;
+  } & RouteBodyHandler<Body, Result>
 ): Promise<Response> {
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
@@ -653,39 +639,31 @@ async function oidcRoute<Result>(
     workload: outcome.workload,
     provider: outcome.provider,
     run: outcome.run,
+    ...(outcome.vercelTarget === undefined ? {} : { vercelTarget: outcome.vercelTarget }),
+    attestationExp: outcome.attestationExp,
     claims: { provider: outcome.provider },
   };
 
   const text = await readCappedText(request, route.maxBodyBytes);
   if (text === null) {
-    return new Response(JSON.stringify({ status: 'invalid_request' }), {
-      status: 413,
-      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-    });
+    return route.tooLargeResponse === undefined
+      ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
+      : route.tooLargeResponse();
   }
-  let body: unknown;
-  try {
-    body = text === '' && route.emptyBodyIsObject ? {} : JSON.parse(text);
-  } catch {
-    return respond({ status: 'invalid_request' });
+  if (route.readBody !== undefined) {
+    const parsed = route.readBody(text);
+    if (parsed.status !== 'ok') return respond(parsed);
+    return respond(await route.serve(caller, parsed.body, waitUntil));
   }
-  return respond(await route.serve(caller, body, waitUntil));
+  const parsed = jsonBody(text, route.emptyBodyIsObject ?? false);
+  if (parsed.status !== 'ok') return respond(parsed);
+  return respond(await route.serve(caller, parsed.body, waitUntil));
 }
 
-function webhookGate(env: Env, config: StsConfig): WebhookGate {
+function webhookGate(config: StsConfig): WebhookGate {
   const cached = gateCache;
   if (cached !== null && cached.environment === config.environment) return cached.gate;
-  const gate = new WebhookGate({
-    loadSecret: () =>
-      withDORetry(
-        () => getRefresherStub(env, config),
-        stub => stub.webhookSecret(),
-        'sts.webhookSecret'
-      ),
-    projectId: config.manager.projectId,
-    environmentSlug: config.manager.environmentSlug,
-    now: () => Date.now(),
-  });
+  const gate = new WebhookGate({ now: () => Date.now() });
   gateCache = { environment: config.environment, gate };
   return gate;
 }
@@ -705,10 +683,19 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   if (body === null) return jsonResponse({ error: 'too_large' }, 413, 'no-store');
   let outcome: WebhookOutcome;
   try {
-    outcome = await webhookGate(env, config).verify(body, signature);
+    outcome = await webhookGate(config).verify(body, signature, {
+      loadSecret: () =>
+        withDORetry(
+          () => getRefresherStub(env, config),
+          stub => stub.webhookSecret(),
+          'sts.webhookSecret'
+        ),
+      projectId: config.manager.projectId,
+      environmentSlug: config.manager.environmentSlug,
+    });
   } catch (error) {
     console.warn('sts: manager webhook secret could not be loaded', {
-      reason: error instanceof Error ? error.name : 'unknown',
+      reason: errorName(error),
     });
     return unavailableResponse();
   }
@@ -724,7 +711,7 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
       );
     } catch (error) {
       console.warn('sts: manager webhook refresh request failed', {
-        reason: error instanceof Error ? error.name : 'unknown',
+        reason: errorName(error),
       });
       return unavailableResponse();
     }
@@ -768,7 +755,7 @@ export async function handleRequest(
   if (request.method === 'GET' && pathname === JWKS_SNAPSHOT_PATH) {
     return await jwksSnapshot(env, config);
   }
-  if (request.method === 'POST' && pathname === TOKEN_HTTP_PATH) {
+  if (request.method === 'POST' && pathname === STS_TOKEN_HTTP_PATH) {
     return await tokenRequest(request, env, ctx, config, authority);
   }
   if (request.method === 'POST' && pathname === STS_BUNDLE_HTTP_PATH) {
@@ -776,12 +763,12 @@ export async function handleRequest(
   }
   if (request.method === 'POST' && pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH) {
     const { policies } = authority;
-    return await oidcRoute<CloudflareDeployTokenResult>(request, env, ctx, config, policies, {
+    return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBodyIsObject: true,
       denyIdentity: (subject, reason, waitUntil) =>
-        recordDeployTokenDenial(env, config, subject, waitUntil, reason),
+        recordDeployTokenDenial(env, config, subject, waitUntil, reason, 'create'),
       serve: (caller, body, waitUntil) =>
         serveDeployToken(env, config, {
           caller: { ...caller, identity: caller.provider },
@@ -793,18 +780,16 @@ export async function handleRequest(
     });
   }
   if (request.method === 'POST' && pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH) {
-    return await oidcRoute<CloudflareDeployTokenRevokeResult>(
+    return await oidcRoute<unknown, CloudflareDeployTokenRevokeResult>(
       request,
-      env,
       ctx,
       config,
       authority.policies,
       {
         route: 'deploy token revoke',
         maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
-        emptyBodyIsObject: false,
         denyIdentity: (subject, reason, waitUntil) =>
-          recordDeployTokenDenial(env, config, subject, waitUntil, reason),
+          recordDeployTokenDenial(env, config, subject, waitUntil, reason, 'revoke'),
         serve: (caller, body, waitUntil) =>
           serveDeployTokenRevoke(env, config, {
             caller: { ...caller, identity: caller.provider },
@@ -817,7 +802,7 @@ export async function handleRequest(
   }
   if (request.method === 'POST' && pathname === STS_GITHUB_APP_TOKEN_HTTP_PATH) {
     const { policies } = authority;
-    return await oidcRoute<GithubAppTokenResult>(request, env, ctx, config, policies, {
+    return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBodyIsObject: true,
@@ -835,12 +820,12 @@ export async function handleRequest(
   }
   if (request.method === 'POST' && pathname === STS_DB_MIGRATION_LEASE_HTTP_PATH) {
     const { policies } = authority;
-    return await oidcRoute<DbMigrationLeaseResult>(request, env, ctx, config, policies, {
+    return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
       emptyBodyIsObject: true,
       denyIdentity: (subject, reason, waitUntil) =>
-        recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason),
+        recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason, 'create'),
       serve: (caller, body, waitUntil) =>
         serveDbMigrationLease(env, config, {
           caller: { ...caller, identity: caller.provider },
@@ -852,18 +837,16 @@ export async function handleRequest(
     });
   }
   if (request.method === 'POST' && pathname === STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH) {
-    return await oidcRoute<DbMigrationLeaseRevokeResult>(
+    return await oidcRoute<unknown, DbMigrationLeaseRevokeResult>(
       request,
-      env,
       ctx,
       config,
       authority.policies,
       {
         route: 'db migration lease revoke',
         maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
-        emptyBodyIsObject: false,
         denyIdentity: (subject, reason, waitUntil) =>
-          recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason),
+          recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason, 'revoke'),
         serve: (caller, body, waitUntil) =>
           serveDbMigrationLeaseRevoke(env, config, {
             caller: { ...caller, identity: caller.provider },

@@ -15,7 +15,7 @@ import {
   UTS_PATS_PATH,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { parsePat } from '@kilocode/verify';
+import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { decodeJwt } from 'jose';
 import { headers } from 'next/headers';
@@ -32,10 +32,7 @@ import {
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  credentialIssuer,
-  credentialSessionRef,
-} from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
@@ -52,7 +49,6 @@ const CREATE_BODY_BYTES = 4 * 1024;
 const ACCOUNT_RESPONSE_BYTES = 128 * 1024;
 const ACCOUNT_API_TIMEOUT_MS = 8_000;
 const ORG_ROLES = ['owner', 'admin'] as const;
-const BOT_KEY = /^kilo_bot_[A-Za-z0-9_-]{49}$/;
 const ErrorSchema = z.object({ error: z.string() });
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
@@ -168,7 +164,7 @@ async function accountAnswer(response: Response, target: Target, operation: Oper
       parsed.data.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
       parsed.data.org === (target.kind === 'pat' ? null : target.orgId) &&
       parsed.data.token.endsWith(parsed.data.last_four) &&
-      (target.kind === 'pat' ? parsePat(parsed.data.token).ok : BOT_KEY.test(parsed.data.token))
+      (target.kind === 'pat' ? parsePat(parsed.data.token).ok : parseBotKey(parsed.data.token).ok)
     ) {
       // The only response that deliberately exposes a long-lived credential. No session bearer,
       // handle or upstream headers/body are ever forwarded to the browser.
@@ -183,10 +179,6 @@ export async function manageAccountCredential(
   target: Target,
   operation: Operation
 ) {
-  const mode = credentialIssuer(target.kind);
-  if (mode === 'legacy' || (operation.action === 'create' && mode !== 'uts')) {
-    return credentialError(404, 'not_found');
-  }
   if (target.kind === 'bot' && !UUID.safeParse(target.orgId).success)
     return credentialError(404, 'not_found');
   if ('id' in operation && !UUID.safeParse(operation.id).success)

@@ -1,8 +1,13 @@
 import {
   resourceOriginOf,
+  UTS_SIGN_IN_CREATE_PATH,
+  UTS_SIGN_IN_CREATE_SCOPE,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
+  UtsSignInCreateResponseSchema,
   UtsSignInResolveResponseSchema,
+  type UtsSignInCreateRequest,
+  type UtsSignInCreateResponse,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
@@ -11,6 +16,9 @@ import type { Env, UtsConfig } from '../env';
 import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
 
 export type SignInResolver = (input: UtsSignInResolveRequest) => Promise<UtsSignInResolveResponse>;
+
+/** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
+export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
 
 function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & PrincipalMintBinding {
   return typeof binding?.mintTokens === 'function';
@@ -166,6 +174,74 @@ export function signInResolver(
     if (parsed.data.outcome === 'retry') {
       logLazyImportFailed({ stage: 'outcome', reason: 'retry', elapsedMs: elapsed() });
     }
+    return parsed.data;
+  };
+}
+
+/**
+ * The Web create a sign-up calls once its card is confirmed. A failed step answers `retry`, so
+ * the card stays and the same admission id makes the next attempt idempotent; a Web refusal is
+ * parsed and handed back, so the card can show the matching step. The call waits longer than the
+ * resolve: it writes the account and may push the mirror's snapshot.
+ */
+export function signUpCreator(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext
+): SignInCreator {
+  const origin = resourceOriginOf(config.environment, 'kilo-api');
+  return async input => {
+    const startedAt = Date.now();
+    const failed = (stage: LazyImportStage, reason: string) => {
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.create_failed',
+          stage,
+          reason,
+          elapsedMs: Date.now() - startedAt,
+        })
+      );
+      return { outcome: 'retry' as const };
+    };
+    if (origin === null || !canMint(binding)) {
+      return failed('unavailable', origin === null ? 'no_origin' : 'no_binding');
+    }
+    let read;
+    try {
+      read = await readStsToken(
+        binding,
+        { audience: 'web', scope: UTS_SIGN_IN_CREATE_SCOPE },
+        context
+      );
+    } catch {
+      return failed('token', 'threw');
+    }
+    if (read.kind !== 'token') return failed('token', read.reason);
+    let response: Response;
+    try {
+      response = await fetch(new URL(UTS_SIGN_IN_CREATE_PATH, origin), {
+        method: 'POST',
+        body: JSON.stringify(input),
+        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (error) {
+      return failed(
+        'request',
+        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+          ? 'timeout'
+          : 'network'
+      );
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      return failed('http', `status_${response.status}`);
+    }
+    const body = await response.json().catch(() => undefined);
+    const parsed = UtsSignInCreateResponseSchema.safeParse(body);
+    if (!parsed.success) return failed('response', 'invalid');
+    if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
     return parsed.data;
   };
 }

@@ -40,6 +40,11 @@ const MAX_AGE_SECONDS = 600;
 const SEAL_LABEL = 'kilo-uts-device-continuation';
 const IV_BYTES = 12;
 
+/** True for a continuation id this issuer mints (16 random bytes in hex; never a secret). */
+export function isDeviceFlow(value: string): boolean {
+  return FLOW_FORMAT.test(value);
+}
+
 function cookie(flow: string, normalized: string | null): string {
   const [value, maxAge] = normalized === null ? ['', 0] : [normalized, MAX_AGE_SECONDS];
   return `${COOKIE_PREFIX}${flow}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
@@ -110,13 +115,17 @@ export async function sealedReturnPath(hashKey: Uint8Array, normalized: string):
  * A return path to the device page: its sealed code and its query-form code (null when absent or
  * malformed). Null for a return path to any other page.
  */
-function deviceReturnOf(path: string): { sealed: string | null; queryCode: string | null } | null {
+function deviceReturnOf(
+  path: string
+): { sealed: string | null; queryCode: string | null; continuation: string | null } | null {
   const url = new URL(path, 'https://issuer.invalid');
   if (url.pathname !== UTS_DEVICE_VERIFICATION_PATH) return null;
   const queryCode = url.searchParams.get('user_code');
+  const flow = url.searchParams.get(FLOW_PARAM);
   return {
     sealed: url.searchParams.get(SEALED_PARAM),
     queryCode: queryCode === null ? null : normalizeUserCode(queryCode),
+    continuation: flow !== null && FLOW_FORMAT.test(flow) ? flow : null,
   };
 }
 
@@ -148,6 +157,8 @@ export async function emailReturnPath(
 export function continuedReturnPath(stored: string): { returnTo: string; cookies: string[] } {
   const device = deviceReturnOf(stored);
   if (device === null) return { returnTo: stored, cookies: [] };
+  // A live continuation (a step-up tile kept the browser's cookie) returns to its own page.
+  if (device.continuation !== null) return { returnTo: stored, cookies: [] };
   if (device.queryCode === null) return { returnTo: UTS_DEVICE_VERIFICATION_PATH, cookies: [] };
   const continuation = newContinuation(device.queryCode);
   return { returnTo: continuation.location, cookies: [continuation.cookie] };

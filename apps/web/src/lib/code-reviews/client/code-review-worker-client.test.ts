@@ -407,10 +407,19 @@ describe('code review worker client, sts', () => {
     expect(consoleError).toHaveBeenCalledWith(
       'code review worker client: no STS token; request refused',
       kind === 'denied'
-        ? { errorName: 'ServiceTokenError', reason: 'denied', deniedReason: 'unknown_scope' }
+        ? {
+            variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
+            errorName: 'ServiceTokenError',
+            reason: 'denied',
+            deniedReason: 'unknown_scope',
+          }
         : kind === 'unavailable'
-          ? { errorName: 'ServiceTokenError', reason: 'unavailable' }
-          : { errorName: 'Error' }
+          ? {
+              variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
+              errorName: 'ServiceTokenError',
+              reason: 'unavailable',
+            }
+          : { variable: 'CODE_REVIEW_WORKER_SENDER_AUTH', errorName: 'Error' }
     );
   });
 
@@ -527,7 +536,7 @@ describe('code review worker client, refused', () => {
     expect(mockTokenGet).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       'code review worker client: invalid sender configuration; request refused',
-      { reason }
+      { variable: 'CODE_REVIEW_WORKER_SENDER_AUTH', reason }
     );
   });
 });

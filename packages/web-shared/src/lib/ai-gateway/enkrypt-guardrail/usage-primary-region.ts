@@ -5,9 +5,9 @@ import { captureException } from '@sentry/nextjs';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import { STS_WEB_USAGE_RECORD_REGION_HANDOFF } from '@kilocode/sts-contracts';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
-  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   webInternalSenderCredential,
   type WebInternalSenderCredential,
 } from '@kilocode/web-shared/lib/web-internal-sts';

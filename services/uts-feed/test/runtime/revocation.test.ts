@@ -234,8 +234,8 @@ describe('list', () => {
 
 describe('routes', () => {
   const signerKeys: SignerKeysBinding = { signerKeys: async () => null };
-  /** The HTTPS feed's switch on, with the stand-in STS of `./sts` as its issuer. */
-  const HTTPS_ON = { FEED_HTTPS_ENABLED: 'true', STS_URL: TEST_STS_ISSUER };
+  /** The HTTPS feed on, with the stand-in STS of `./sts` as its issuer. */
+  const HTTPS_ON = { STS_URL: TEST_STS_ISSUER };
 
   beforeEach(async () => {
     resetFeedVerifier();
@@ -281,7 +281,7 @@ describe('routes', () => {
     expect(response.headers.get('Retry-After')).toBe('5');
   });
 
-  it('answer 503 with Retry-After in staging and production, where the switch is off', async () => {
+  it('answer 503 with Retry-After in staging and production, where no STS issuer is set', async () => {
     const reads = feedReads([okHead()], [okList]);
     for (const environment of ['staging', 'production']) {
       for (const path of [

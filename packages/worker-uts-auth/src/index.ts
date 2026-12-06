@@ -15,6 +15,7 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   MAX_AUTHORIZATION_LENGTH,
+  BOT_KEY_PREFIX,
   PAT_PREFIX,
   createVerifier,
   failureResponse,
@@ -77,12 +78,12 @@ function base64UrlJson(segment: string): unknown {
 
 /**
  * The family a bearer belongs to, read from its shape before any verification, so each credential
- * reaches exactly one verifier: a `kilo_pat_` PAT or a compact JWS whose header names `EdDSA` and
- * `typ: at+jwt` is UTS; every other bearer is legacy, which verifies HS256 only. A failure in one
- * family never retries in the other.
+ * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS
+ * whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
+ * HS256 only. A failure in one family never retries in the other.
  */
 export function userBearerFamily(token: string): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX)) return 'uts';
+  if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
   const parts = token.split('.');
   if (parts.length !== 3 || parts[0] === undefined) return 'legacy';
   const header = base64UrlJson(parts[0]);

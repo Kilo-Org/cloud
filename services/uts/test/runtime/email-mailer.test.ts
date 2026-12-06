@@ -71,6 +71,9 @@ function storeRecording(withCode = true) {
     completeFlow: unexpected,
     readEmailLink: unexpected,
     completeEmailLink: unexpected,
+    beginSignUp: unexpected,
+    readSignUp: unexpected,
+    completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');
       return { outcome: 'stored', withCode, expiresAt: new Date('2026-11-27T12:10:00Z') };

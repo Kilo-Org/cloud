@@ -3,16 +3,15 @@ import type { IdentityStore } from '../db/client';
 import { accounts, orgMemberships, ssoConnections } from '../db/schema';
 
 /**
- * The authority check behind the legacy bridge's SSO provenance and the browser replies'
- * `sso_app_organization` (design 5.8). The web app verified a WorkOS sign-in server-side and names
- * its connection and organization; UTS accepts them only when its own authority data (the
- * `sso-organization` and `membership` syncs) maps that connection to that WorkOS organization,
- * whose `externalId` is an app organization, and the active account holds an active membership
- * there. Nothing is taken from a cookie claim.
+ * The authority check behind the browser replies' `sso_app_organization` (design 5.8). The web
+ * app verified a WorkOS sign-in server-side and names its connection and organization; UTS
+ * accepts them only when its own authority data (the `sso-organization` and `membership` syncs)
+ * maps that connection to that WorkOS organization, whose `externalId` is an app organization,
+ * and the active account holds an active membership there. Nothing is taken from a cookie claim.
  *
  * * `verified`: the app organization the sign-in counts for.
  * * `unverified`: any check failed; the caller goes on without SSO provenance and the field stays
- *   absent. A store failure throws, and the caller decides (the bridge answers 503).
+ *   absent. A store failure throws, and the caller decides.
  */
 export type SsoAuthorityResult =
   | { status: 'verified'; appOrganizationId: string }

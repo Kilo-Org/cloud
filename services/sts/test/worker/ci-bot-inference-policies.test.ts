@@ -25,6 +25,8 @@ type Case = {
   events: string[];
   /** Only Kilo-Org/kilocode still issues GitHub's default (name-only) subject. */
   legacySubject?: true;
+  /** A `github-app-token` grant this policy adds beside the bot mint. */
+  dynamic?: Record<string, unknown>[];
 };
 
 const CASES: Case[] = [
@@ -76,6 +78,16 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'smoke-test.yml',
     events: ['workflow_dispatch'],
+    // The release tag and asset download live in Kilo-Org/kilocode.
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { contents: 'read' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-handbook-weekly-digest',
@@ -84,6 +96,16 @@ const CASES: Case[] = [
     environment: 'Production',
     workflow: 'weekly-digest.yml',
     events: ['schedule', 'workflow_dispatch'],
+    // Reads the digest's pull requests, pushes its changelog branch and opens its pull request.
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/handbook'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-handbook-kilo-review',
@@ -158,7 +180,7 @@ describe.each(CASES)('$workload', c => {
     expect(policy.scopes).toEqual(['uts:bot-token.mint']);
     expect(policy.secrets).toEqual([]);
     expect(policy.localOnlySecrets).toBeUndefined();
-    expect(policy.dynamic).toEqual([]);
+    expect(policy.dynamic).toEqual(c.dynamic ?? []);
     expect(policy.environmentGrants).toEqual({});
     expect(policyFileProblems(policy)).toEqual([]);
     expect(identity).toMatchObject({

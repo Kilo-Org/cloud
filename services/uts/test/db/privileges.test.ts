@@ -24,6 +24,7 @@ const SIGN_IN_RETENTION_TABLES = [
   'webauthn_challenges',
   'step_ups',
   'device_codes',
+  'sign_in_pending_signups',
 ];
 
 /** Tables with baseline app SELECT; narrower writes are listed separately. */
@@ -49,6 +50,7 @@ const APP_SELECT_TABLES = [
   'session_ingest_runtime_parents',
   'work_sources',
   'sign_in_methods',
+  'sign_in_pending_signups',
   'email_codes',
   'email_code_limits',
   'account_user_code_failures',
@@ -236,6 +238,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   guided_resume_grants: 'resume_hash',
   step_ups: 'purpose',
   sign_in_methods: 'provider',
+  sign_in_pending_signups: 'email',
   email_codes: 'email_hash',
   email_code_limits: 'email_hash',
   account_user_code_failures: 'account_id',
@@ -983,6 +986,7 @@ describe('relation privileges', () => {
           'settled_at',
         ],
         sign_in_flows: ['status', 'consumed_at', 'method_proof_hash'],
+        sign_in_pending_signups: ['consumed_at'],
         device_codes: [
           'status',
           'account_id',
@@ -1086,6 +1090,23 @@ describe('relation privileges', () => {
           'return_to',
           'expires_at',
         ],
+        sign_in_pending_signups: [
+          'id',
+          'admission_id',
+          'provider',
+          'subject',
+          'email',
+          'email_proven',
+          'method',
+          'turnstile_passed',
+          'client_id',
+          'hosted_domain',
+          'name',
+          'image_url',
+          'return_to',
+          'cookie_hash',
+          'expires_at',
+        ],
         device_codes: [
           'device_code_hash',
           'user_code_hash',
@@ -1111,7 +1132,7 @@ describe('relation privileges', () => {
       app('uts.passkey_credentials(imported_at)', 'SELECT'),
       ...Object.entries({
         personal_access_tokens: ['last_used_at', 'status', 'revoked_at', 'revoke_reason'],
-        org_bot_keys: ['status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
+        org_bot_keys: ['last_used_at', 'status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -1503,7 +1524,6 @@ describe('functions', () => {
       { routine: 'bulk_import_ready', grantee: 'uts_app' },
       { routine: 'claim_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
-      { routine: 'exchange_ci_token', grantee: 'uts_app' },
       { routine: 'exempt_code_attestation', grantee: 'uts_app' },
       { routine: 'feed_entries_of_statement', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
@@ -1592,7 +1612,6 @@ describe('functions', () => {
       'uts.end_removed_member_workflow_grants()',
       'uts.end_subject_workflow_grants()',
       'uts.end_workflow_grants_of(text,uuid)',
-      'uts.exchange_ci_token(text,text,text,text,integer,text,text,text,text,text,text,text,text,text,text)',
       'uts.exempt_code_attestation(text,bytea)',
       'uts.feed_browser_session_end()',
       'uts.feed_ended_sandbox_grant()',
@@ -1654,6 +1673,7 @@ describe('functions', () => {
       'uts.guard_sidebar_end()',
       'uts.guard_sign_in_failure_window()',
       'uts.guard_sign_in_flow_method_proof()',
+      'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
       'uts.guard_sso_domain_withdrawal()',
       'uts.guard_sso_policy_version()',

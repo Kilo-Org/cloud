@@ -612,6 +612,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
       expect(mint).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+        variable: 'NOTIFICATIONS_SENDER_AUTH',
         reason: 'not_web_workload',
       });
     }
@@ -642,6 +643,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(mint).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
       reason: 'insecure_url',
     });
   });
@@ -655,6 +657,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(mint).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
       reason: 'sts_production_only',
     });
   });
@@ -668,6 +671,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(mint).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
       reason: 'sts_production_only',
     });
   });
@@ -680,6 +684,7 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(mint).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('no STS token'), {
+      variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
       reason: 'unavailable',
     });
   });

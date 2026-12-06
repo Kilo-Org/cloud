@@ -3,6 +3,13 @@ import { z } from 'zod';
 import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
 import { SCRAM_VERIFIER_PATTERN } from './scram';
 
+/**
+ * The bound on one PostgreSQL statement, set on both sides: the client's `query_timeout` never
+ * exceeds it (it is lowered to the deadline left), and the server's `statement_timeout` is set to
+ * it, so a statement whose answer was lost cannot keep running and commit later.
+ */
+export const DB_LEASE_QUERY_TIMEOUT_MS = DB_MIGRATION_LEASE_STEP_TIMEOUT_MS;
+
 export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
 
 /**
@@ -137,7 +144,20 @@ export function isLoopbackHost(host: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1';
 }
 
+/**
+ * A Node or socket error names its `code` as an errno (`EPIPE`), a Postgres server error as a
+ * SQLSTATE; `EPIPE` is five uppercase letters and would otherwise read as a SQLSTATE. A Postgres
+ * error always carries the server's severity, so a real server error keeps its code.
+ */
+function isErrnoCode(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = errnoCode(error);
+  if (code === null || 'severity' in error) return false;
+  return code.startsWith('E') || 'errno' in error || 'syscall' in error;
+}
+
 function sqlState(error: unknown): string | null {
+  if (isErrnoCode(error)) return null;
   if (typeof error !== 'object' || error === null || !('code' in error)) return null;
   return typeof error.code === 'string' && SQLSTATE_PATTERN.test(error.code) ? error.code : null;
 }
@@ -243,11 +263,12 @@ async function runQuery(
 }
 
 /**
- * `deadlineMs` is absolute: the call answers `unavailable` without connecting when it is already
- * spent, and the connect timeout is the budget left, never above
+ * Builds the `pg.Client`, unconnected: the caller connects it inside the `try/finally` that owns
+ * it, so a refused connect still closes the socket. `deadlineMs` is absolute: no client is built
+ * once it is spent, and the connect timeout is the budget left, never above
  * `DB_MIGRATION_LEASE_STEP_TIMEOUT_MS`.
  */
-async function openClient(
+async function createClient(
   connection: DbMigrationIssuerConnection,
   deadlineMs?: number
 ): Promise<pg.Client> {
@@ -265,6 +286,7 @@ async function openClient(
       connectionString: connection.connectionString,
       connectionTimeoutMillis: connectTimeout,
       query_timeout: connectTimeout,
+      statement_timeout: DB_LEASE_QUERY_TIMEOUT_MS,
     });
   } else {
     const loopback = isLoopbackHost(connection.host);
@@ -280,6 +302,7 @@ async function openClient(
       ssl: loopback ? false : { rejectUnauthorized: true },
       connectionTimeoutMillis: connectTimeout,
       query_timeout: connectTimeout,
+      statement_timeout: DB_LEASE_QUERY_TIMEOUT_MS,
       application_name: 'sts-db-migration-lease',
     });
     if (!loopback) {
@@ -290,7 +313,6 @@ async function openClient(
       client.connection.once('authenticationMD5Password', refuse);
     }
   }
-  await client.connect();
   return client;
 }
 
@@ -341,6 +363,9 @@ export function classifyDbError(error: unknown): {
 
 /** Default Postgres client using `pg` over Hyperdrive or direct `cloudflare:sockets`. */
 export class PgDbMigrationClient implements DbMigrationPostgresClient {
+  /** Seam for worker tests, which cannot open a socket; production builds a real `pg.Client`. */
+  static createClient: typeof createClient = createClient;
+
   async createLease(
     connection: DbMigrationIssuerConnection,
     params: { roleName: string; passwordVerifier: string; validUntil: Date },
@@ -351,7 +376,9 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
     }
     let client: pg.Client | null = null;
     try {
-      client = await openClient(connection, deadlineMs);
+      client = await PgDbMigrationClient.createClient(connection, deadlineMs);
+      // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
+      await client.connect();
       // The connect may have spent the rest of the budget: this throws before the query if so.
       await runQuery(
         client,
@@ -380,7 +407,9 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
   ): Promise<DropLeaseOutcome> {
     let client: pg.Client | null = null;
     try {
-      client = await openClient(connection, deadlineMs);
+      client = await PgDbMigrationClient.createClient(connection, deadlineMs);
+      // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
+      await client.connect();
       await runQuery(client, 'BEGIN', [], deadlineMs);
       try {
         await runQuery(client, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs);

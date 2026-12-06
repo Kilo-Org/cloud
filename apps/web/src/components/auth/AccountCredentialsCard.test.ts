@@ -80,7 +80,6 @@ afterEach(() => {
 });
 
 const BASE = {
-  allowCreate: true,
   sessionRef: 'session-reference',
   canSignIn: true,
 };
@@ -380,18 +379,6 @@ describe('AccountCredentialsCard create panel', () => {
     } finally {
       mounted.cleanup();
     }
-  });
-
-  it('shows the dashed empty state when creation is unavailable', () => {
-    mockQueryResult.data = { status: 'ready', keys: [] };
-    const markup = renderToStaticMarkup(
-      createElement(AccountCredentialsCard, { ...BASE, allowCreate: false })
-    );
-
-    expect(markup).toContain('No personal access tokens yet');
-    expect(markup).toContain('New token creation is unavailable');
-    expect(markup).not.toContain('Create one to authenticate');
-    expect(markup).not.toContain('aria-expanded');
   });
 
   it('prompts to create only when creation is available', () => {

@@ -426,6 +426,26 @@ export const SignInFlowRowSchema = z.strictObject({
   method_proof_hash: sha256.nullable(),
 });
 
+export const SignInPendingSignUpRowSchema = z.strictObject({
+  id: uuid,
+  admission_id: uuid,
+  provider: z.enum(enums.SIGN_IN_PROVIDERS),
+  subject: z.string(),
+  email: z.string(),
+  email_proven: z.boolean(),
+  method: z.enum(enums.AUTH_METHODS),
+  turnstile_passed: z.boolean(),
+  client_id: z.string().nullable(),
+  hosted_domain: z.string().nullable(),
+  name: z.string().nullable(),
+  image_url: z.string().nullable(),
+  return_to: z.string(),
+  cookie_hash: sha256,
+  created_at: timestamp,
+  expires_at: timestamp,
+  consumed_at: timestamp.nullable(),
+});
+
 const GuidedProviderAttemptRowSchema = z.strictObject({
   environment: z.string(),
   intent_id: uuid,
@@ -853,6 +873,7 @@ export const IDENTITY_STORE_TABLES = {
   }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
+  sign_in_pending_signups: SignInPendingSignUpRowSchema,
   guided_provider_attempts: GuidedProviderAttemptRowSchema,
   guided_signin_continuations: GuidedSigninContinuationRowSchema,
   guided_resume_grants: GuidedResumeGrantRowSchema,

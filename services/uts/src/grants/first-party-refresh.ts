@@ -1,9 +1,16 @@
-import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_CLI_CLIENT_ID,
+} from '@kilocode/uts-contracts';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants } from '../db/schema';
-import { selectedOrgSsoIsCurrent } from '../subjects/selected-sso';
+import {
+  CLI_ORG_PERMISSION_POLICY_SCOPE,
+  cliOrgGrantAuthorityIsCurrent,
+  selectedOrgSsoIsCurrent,
+} from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import {
@@ -23,13 +30,45 @@ const pendingInteractions = and(
   isNotNull(refreshGrants.orgId),
   sql`${KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE} = ANY(${refreshGrants.allowedScopes})`
 );
+const cliOrgPermissionPolicy = and(
+  eq(refreshGrants.clientId, KILO_CLI_CLIENT_ID),
+  isNotNull(refreshGrants.orgId),
+  sql`${CLI_ORG_PERMISSION_POLICY_SCOPE} = ANY(${refreshGrants.allowedScopes})`
+);
 const selectedOrgProof = {
   accountId: refreshGrants.accountId,
   orgId: refreshGrants.orgId,
   connection: refreshGrants.selectedSsoConnection,
   organization: refreshGrants.selectedSsoOrganization,
   activation: refreshGrants.selectedSsoActivation,
+  clientId: refreshGrants.clientId,
 };
+
+async function grantProofIsCurrent(
+  tx: UtsDb,
+  source: {
+    accountId: string;
+    orgId: string | null;
+    connection: string | null;
+    organization: string | null;
+    activation: string | null;
+    clientId: string;
+  }
+) {
+  if (source.orgId === null) return false;
+  const check =
+    source.clientId === KILO_CLI_CLIENT_ID
+      ? cliOrgGrantAuthorityIsCurrent
+      : selectedOrgSsoIsCurrent;
+  return check(
+    tx,
+    source.accountId,
+    source.orgId,
+    source.connection,
+    source.organization,
+    source.activation
+  );
+}
 
 export async function refreshFirstParty(
   tx: UtsDb,
@@ -45,26 +84,16 @@ export async function refreshFirstParty(
         )
       : input.clientId === 'kilo-mobile'
         ? pendingInteractions
-        : undefined;
+        : input.clientId === KILO_CLI_CLIENT_ID
+          ? cliOrgPermissionPolicy
+          : undefined;
   if (selected) {
     const [source] = await tx
       .select(selectedOrgProof)
       .from(refreshGrants)
       .where(and(token, selected))
       .for('no key update', { noWait: true });
-    if (
-      source &&
-      (source.orgId === null ||
-        !(await selectedOrgSsoIsCurrent(
-          tx,
-          source.accountId,
-          source.orgId,
-          source.connection,
-          source.organization,
-          source.activation
-        )))
-    )
-      return { outcome: 'invalid_grant' };
+    if (source && !(await grantProofIsCurrent(tx, source))) return { outcome: 'invalid_grant' };
   }
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
@@ -176,23 +205,15 @@ export async function introspectRefresh(
         sql`${refreshGrants.tokenHash} = ${input.tokenHash}`,
         eq(refreshGrants.clientId, input.clientId),
         sql`${refreshGrants.dpopJkt} = ${input.proof.jkt}`,
-        or(isNotNull(refreshGrants.selectedSsoActivation), pendingInteractions)
+        or(
+          isNotNull(refreshGrants.selectedSsoActivation),
+          pendingInteractions,
+          cliOrgPermissionPolicy
+        )
       )
     )
     .for('share', { noWait: true });
-  if (
-    source &&
-    (source.orgId === null ||
-      !(await selectedOrgSsoIsCurrent(
-        tx,
-        source.accountId,
-        source.orgId,
-        source.connection,
-        source.organization,
-        source.activation
-      )))
-  )
-    return { outcome: 'inactive' };
+  if (source && !(await grantProofIsCurrent(tx, source))) return { outcome: 'inactive' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
   if (

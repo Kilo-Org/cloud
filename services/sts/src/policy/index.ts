@@ -4,6 +4,7 @@ import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
 import autoRoutingPolicy from '../../policy/auto-routing.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
+import ciCloudAgentE2ePolicy from '../../policy/ci-cloud-agent-e2e.yaml';
 import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
@@ -17,6 +18,7 @@ import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-d
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
 import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
 import ciHandbookKiloReviewPolicy from '../../policy/ci-handbook-kilo-review.yaml';
 import ciHandbookWeeklyDigestPolicy from '../../policy/ci-handbook-weekly-digest.yaml';
@@ -86,10 +88,8 @@ import userDataExportPolicy from '../../policy/user-data-export.yaml';
 import utsLoginRotationPolicy from '../../policy/uts-login-rotation.yaml';
 import utsPolicy from '../../policy/uts.yaml';
 import webPolicy from '../../policy/web.yaml';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { loadPolicies, type PolicyIndex } from './load';
-import { POLICY_FILES, type PolicyFile } from './registry';
-import type { Policy } from './schema';
+import type { PolicyFile } from './registry';
 
 const sources: Record<PolicyFile, string> = {
   'ai-gateway.yaml': aiGatewayPolicy,
@@ -107,6 +107,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
   'ci-vercel-decision.yaml': ciVercelDecisionPolicy,
   'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
+  'ci-cloud-agent-e2e.yaml': ciCloudAgentE2ePolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
@@ -130,6 +131,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-deploy-community-dashboard.yaml': ciDeployCommunityDashboardPolicy,
+  'ci-deploy-kilo-bench.yaml': ciDeployKiloBenchPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
   'ci-handbook-weekly-digest.yaml': ciHandbookWeeklyDigestPolicy,
@@ -208,13 +210,3 @@ export const policyIndex: PolicyIndex = {
     load().workloadHash(environment, workload, vercelTarget),
   registered: () => load().registered(),
 };
-
-export function policyFor(environment: StsEnvironment, workload: string): Policy | null {
-  return policyIndex.get(environment, workload);
-}
-
-export function workloadPolicyHash(environment: StsEnvironment, workload: string): Promise<string> {
-  return policyIndex.workloadHash(environment, workload);
-}
-
-export { POLICY_FILES };

@@ -95,16 +95,6 @@ export class SignerDO extends DurableObject<Env> {
     });
   }
 
-  /** A login JWT for the refresher identity, with the exact claims it trusts. */
-  async signManagerToken(): Promise<string> {
-    const signing = this.#requireSigning();
-    return await this.#managerJwt(signing, this.#logins.refresher)
-      .setJti(crypto.randomUUID())
-      .setIssuedAt()
-      .setExpirationTime(`${LOGIN_JWT_LIFETIME_SECONDS}s`)
-      .sign(signing.key);
-  }
-
   /** Identical claims on retries, even if the first result was signed and then lost. */
   async signManagerAssertion(identity: ManagerAssertionIdentity): Promise<string> {
     const { jti, issuedAt, principal } = ManagerAssertionIdentitySchema.parse(identity);

@@ -1,11 +1,11 @@
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { senderAuth } from './sts-sender';
 import {
   STS_WEB_SCIM_SYNC,
   STS_WEB_USER_DATA_EXPORT_READY,
   productionWebInternalAuth,
-  webInternalAuthMode,
   webInternalCredential,
 } from './web-internal-credential';
 
@@ -44,18 +44,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('webInternalAuthMode', () => {
+describe('senderAuth', () => {
   it('defaults to legacy and accepts sts once switched on', () => {
-    expect(webInternalAuthMode(undefined)).toBe('legacy');
-    expect(webInternalAuthMode('')).toBe('legacy');
-    expect(webInternalAuthMode('legacy')).toBe('legacy');
-    expect(webInternalAuthMode('sts')).toBe('sts');
+    expect(senderAuth(undefined)).toBe('legacy');
+    expect(senderAuth('')).toBe('legacy');
+    expect(senderAuth('legacy')).toBe('legacy');
+    expect(senderAuth('sts')).toBe('sts');
   });
 
   it('refuses every other value', () => {
-    expect(webInternalAuthMode('STS')).toBeNull();
-    expect(webInternalAuthMode('secrets-store')).toBeNull();
-    expect(webInternalAuthMode('dual')).toBeNull();
+    expect(senderAuth('STS')).toBeNull();
+    expect(senderAuth('secrets-store')).toBeNull();
+    expect(senderAuth('dual')).toBeNull();
   });
 });
 

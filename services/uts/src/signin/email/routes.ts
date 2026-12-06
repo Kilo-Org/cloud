@@ -16,6 +16,7 @@ import {
   refusalPage,
   returnPathOf,
   signedInRedirect,
+  signUpRedirect,
   rateLimitedPage,
   upstreamFailurePage,
 } from '../flows';
@@ -487,8 +488,37 @@ async function completeRedeemedEmail(
     );
     if (expectedAccount === undefined) {
       const resolved = await resolve({ provider: 'email', subject: proof.email });
-      if (resolved.outcome !== 'ready')
-        return lazyImportRefusal(methods.config, resolved.outcome, proof.returnTo, proof.email);
+      if (resolved.outcome !== 'ready') {
+        // A verified mailbox with no account gets the create card, with no second Turnstile and
+        // no second email: the start that sent the code or link already passed the check.
+        if (resolved.outcome === 'missing' && methods.create !== undefined) {
+          const pending = await methods.store(store =>
+            store.beginSignUp({
+              environment: methods.config.environment,
+              provider: 'email',
+              subject: proof.email,
+              email: proof.email,
+              emailProven: true,
+              method,
+              turnstilePassed:
+                methods.email.status === 'on' && methods.email.delivery.kind === 'mailgun',
+              returnTo: proof.returnTo,
+              clientId: null,
+              hostedDomain: null,
+              name: null,
+              imageUrl: null,
+            })
+          );
+          return signUpRedirect(pending);
+        }
+        return lazyImportRefusal(
+          resolved.outcome,
+          proof.returnTo,
+          proof.email,
+          false,
+          'signup_unavailable'
+        );
+      }
       expectedAccount = resolved.accountId;
     }
     return await methods.store(store =>

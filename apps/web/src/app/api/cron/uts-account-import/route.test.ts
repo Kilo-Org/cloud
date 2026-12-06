@@ -1,5 +1,5 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
+import { createUtsAccountImportCron, WORK_BUDGET_MS } from '@/lib/uts-account-import-cron';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
@@ -12,8 +12,32 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
 }));
 
-it('limits the tick so a wave and its release finish before the next minute', () => {
-  expect(maxDuration).toBe(60);
+it('runs the drain under a four-minute deadline inside the five-minute max duration', async () => {
+  jest.mocked(drainUtsAccounts).mockResolvedValue({
+    claimed_count: 0,
+    completed_count: 0,
+    retry_count: 0,
+    throttled_count: 0,
+    sender_failure_count: 0,
+    invariant_failure_count: 0,
+    conflict_count: 0,
+    readmitted_count: 0,
+    oldest_pending_seconds: 0,
+    refusals: {},
+  });
+  const timeout = jest.spyOn(AbortSignal, 'timeout');
+  try {
+    expect((await cron(request(validAuthorization))).status).toBe(200);
+    // The handler builds its own deadline; the platform limit only bounds the whole route.
+    expect(WORK_BUDGET_MS).toBe(240_000);
+    expect(timeout).toHaveBeenCalledWith(WORK_BUDGET_MS);
+    expect(maxDuration).toBeGreaterThan(WORK_BUDGET_MS / 1000);
+    const deadline = jest.mocked(drainUtsAccounts).mock.calls[0][2];
+    expect(deadline).toBeInstanceOf(AbortSignal);
+    expect(deadline.aborted).toBe(false);
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 const originalEnv = process.env;

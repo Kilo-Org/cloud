@@ -1005,17 +1005,22 @@ describe('unregisterActivityTokensAndTombstone', () => {
         return { success: true };
       });
       trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
-      trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
-        expo: null,
-        activity: [
-          {
-            token: 'earlier-activity',
-            sessionId: null,
-            id: 'registration-earlier',
-            updatedAt: '1',
-          },
-        ],
-      });
+      trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+        (input: { expoToken?: string; activityTokens?: string[] }) =>
+          input.expoToken === 'push-1'
+            ? { expo: { id: 'push-row', updatedAt: '1' }, activity: [] }
+            : {
+                expo: null,
+                activity: [
+                  {
+                    token: 'earlier-activity',
+                    sessionId: null,
+                    id: 'registration-earlier',
+                    updatedAt: '1',
+                  },
+                ],
+              }
+      );
       deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['later-activity'] });
 
       // Keep the auth epoch unchanged, as an organization switch does.

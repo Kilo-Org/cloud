@@ -150,34 +150,42 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         return;
       }
       // A provider can remount while a prior form's nonabortable commit is
-      // writing. Wait for the transition to settle before taking its epoch.
+      // writing, and the restore learns and writes the grant id. Both run
+      // inside the auth-transition queue, so a sign-out ordered behind the
+      // step wins and one ordered before it is never overwritten.
       const restore = await chainSave('auth-transition', async () => {
         const store = await import('@/lib/auth/uts-session');
-        return { store, epoch: currentAuthEpoch() };
+        const transitionEpoch = currentAuthEpoch();
+        const currentInQueue = () =>
+          sequence === restoreSequence.current &&
+          isCurrentAuthEpoch(transitionEpoch) &&
+          !isSignedOutReference.current &&
+          !isSignOutActive();
+        let restored: MobileUtsSession | null = null;
+        let restoreEnded = false;
+        if (currentInQueue()) {
+          try {
+            restored = await store.restoreMobileGrant(transitionEpoch, currentInQueue);
+          } catch (error) {
+            if (
+              !(error instanceof MobileUtsError) ||
+              (error.code !== 'invalid_grant' && error.code !== 'invalid_scope')
+            ) {
+              throw error;
+            }
+            restoreEnded = true;
+          }
+        }
+        return { store, epoch: transitionEpoch, session: restored, ended: restoreEnded };
       });
       epoch = restore.epoch;
+      const session = restore.session;
+      const ended = restore.ended;
       const isRestoreCurrent = () =>
         sequence === restoreSequence.current &&
         isCurrentAuthEpoch(restore.epoch) &&
         !isSignedOutReference.current &&
         !isSignOutActive();
-      if (!isRestoreCurrent()) {
-        return;
-      }
-      let session: MobileUtsSession | null = null;
-      let ended = false;
-      try {
-        session = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
-      } catch (error) {
-        if (
-          !(error instanceof MobileUtsError) ||
-          (error.code !== 'invalid_grant' && error.code !== 'invalid_scope')
-        ) {
-          throw error;
-        }
-        session = null;
-        ended = true;
-      }
       if (!isRestoreCurrent()) {
         return;
       }

@@ -7,7 +7,7 @@ import {
 } from '@kilocode/uts-contracts';
 
 import { currentAuthEpoch } from './auth-epoch';
-import { GATEWAY_SCOPE, mobileUtsConfig } from './uts-config';
+import { GATEWAY_SCOPE, LATENCY_INGEST_SCOPE, mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { mobileAccessToken } from './uts-session';
 
@@ -55,6 +55,14 @@ function kiloMcpOrigin(): string {
  */
 export function kiloMcpAccessToken(epoch = currentAuthEpoch()): Promise<string> {
   return mobileAccessToken(KILO_MCP_CATALOG_INVOKE_SCOPE, kiloMcpOrigin(), epoch);
+}
+
+/**
+ * A token for the client latency telemetry write, addressed to the ingest Worker's resource. The
+ * Worker verifies this scope, so a Kilo API identity token would be refused.
+ */
+export function latencyIngestAccessToken(epoch = currentAuthEpoch()): Promise<string> {
+  return mobileAccessToken(LATENCY_INGEST_SCOPE, originOf('latency-ingest'), epoch);
 }
 
 /** The AI gateway origin the selected environment registers. */

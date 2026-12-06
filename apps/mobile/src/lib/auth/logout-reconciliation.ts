@@ -233,22 +233,23 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
 /**
  * Attempts the outstanding push unregisters. A retryable failure (network,
  * 5xx, deadline) keeps the token or the pending lookup for the next attempt.
+ *
+ * A UTS delivery grant refuses the token form and retires exactly the row version it names, so
+ * each attempt reads the token's current row first. A row the server no longer holds means the
+ * token is already retired; a `success: false` answer keeps the token for the next attempt.
  */
 async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   lookupPending: boolean;
   outstandingTokens: string[];
 }> {
   let lookupPending = record.pushLookupPending;
+  const tokens = new Set(record.pushTokens);
   if (lookupPending) {
     try {
       const outcome = await getDevicePushTokenOutcome();
       if (outcome.kind === 'token') {
-        try {
-          await trpcClient.user.unregisterPushToken.mutate({ token: outcome.token });
-          lookupPending = false;
-        } catch {
-          // Retryable failure keeps the lookup pending.
-        }
+        tokens.add(outcome.token);
+        lookupPending = false;
       } else if (outcome.kind === 'none') {
         // The device holds no token: nothing actionable, terminal for the
         // part (recorded residual, bounded by the 30-day expiry).
@@ -261,19 +262,28 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   }
 
   const settled = await Promise.all(
-    record.pushTokens.map(async token => {
-      try {
-        await trpcClient.user.unregisterPushToken.mutate({ token });
-        return { token, ok: true };
-      } catch {
-        return { token, ok: false };
-      }
-    })
+    [...tokens].map(async token => ({ token, ok: await retirePushRegistration(token) }))
   );
   return {
     lookupPending,
     outstandingTokens: settled.filter(entry => !entry.ok).map(entry => entry.token),
   };
+}
+
+/** Retires one Expo push row by the version the server holds now; true when it holds none. */
+async function retirePushRegistration(token: string): Promise<boolean> {
+  try {
+    const { expo } = await trpcClient.user.lookupDeliveryRegistrations.query({ expoToken: token });
+    if (expo === null) {
+      return true;
+    }
+    const answer = await trpcClient.user.unregisterPushToken.mutate({
+      registration: { id: expo.id, updatedAt: expo.updatedAt },
+    });
+    return answer.success;
+  } catch {
+    return false;
+  }
 }
 
 /** What one attempt left of a record's activity part, and the versions it still names. */

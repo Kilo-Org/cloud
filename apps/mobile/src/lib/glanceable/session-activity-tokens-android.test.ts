@@ -17,7 +17,7 @@ import { resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
-  unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
+  unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
@@ -53,7 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.deviceToken = 'ExponentPushToken[device]';
   mocks.register.mockResolvedValue({ success: true });
-  mocks.unregister.mockResolvedValue(undefined);
+  mocks.unregister.mockResolvedValue({ success: true });
   _resetAndroidSessionTokensForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);

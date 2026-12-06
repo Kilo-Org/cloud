@@ -189,18 +189,27 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
-  it('re-reads the device token for the owner and clears the record', async () => {
+  it('re-reads the device token for the owner and retires its current row version', async () => {
     cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
     notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
       kind: 'token',
       token: 'push-9',
+    });
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'push-row', updatedAt: '5' },
+      activity: [],
     });
     trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
-    expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({ token: 'push-9' });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith({
+      expoToken: 'push-9',
+    });
+    expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({
+      registration: { id: 'push-row', updatedAt: '5' },
+    });
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
@@ -208,13 +217,32 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({ pushTokens: ['push-stored'], pushLookupPending: false }),
     ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'push-row', updatedAt: '5' },
+      activity: [],
+    });
     trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
 
     const outcome = await attemptLogoutReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
-    expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({ token: 'push-stored' });
+    expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({
+      registration: { id: 'push-row', updatedAt: '5' },
+    });
     expect(notificationsMock.getDevicePushTokenOutcome).not.toHaveBeenCalled();
+  });
+
+  it('treats a token the server no longer holds as retired', async () => {
+    cleanupMock.readState.records = [
+      makeRecord({ pushTokens: ['push-gone'], pushLookupPending: false }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
   it('treats a re-read none outcome as terminal for the push part', async () => {
@@ -243,13 +271,21 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({ pushTokens: ['push-ok', 'push-failed'], pushLookupPending: false }),
     ];
-    trpcMock.unregisterPushToken.mutate.mockImplementation(async ({ token }: { token: string }) => {
-      await Promise.resolve();
-      if (token === 'push-failed') {
-        throw new Error('server 500');
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+      ({ expoToken }: { expoToken: string }) => ({
+        expo: { id: `row-${expoToken}`, updatedAt: '5' },
+        activity: [],
+      })
+    );
+    trpcMock.unregisterPushToken.mutate.mockImplementation(
+      async ({ registration }: { registration: { id: string } }) => {
+        await Promise.resolve();
+        if (registration.id === 'row-push-failed') {
+          throw new Error('server 500');
+        }
+        return { success: true };
       }
-      return { success: true };
-    });
+    );
 
     const outcome = await attemptLogoutReconciliation('u1');
 
@@ -379,10 +415,16 @@ describe('attemptLogoutReconciliation', () => {
       }),
     ];
     trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
-      expo: null,
-      activity: [{ token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' }],
-    });
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation((input: { expoToken?: string }) =>
+      input.expoToken === 'push-stored'
+        ? { expo: { id: 'push-row', updatedAt: '5' }, activity: [] }
+        : {
+            expo: null,
+            activity: [
+              { token: 'activity-1', sessionId: null, id: 'registration-1', updatedAt: '10' },
+            ],
+          }
+    );
     trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
       success: true,
       pendingRegistrationIds: [],
@@ -484,6 +526,10 @@ describe('attemptLogoutReconciliation', () => {
     ];
     const { promise: unregisterGate, resolve: openUnregisterGate } =
       Promise.withResolvers<undefined>();
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'push-row', updatedAt: '5' },
+      activity: [],
+    });
     trpcMock.unregisterPushToken.mutate.mockImplementation(async () => {
       await unregisterGate;
       return { success: true };

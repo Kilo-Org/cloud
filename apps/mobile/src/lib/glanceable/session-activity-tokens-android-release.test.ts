@@ -25,7 +25,7 @@ import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 
 const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
-  unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
+  unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
@@ -65,7 +65,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.deviceToken = 'ExponentPushToken[device]';
   mocks.register.mockResolvedValue({ success: true });
-  mocks.unregister.mockResolvedValue(undefined);
+  mocks.unregister.mockResolvedValue({ success: true });
   stored.clear();
   stored.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
   _resetAndroidSessionTokensForTests();
@@ -129,7 +129,7 @@ describe('releasing a row written by an earlier process', () => {
       expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('ExponentPushToken[device]');
     });
 
-    const gate = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<{ success: boolean }>();
     mocks.unregister.mockReturnValueOnce(gate.promise);
     const release = releaseAndroidSessionToken('session-1');
     await vi.waitFor(() => {
@@ -140,7 +140,7 @@ describe('releasing a row written by an earlier process', () => {
        and the release that follows may not retire it. */
     mocks.deviceToken = 'ExponentPushToken[second]';
     const refollow = registerAndroidSessionToken(FOLLOW);
-    gate.resolve(undefined);
+    gate.resolve({ success: true });
     await Promise.all([release, refollow]);
 
     // A restart, then another unfollow: the re-follow's identity still names its row.

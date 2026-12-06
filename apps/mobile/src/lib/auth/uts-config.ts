@@ -28,6 +28,11 @@ export const CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.re
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
+ * The client latency telemetry write: the ingest Worker verifies it, so the app sends a token
+ * issued for the latency resource rather than a Kilo API identity bearer.
+ */
+export const LATENCY_INGEST_SCOPE = 'latency-ingest:telemetry.write';
+/**
  * The native sync client exchanges this scope at the Session Sync origin
  * (`POST /v1/auth/exchange`). The token is personal: the organization-bound exchange needs a
  * grant bound to that organization, which this sign-in does not request.
@@ -57,6 +62,7 @@ export const MOBILE_SCOPES: readonly string[] = [
     EXA_SCOPE,
     GATEWAY_SCOPE,
     SESSION_SYNC_SCOPE,
+    LATENCY_INGEST_SCOPE,
     KILO_MCP_CATALOG_INVOKE_SCOPE,
   ]),
 ];

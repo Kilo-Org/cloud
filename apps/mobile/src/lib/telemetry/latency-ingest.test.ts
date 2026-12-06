@@ -17,12 +17,11 @@ vi.mock('@/lib/config', () => ({
   },
 }));
 
-// The worker presence-checks a bearer; the suite supplies the grant's token and asserts the
+// The Worker verifies the telemetry scope; the suite supplies the grant's token and asserts the
 // header, so a batch without one is the signed-out case.
 vi.mock('@/lib/auth/uts-api', () => ({
-  kiloApiAccessToken: () => Promise.resolve('session-token'),
+  latencyIngestAccessToken: () => Promise.resolve('session-token'),
 }));
-vi.mock('@/lib/auth/uts-config', () => ({ PROFILE_SCOPE: 'kilo-api:profile.read' }));
 vi.mock('@/lib/auth/auth-header', () => ({
   buildAuthHeaders: (token: string | null) =>
     token === null ? {} : { Authorization: `Bearer ${token}` },

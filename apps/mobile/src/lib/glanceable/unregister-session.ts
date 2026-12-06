@@ -155,9 +155,15 @@ export async function deleteActivityTokens(
     tokens.map(async token => {
       try {
         const observed = observationsFor(token, sessionId);
-        await trpcClient.user.unregisterActivityToken.mutate(
+        const answer = await trpcClient.user.unregisterActivityToken.mutate(
           observed.length === 0 ? { token, sessionId } : { registrations: observed }
         );
+        /* A versioned delete answers `success: false` when the row moved since it was observed.
+           The token and its observation stay, so the caller keeps it for the reconciliation retry
+           that reads the current version. */
+        if (!answer.success) {
+          return false;
+        }
         forgetObservations(token, sessionId);
         for (const record of records) {
           record.delete(token);

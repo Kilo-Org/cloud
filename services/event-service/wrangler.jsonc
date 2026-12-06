@@ -16,6 +16,8 @@
     // STS bundle over the `STS` binding and never falls back; `development` (local dev sets it in
     // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://events.kiloapps.io",
   },
   "routes": [
     {

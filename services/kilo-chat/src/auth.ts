@@ -1,3 +1,4 @@
+import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import {
   findKiloUserPepper,
@@ -105,6 +106,12 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
         workerEnv: c.env.WORKER_ENV,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: KILO_CHAT_AUDIENCE, mode: 'allow-legacy' },
+        onRefusal: reason => {
+          if (reason === 'device_session_revoked')
+            console.warn(
+              JSON.stringify({ event: reason, receiver: 'kilo-chat', stage: 'legacy_auth' })
+            );
+        },
       });
       if (!auth) {
         return c.json({ error: 'Unauthorized' }, 401);
@@ -114,7 +121,20 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
       c.set('callerKind', 'user');
       logger.setTags({ callerId: auth.userId, callerKind: 'user' });
       return next();
-    } catch {
+    } catch (error) {
+      if (error instanceof DeviceSessionLookupError) {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'kilo-chat',
+            stage: 'legacy_auth',
+          })
+        );
+        return c.json({ error: 'Authentication is temporarily unavailable' }, 503, {
+          'Retry-After': '5',
+          'Cache-Control': 'no-store',
+        });
+      }
       return c.json({ error: 'Unauthorized' }, 401);
     }
   });

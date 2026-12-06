@@ -134,6 +134,8 @@
       "session-sync:internal.call",
       "kilo-chat:messages.post-as-user",
       "session-ingest:session-access.invalidate",
+      "session-ingest:device-sessions.close",
+      "event-service:device-sessions.close",
       "o11y:alerting.read",
       "o11y:alerting.write",
       "o11y:api-metrics.write",

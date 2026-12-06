@@ -715,7 +715,7 @@ function connectWebSocket(doInstance: UserConnectionDO, connectionId: string): M
     }
   );
 
-  doInstance.fetch(
+  void doInstance.fetch(
     new Request(`http://local/web?connectionId=${connectionId}&kiloUserId=usr_1`, {
       headers: { Upgrade: 'websocket' },
     })
@@ -740,7 +740,7 @@ function connectCliSocket(doInstance: UserConnectionDO, connectionId: string): M
     }
   );
 
-  doInstance.fetch(
+  void doInstance.fetch(
     new Request(`http://local/cli?connectionId=${connectionId}`, {
       headers: { Upgrade: 'websocket' },
     })
@@ -759,7 +759,8 @@ function addCliSocket(
     platform?: string;
   }> = [],
   instance?: Instance,
-  kiloUserId?: string
+  kiloUserId?: string,
+  deviceSessionId?: string
 ): MockWS {
   const attachment: {
     role: 'cli';
@@ -767,9 +768,11 @@ function addCliSocket(
     sessions: typeof sessions;
     instance?: typeof instance;
     kiloUserId?: string;
+    deviceSessionId?: string;
   } = { role: 'cli', connectionId, sessions };
   if (instance) attachment.instance = instance;
   if (kiloUserId) attachment.kiloUserId = kiloUserId;
+  if (deviceSessionId) attachment.deviceSessionId = deviceSessionId;
   const ws = createMockWs(['cli'], attachment);
   mockCtx.addSocket(ws);
   return ws;
@@ -780,9 +783,16 @@ function addWebSocket(
   mockCtx: ReturnType<typeof createMockCtx>,
   connectionId = 'web-1',
   subscribedSessions: string[] = [],
-  kiloUserId = 'usr_1'
+  kiloUserId = 'usr_1',
+  deviceSessionId?: string
 ): MockWS {
-  const attachment = { role: 'web' as const, connectionId, subscribedSessions, kiloUserId };
+  const attachment = {
+    role: 'web' as const,
+    connectionId,
+    subscribedSessions,
+    kiloUserId,
+    ...(deviceSessionId ? { deviceSessionId } : {}),
+  };
   const ws = createMockWs(['web'], attachment);
   mockCtx.addSocket(ws);
   return ws;
@@ -2251,6 +2261,21 @@ describe('UserConnectionDO', () => {
 
       const msgs = allSent(cliWs);
       expect(msgs).toContainEqual({ type: 'heartbeat_ack' });
+    });
+
+    it('keeps the device session binding across heartbeats so revocation can close the CLI', async () => {
+      const { doInstance, mockCtx } = setup();
+      const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1', deviceSessionId);
+
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+
+      expect(cliWs.deserializeAttachment()).toMatchObject({ deviceSessionId });
+      expect(doInstance.closeDeviceSockets(deviceSessionId)).toBe(1);
+      expect(cliWs.close).toHaveBeenCalledWith(1000, 'device session revoked');
     });
 
     it('broadcasts a heartbeat session prLink to web sockets', async () => {
@@ -7643,7 +7668,7 @@ describe('UserConnectionDO', () => {
         }
       );
 
-      doInstance.fetch(
+      void doInstance.fetch(
         new Request('http://local/cli?connectionId=cli-1&kiloUserId=usr_1', {
           headers: { Upgrade: 'websocket' },
         })
@@ -10383,3 +10408,168 @@ describe('closeViewerSockets', () => {
     expect(cli2.close).not.toHaveBeenCalled();
   });
 });
+
+describe('closeDeviceSockets', () => {
+  it('closes web and CLI sockets authenticated by the revoked session only', () => {
+    const { doInstance, mockCtx } = setup();
+    const webRevoked = addWebSocket(
+      mockCtx,
+      'web-revoked',
+      [],
+      'usr_1',
+      '11111111-1111-4111-8111-111111111111'
+    );
+    const cliRevoked = addCliSocket(
+      mockCtx,
+      'cli-revoked',
+      [],
+      undefined,
+      'usr_1',
+      '11111111-1111-4111-8111-111111111111'
+    );
+    const webOther = addWebSocket(
+      mockCtx,
+      'web-other',
+      [],
+      'usr_1',
+      '22222222-2222-4222-8222-222222222222'
+    );
+    const legacyWeb = addWebSocket(mockCtx, 'web-legacy');
+
+    const closed = doInstance.closeDeviceSockets('11111111-1111-4111-8111-111111111111');
+
+    expect(closed).toBe(2);
+    expect(webRevoked.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(cliRevoked.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(webOther.close).not.toHaveBeenCalled();
+    expect(legacyWeb.close).not.toHaveBeenCalled();
+  });
+
+  it('closeAllSockets closes web, CLI and legacy sockets', () => {
+    const { doInstance, mockCtx } = setup();
+    const web = addWebSocket(mockCtx, 'web-1', [], 'usr_1', '11111111-1111-4111-8111-111111111111');
+    const cli = addCliSocket(
+      mockCtx,
+      'cli-1',
+      [],
+      undefined,
+      'usr_1',
+      '22222222-2222-4222-8222-222222222222'
+    );
+    const legacy = addCliSocket(mockCtx, 'cli-legacy');
+
+    expect(doInstance.closeAllSockets()).toBe(3);
+    expect(web.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(cli.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(legacy.close).toHaveBeenCalledWith(1000, 'device session revoked');
+  });
+});
+
+describe('device socket admission ordering', () => {
+  it.each(['web', 'cli'])(
+    'does not attach an in-flight %s upgrade after the device closes',
+    async role => {
+      const { doInstance, mockCtx } = setup(databaseEnv());
+      const deviceSessionId = crypto.randomUUID();
+      const started = Promise.withResolvers<void>();
+      const lookup = Promise.withResolvers<{ id: string }[]>();
+      vi.mocked(getWorkerDb).mockReturnValueOnce({
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: () => {
+                started.resolve();
+                return lookup.promise;
+              },
+            }),
+          }),
+        }),
+      } as never);
+      const server = { ...createMockWs(), accept: vi.fn() };
+      vi.stubGlobal(
+        'WebSocketPair',
+        class {
+          0 = createMockWs();
+          1 = server;
+        }
+      );
+      vi.stubGlobal(
+        'Response',
+        class {
+          status: number;
+          constructor(_body: unknown, init: ResponseInit) {
+            this.status = init.status ?? 200;
+          }
+        }
+      );
+      try {
+        const response = doInstance.fetch(
+          new Request(
+            `https://internal/${role}?kiloUserId=user-1&deviceSessionId=${deviceSessionId}`,
+            { headers: { Upgrade: 'websocket' } }
+          )
+        );
+        await started.promise;
+        expect(doInstance.closeDeviceSockets(deviceSessionId)).toBe(0);
+        lookup.resolve([{ id: deviceSessionId }]);
+        expect((await response).status).toBe(role === 'web' ? 401 : 101);
+        expect(mockCtx.build().getWebSockets()).toHaveLength(0);
+        if (role === 'cli') expect(server.close).toHaveBeenCalledWith(4401, 'unauthorized');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+});
+
+it.each(['web', 'cli'])(
+  'refuses a new %s upgrade after a positive read and completed close',
+  async role => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const deviceSessionId = crypto.randomUUID();
+    const server = { ...createMockWs(), accept: vi.fn() };
+    const limit = vi
+      .fn<() => Promise<{ id: string }[]>>()
+      .mockResolvedValueOnce([{ id: deviceSessionId }])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('fixture unavailable'));
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ limit }) }) }),
+    } as never);
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0 = createMockWs();
+        1 = server;
+      }
+    );
+    vi.stubGlobal(
+      'Response',
+      class {
+        status: number;
+        constructor(_body: unknown, init: ResponseInit) {
+          this.status = init.status ?? 200;
+        }
+      }
+    );
+    const upgrade = (connectionId: string) =>
+      doInstance.fetch(
+        new Request(
+          `https://internal/${role}?connectionId=${connectionId}&kiloUserId=user-1&deviceSessionId=${deviceSessionId}`,
+          { headers: { Upgrade: 'websocket' } }
+        )
+      );
+    try {
+      expect((await upgrade('before')).status).toBe(101);
+      expect(doInstance.closeDeviceSockets(deviceSessionId)).toBe(1);
+      expect(server.close).toHaveBeenCalledWith(1000, 'device session revoked');
+      expect((await upgrade('after')).status).toBe(role === 'web' ? 401 : 101);
+      if (role === 'cli') expect(server.close).toHaveBeenCalledWith(4401, 'unauthorized');
+      expect((await upgrade('outage')).status).toBe(503);
+      expect(mockCtx.build().getWebSockets()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  }
+);

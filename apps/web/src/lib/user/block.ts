@@ -1,6 +1,10 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  closeBlockedAccounts,
+  scheduleDeviceSessionRealtimeClose,
+} from '@/lib/auth/device-session-realtime';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   enqueueUserAuthorities,
@@ -47,7 +51,7 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
     const actor = userAuthorityActor(params.blockedByKiloUserId, 'access-block');
     const blockedAt = new Date().toISOString();
     const effects = [{ kind: 'revoke', body: { actor, reason: 'access_block' } }] as const;
-    return (
+    const blocked =
       (await runHeldWebAuthorityMutation({
         subject: params.kiloUserId,
         async plan(tx) {
@@ -73,10 +77,14 @@ export async function blockUser(params: BlockUserParams): Promise<boolean> {
           const changed = await applyBlock(tx, { ...params, where, blockedAt });
           return { value: changed.length > 0, effects: changed.length > 0 ? effects : [] };
         },
-      })) ?? false
-    );
+      })) ?? false;
+    if (blocked) await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
+    return blocked;
   }
   const blockedIds = await blockUsers({ where, ...params, tx: params.dbOrTx });
+  if (blockedIds.length > 0 && !params.dbOrTx) {
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
+  }
   return blockedIds.length > 0;
 }
 
@@ -127,4 +135,13 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
   }
 
   return params.tx ? run(params.tx) : withWebAuthorityWriter(run);
+}
+
+export async function blockUsersAndCloseSockets(
+  params: Omit<BlockUsersParams, 'tx'>,
+  deadlineAt?: number
+) {
+  const blockedIds = await blockUsers(params);
+  const unconfirmedClosures = await closeBlockedAccounts(blockedIds, deadlineAt);
+  return { blockedIds, unconfirmedClosures };
 }

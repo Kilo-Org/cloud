@@ -21,6 +21,7 @@ const ticketStateSchema = z.object({
   // explicit and never inferred from a heartbeat.
   tenant: z.literal('account').default('account'),
   userId: z.string().min(1),
+  deviceSessionId: z.uuid().optional(),
   expiresAt: z.number().int(),
   secret: z.string().min(1),
   // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
@@ -34,6 +35,7 @@ export type TicketMintCorrelation = { mintId: string; attempt: number };
 export type ConnectionTicketConsumeResponse = {
   userId: string;
   tenant: TicketState['tenant'];
+  deviceSessionId?: string;
   session?: z.infer<typeof ticketSessionSchema>;
 };
 
@@ -121,6 +123,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     return {
       userId: stored.userId,
       tenant: stored.tenant,
+      ...(stored.deviceSessionId ? { deviceSessionId: stored.deviceSessionId } : {}),
       ...(stored.session ? { session: stored.session } : {}),
     } satisfies ConnectionTicketConsumeResponse;
   }

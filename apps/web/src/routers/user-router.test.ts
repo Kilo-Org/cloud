@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import {
   createBearerCallerForUser,
   createCallerForUser,

@@ -355,9 +355,11 @@ describe('STS scope registry', () => {
           'git-token-service:bitbucket.webhooks.delete',
         ],
       },
+      'event-service': { scopes: ['event-service:device-sessions.close'] },
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:device-sessions.close',
           'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',

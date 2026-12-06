@@ -1,3 +1,7 @@
+import {
+  createDeviceSocketAdmission,
+  findActiveDeviceSession,
+} from '@kilocode/worker-utils/device-session-auth';
 import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
@@ -121,6 +125,7 @@ type WSAttachment =
       // Set from the authenticated /user/cli route; undefined on sockets
       // accepted before this field existed. Needed for the session-ready push.
       kiloUserId?: string;
+      deviceSessionId?: string;
       grant?: CliRelayGrant;
       // Identity of the spawning CLI process (`kilo remote`). Undefined on
       // legacy CLIs (no spawner). Persisted in the attachment so the live
@@ -144,6 +149,7 @@ type WSAttachment =
       // accepted before this field existed. Needed for command/subscribe
       // access rechecks against current session membership.
       kiloUserId?: string;
+      deviceSessionId?: string;
       // The UTS `live.connect` grant a relay ticket named, when the socket came from one. The
       // DO rechecks it against the live revocation feed before each control frame.
       grant?: LiveGrant;
@@ -620,20 +626,39 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.attentionResetsRebuilt = false;
   }
 
-  fetch(request: Request): Response {
-    const upgradeHeader = request.headers.get('Upgrade');
-    if (upgradeHeader !== 'websocket') {
+  private readonly deviceAdmission = createDeviceSocketAdmission('session-ingest');
+
+  fetch(request: Request): Response | Promise<Response> {
+    if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
+    const url = new URL(request.url);
+    const deviceSessionId = url.searchParams.get('deviceSessionId');
+    if (!deviceSessionId) return this.attachSocket(request, url);
+    const userId = url.searchParams.get('kiloUserId') ?? '';
+    return this.deviceAdmission.admit(
+      deviceSessionId,
+      () => findActiveDeviceSession(this.env.HYPERDRIVE.connectionString, deviceSessionId, userId),
+      () => this.attachSocket(request, url),
+      () => {
+        if (!url.pathname.endsWith('/cli')) return new Response('Unauthorized', { status: 401 });
+        const pair = new WebSocketPair();
+        pair[1].accept();
+        pair[1].close(4401, 'unauthorized');
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
+    );
+  }
 
+  private attachSocket(request: Request, url: URL): Response {
     this.ensureState();
 
-    const url = new URL(request.url);
     const role = url.pathname.endsWith('/cli') ? 'cli' : 'web';
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     const connectionId = url.searchParams.get('connectionId') ?? crypto.randomUUID();
+    const deviceSessionId = url.searchParams.get('deviceSessionId') ?? undefined;
 
     if (role === 'cli') {
       const rawGrant = request.headers.get(CLI_RELAY_GRANT_HEADER);
@@ -664,6 +689,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         sessions: [],
         heartbeatAt: now,
         kiloUserId,
+        ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant } : {}),
       };
       this.ctx.acceptWebSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
@@ -729,6 +755,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         subscribedSessions: [],
         ...(subscriptionOnly ? { replaced: 'subscription' } : {}),
         kiloUserId,
+        ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant, grantCheckBy } : {}),
       };
       this.ctx.acceptWebSocket(server, ['web']);
@@ -1051,6 +1078,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       capabilities,
       kiloUserId: attachment.kiloUserId,
       ...(attachment.grant ? { grant: attachment.grant } : {}),
+      ...(attachment.deviceSessionId ? { deviceSessionId: attachment.deviceSessionId } : {}),
       ...(instance ? { instance } : {}),
     };
     this.persistCliAttachment(ws, updatedAttachment, true);
@@ -2837,6 +2865,33 @@ export class UserConnectionDO extends DurableObject<Env> {
     const sockets = this.ctx.getWebSockets('web');
     for (const ws of sockets) {
       ws.close(1000, 'session access revoked');
+    }
+    return sockets.length;
+  }
+
+  /**
+   * Close every live socket authenticated by one device session. Web viewers
+   * and CLI connections both carry the authenticated session in their
+   * attachment. Returns the number of sockets closed.
+   */
+  closeDeviceSockets(deviceSessionId: string): number {
+    this.deviceAdmission.close(deviceSessionId);
+    let closed = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.deviceSessionId !== deviceSessionId) continue;
+      ws.close(1000, 'device session revoked');
+      closed++;
+    }
+    return closed;
+  }
+
+  /** Close every live socket for the user, including legacy sockets with no device identity. */
+  closeAllSockets(): number {
+    this.deviceAdmission.close();
+    const sockets = this.ctx.getWebSockets();
+    for (const ws of sockets) {
+      ws.close(1000, 'device session revoked');
     }
     return sockets.length;
   }

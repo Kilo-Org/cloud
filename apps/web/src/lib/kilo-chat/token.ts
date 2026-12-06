@@ -69,10 +69,16 @@ export function kiloChatTokenIssuer(
  * what the mobile `kiloChat.getToken` procedure returns at every flag value, so neither grows an
  * `issuer` member. UTS results name their issuer explicitly.
  */
-export async function createKiloChatTokenResponse(user: User): Promise<KiloChatTokenResponse> {
+export async function createKiloChatTokenResponse(
+  user: User,
+  deviceSessionId?: string
+): Promise<KiloChatTokenResponse> {
   const token = await generateApiToken(
     user,
-    { tokenSource: 'kilo-chat' },
+    {
+      tokenSource: 'kilo-chat',
+      ...(deviceSessionId ? { deviceSessionId } : {}),
+    },
     { expiresIn: KILO_CHAT_TOKEN_TTL_SECONDS }
   );
   const expiresAt = new Date(Date.now() + KILO_CHAT_TOKEN_TTL_SECONDS * 1000).toISOString();
@@ -86,6 +92,7 @@ export async function createKiloChatTokenResponse(user: User): Promise<KiloChatT
  */
 export type KiloChatSession = {
   user: User;
+  deviceSessionId?: string;
   browserSessionFamily?: 'uts';
   /**
    * The auth boundary's marker for a *current, scoped* UTS browser authority. A verified
@@ -234,14 +241,17 @@ export async function issueKiloChatToken(session: KiloChatSession): Promise<Kilo
       session.browserSessionFamily === 'uts' &&
       session.scopedUtsBrowserSession === true);
   if (useUts) return mintBrowserServiceToken(session, KILO_CHAT_USE_SCOPE);
-  return { kind: 'issued', response: await createKiloChatTokenResponse(session.user) };
+  return {
+    kind: 'issued',
+    response: await createKiloChatTokenResponse(session.user, session.deviceSessionId),
+  };
 }
 
 export async function issueKiloChatEventServiceToken(
   session: KiloChatSession
 ): Promise<KiloChatTokenIssuance> {
   if (process.env.KILO_CHAT_EVENT_TOKEN_ISSUER !== 'uts') {
-    const response = await createKiloChatTokenResponse(session.user);
+    const response = await createKiloChatTokenResponse(session.user, session.deviceSessionId);
     return { kind: 'issued', response: { ...response, issuer: 'legacy' } };
   }
   return mintBrowserServiceToken(session, EVENT_SUBSCRIBE_SCOPE);

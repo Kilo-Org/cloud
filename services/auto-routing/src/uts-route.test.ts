@@ -145,13 +145,4 @@ describe('the auto-routing protected-resource metadata', () => {
     );
     expect(response).toBe(malformed);
   });
-
-  it('answers nothing under an unknown accepting mode', async () => {
-    const sts = protectedResourceMetadata(bindings(STS_ENV));
-    const response = await autoRoutingProtectedResourceMetadata(
-      bindings({ ...STS_ENV, USER_BEARER_ACCEPT: 'legacy-and-sts' }),
-      sts
-    );
-    expect(response).toBe(sts);
-  });
 });

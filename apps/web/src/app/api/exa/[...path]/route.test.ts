@@ -19,10 +19,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { captureException } from '@sentry/nextjs';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  KILO_API_BEARER_ACCEPT_ENV,
-  KILO_API_UTS_SCOPES,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   EXA_MAX_COST_MICRODOLLARS_PER_CALL,
   EXA_USAGE_TYPE_MAX_LENGTH,
@@ -222,25 +219,6 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
         adminOnly: false,
         expectedAudience: KILO_GATEWAY_AUDIENCE,
-      });
-    });
-
-    it.each([
-      ['legacy-and-uts', { singleLegacyAudience: true }],
-      ['legacy-and-uts-additive', {}],
-    ])('selects the legacy audience policy in %s mode', async (mode, audiencePolicy) => {
-      const authFailedResponse = NextResponse.json(failureResult('Unauthorized'), { status: 401 });
-      mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
-
-      const response = await postExaRequest(
-        makeRequest('/search', { query: 'test' }, { Authorization: 'Bearer synthetic' }) as never
-      );
-
-      expect(response).toBe(authFailedResponse);
-      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-        adminOnly: false,
-        expectedAudience: KILO_GATEWAY_AUDIENCE,
-        ...audiencePolicy,
       });
     });
 

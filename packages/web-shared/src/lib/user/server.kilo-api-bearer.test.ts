@@ -55,11 +55,7 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
 import { getUserFromAuth, type RequiredPermissions } from './server';
-import {
-  KILO_API_BEARER_ACCEPT_ENV,
-  KILO_API_UTS_MIXED_SCOPES,
-  KILO_API_UTS_SCOPES,
-} from './kilo-api-bearer';
+import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
   createKiloApiUserVerifier,
   type KiloApiUserVerifier,
@@ -142,12 +138,6 @@ function legacyToken(user: Pick<User, 'id' | 'api_token_pepper'>): string {
   return signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS });
 }
 
-
-function setMode(mode: string | undefined): void {
-  if (mode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
-}
-
 const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
 beforeEach(() => {
@@ -167,15 +157,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  setMode(originalMode);
   if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
 });
 
-describe('kilo-api bearer acceptance: legacy-only (default)', () => {
-  beforeEach(() => setMode(undefined));
-
-  test('a legacy token authenticates as before', async () => {
+describe('legacy bearer admission', () => {
+  test('a legacy token authenticates as before on an opted-in route', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     bearer(legacyToken(user));
 
@@ -183,22 +170,10 @@ describe('kilo-api bearer acceptance: legacy-only (default)', () => {
 
     expect(result.user?.id).toBe(user.id);
     expect(result.credential).toBe('human_bearer');
-  });
-
-  test('a UTS token is refused without reaching the UTS verifier', async () => {
-    const user = await insertTestUser();
-    bearer(await utsToken({ sub: user.id }));
-
-    const result = await getUserFromAuth(ROUTE);
-
-    expect(result.user).toBeNull();
-    expect(result.authFailedResponse?.status).toBe(401);
-    expect(result.credentialsRejected).toBe(true);
+    expect(result.userBearerFamily).toBeUndefined();
     expect(mockVerifierState).not.toHaveBeenCalled();
   });
-});
 
-describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
   test.each<{ name: string; route: RequiredPermissions }>([
     { name: 'opted-in route', route: ROUTE },
     { name: 'mixed scopes', route: { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES } },
@@ -212,26 +187,16 @@ describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
       { label: 'two audiences', value: { aud: ['kilo-api', 'kilo-gateway'] } },
     ]) {
       bearer(legacyTokenWithClaims(user, claims.value));
-      setMode('legacy-only');
       const legacy = await getUserFromAuth(route);
       expect({ label: claims.label, user: legacy.user?.id }).toEqual({
         label: claims.label,
         user: user.id,
       });
-
-      setMode('legacy-and-uts-additive');
-      expect(await getUserFromAuth(route)).toEqual(legacy);
     }
     expect(mockVerifierState).not.toHaveBeenCalled();
-
-    bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
-    setMode('legacy-and-uts');
-    const strict = await getUserFromAuth(route);
-    expect(strict.utsRefusal).toEqual(route.uts ? { error: 'invalid_token' } : undefined);
   });
 
   test('accepts a recognized UTS bearer but refuses a malformed one without fallback', async () => {
-    setMode('legacy-and-uts-additive');
     const user = await insertTestUser();
     const token = await utsToken({ sub: user.id });
     bearer(token);
@@ -251,8 +216,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
   });
 });
 
-describe('kilo-api bearer acceptance: legacy-and-uts', () => {
-  beforeEach(() => setMode('legacy-and-uts'));
+describe('UTS bearer admission', () => {
 
   test('a UTS token with the route scope authenticates its subject', async () => {
     const user = await insertTestUser();
@@ -753,111 +717,20 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
   });
 });
 
-describe('kilo-api bearer acceptance: uts-only', () => {
-  beforeEach(() => setMode('uts-only'));
-
-  test('a legacy token gets a typed 401 and never falls back', async () => {
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    bearer(legacyToken(user));
-
-    const result = await getUserFromAuth(ROUTE);
-
-    expect(result.user).toBeNull();
-    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
-    expect(result.credentialsRejected).toBe(true);
-    expect(result.authFailedResponse?.status).toBe(401);
-    expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
-      `Bearer error="invalid_token", ${RESOURCE_METADATA}`
-    );
-  });
-
-  test('a UTS token authenticates', async () => {
-    const user = await insertTestUser();
-    bearer(await utsToken({ sub: user.id }));
-
-    expect((await getUserFromAuth(ROUTE)).user?.id).toBe(user.id);
-  });
-});
-
-describe('kilo-api bearer acceptance: disabled and misconfigured', () => {
-  test('disabled refuses both families with a typed 401 and no metadata', async () => {
-    setMode('disabled');
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-
-    bearer(legacyToken(user));
-    const legacy = await getUserFromAuth(ROUTE);
-    bearer(await utsToken({ sub: user.id }));
-    const uts = await getUserFromAuth(ROUTE);
-
-    for (const result of [legacy, uts]) {
-      expect(result.user).toBeNull();
-      expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
-      expect(result.authFailedResponse?.status).toBe(401);
-      expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
-        'Bearer error="invalid_token"'
-      );
-      expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
-    }
-    expect(mockVerifierState).not.toHaveBeenCalled();
-  });
-
-  test('a mode outside the closed set answers 500 and admits nothing', async () => {
-    setMode('legacy-and-uts ');
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    bearer(legacyToken(user));
-
-    const result = await getUserFromAuth(ROUTE);
-
-    expect(result.user).toBeNull();
-    expect(result.authFailedResponse?.status).toBe(500);
-    expect(result.credentialsRejected).toBe(true);
-    expect(result.utsRefusal).toEqual({ error: 'server_error' });
-  });
-
-  test('a mode outside the closed set leaves routes that did not opt in unchanged', async () => {
-    setMode('both');
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    bearer(legacyToken(user));
-
-    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-  });
-});
-
-describe('requests needing more than one scope, per mode', () => {
+describe('requests needing more than one scope', () => {
   const MIXED: RequiredPermissions = { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES };
 
-  test.each([undefined, 'legacy-only', 'legacy-and-uts'])(
-    'mode %p admits a legacy bearer as before',
-    async mode => {
-      setMode(mode);
-      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-      bearer(legacyToken(user));
-
-      const result = await getUserFromAuth(MIXED);
-
-      expect(result.user?.id).toBe(user.id);
-      expect(result.utsRefusal).toBeUndefined();
-    }
-  );
-
-  test.each(['uts-only', 'disabled'])('%s refuses a legacy bearer with a typed 401', async mode => {
-    setMode(mode);
+  test('admits a legacy bearer as before', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     bearer(legacyToken(user));
 
     const result = await getUserFromAuth(MIXED);
 
-    expect(result.user).toBeNull();
-    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
-    expect(result.authFailedResponse?.status).toBe(401);
-    expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
-    expect(result.authFailedResponse?.headers.get('www-authenticate')).toMatch(
-      /^Bearer error="invalid_token"/
-    );
+    expect(result.user?.id).toBe(user.id);
+    expect(result.utsRefusal).toBeUndefined();
   });
 
-  test.each(['legacy-and-uts', 'uts-only'])('%s refuses a UTS token with 403', async mode => {
-    setMode(mode);
+  test('refuses a UTS token with 403', async () => {
     const user = await insertTestUser();
     bearer(await utsToken({ sub: user.id }));
 
@@ -867,20 +740,15 @@ describe('requests needing more than one scope, per mode', () => {
     expect(result.authFailedResponse?.status).toBe(403);
   });
 
-  test.each(['disabled', 'legacy-only', 'legacy-and-uts', 'uts-only'])(
-    'mode %s leaves a route that did not opt in on the legacy bearer',
-    async mode => {
-      setMode(mode);
-      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-      bearer(legacyToken(user));
+  test('leaves a route that did not opt in on the legacy bearer', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    bearer(legacyToken(user));
 
-      expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-    }
-  );
+    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+  });
 });
 
 describe('a verified UTS token whose account is refused', () => {
-  beforeEach(() => setMode('legacy-and-uts'));
 
   test('a missing account gets a typed 401 with the token challenge', async () => {
     bearer(await utsToken({ sub: crypto.randomUUID() }));
@@ -947,14 +815,12 @@ function captureLogs(): CapturedLogs {
   };
 }
 
-describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)', () => {
+describe('a legacy bearer on an opted-in route (design 9.1)', () => {
   const MIXED: RequiredPermissions = { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES };
   const orgRoute = (organizationId: string): RequiredPermissions => ({
     adminOnly: false,
     uts: { scope: PROFILE_READ, organizationId },
   });
-
-  beforeEach(() => setMode('legacy-and-uts'));
 
   const legacyUser = () => insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
@@ -975,65 +841,41 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
       }
     });
 
-    test('refuses a multi-audience token with a typed 401, a request needing more than one scope included', async () => {
+    test('admits a multi-audience token on an opted-in route and a request needing more than one scope', async () => {
       const user = await legacyUser();
       for (const route of [ROUTE, MIXED]) {
         bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
 
         const result = await getUserFromAuth(route);
 
-        expect(result.user).toBeNull();
-        expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
-        expect(result.credentialsRejected).toBe(true);
-        const response = result.authFailedResponse;
-        expect(response?.status).toBe(401);
-        expect(response?.headers.get('cache-control')).toBe('no-store');
-        expect(response?.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
-        expect(await response?.json()).toEqual({ success: false, error: 'invalid_token' });
+        expect(result.user?.id).toBe(user.id);
+        expect(result.utsRefusal).toBeUndefined();
       }
       expect(mockVerifierState).not.toHaveBeenCalled();
     });
 
-    test.each<[string, string | undefined, RequiredPermissions]>([
-      ['the default mode', undefined, ROUTE],
-      ['legacy-only', 'legacy-only', ROUTE],
-      ['a route that did not opt in', 'legacy-and-uts', { adminOnly: false }],
-    ])('%s still admits a multi-audience token as before', async (_label, mode, route) => {
-      setMode(mode);
+    test.each<[string, RequiredPermissions]>([
+      ['an opted-in route', ROUTE],
+      ['a request needing more than one scope', MIXED],
+      ['a route that did not opt in', { adminOnly: false }],
+    ])('%s keeps the untyped legacy 401 for an audience the policy refuses', async (_label, route) => {
       const user = await legacyUser();
-      bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
+      for (const aud of ['kilo-gateway', ['kilo-api', 'kilo-api']]) {
+        bearer(legacyTokenWithClaims(user, { aud }));
 
-      expect((await getUserFromAuth(route)).user?.id).toBe(user.id);
-    });
+        const result = await getUserFromAuth(route);
 
-    test.each<[string, string | undefined, RequiredPermissions]>([
-      ['the default mode', undefined, ROUTE],
-      ['legacy-only', 'legacy-only', ROUTE],
-      ['a route that did not opt in', 'legacy-and-uts', { adminOnly: false }],
-      ['an opted-in route', 'legacy-and-uts', ROUTE],
-      ['a request needing more than one scope', 'legacy-and-uts', MIXED],
-    ])(
-      '%s keeps the untyped legacy 401 for an audience the policy refuses',
-      async (_label, mode, route) => {
-        setMode(mode);
-        const user = await legacyUser();
-        for (const aud of ['kilo-gateway', ['kilo-api', 'kilo-api']]) {
-          bearer(legacyTokenWithClaims(user, { aud }));
-
-          const result = await getUserFromAuth(route);
-
-          expect(result.user).toBeNull();
-          expect(result.authFailedResponse?.status).toBe(401);
-          expect(result.credentialsRejected).toBe(true);
-          expect(result.utsRefusal).toBeUndefined();
-          expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
-          expect(await result.authFailedResponse?.json()).toEqual({
-            success: false,
-            error: expect.stringMatching(/^Invalid token \(/),
-          });
-        }
+        expect(result.user).toBeNull();
+        expect(result.authFailedResponse?.status).toBe(401);
+        expect(result.credentialsRejected).toBe(true);
+        expect(result.utsRefusal).toBeUndefined();
+        expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+        expect(await result.authFailedResponse?.json()).toEqual({
+          success: false,
+          error: expect.stringMatching(/^Invalid token \(/),
+        });
       }
-    );
+    });
   });
 
   describe('signed organization', () => {
@@ -1058,10 +900,7 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
       expect(result.utsRefusal).toBeUndefined();
     });
 
-    test.each([undefined, 'legacy-only', 'legacy-and-uts'])(
-      'mode %p refuses a token bound to an organization the caller does not belong to',
-      async mode => {
-        setMode(mode);
+    test('refuses a token bound to an organization the caller does not belong to', async () => {
         const user = await legacyUser();
         const owner = await insertTestUser();
         const foreign = await createTestOrganization(`legacy-${crypto.randomUUID()}`, owner.id, 0);
@@ -1073,8 +912,7 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
         expect(result.authFailedResponse?.status).toBe(403);
         expect(result.authorizationRefused).toBe(true);
         expect(result.utsRefusal).toBeUndefined();
-      }
-    );
+    });
 
     test('a UTS token bound to another organization is still refused on the route', async () => {
       const { user, bound, other } = await memberOfTwo();
@@ -1122,10 +960,7 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
       }
     });
 
-    test.each([undefined, 'legacy-only', 'legacy-and-uts'])(
-      'mode %p leaves a bound token on another organization route as before',
-      async mode => {
-        setMode(mode);
+    test('leaves a bound token on another organization route as before', async () => {
         const { user, bound, other } = await memberOfTwo();
         bearer(boundToken(user, bound));
 
@@ -1133,8 +968,7 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
 
         expect(result.user?.id).toBe(user.id);
         expect(result.organizationId).toBe(bound);
-      }
-    );
+    });
   });
 });
 
@@ -1142,7 +976,6 @@ describe('a database failure while a UTS credential is admitted', () => {
   let logs: CapturedLogs;
 
   beforeEach(() => {
-    setMode('legacy-and-uts');
     logs = captureLogs();
   });
 
@@ -1245,7 +1078,6 @@ describe('UTS refusal logs keep their fixed reason and name no account', () => {
   let logs: CapturedLogs;
 
   beforeEach(() => {
-    setMode('legacy-and-uts');
     logs = captureLogs();
   });
 
@@ -1303,7 +1135,6 @@ describe('UTS refusal logs keep their fixed reason and name no account', () => {
 
 describe('feed-token prewarm', () => {
   test('an opted-in UTS access token starts it before verification', async () => {
-    setMode('legacy-and-uts');
     const user = await insertTestUser();
     const verify = jest.spyOn(verifier, 'verify');
     bearer(await utsToken({ sub: user.id }));
@@ -1318,7 +1149,6 @@ describe('feed-token prewarm', () => {
   });
 
   test('a started prewarm grants nothing: verification still refuses', async () => {
-    setMode('legacy-and-uts');
     const user = await insertTestUser();
     bearer(await fixture.foreignToken({ sub: user.id }));
 
@@ -1330,28 +1160,17 @@ describe('feed-token prewarm', () => {
   });
 
   const utsFor = (user: User) => utsToken({ sub: user.id });
-  test.each<
-    [string, string | undefined, (user: User) => Promise<string> | string, RequiredPermissions]
-  >([
-    ['the default mode', undefined, utsFor, ROUTE],
-    ['disabled', 'disabled', utsFor, ROUTE],
-    ['a legacy bearer', 'legacy-and-uts', legacyToken, ROUTE],
-    ['a PAT', 'legacy-and-uts', () => createPatString(), ROUTE],
-    [
-      'a delegated token',
-      'legacy-and-uts',
-      user => utsToken({ sub: user.id, act: { sub: 'kilo-mcp' } }),
-      ROUTE,
-    ],
+  test.each<[string, (user: User) => Promise<string> | string, RequiredPermissions]>([
+    ['a legacy bearer', legacyToken, ROUTE],
+    ['a PAT', () => createPatString(), ROUTE],
+    ['a delegated token', user => utsToken({ sub: user.id, act: { sub: 'kilo-mcp' } }), ROUTE],
     [
       'a request needing more than one scope',
-      'legacy-and-uts',
       utsFor,
       { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES },
     ],
-    ['a route that did not opt in', 'legacy-and-uts', utsFor, { adminOnly: false }],
-  ])('%s starts none', async (_label, mode, token, route) => {
-    setMode(mode);
+    ['a route that did not opt in', utsFor, { adminOnly: false }],
+  ])('%s starts none', async (_label, token, route) => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     bearer(await token(user));
 
@@ -1362,18 +1181,20 @@ describe('feed-token prewarm', () => {
 });
 
 describe('Authorization presence outranks a browser cookie', () => {
-  test.each(['', 'Bearer', 'Basic invalid'])('refuses %j without falling back', async header => {
-    setMode('uts-only');
-    mockHeaders.mockResolvedValue(
-      new Headers({ authorization: header, cookie: 'next-auth.session-token=session' })
-    );
+  test.each(['', 'Bearer', 'Basic invalid'])(
+    'answers %j with the legacy 401 without falling back',
+    async header => {
+      mockHeaders.mockResolvedValue(
+        new Headers({ authorization: header, cookie: 'next-auth.session-token=session' })
+      );
 
-    const result = await getUserFromAuth(ROUTE);
+      const result = await getUserFromAuth(ROUTE);
 
-    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
-    expect(result.authFailedResponse?.status).toBe(401);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
-  });
+      expect(result.utsRefusal).toBeUndefined();
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('an opted-in request without any credential', () => {
@@ -1383,7 +1204,6 @@ describe('an opted-in request without any credential', () => {
   }
 
   test('gets the discovery challenge while UTS tokens are accepted', async () => {
-    setMode('legacy-and-uts');
     anonymous();
 
     const result = await getUserFromAuth(ROUTE);
@@ -1399,16 +1219,10 @@ describe('an opted-in request without any credential', () => {
     expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
   });
 
-  test.each<[string, string | undefined, RequiredPermissions]>([
-    ['the default mode', undefined, ROUTE],
-    ['disabled', 'disabled', ROUTE],
-    ['a mode outside the closed set', 'both', ROUTE],
-    ['a route that did not opt in', 'legacy-and-uts', { adminOnly: false }],
-  ])('%s keeps the plain 401 and builds no verifier', async (_label, mode, route) => {
-    setMode(mode);
+  test('a route that did not opt in keeps the plain 401 and builds no verifier', async () => {
     anonymous();
 
-    const result = await getUserFromAuth(route);
+    const result = await getUserFromAuth({ adminOnly: false });
 
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
@@ -1417,7 +1231,6 @@ describe('an opted-in request without any credential', () => {
   });
 
   test('an unconfigured verifier publishes no challenge', async () => {
-    setMode('legacy-and-uts');
     mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'fixture' });
     anonymous();
 
@@ -1429,7 +1242,6 @@ describe('an opted-in request without any credential', () => {
   });
 
   test('a browser session that could not be checked keeps its retryable 503', async () => {
-    setMode('legacy-and-uts');
     process.env.UTS_BROWSER_SESSIONS = 'on';
     mockReadBrowserSession.mockResolvedValue({
       status: 'unavailable',
@@ -1456,10 +1268,6 @@ describe('an opted-in request without any credential', () => {
 
 describe('the discovery challenge needs a request that presented no session', () => {
   type AuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
-
-  beforeEach(() => {
-    setMode('legacy-and-uts');
-  });
 
   async function expectPlainRefusal(result: AuthResult, error: string): Promise<void> {
     expect(result.user).toBeNull();
@@ -1617,21 +1425,13 @@ describe('the discovery challenge needs a request that presented no session', ()
   });
 });
 
-test('Web refuses PATs even when Gateway PAT acceptance is on', async () => {
-  const originalPatAccept = process.env.UTS_PAT_ACCEPT;
-  setMode('legacy-and-uts');
-  process.env.UTS_PAT_ACCEPT = 'on';
-  try {
-    bearer(createPatString(), { 'x-real-ip': '203.0.113.7' });
-    const result = await getUserFromAuth(ROUTE);
+test('Web refuses PATs', async () => {
+  bearer(createPatString(), { 'x-real-ip': '203.0.113.7' });
+  const result = await getUserFromAuth(ROUTE);
 
-    expect(result.user).toBeNull();
-    expect(result.credentialsRejected).toBe(true);
-    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
-    expect(result.authFailedResponse?.status).toBe(401);
-    expect(mockPrewarm).not.toHaveBeenCalled();
-  } finally {
-    if (originalPatAccept === undefined) delete process.env.UTS_PAT_ACCEPT;
-    else process.env.UTS_PAT_ACCEPT = originalPatAccept;
-  }
+  expect(result.user).toBeNull();
+  expect(result.credentialsRejected).toBe(true);
+  expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
+  expect(result.authFailedResponse?.status).toBe(401);
+  expect(mockPrewarm).not.toHaveBeenCalled();
 });

@@ -11,18 +11,17 @@ const INTERNAL_METADATA_URL = `${METADATA_URL}/internal`;
 import { sessionSyncTestSecrets } from '../sts-secrets';
 
 describe('protected-resource metadata', () => {
-  it('is 404 in the default legacy-only mode', async () => {
-    const { feed } = await createUtsFixture();
+  it('is 404 while the deployment has no UTS feed', async () => {
     const response = await app.request(
       METADATA_URL,
       {},
-      { ...testEnv, ENVIRONMENT: 'development', USER_BEARER_ACCEPT: undefined, UTS_FEED: feed }
+      { ...testEnv, ENVIRONMENT: 'development', UTS_FEED: undefined }
     );
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
-  it('names the resource, the issuer and the exchange scope once UTS is on', async () => {
+  it('names the resource, the issuer and the exchange scope once UTS is configured', async () => {
     const { feed, issuer } = await createUtsFixture();
     const response = await app.request(
       METADATA_URL,

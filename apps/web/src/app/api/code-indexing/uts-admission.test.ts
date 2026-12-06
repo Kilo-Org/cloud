@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
-import { KILO_API_BEARER_ACCEPT_ENV } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
   UTS_FIXTURE_ISSUER,
@@ -156,11 +155,6 @@ beforeEach(async () => {
   );
   for (const list of Object.values(mockStorageCalls)) list.length = 0;
   mockUploaded.clear();
-});
-
-afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
 });
 
 async function token(scope: string, org?: string): Promise<string> {

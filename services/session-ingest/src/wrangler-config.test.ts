@@ -103,7 +103,6 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.vars).toEqual({
       ...VARS,
-      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
       WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://ingest.kilosessions.ai',

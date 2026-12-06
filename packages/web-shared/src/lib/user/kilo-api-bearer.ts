@@ -35,6 +35,8 @@ export type KiloApiUtsRoute = {
   requiresSession?: boolean;
   /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
   benchmarkBotOnly?: true;
+  /** Admit a signed benchmark grant beside a human token on this route. */
+  allowBenchmarkGrant?: true;
   /**
    * The one procedure path a target-bound MCP call token must name. Present only for the
    * exchange-only call scope; the resolver refuses a token whose signed `target` differs.

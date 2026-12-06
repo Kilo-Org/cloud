@@ -144,7 +144,7 @@ describe('CLI websocket authentication rejection', () => {
       new Request(CLI_URL, {
         headers: { Authorization: `Bearer ${token}`, Upgrade: 'websocket' },
       }),
-      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', WORKER_ENV: 'development' }
+      { ...env, WORKER_ENV: 'development' }
     );
 
     expect(response.status).toBe(500);

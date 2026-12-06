@@ -608,53 +608,6 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
   expect(notifySessionRenamed).not.toHaveBeenCalled();
 });
 
-it('closes the legacy rename path in a UTS-only user receiver', async () => {
-  const service = await serviceBearer(RENAME_SCOPE);
-  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
-  const utsOnly = scopedUtsEnv({ USER_BEARER_ACCEPT: 'uts-only' });
-  // The scoped arm still works for its own bearer.
-  expect(
-    (
-      await request(RENAME_PATH, {
-        method: 'POST',
-        mode: 'legacy-and-sts',
-        bearer: utsRenameBearer,
-        env: utsOnly,
-        body,
-        service,
-      })
-    ).status
-  ).toBe(200);
-  // A legacy assertion is refused, with the selector on or off.
-  expect(
-    (
-      await request(RENAME_PATH, {
-        method: 'POST',
-        mode: 'legacy-and-sts',
-        bearer: userBearer,
-        env: utsOnly,
-        body,
-        service,
-      })
-    ).status
-  ).toBe(401);
-  expect(
-    (
-      await request(RENAME_PATH, {
-        method: 'POST',
-        mode: 'legacy-and-sts',
-        bearer: userBearer,
-        env: scopedUtsEnv({
-          SESSION_INGEST_UTS_RENAME_NOTIFY: undefined,
-        }),
-        body,
-        service,
-      })
-    ).status
-  ).toBe(401);
-  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
-  expect(notifySessionRenamed).not.toHaveBeenCalled();
-});
 
 it('grants no access to adjacent routes or to invalidation', async () => {
   const mode = 'legacy-and-sts';

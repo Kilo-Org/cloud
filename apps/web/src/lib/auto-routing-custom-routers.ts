@@ -27,6 +27,7 @@ import {
   type CustomRouterVariantStatus,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   auto_routing_custom_routers,
   type AutoRoutingCustomRouter,
@@ -53,7 +54,10 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_API_AUTO_ROUTING_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
 import {
   ensureOrganizationAccess,
   organizationRestAccessContext,
@@ -121,19 +125,31 @@ function staffRefusalResponse(error: unknown): NextResponse | null {
     : null;
 }
 
+/** The UTS policy one custom-router route accepts beside its legacy bearer path. */
+export type CustomRouterUtsAuth = 'read' | 'write';
+
 /** A staff refusal is the shared guard's response, returned verbatim. */
 async function resolveRequestContext(
   request: NextRequest,
-  allowBenchmarkBot: boolean
+  utsAuth: CustomRouterUtsAuth | null
 ): Promise<CustomRouterRequestContext | NextResponse> {
   const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
+  const utsOrganizationId =
+    queryOrganizationId ?? request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
   const auth = await getUserFromAuth({
     adminOnly: false,
-    ...(allowBenchmarkBot && {
+    ...(utsAuth === 'read' && {
       uts: {
         scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
-        organizationId: queryOrganizationId ?? undefined,
-        benchmarkBotOnly: true,
+        organizationId: utsOrganizationId,
+        // The benchmark CLI reads the same list with its signed read grant.
+        allowBenchmarkGrant: true,
+      },
+    }),
+    ...(utsAuth === 'write' && {
+      uts: {
+        scope: KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+        organizationId: utsOrganizationId,
       },
     }),
   });
@@ -196,10 +212,10 @@ async function resolveRequestContext(
 export async function handleCustomRouterRequest(
   request: NextRequest,
   handler: (context: CustomRouterRequestContext) => Promise<NextResponse>,
-  allowBenchmarkBot = false
+  utsAuth: CustomRouterUtsAuth | null = null
 ): Promise<NextResponse> {
   try {
-    const context = await resolveRequestContext(request, allowBenchmarkBot);
+    const context = await resolveRequestContext(request, utsAuth);
     if (context instanceof NextResponse) return context;
     return await handler(context);
   } catch (error) {

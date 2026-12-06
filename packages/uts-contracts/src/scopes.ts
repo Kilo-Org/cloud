@@ -346,6 +346,8 @@ export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read
 export const KILO_API_WATCH_CATALOG_SCOPE = 'kilo-api:bouncer-watch-catalog.read';
 /** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
 export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
+/** The web app's custom-router REST writes, including client entries. */
+export const KILO_API_AUTO_ROUTING_WRITE_SCOPE = 'kilo-api:auto-routing.write';
 
 /**
  * The account-wide live instance roster of `kilo remote` (the web and native instance picker).
@@ -621,7 +623,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: 'any',
   }),
-  'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
+  [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),
   'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
@@ -1210,8 +1212,8 @@ export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
-  // Managed code indexing: the receiver admits each exact operation scope only under
-  // KILO_API_BEARER_ACCEPT, and binds the signed org before any index read or write.
+  // Managed code indexing: the receiver verifies each exact operation scope and binds the
+  // signed org before any index read or write.
   'kilo-api:indexing.enabled',
   'kilo-api:indexing.manifest',
   'kilo-api:indexing.search',

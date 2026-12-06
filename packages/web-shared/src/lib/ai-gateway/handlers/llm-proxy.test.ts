@@ -1280,14 +1280,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
 
         await runWithDualMode(
           async () => {
-            expect((await infer()).status).toBe(403);
-            expect(live).not.toHaveBeenCalled();
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
-        );
-
-        await runWithDualMode(
-          async () => {
             mockedGetProvider.mockResolvedValue(
               providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
             );
@@ -1330,8 +1322,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             live.mockResolvedValue(null);
             expect((await infer()).status).toBe(503);
             expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+          }
         );
       }
     );
@@ -1399,13 +1390,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
 
         await runWithDualMode(
           async () => {
-            expect((await infer()).status).toBe(403);
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
-        );
-
-        await runWithDualMode(
-          async () => {
             mockedGetProvider.mockResolvedValue(
               providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
             );
@@ -1433,8 +1417,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
               organizationId: organizationId ?? undefined,
               is_free: false,
             });
-          },
-          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+          }
         );
       }
     );
@@ -1469,8 +1452,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             .mock.calls.map(([, key]) => key);
           expect(chargedKeys).toEqual(['anon:127.0.0.1']);
           expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        }
       );
     });
 
@@ -1518,8 +1500,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           } finally {
             capped.mockReset().mockResolvedValue(false);
           }
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        }
       );
     });
 
@@ -1575,8 +1556,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
             expect.objectContaining({ keepAliveUntilFirstByte: true })
           );
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        }
       );
     });
 
@@ -1647,8 +1627,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             kiloUserId: user.id,
             organizationId,
           });
-        },
-        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        }
       );
     });
 

@@ -363,8 +363,7 @@ function upload(
   id: string,
   bearer: string,
   ingestMode: string | null = 'legacy-and-uts',
-  items: unknown[] = [diffItem],
-  userBearerMode = 'legacy-and-uts'
+  items: unknown[] = [diffItem]
 ) {
   const body = JSON.stringify({ data: items });
   return request(
@@ -2338,7 +2337,7 @@ describe('Session Ingest user bearer boundaries', () => {
 
     const scoped = await upload(id, writeBearer, 'legacy-and-uts', items);
     const legacyOff = await upload(id, legacyBearer, null, items);
-    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items, 'uts-only');
+    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items);
     expect(scoped.status).toBe(200);
     expect(legacyOff.status).toBe(200);
     expect(legacyDual.status).toBe(200);
@@ -2436,7 +2435,7 @@ describe('Session Ingest user bearer boundaries', () => {
           '/api/user/web?ticket=object.secret',
           readBearer,
           webUpgrade,
-          makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' })
+          makeEnv()
         )
       ).status
     ).toBe(204);

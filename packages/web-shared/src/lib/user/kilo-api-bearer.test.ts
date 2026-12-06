@@ -1,6 +1,5 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createPatString } from '@kilocode/verify';
-import { kiloApiBearerAcceptance } from './kilo-api-bearer';
 import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
@@ -10,26 +9,7 @@ function compact(header: Record<string, unknown>, payload: unknown = { sub: 'use
 
 const ACCESS_TOKEN_HEADER = { alg: 'EdDSA', typ: 'at+jwt', kid: 'k' };
 
-describe('kiloApiBearerAcceptance', () => {
-  test.each([
-    [undefined, { legacy: true, singleLegacyAudience: false, uts: false }],
-    ['', { legacy: true, singleLegacyAudience: false, uts: false }],
-    ['disabled', { legacy: false, singleLegacyAudience: false, uts: false }],
-    ['legacy-only', { legacy: true, singleLegacyAudience: false, uts: false }],
-    ['legacy-and-uts', { legacy: true, singleLegacyAudience: true, uts: true }],
-    ['legacy-and-uts-additive', { legacy: true, singleLegacyAudience: false, uts: true }],
-    ['uts-only', { legacy: false, singleLegacyAudience: false, uts: true }],
-  ])('%p admits %p', (value, expected) => {
-    expect(kiloApiBearerAcceptance(value)).toEqual(expected);
-  });
-
-  test.each(['dual', 'LEGACY-ONLY', ' legacy-only', 'toString', '__proto__'])(
-    '%p is outside the closed set',
-    value => {
-      expect(kiloApiBearerAcceptance(value)).toBeNull();
-    }
-  );
-
+describe('the kilo-api bearer policy', () => {
   test('the policy module loads no verifier, feed or STS client code', async () => {
     await jest.isolateModulesAsync(async () => {
       // The scope table itself now lives in `@kilocode/uts-contracts`, a plain contract module,
@@ -45,11 +25,10 @@ describe('kiloApiBearerAcceptance', () => {
         });
       }
       const policy = await import('./kilo-api-bearer');
-      expect(policy.kiloApiBearerAcceptance(undefined)).toEqual({
-        legacy: true,
-        singleLegacyAudience: false,
-        uts: false,
-      });
+      expect(policy.KILO_API_RESOURCE_METADATA_PATH).toBe(
+        '/.well-known/oauth-protected-resource'
+      );
+      expect(policy.KILO_API_UTS_SCOPES.profileRead).toBe('kilo-api:profile.read');
     });
   });
 });

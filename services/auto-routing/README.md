@@ -159,15 +159,11 @@ live role decides what they may do. Decisions use the request's payer; evals req
 editor and charge the router's owner. Legacy tokens keep their pepper and signed-organization
 checks, including the signed claim's precedence over the header.
 
-`USER_BEARER_ACCEPT` is independent of the internal STS receiver. Unset or `legacy-only`
-preserves the existing Kilo bearer path with no UTS feed reads. `legacy-and-uts` admits either
-family without fallback. `uts-only` refuses legacy; `disabled` refuses both.
-
-Before enabling dual acceptance, release the UTS mint with these scope entries, grant
-`auto-routing` access to the production feed reader, and bind `UTS_FEED` to `uts-feed` at
-`FeedReader` with `props.caller: auto-routing`. Set `WORKER_ENV=production` on the deployed Worker
-(`development` for a loopback fixture). If STS is also enabled, use matching resource origins for
-both families. Release a CLI that specifically requests and sends the token for each operation
-before retiring legacy user credentials. Rolling the Worker back to `legacy-only` needs no
-change to STS. This receiver change does not grant feed access, add a binding or flip either
-switch.
+The receiver accepts both bearer families in code, with no selector to narrow, widen or
+disable acceptance: a legacy token keeps its Kilo bearer path and a UTS bearer is verified
+against the feed. Release the UTS mint with these scope entries, grant `auto-routing` access to
+the production feed reader, and bind `UTS_FEED` to `uts-feed` at `FeedReader` with
+`props.caller: auto-routing`. Set `WORKER_ENV=production` on the deployed Worker (`development`
+for a loopback fixture). If STS is also enabled, use matching resource origins for both families.
+Release a CLI that specifically requests and sends the token for each operation before retiring
+legacy user credentials.

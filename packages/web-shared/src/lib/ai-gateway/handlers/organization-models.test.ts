@@ -194,25 +194,18 @@ describe('GET /api/organizations/[id]/models', () => {
     expect(listAvailableModels).not.toHaveBeenCalled();
   });
 
-  test('a runtime credential cannot use the legacy catalog when the selector is off', async () => {
-    const selector = jest.replaceProperty(process, 'env', {
-      ...process.env,
-    });
-    try {
-      const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');
-      const payload = Buffer.from(
-        JSON.stringify({ scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE })
-      ).toString('base64url');
-      const response = await handleOrganizationModelsRequest(
-        request({ authorization: `Bearer ${header}.${payload}.signature` }),
-        { params: Promise.resolve({ id: 'org-1' }) }
-      );
-      expect(response.status).toBe(404);
-      expect(response.headers.get('cache-control')).toBe('private, no-store');
-      expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
-    } finally {
-      selector.restore();
-    }
+  test('a runtime credential cannot use the legacy catalog', async () => {
+    const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({ scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE })
+    ).toString('base64url');
+    const response = await handleOrganizationModelsRequest(
+      request({ authorization: `Bearer ${header}.${payload}.signature` }),
+      { params: Promise.resolve({ id: 'org-1' }) }
+    );
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
   });
 
   test('an unverified CI bot credential is refused and never falls through to the legacy catalog', async () => {

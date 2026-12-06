@@ -147,7 +147,6 @@ type FixtureEnv = {
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
-  GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFixture['feed'];
 };
@@ -546,7 +545,6 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   const token = await uts.mint(claims);
   const browserMint = jest.fn(async () => ({ kind: 'ok', value: token }));
   mockDestination = 'http://localhost:8802';
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
   mockBrowserSetup.mockReturnValue({
@@ -652,7 +650,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
     value: { token, sessionDeadline: now + 3600 },
   }));
   mockDestination = 'http://localhost:8802';
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
   mockBrowserSetup.mockReturnValue({
@@ -711,10 +708,9 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   expect(await send(await withProof({ ...claims, sid: undefined }))).not.toBe(200);
   expect(await send(await withProof({ ...claims, scope: disconnectScope }))).not.toBe(200);
   expect(await send(captured, bbList, '{}')).toBe(400);
-  env.USER_BEARER_ACCEPT = undefined;
-  expect(await send(captured)).toBe(401);
-  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
-  expect(mockList).not.toHaveBeenCalled();
+  mockList.mockClear();
+  expect(await send(captured)).toBe(200);
+  expect(mockList).toHaveBeenCalledTimes(1);
 
   // The proof bound is strict: a live proof just under 2048 characters lists, and a value of
   // exactly 2048 characters is refused before the gate. Base64url cannot produce every length, so
@@ -953,7 +949,6 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   const grant = crypto.randomUUID();
   const mintCredential = 'fixture-workflow-mint-sts-token';
   mockDestination = 'http://localhost:8802';
-  env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
   env.WORKER_ENV = uts.environment;
   env.UTS_FEED = uts.feed;
   mockServingEnvironment = uts.environment;
@@ -1063,10 +1058,9 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   expect(mockGitHub).toHaveBeenCalledTimes(2);
 });
 
-it('keeps the GitHub credential request off grants while the selector is unset', async () => {
+it('keeps a not-connected GitHub credential off grants and provider mints', async () => {
   process.env[senderFlag] = 'sts';
   const { env, sent } = await fixture('legacy-and-sts');
-  env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
   mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
   await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
     status: 'disconnected',

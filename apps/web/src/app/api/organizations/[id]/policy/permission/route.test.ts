@@ -49,7 +49,6 @@ import {
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
-import { PERMISSION_POLICY_UTS_AUTH_ENV } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { and, eq, inArray } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { createHmac } from 'node:crypto';
@@ -191,8 +190,6 @@ describe('organization permission policy with UTS', () => {
   const scope = 'kilo-api:permission-policy.read';
   const revokedSession = 'revoked-policy-session';
   let fixture: Awaited<ReturnType<typeof createUtsFixture>>;
-  let originalMode: string | undefined;
-  let originalPolicyGate: string | undefined;
 
   beforeAll(async () => {
     fixture = await createUtsFixture([], (audience, requestedScope) => {
@@ -202,8 +199,6 @@ describe('organization permission policy with UTS', () => {
   });
 
   beforeEach(() => {
-    originalMode = process.env.KILO_API_BEARER_ACCEPT;
-    process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts-additive';
     const list = emptyRevocationList();
     list.revoked_sids.push(revokedSession);
     mockVerifierState.mockReturnValue({
@@ -216,10 +211,6 @@ describe('organization permission policy with UTS', () => {
   });
 
   afterEach(() => {
-    if (originalMode === undefined) delete process.env.KILO_API_BEARER_ACCEPT;
-    else process.env.KILO_API_BEARER_ACCEPT = originalMode;
-    if (originalPolicyGate === undefined) delete process.env[PERMISSION_POLICY_UTS_AUTH_ENV];
-    else process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = originalPolicyGate;
     mockVerifierState.mockReset();
   });
 
@@ -233,34 +224,29 @@ describe('organization permission policy with UTS', () => {
     });
   }
 
-  test('keeps UTS off and the legacy bearer working until the route is enabled', async () => {
+  test('admits a UTS token and the legacy bearer, and advertises the scope', async () => {
     const token = await tokenFor();
-    expect((await request({ token })).status).toBe(401);
-    expect((await request({ token: await accountToken(member) })).status).toBe(200);
-    expect(mockVerifierState).not.toHaveBeenCalled();
-    const anonymousWhileOff = await request();
-    expect(anonymousWhileOff.status).toBe(401);
-    expect(anonymousWhileOff.headers.get('WWW-Authenticate')).toBeNull();
-    expect((await (await getResourceMetadata()).json()).scopes_supported).not.toContain(scope);
-
     expect((await request({ token })).status).toBe(200);
+    expect((await request({ token: await accountToken(member) })).status).toBe(200);
+    expect(mockVerifierState).toHaveBeenCalled();
+    const anonymous = await request();
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get('WWW-Authenticate')).toBe(
+      `Bearer resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
+    );
     expect((await (await getResourceMetadata()).json()).scopes_supported).toContain(scope);
   });
 
-  test.each(['legacy-and-uts-additive', 'legacy-and-uts', 'uts-only'])(
-    'advertises UTS only to requests without credentials in %s mode',
-    async mode => {
-      process.env.KILO_API_BEARER_ACCEPT = mode;
-      const discovery = await request();
-      expect(discovery.status).toBe(401);
-      expect(discovery.headers.get('WWW-Authenticate')).toBe(
-        `Bearer resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
-      );
-      const refused = await request({ token: await tokenFor({ sid: revokedSession }) });
-      expect(refused.status).toBe(401);
-      expect(refused.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
-    }
-  );
+  test('advertises UTS to requests without credentials and refuses a revoked session', async () => {
+    const discovery = await request();
+    expect(discovery.status).toBe(401);
+    expect(discovery.headers.get('WWW-Authenticate')).toBe(
+      `Bearer resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
+    );
+    const refused = await request({ token: await tokenFor({ sid: revokedSession }) });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+  });
 
   test('returns the same OS-specific representation and conditional response as the legacy bearer', async () => {
     await setAllowlist();

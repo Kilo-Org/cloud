@@ -1685,7 +1685,12 @@ async function resolveKiloApiBearer(
   const benchmarkGrant =
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
     (claims.req !== undefined || claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(claims) : benchmarkGrant) {
+  if (
+    uts.benchmarkBotOnly
+      ? !isBenchmarkBotGrant(claims)
+      : benchmarkGrant &&
+        (uts.allowBenchmarkGrant !== true || !isBenchmarkBotGrant(claims))
+  ) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only

@@ -84,7 +84,6 @@ beforeAll(async () => {
 
 type EnvOverrides = {
   environment?: 'production' | 'development';
-  mode?: string;
   feed?: UtsFixture['feed'] | null;
   sts?: boolean;
 };
@@ -95,7 +94,6 @@ function bindings(overrides: EnvOverrides = {}): HonoContext['Bindings'] {
   const feed = overrides.feed === undefined ? fixture.feed : overrides.feed;
   return {
     ENVIRONMENT: environment,
-    ...('mode' in overrides ? { USER_BEARER_ACCEPT: overrides.mode } : {}),
     ...(feed === null ? {} : { UTS_FEED: feed }),
     NEXTAUTH_SECRET: { get: async () => 'legacy-signing-secret' },
     HYPERDRIVE: { connectionString: 'postgres://hyperdrive-connection' },
@@ -198,10 +196,7 @@ describe('the user routes with UTS off', () => {
     const response = await call(
       await token(dev),
       '/attributions/whoami',
-      bindings({
-        mode: 'legacy-and-uts',
-        feed: null,
-      })
+      bindings({ feed: null })
     );
 
     expect(response.status).toBe(500);
@@ -212,7 +207,7 @@ describe('the user routes with UTS off', () => {
 });
 
 describe('the track route with UTS on', () => {
-  const utsEnv = () => bindings({ mode: 'legacy-and-uts' });
+  const utsEnv = () => bindings();
 
   it('refuses a read token with the write scope challenge', async () => {
     const before = feedReads(dev);
@@ -280,7 +275,7 @@ describe('the protected-resource metadata document', () => {
   };
 
   it('keeps the STS document byte-identical while UTS is off', async () => {
-    const env = bindings({ environment: 'production', sts: true });
+    const env = bindings({ environment: 'production', sts: true, feed: null });
     const response = await fetchMetadata(env, adminReceiver.metadataPath);
     const sts = adminReceiver.protectedResourceMetadata(adminReceiverEnv(env));
 
@@ -290,7 +285,7 @@ describe('the protected-resource metadata document', () => {
 
   it('serves the UTS document alone while STS is off', async () => {
     const response = await fetchMetadata(
-      bindings({ environment: 'production', mode: 'legacy-and-uts' }),
+      bindings({ environment: 'production' }),
       adminReceiver.metadataPath
     );
 
@@ -304,7 +299,7 @@ describe('the protected-resource metadata document', () => {
   });
 
   it('serves one document naming both families on the shared resource', async () => {
-    const env = bindings({ environment: 'production', mode: 'legacy-and-uts', sts: true });
+    const env = bindings({ environment: 'production', sts: true });
     const response = await fetchMetadata(env, adminReceiver.metadataPath);
     const body = (await response.json()) as {
       resource: string;
@@ -325,7 +320,7 @@ describe('the protected-resource metadata document', () => {
   });
 
   it('answers the path with the Worker 404 when neither family is configured', async () => {
-    const response = await fetchMetadata(bindings(), adminReceiver.metadataPath);
+    const response = await fetchMetadata(bindings({ feed: null }), adminReceiver.metadataPath);
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ success: false, error: 'Not found' });
@@ -333,10 +328,10 @@ describe('the protected-resource metadata document', () => {
 
   it('serves a document that describes UTS at the URL its own challenge advertises', async () => {
     for (const config of [
-      { label: 'UTS only', env: bindings({ environment: 'production', mode: 'legacy-and-uts' }) },
+      { label: 'UTS only', env: bindings({ environment: 'production' }) },
       {
         label: 'both families',
-        env: bindings({ environment: 'production', mode: 'legacy-and-uts', sts: true }),
+        env: bindings({ environment: 'production', sts: true }),
       },
     ]) {
       // A token minted for the sibling scope is refused with a challenge naming the document.

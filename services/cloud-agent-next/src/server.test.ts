@@ -2350,28 +2350,19 @@ describe('server runtime credential proxy', () => {
 });
 
 describe('server /kilo facade route', () => {
-  it.each([
-    ['legacy-only', 200],
-    ['legacy-and-uts', 200],
-    ['uts-only', 401],
-    ['disabled', 401],
-  ] as const)(
-    'applies %s to a valid legacy bearer before facade dispatch',
-    async (mode, status) => {
-      const env = createEnv();
-      env.USER_BEARER_ACCEPT = mode;
-      const facadeFetch = vi.fn(async () => new Response('[]'));
-      env.USER_KILO_FACADE.get.mockReturnValue({ fetch: facadeFetch });
-      const response = await fetchWorker(
-        new Request('http://worker.test/kilo/session', {
-          headers: { Authorization: `Bearer ${signKiloToken('usr_facade')}` },
-        }),
-        env
-      );
-      expect(response.status).toBe(status);
-      expect(facadeFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
-    }
-  );
+  it('admits a valid legacy bearer before facade dispatch', async () => {
+    const env = createEnv();
+    const facadeFetch = vi.fn(async () => new Response('[]'));
+    env.USER_KILO_FACADE.get.mockReturnValue({ fetch: facadeFetch });
+    const response = await fetchWorker(
+      new Request('http://worker.test/kilo/session', {
+        headers: { Authorization: `Bearer ${signKiloToken('usr_facade')}` },
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    expect(facadeFetch).toHaveBeenCalledTimes(1);
+  });
 
   for (const path of ['/kilo', '/kilo/event', '/kilo/cloud-agent/event']) {
     it(`returns 401 before facade dispatch when auth is missing for ${path}`, async () => {

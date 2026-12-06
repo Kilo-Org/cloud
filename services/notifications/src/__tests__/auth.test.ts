@@ -293,7 +293,6 @@ describe('UTS bearer on the badge routes', () => {
   async function utsRequest(
     token: string | null,
     {
-      mode = 'legacy-and-uts',
       method = 'GET',
       path = '/v1/badges',
       feed = undefined as unknown,
@@ -351,12 +350,6 @@ describe('UTS bearer on the badge routes', () => {
     expect(read.downstreamCalls).toBe(0);
   });
 
-  it('leaves a UTS token to the legacy verifier, which refuses it, in legacy-only mode', async () => {
-    const { response, downstreamCalls } = await utsRequest(await mint(), { mode: 'legacy-only' });
-    expect(response.status).toBe(401);
-    expect(downstreamCalls).toBe(0);
-  });
-
   // A feed binding that fails the test on any use: a missing bearer must reach no feed.
   const untouchableFeed = () => {
     const touched = vi.fn();
@@ -391,36 +384,13 @@ describe('UTS bearer on the badge routes', () => {
     }
   );
 
-  it('answers a missing bearer in uts-only with the gate challenge, reading no feed or database', async () => {
-    const { feed, touched } = untouchableFeed();
-    const { response } = await utsRequest(null, { mode: 'uts-only', feed });
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe(METADATA_CHALLENGE);
-    expect(touched).not.toHaveBeenCalled();
-    expect(dbState.lookupCount).toBe(0);
-  });
-
-  it.each([
-    ['unset', { USER_BEARER_ACCEPT: undefined }],
-    ['legacy-only', { USER_BEARER_ACCEPT: 'legacy-only' }],
-  ])('keeps the exact legacy missing-bearer 401 when the mode is %s', async (_name, env) => {
-    const { feed, touched } = untouchableFeed();
-    // `env` overrides the mode, since an `undefined` option would take the default.
-    const { response } = await utsRequest(null, { feed, env });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ error: 'Unauthorized' });
-    expect(response.headers.get('www-authenticate')).toBeNull();
-    expect(touched).not.toHaveBeenCalled();
-    expect(dbState.lookupCount).toBe(0);
-  });
-
-  it('names no metadata on a missing bearer while legacy-and-uts has no feed binding', async () => {
+  it('names no metadata on a missing bearer while the deployment has no feed binding', async () => {
     const { response } = await utsRequest(null, { env: { UTS_FEED: undefined } });
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toBeNull();
   });
 
-  it('keeps the closed-stage refusal with no signer and no mode, before any database read', async () => {
+  it('keeps the closed-stage refusal with no signer and no UTS configuration, before any database read', async () => {
     for (const token of [null, await mint()]) {
       const { response, downstreamCalls } = await utsRequest(token, {
         env: {
@@ -437,17 +407,8 @@ describe('UTS bearer on the badge routes', () => {
     }
   });
 
-  it('refuses a legacy token in uts-only mode before the database', async () => {
-    const legacy = await signToken({ audience: NOTIFICATIONS_AUDIENCE, env: 'development' });
-    const { response, downstreamCalls } = await utsRequest(legacy, { mode: 'uts-only' });
-    expect(response.status).toBe(401);
-    expect(dbState.lookupCount).toBe(0);
-    expect(downstreamCalls).toBe(0);
-  });
-
-  it('refuses a request with no registered UTS route in uts-only mode', async () => {
+  it('refuses a UTS token on a path with no registered UTS route', async () => {
     const { response, downstreamCalls } = await utsRequest(await mint(), {
-      mode: 'uts-only',
       path: '/v1/other',
     });
     expect(response.status).toBe(401);
@@ -455,7 +416,7 @@ describe('UTS bearer on the badge routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
-  it('still admits a legacy token in legacy-and-uts mode', async () => {
+  it('admits a legacy token', async () => {
     const legacy = await signToken({ audience: NOTIFICATIONS_AUDIENCE, env: 'development' });
     const { response } = await utsRequest(legacy);
     expect(response.status).toBe(200);
@@ -489,8 +450,8 @@ describe('UTS bearer on the badge routes', () => {
     expect(response.headers.get('retry-after')).toBe('5');
   });
 
-  it('serves no protected-resource metadata while UTS is off', () => {
-    const env = { mode: undefined, environment: 'production', feed: undefined };
+  it('serves no protected-resource metadata while UTS is unconfigured', () => {
+    const env = { environment: 'production', feed: undefined };
     expect(notificationsUserGate.metadata(env).status).toBe(404);
   });
 });

@@ -144,7 +144,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
-  KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -243,8 +242,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
   delete process.env.UTS_BROWSER_SESSIONS;
 });
 
@@ -1447,7 +1444,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     ]);
   });
 
-  test('uts-only refuses a legacy bearer on a model preference procedure', async () => {
+  test('admits a legacy bearer on a model preference procedure', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(
@@ -1455,14 +1452,11 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
     );
 
-    expect(response.status).toBe(401);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('www-authenticate')).toBe(
-      `Bearer error="invalid_token", resource_metadata="${METADATA_URL}"`
-    );
+    expect(response.status).toBe(200);
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
-  test('legacy-only refuses a UTS bearer on a model preference procedure', async () => {
+  test('verifies a UTS bearer on a model preference procedure', async () => {
     const user = await insertTestUser();
 
     const response = await trpcBatch(
@@ -1470,8 +1464,8 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
     );
 
-    expect(response.status).toBe(401);
-    expect(mockVerifierState).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(mockVerifierState).toHaveBeenCalled();
   });
 
   describe('under the registered scope policy', () => {
@@ -1620,12 +1614,8 @@ describe('/api/trpc without any credential', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
-  test.each([
-    ['the default mode', 'legacy-only', 'user.getMe'],
-    ['a procedure that did not opt in', 'legacy-and-uts', 'user.getProfileLinks'],
-  ])('%s keeps the 401 without a challenge', async (_label, mode, path) => {
-
-    const response = await trpcBatch([path], null);
+  test('a procedure that did not opt in keeps the 401 without a challenge', async () => {
+    const response = await trpcBatch(['user.getProfileLinks'], null);
 
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toBeNull();
@@ -1638,7 +1628,7 @@ describe('/api/trpc with a legacy token', () => {
     return await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
   }
 
-  test('a batch under two scopes runs as before while the mode admits legacy', async () => {
+  test('a batch under two scopes runs on the legacy bearer', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(['user.getMe', 'organizations.list'], await legacyToken(user));
@@ -1659,21 +1649,19 @@ describe('/api/trpc with a legacy token', () => {
     expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
-  test('uts-only refuses a batch under two scopes with a typed 401, no sign-out', async () => {
+  test('a batch under two scopes keeps the legacy bearer, with no bearer refusal', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(['user.getMe', 'organizations.list'], await legacyToken(user));
 
-    expect(response.status).toBe(401);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('www-authenticate')).toBe(
-      `Bearer error="invalid_token", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
-    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('www-authenticate')).toBeNull();
     const items = (await response.json()) as BatchItem[];
-    expect(items.map(item => item.error?.data?.authRequired)).toEqual([undefined, undefined]);
+    expect(items.map(item => item.error)).toEqual([undefined, undefined]);
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
-  test('uts-only leaves a batch of unlisted procedures on the legacy bearer', async () => {
+  test('leaves a batch of unlisted procedures on the legacy bearer', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
     const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
@@ -1835,25 +1823,11 @@ describe('Kilo API protected-resource metadata', () => {
     await expect(response.json()).resolves.toEqual({
       resource: UTS_FIXTURE_RESOURCE,
       authorization_servers: [UTS_FIXTURE_ISSUER],
-      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
-        scope => scope !== KILO_API_UTS_SCOPES.permissionPolicyRead
-      ),
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES),
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo API',
     });
   });
-
-  test.each(['legacy-only', 'disabled', 'unknown'])(
-    'mode %s does not publish metadata',
-    async mode => {
-
-      const response = await resourceMetadata();
-
-      expect(response.status).toBe(404);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(mockVerifierState).not.toHaveBeenCalled();
-    }
-  );
 
   test('does not publish metadata for an unavailable verifier configuration', async () => {
     mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'fixture configuration' });
@@ -2142,13 +2116,7 @@ describe('a legacy token with an audience the route does not accept', () => {
 
   const legacyUser = () => insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-  describe.each([
-    ['the default mode', 'legacy-only'],
-    ['legacy-and-uts', 'legacy-and-uts'],
-  ])('%s', (_mode, mode) => {
-    beforeEach(() => {
-    });
-
+  describe('a legacy audience refusal keeps the sign-in contract', () => {
     // The JSONL half of this contract is a stream-level 200 with a per-call 401, so its stock
     // client proof lives in `route.uts-jsonl-client.test.ts`; the plain batch stays a real 401.
     test('JSON: a wrong audience keeps the sign-in refusal, never a bearer refusal', async () => {

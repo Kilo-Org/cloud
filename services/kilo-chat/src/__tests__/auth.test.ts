@@ -296,9 +296,7 @@ describe('UTS bearer on the chat routes', () => {
 
   async function utsRequest(
     token: string,
-    options: { mode?: string; feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {
-      mode: 'legacy-and-uts',
-    }
+    options: { feed?: Env['UTS_FEED'] | null; workerEnv?: string } = {}
   ) {
     const feed = options.feed === undefined ? (await fixture).feed : options.feed;
     let downstreamCalls = 0;
@@ -334,12 +332,11 @@ describe('UTS bearer on the chat routes', () => {
   const mint = async (claims: Partial<FixtureClaims> = {}) =>
     (await fixture).mint({ ...chatClaims, ...claims });
 
-  it('keeps the unset mode legacy-only without touching the feed', async () => {
+  it('admits a legacy token without touching the feed', async () => {
     const { calls } = await fixture;
     const before = { ...calls };
     const legacy = await signToken({ audience: KILO_CHAT_AUDIENCE, env: 'development' });
     expect((await utsRequest(legacy, {})).response.status).toBe(200);
-    expect((await utsRequest(await mint(), {})).response.status).toBe(401);
     expect(calls).toEqual(before);
     expect(dbState.lookupCount).toBe(1);
   });
@@ -454,8 +451,8 @@ describe('UTS bearer on the chat routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
-  it('refuses a UTS token without a feed binding and leaves dual-mode legacy usable', async () => {
-    const options = { mode: 'legacy-and-uts', feed: null };
+  it('refuses a UTS token without a feed binding and leaves legacy usable', async () => {
+    const options = { feed: null };
     const { response, downstreamCalls } = await utsRequest(await mint(), options);
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -475,7 +472,6 @@ describe('UTS bearer on the chat routes', () => {
       stale.feed.head(),
     ]).finally(() => clock.mockRestore());
     const { response, downstreamCalls } = await utsRequest(await stale.mint(chatClaims), {
-      mode: 'legacy-and-uts',
       workerEnv: 'production',
       feed: { ...stale.feed, bootstrap: async () => bootstrap, head: async () => head },
     });
@@ -605,15 +601,5 @@ describe('UTS bearer on the chat routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');
     expect(downstreamCalls).toBe(0);
-  });
-
-  it('refuses every bearer in disabled mode', async () => {
-    const { response } = await utsRequest(await mint(), { mode: 'disabled' });
-    expect(response.status).toBe(401);
-  });
-
-  it('answers 500 for a mode outside the closed set', async () => {
-    const { response } = await utsRequest(await mint(), { mode: 'on' });
-    expect(response.status).toBe(500);
   });
 });

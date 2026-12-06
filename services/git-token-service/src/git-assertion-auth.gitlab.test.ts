@@ -95,18 +95,17 @@ function workflowToken(overrides: Partial<FixtureClaims> = {}): Promise<string> 
   });
 }
 
-function env(mode?: string): GitAssertionEnv {
+function env(): GitAssertionEnv {
   return {
     INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
     STS_ENVIRONMENT: 'staging',
     STS_RESOURCE_ORIGIN: ORIGIN,
     WORKER_ENV: 'development',
     UTS_FEED: uts.feed,
-    GITLAB_CREDENTIALS_BEARER_ACCEPT: mode,
   };
 }
 
-async function admit(assertion: string, mode?: string) {
+async function admit(assertion: string) {
   const request = new Request(`${ORIGIN}${PATH}`, {
     method: 'POST',
     headers: {
@@ -116,20 +115,12 @@ async function admit(assertion: string, mode?: string) {
     },
     body: JSON.stringify({ credential: 'project-exact', integrationId: GRANT_ID, projectId: '42' }),
   });
-  return admitGitAssertion(request, env(mode), PATH);
+  return admitGitAssertion(request, env(), PATH);
 }
 
 describe('GitLab credential reads with a git-forge workflow token', () => {
-  it.each([undefined, 'legacy-only'])(
-    'refuses the workflow token while the mode is %j',
-    async mode => {
-      const admission = await admit(await workflowToken(), mode);
-      expect(admission.kind).toBe('refused');
-    }
-  );
-
   it('admits the workflow token with its grant, subject and tenant', async () => {
-    const admission = await admit(await workflowToken({ org: ORG_ID }), 'legacy-and-uts');
+    const admission = await admit(await workflowToken({ org: ORG_ID }));
     expect(admission).toMatchObject({
       kind: 'uts',
       actor: { kiloUserId: 'user-1', organizationId: ORG_ID },
@@ -138,7 +129,7 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
   });
 
   it('admits a personal workflow token without an organization', async () => {
-    const admission = await admit(await workflowToken(), 'uts-only');
+    const admission = await admit(await workflowToken());
     expect(admission).toMatchObject({ kind: 'uts', actor: { kiloUserId: 'user-1' } });
     expect(admission.kind === 'uts' && admission.actor.organizationId).toBeUndefined();
   });
@@ -158,7 +149,7 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
     ['a missing grant', { sid: undefined }],
     ['a token minted for another client', { client_id: 'kilo-cli' }],
   ])('refuses %s', async (_name, overrides) => {
-    const admission = await admit(await workflowToken(overrides), 'legacy-and-uts');
+    const admission = await admit(await workflowToken(overrides));
     expect(admission.kind).toBe('refused');
   });
 
@@ -176,31 +167,25 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
       iat: now,
       exp: now + 300,
     });
-    expect((await admit(forged, 'legacy-and-uts')).kind).toBe('refused');
-  });
-
-  it('refuses the Web-signed assertion once the read accepts UTS only', async () => {
-    const admission = await admit('legacy.web.assertion', 'uts-only');
-    expect(admission.kind).toBe('refused');
-    if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+    expect((await admit(forged)).kind).toBe('refused');
   });
 
   it('refuses revoked or unavailable fresh authority despite having a warm feed', async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
     const bearer = await workflowToken();
-    expect((await admit(bearer, 'legacy-and-uts')).kind).toBe('uts');
+    expect((await admit(bearer)).kind).toBe('uts');
     await uts.setRevokedSessions([GRANT_ID]);
     // The feed rejects a changed list with the same signed second as its previous head.
     clock.mockReturnValue(now + 2000);
-    const revoked = await admit(bearer, 'legacy-and-uts');
+    const revoked = await admit(bearer);
     expect(revoked.kind).toBe('refused');
     if (revoked.kind === 'refused') expect(revoked.response.status).toBe(401);
 
     const otherBearer = await workflowToken({ sid: crypto.randomUUID() });
-    expect((await admit(otherBearer, 'legacy-and-uts')).kind).toBe('uts');
+    expect((await admit(otherBearer)).kind).toBe('uts');
     uts.setAvailable(false);
-    const unavailable = await admit(otherBearer, 'legacy-and-uts');
+    const unavailable = await admit(otherBearer);
     expect(unavailable.kind).toBe('refused');
     if (unavailable.kind === 'refused') expect(unavailable.response.status).toBe(503);
   });

@@ -509,25 +509,13 @@ describe('kiloJwtAuthMiddleware', () => {
     }
   );
 
-  it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {
+  it('keeps the legacy internal-service bearer on the instances route', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'legacy-and-uts' };
+    const env = makeEnv(TEST_JWT_SECRET);
     const legacy = await signUserToken('pepper-current');
     const legacyRoster = await request(legacy, { env, path: '/api/instances/active' }).response;
     expect(legacyRoster.status).toBe(200);
     expect(await legacyRoster.json()).toEqual({ user_id: 'usr_123', instances: [] });
-  });
-
-  it('leaves unlisted legacy auth reachable when the configured routes are disabled', async () => {
-    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'disabled' };
-    const token = await signUserToken('pepper-current');
-
-    expect((await request(token, { env }).response).status).toBe(401);
-    const response = await request(token, { env, path: '/api/session/ses_abc', method: 'DELETE' })
-      .response;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ user_id: 'usr_123', deletionAudience: false });
   });
 
   it('returns a retryable 503 when the STS read fails', async () => {

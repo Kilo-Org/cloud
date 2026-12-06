@@ -6,10 +6,7 @@ import {
   verifyUserOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import {
-  KILO_API_BEARER_ACCEPT_ENV,
-  KILO_API_UTS_SCOPES,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
   UTS_FIXTURE_ISSUER,
@@ -77,11 +74,6 @@ beforeEach(() => {
   mockedVerifyUser.mockResolvedValue(OWNED_SESSION);
   mockedVerifyOrg.mockResolvedValue(OWNED_SESSION);
   mockedSign.mockResolvedValue({ ticket: 'signed-ticket', expiresAt: 1_800_000_000 });
-});
-
-afterEach(() => {
-  if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
-  else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
 });
 
 function ticketRequest(body: unknown, token: string | null): NextRequest {

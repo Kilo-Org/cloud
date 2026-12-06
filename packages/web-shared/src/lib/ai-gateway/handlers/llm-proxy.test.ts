@@ -673,10 +673,10 @@ function setAnonymousAuth() {
   } as unknown as Awaited<ReturnType<typeof getUserFromAuth>>);
 }
 
-function upstreamJsonResponse(body: unknown, status = 200) {
+function upstreamJsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json', 'request-id': 'req-123' },
+    headers: { 'content-type': 'application/json', 'request-id': 'req-123', ...headers },
   });
 }
 
@@ -11553,6 +11553,36 @@ describe('BYOK failover', () => {
       );
     }
   );
+
+  it('answers a Z.ai coding-plan concurrency refusal with a retry wait', async () => {
+    const zaiProvider = byokProvider('zai-key', { type: 'direct-byok' });
+    mockedGetProvider.mockResolvedValue(
+      providerResult(
+        byokRoute('zai-coding', zaiProvider, { kind: 'provider', providerSlug: 'z-ai' })
+      )
+    );
+    mockedUpstreamRequest.mockResolvedValueOnce({
+      type: 'success',
+      response: upstreamJsonResponse(
+        { error: { code: '1302', message: 'Rate limit reached for requests' } },
+        429,
+        { 'Retry-After': '19' }
+      ),
+    });
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+    const expected =
+      '[BYOK] The Z.ai Coding Plan concurrency limit has been reached, so Z.ai is rate limiting this account. Wait for another request on the plan to finish before you retry.';
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('19');
+    expect(response.headers.get('x-should-retry')).toBeNull();
+    await expect(response.json()).resolves.toEqual({
+      error: expected,
+      error_type: 'byok_error',
+      message: expected,
+    });
+  });
 
   it('returns the last failure when every BYOK key fails, never falling back to Kilo', async () => {
     const { result, failovers } = withFailover(

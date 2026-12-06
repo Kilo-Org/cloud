@@ -11,7 +11,11 @@ import { APP_URL, FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/cons
 import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
 import { type User } from '@kilocode/db/schema';
-import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  errorExceptInTest,
+  logExceptInTest,
+  warnExceptInTest,
+} from '@kilocode/web-shared/lib/utils.server';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
 
@@ -449,6 +453,95 @@ async function byokErrorMessage(
     : '[BYOK] Your provider rejected the request. Check your provider account and settings.';
 }
 
+const ZAI_CODING_PROVIDER_ID = 'zai-coding';
+const ZAI_CODING_CONCURRENCY_LIMIT_CODE = '1302';
+// The pinned runtime retries a 429 only when its body matches one of its
+// rate-limit phrases, so this message keeps the words "rate limiting".
+const ZAI_CODING_CONCURRENCY_MESSAGE =
+  '[BYOK] The Z.ai Coding Plan concurrency limit has been reached, so Z.ai is rate limiting this account. Wait for another request on the plan to finish before you retry.';
+/** One minute bounds a single wait while staying longer than the runtime's plain backoff. */
+const ZAI_CODING_RETRY_MAX_SECONDS = 60;
+const ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN = 8;
+const ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX = 12;
+
+const zaiCodingErrorSchema = z.object({
+  error: z
+    .object({
+      code: z.union([z.string(), z.number()]).optional(),
+    })
+    .optional()
+    .catch(undefined),
+});
+
+type ZaiCodingRetryAfter = {
+  seconds: number;
+  /** `provider` for a usable upstream hint, `fallback` for the jittered wait. */
+  source: 'provider' | 'fallback';
+};
+
+/**
+ * Z.ai's Coding Plan refuses a request that exceeds the plan's concurrency with
+ * error code 1302. A slot frees when another request on the plan finishes, so a
+ * longer wait recovers better than the runtime's short backoff, which keeps the
+ * plan saturated. The upstream hint is used when it is a plausible number of
+ * seconds; otherwise a jittered fallback spaces the retries out.
+ */
+function zaiCodingRetryAfter(response: Response): ZaiCodingRetryAfter {
+  const hint = response.headers.get('Retry-After')?.trim();
+  if (hint && /^\d{1,9}$/.test(hint)) {
+    const seconds = Number(hint);
+    if (seconds > 0) {
+      return { seconds: Math.min(seconds, ZAI_CODING_RETRY_MAX_SECONDS), source: 'provider' };
+    }
+  }
+  return {
+    seconds:
+      ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN +
+      Math.floor(
+        Math.random() *
+          (ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX - ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN + 1)
+      ),
+    source: 'fallback',
+  };
+}
+
+async function zaiCodingConcurrencyResponse(
+  provider: ProviderType,
+  response: Response,
+  userByokProviderIds: UserByokProviderId[]
+) {
+  if (
+    provider !== 'direct-byok' ||
+    response.status !== 429 ||
+    !userByokProviderIds.includes(ZAI_CODING_PROVIDER_ID)
+  ) {
+    return undefined;
+  }
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const parsed = zaiCodingErrorSchema.safeParse(body);
+  if (!parsed.success) return undefined;
+  const code = parsed.data.error?.code;
+  if (code === undefined || String(code) !== ZAI_CODING_CONCURRENCY_LIMIT_CODE) return undefined;
+
+  const retryAfter = zaiCodingRetryAfter(response);
+  logExceptInTest('[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal', {
+    status: response.status,
+    retryAfterSeconds: retryAfter.seconds,
+    retryAfterSource: retryAfter.source,
+  });
+  return NextResponse.json(
+    {
+      error: ZAI_CODING_CONCURRENCY_MESSAGE,
+      error_type: ProxyErrorType.byok_error,
+      message: ZAI_CODING_CONCURRENCY_MESSAGE,
+    },
+    { status: response.status, headers: { 'Retry-After': String(retryAfter.seconds) } }
+  );
+}
+
 function vertexByokModelNotFoundResponse(
   response: Response,
   userByokProviderIds: UserByokProviderId[] | null
@@ -551,6 +644,13 @@ export async function makeErrorReadable({
   }
 
   if (userByokProviderIds !== null) {
+    const concurrencyResponse = await zaiCodingConcurrencyResponse(
+      provider,
+      response,
+      userByokProviderIds
+    );
+    if (concurrencyResponse) return concurrencyResponse;
+
     const byokMessage = await byokErrorMessage(response, userByokProviderIds);
     if (byokMessage) {
       if (specificByokMessage !== undefined) {

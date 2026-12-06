@@ -67,5 +67,8 @@ export async function handleGitLabCredentialBrokerRequest(
     token: result.token,
     instanceUrl: result.instanceUrl,
     glabIsOAuth2: result.glabIsOAuth2,
+    ...(result.source.type === 'project'
+      ? { credentialId: result.credentialId, credentialVersion: result.credentialVersion }
+      : {}),
   } as const;
 }

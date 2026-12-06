@@ -282,20 +282,26 @@ export async function getValidGitLabToken(
   );
 }
 
-export function getValidGitLabProjectAccessToken(
+export async function getValidGitLabProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor
 ): Promise<string> {
-  return readGitLabProjectAccessToken(integration, projectId, actor, false);
+  return (await readGitLabProjectAccessToken(integration, projectId, actor, false)).token;
 }
+
+type ReleasedProjectCredential = {
+  token: string;
+  credentialId?: string;
+  credentialVersion?: number;
+};
 
 async function readGitLabProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor,
   enrollment: boolean
-): Promise<string> {
+): Promise<ReleasedProjectCredential> {
   const metadata = requireMetadataRecord(integration.metadata);
   const expectedInstanceUrl = normalizeInstanceUrl(
     readOptionalMetadataString(metadata, 'gitlab_instance_url')
@@ -308,7 +314,13 @@ async function readGitLabProjectAccessToken(
   const result = enrollment
     ? await fetchGitLabCredential(actor, selector, 'enrollment')
     : await fetchGitLabCredential(actor, selector);
-  return requireAvailableGitLabCredential(result, expectedInstanceUrl);
+  const token = requireAvailableGitLabCredential(result, expectedInstanceUrl);
+  return {
+    token,
+    ...(result.status === 'available' && result.credentialId !== undefined
+      ? { credentialId: result.credentialId, credentialVersion: result.credentialVersion }
+      : {}),
+  };
 }
 
 /**
@@ -1110,12 +1122,13 @@ async function provisionGitLabProjectAccessToken(
 
     if (!isExpiringSoon) {
       // Validate the token is still valid on GitLab (might have been manually revoked)
-      const projectToken = await readGitLabProjectAccessToken(
+      const released = await readGitLabProjectAccessToken(
         integration,
         projectIdStr,
         actor,
         enrollment
       );
+      const projectToken = released.token;
       const validation = await validateStoredProjectAccessToken(projectToken, instanceUrl);
 
       if (validation.status === 'unverified') {
@@ -1134,19 +1147,16 @@ async function provisionGitLabProjectAccessToken(
       }
 
       if (validation.status !== 'invalid') {
-        // A concurrent rotation may have replaced the row after this request's snapshot; the
-        // credential the broker just released is the one whose identity the caller binds.
-        const currentCredential =
-          (await getStoredProjectCredential(integration.id, projectIdStr)) ?? storedCredential;
         logExceptInTest('[getOrCreateProjectAccessToken] Using existing token', {
           projectId,
-          tokenId: currentCredential.tokenId,
-          expiresAt: currentCredential.expiresAt,
+          tokenId: storedCredential.tokenId,
+          expiresAt: storedCredential.expiresAt,
         });
+        // The identity comes from the same broker response that released the token.
         return {
           token: projectToken,
-          credentialId: currentCredential.credentialId,
-          credentialVersion: currentCredential.credentialVersion,
+          credentialId: released.credentialId ?? storedCredential.credentialId,
+          credentialVersion: released.credentialVersion ?? storedCredential.credentialVersion,
         };
       }
 

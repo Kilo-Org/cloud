@@ -405,6 +405,9 @@ export async function createOrEnableAgentConfigForOwner(data: {
       : data.config;
 
   const retirements = await db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`}, 0))`
+    );
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,

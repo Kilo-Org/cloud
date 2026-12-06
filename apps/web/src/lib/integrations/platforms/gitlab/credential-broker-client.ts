@@ -33,6 +33,9 @@ export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status',
       token: z.string().min(1).max(10_000),
       instanceUrl: z.url().max(2048),
       glabIsOAuth2: z.boolean(),
+      // The exact credential the broker released, for a project-exact read.
+      credentialId: z.uuid().optional(),
+      credentialVersion: z.number().int().positive().optional(),
     })
     .strict(),
   z.object({ status: z.literal('invalid_request') }).strict(),

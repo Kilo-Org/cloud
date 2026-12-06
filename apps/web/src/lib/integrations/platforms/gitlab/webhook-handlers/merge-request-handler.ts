@@ -168,36 +168,23 @@ async function withGitLabProjectRecoveryLock<T>(
       .eval(RENEW_CLAIM_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
       .catch(() => undefined);
   }, GITLAB_RECOVERY_RENEW_MS);
-  const recovery = recover();
-  let settled = false;
-  void recovery.then(
-    () => {
-      settled = true;
-    },
-    () => {
-      settled = true;
-    }
-  );
-  try {
-    // A live recovery must never outlast its lease: the budget stays below the claim TTL.
-    return await Promise.race([
-      recovery,
-      delay(GITLAB_RECOVERY_BUDGET_MS).then(() => {
-        throw new GitLabRecoveryBusyError('GitLab project recovery timed out');
-      }),
-    ]);
-  } finally {
+  // Cleanup follows the recovery itself: if the HTTP budget fires first, the heartbeat keeps
+  // renewing the claim until the provider work actually settles, and only then releases it.
+  const recovery = recover().finally(async () => {
     clearInterval(heartbeat);
-    // A timed-out recovery may still be running provider work: leave the claim to its TTL
-    // instead of releasing it under that work.
-    if (settled) {
-      try {
-        await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
-      } catch {
-        // The claim expires on its own.
-      }
+    try {
+      await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
+    } catch {
+      // The claim expires on its own.
     }
-  }
+  });
+  // A live recovery must never outlast its lease: the budget stays below the claim TTL.
+  return Promise.race([
+    recovery,
+    delay(GITLAB_RECOVERY_BUDGET_MS).then(() => {
+      throw new GitLabRecoveryBusyError('GitLab project recovery timed out');
+    }),
+  ]);
 }
 
 export async function handleMergeRequestCodeReview(

@@ -1,14 +1,16 @@
 import { once } from 'node:events';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import type { EgressRequest } from '../src/egress';
 import { createEgressServer } from '../src/server';
 
 async function start(
-  handle: (request: EgressRequest) => Promise<Response>
+  handle: (request: EgressRequest) => Promise<Response>,
+  configure?: (server: Server) => void
 ): Promise<{ server: Server; base: string }> {
   const server = createEgressServer(handle);
+  configure?.(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address() as AddressInfo;
@@ -147,4 +149,48 @@ describe('createEgressServer', () => {
       await close(server);
     }
   });
+
+  it('sets a keep-alive above the load balancer timeout and a slow-head bound below it', async () => {
+    const { server } = await start(async () => new Response(null, { status: 204 }));
+    try {
+      // The ALB idle timeout is 60 s; Node adds its keep-alive buffer to this value.
+      expect(server.keepAliveTimeout).toBe(65_000);
+      // The slow-head guard stays below the keep-alive value on purpose; see src/server.ts.
+      expect(server.headersTimeout).toBe(10_000);
+      expect(server.headersTimeout).toBeLessThan(server.keepAliveTimeout);
+      // A git push must not be cut off by a total request deadline.
+      expect(server.requestTimeout).toBe(0);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('cuts off a caller that sends the request head slowly', async () => {
+    const timedOut = Promise.withResolvers<void>();
+    const { server } = await start(
+      async () => new Response(null, { status: 204 }),
+      server => {
+        // The production bound is 10 s; shorten it and the check interval so the test is quick.
+        server.headersTimeout = 100;
+        // Node reads this property when it starts the connections checker on 'listening'.
+        // @types/node declares the createServer option, not the runtime property.
+        (server as Server & { connectionsCheckingInterval: number }).connectionsCheckingInterval =
+          25;
+      }
+    );
+    server.on('clientError', (error, socket) => {
+      if ((error as NodeJS.ErrnoException).code === 'ERR_HTTP_REQUEST_TIMEOUT') timedOut.resolve();
+      socket.destroy();
+    });
+    const address = server.address() as AddressInfo;
+    const socket = connect(address.port, '127.0.0.1');
+    socket.on('error', () => undefined);
+    socket.once('connect', () => socket.write('GET / HTTP/1.1\r\nHost: example.test\r\n'));
+    try {
+      await timedOut.promise;
+    } finally {
+      socket.destroy();
+      await close(server);
+    }
+  }, 2_000);
 });

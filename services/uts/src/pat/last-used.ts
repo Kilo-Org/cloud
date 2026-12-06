@@ -159,6 +159,7 @@ export async function touchBotKeyLastUsed(
         .where(
           and(
             eq(orgBotKeys.id, botKeyId),
+            eq(orgBotKeys.status, 'active'),
             sql`(${orgBotKeys.lastUsedAt} is null
                  or ${orgBotKeys.lastUsedAt} < now() - interval '1 hour')`
           )

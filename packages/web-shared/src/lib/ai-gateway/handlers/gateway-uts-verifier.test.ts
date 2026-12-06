@@ -75,36 +75,41 @@ describe('the Gateway org bot key decision', () => {
     requestedOrganizationId,
   });
 
-  test('bills the key organization when the request names none', () => {
-    expect(decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE)).toEqual({
-      kind: 'uts-org-bot',
-      organizationId: ORG,
-    });
-  });
-
-  test('admits the request that names the key organization in another case spelling', () => {
+  test('bills the key organization when the request names none', async () => {
     expect(
-      decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE, chat(ORG.toUpperCase()))
+      await decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE)
     ).toEqual({ kind: 'uts-org-bot', organizationId: ORG });
   });
 
-  test('refuses a request that names another organization', () => {
+  test('admits the request that names the key organization in another case spelling', async () => {
     expect(
-      decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE, chat(OTHER))
+      await decideGatewayUtsAccess(
+        botKeyResult,
+        KILO_GATEWAY_INFERENCE_SCOPE,
+        chat(ORG.toUpperCase())
+      )
+    ).toEqual({ kind: 'uts-org-bot', organizationId: ORG });
+  });
+
+  test('refuses a request that names another organization', async () => {
+    expect(
+      await decideGatewayUtsAccess(botKeyResult, KILO_GATEWAY_INFERENCE_SCOPE, chat(OTHER))
     ).toMatchObject({ kind: 'refused', status: 403, error: 'org_mismatch' });
   });
 
-  test('refuses a bot key that carries any other scope', () => {
-    expect(decideGatewayUtsAccess(botKeyResult, 'kilo-gateway:slack.inference')).toMatchObject({
+  test('refuses a bot key that carries any other scope', async () => {
+    expect(
+      await decideGatewayUtsAccess(botKeyResult, 'kilo-gateway:slack.inference')
+    ).toMatchObject({
       kind: 'refused',
       status: 403,
       error: 'insufficient_scope',
     });
   });
 
-  test('passes a refused verification through unchanged', () => {
+  test('passes a refused verification through unchanged', async () => {
     expect(
-      decideGatewayUtsAccess(
+      await decideGatewayUtsAccess(
         {
           ok: false,
           status: 401,

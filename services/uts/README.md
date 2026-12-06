@@ -37,7 +37,9 @@ The issuer, key set URL and local ports of each environment live in
   minting stays a fetch handler.
 - The account API for PATs and org bot keys runs in the fetch handler, with RFC 9728 metadata
   at `/.well-known/oauth-protected-resource`. The Gateway uses the scoped HTTPS PAT lookup;
-  local Worker verifiers use the named entrypoint `PatLookup`.
+  local Worker verifiers use the named entrypoint `PatLookup`. The org bot key lookup has the
+  same pair: `/internal/bot-keys/lookup` under `uts:bot-keys.lookup`, and the `BotKeyLookup`
+  entrypoint.
 - Traces stay off in every block: a trace records Durable Object storage calls, and the signer
   objects hold private keys. Logs stay on.
 
@@ -954,8 +956,10 @@ organization a request names against the subject itself.
   the new credential, or the create waits for the removal and is refused. The 100-credential caps
   hold under concurrent creates: the account's row lock orders PAT creates, a transaction advisory
   lock per organization orders bot key creates.
-- Last use of PATs and bot keys is not written yet: `last_used_at` stays null until the lookup
-  carries the client network (design 5.3 hourly last use and new-network audit).
+- The PAT and org bot key lookups record `last_used_at`, display metadata, at most once an hour
+  after the answer in `waitUntil` (migration 0038 exempts that one-column update on active rows
+  from the lifecycle trigger; 0039 grants the column on `org_bot_keys`). The lookup carries no
+  client network, so design 5.3's new-network audit and `last_used_ip` stay pending.
 - PATs and bot keys are `kilo_pat_` or `kilo_bot_` plus 32 random bytes in base64url plus a
   6-character CRC-32 checksum (`src/pat/format.ts`, the format `@kilocode/verify` parses). The
   identity store keeps the SHA-256 and the last four characters; audit rows name a credential by

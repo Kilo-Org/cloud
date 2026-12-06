@@ -139,7 +139,7 @@ describe('org bot key verification', () => {
 
   it('refuses a revoked key from the feed', async () => {
     const h = await instance(fakeBotKeys(() => ({ status: 'found', record: record() })));
-    h.feed.list.revokedPatIds.add(KEY_ID);
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
     expect(await verify(h, createBotKeyString())).toMatchObject({
       ok: false,
       status: 401,
@@ -171,15 +171,20 @@ describe('org bot key verification', () => {
   });
 
   it.each([
-    ['another audience', { audience: 'kilo-api' }, 'insufficient_scope'],
-    ['an unregistered scope', { scope: 'session-ingest:nope' }, 'insufficient_scope'],
-    ['a scope no long-lived credential may carry', { scope: NO_PAT_SCOPE }, 'insufficient_scope'],
-    ['a session-bound scope', { scope: SESSION_SCOPE }, 'invalid_token'],
-  ] as const)('refuses %s', async (_name, overrides, error) => {
+    ['another audience', { audience: 'kilo-api' }, {}, 'insufficient_scope'],
+    ['an unregistered scope', { scope: 'session-ingest:nope' }, {}, 'insufficient_scope'],
+    [
+      'a scope no long-lived credential may carry',
+      { scope: NO_PAT_SCOPE },
+      {},
+      'insufficient_scope',
+    ],
+    ['a session-bound scope', { scope: SESSION_SCOPE }, { scope: SESSION_SCOPE }, 'invalid_token'],
+  ] as const)('refuses %s', async (_name, overrides, route, error) => {
     const h = await instance(
       fakeBotKeys(() => ({ status: 'found', record: record(overrides) }))
     );
-    expect(await verify(h, createBotKeyString())).toMatchObject({ ok: false, error });
+    expect(await verify(h, createBotKeyString(), route)).toMatchObject({ ok: false, error });
   });
 
   it('refuses a bot key on a verifier that accepts none', async () => {
@@ -197,7 +202,7 @@ describe('org bot key verification', () => {
       await h.verifier.verify(
         bearer(createBotKeyString()),
         { issuer: 'sts', scope: SCOPE },
-        { waitUntil: () => undefined }
+        { ...h.ctx, clientAddress: '203.0.113.7' }
       )
     ).toMatchObject({ ok: false, status: 401, reason: 'issuer_per_route' });
   });

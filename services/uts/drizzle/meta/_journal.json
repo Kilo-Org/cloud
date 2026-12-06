@@ -274,6 +274,13 @@
       "when": 1796493066374,
       "tag": "0038_pat_last_used_at",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796515200000,
+      "tag": "0039_bot_key_last_used_at",
+      "breakpoints": true
     }
   ]
 }

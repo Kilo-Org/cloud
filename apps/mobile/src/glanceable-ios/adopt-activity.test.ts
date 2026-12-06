@@ -2,12 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
-import {
-  ACTIVE_USER_ID_KEY,
-  AUTH_TOKEN_KEY,
-  ORGANIZATION_STORAGE_KEY,
-  REFRESH_TOKEN_KEY,
-} from '@/lib/storage-keys';
+import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { type SessionRestoreScope, type SessionRestoreScopeReader } from './session-follow-restore';
 
@@ -17,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   getLastGlanceableSnapshot: vi.fn<() => GlanceableAgentsSnapshot | null>(),
   restorePersistedGlanceable: vi.fn().mockResolvedValue(undefined),
   getItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
+  hasStoredMobileGrant: vi.fn<() => Promise<boolean | undefined>>(),
   restoreFollowedSessionCards: vi.fn<(read: SessionRestoreScopeReader) => Promise<void>>(),
   reportSecureStoreFailure: vi.fn(),
 }));
@@ -27,6 +23,7 @@ const KEYCHAIN_LOCKED = new Error('keychain unavailable');
 // native graphs this suite never needs to run.
 vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 vi.mock('expo-secure-store', () => ({ getItemAsync: mocks.getItemAsync }));
+vi.mock('@/lib/auth/uts-session', () => ({ hasStoredMobileGrant: mocks.hasStoredMobileGrant }));
 vi.mock('@/lib/glanceable/persist', () => ({
   getLastGlanceableSnapshot: mocks.getLastGlanceableSnapshot,
   getGlanceableSnapshotForSignedInScope: mocks.getLastGlanceableSnapshot,
@@ -60,6 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getLastGlanceableSnapshot.mockReturnValue(null);
   mocks.getItemAsync.mockResolvedValue(null);
+  mocks.hasStoredMobileGrant.mockResolvedValue(false);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
 });
 
@@ -113,12 +111,10 @@ describe('adoptPushStartedActivity', () => {
     expect(await restoredScope()).toEqual({ kind: 'signedOut' });
   });
 
-  it('keeps the cards when a credential is stored but the account hint is not', async () => {
-    // The hint is written best effort, so a signed-in device can hold its
-    // tokens without the hint.
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === AUTH_TOKEN_KEY ? 'access-token' : null)
-    );
+  it('keeps the cards when a grant is stored but the identity hint is not', async () => {
+    // The hint is written after the first authoritative identity read, so a
+    // signed-in device can hold its grant without one.
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
 
     await adoptPushStartedActivity();
 
@@ -126,36 +122,8 @@ describe('adoptPushStartedActivity', () => {
     expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
   });
 
-  it('counts a refresh token alone as a stored credential', async () => {
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === REFRESH_TOKEN_KEY ? 'refresh-token' : null)
-    );
-
-    await adoptPushStartedActivity();
-
-    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
-  });
-
-  it('keeps the cards when the credential read cannot answer', async () => {
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === AUTH_TOKEN_KEY ? Promise.reject(KEYCHAIN_LOCKED) : Promise.resolve(null)
-    );
-
-    await adoptPushStartedActivity();
-
-    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
-  });
-
-  it('retries a null credential read before reporting a sign-out', async () => {
-    let authReads = 0;
-    mocks.getItemAsync.mockImplementation((key: string) => {
-      if (key !== AUTH_TOKEN_KEY) {
-        return Promise.resolve(null);
-      }
-      authReads += 1;
-      // A credential key can answer null before the device finishes unlocking.
-      return Promise.resolve(authReads === 1 ? null : 'access-token');
-    });
+  it('keeps the cards when the grant read cannot answer', async () => {
+    mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
 
     await adoptPushStartedActivity();
 

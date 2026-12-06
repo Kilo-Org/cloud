@@ -3,16 +3,17 @@ import {
   firstPartyClient,
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
-  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   resourceOfAudience,
   resourceOriginOf,
   UTS_ENDPOINTS,
-  UTS_MAX_TOKENS_PER_CALL,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
+
+import { MOBILE_UTS_PROCEDURE_SCOPES } from './uts-procedure-scopes';
 
 const client = firstPartyClient(KILO_MOBILE_CLIENT_ID);
 if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_scheme') {
@@ -20,7 +21,10 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 }
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
-export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
+export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
+export const EXA_SCOPE = 'kilo-api:exa.search';
+export const CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
+export const CLOUD_AGENT_SESSIONS_WRITE_SCOPE = 'kilo-api:cloud-agent.sessions.write';
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -29,12 +33,19 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
  * grant bound to that organization, which this sign-in does not request.
  */
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
+
+/**
+ * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside
+ * `/api/trpc`. One grant holds them all: the issuer admits a first-party client up to
+ * `UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES`, and every scope is registered for `kilo-mobile`.
+ */
 export const MOBILE_SCOPES: readonly string[] = [
-  KILO_API_PROFILE_READ_SCOPE,
-  ORGANIZATIONS_SCOPE,
-  EVENT_SCOPE,
-  GATEWAY_SCOPE,
-  SESSION_SYNC_SCOPE,
+  ...new Set([
+    ...Object.values(MOBILE_UTS_PROCEDURE_SCOPES),
+    EVENT_SCOPE,
+    GATEWAY_SCOPE,
+    SESSION_SYNC_SCOPE,
+  ]),
 ];
 
 /**
@@ -65,7 +76,7 @@ export function mobileUtsConfig() {
   if (
     !environment ||
     !scopesNameIssuerServices() ||
-    MOBILE_SCOPES.length > UTS_MAX_TOKENS_PER_CALL
+    MOBILE_SCOPES.length > UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES
   ) {
     throw new Error('Mobile sign-in is unavailable for this API environment or scope set');
   }

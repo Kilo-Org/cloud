@@ -1,13 +1,8 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
-import { isProtectedDataAvailable } from '@/lib/protected-data';
-import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
 import {
   isSignOutTeardownActive,
   setSignOutTeardownActive,
 } from '@/lib/auth/auth-transition-state';
-
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 export type ActiveToken = {
   token: string;
   expiresAtMs: number | null;
@@ -91,67 +86,4 @@ export function publishActiveTokenExpiry(snapshot: ActiveTokenSnapshot, expiry: 
 
 export function clearActiveToken(): void {
   activeToken = null;
-}
-
-/**
- * The single shared token read for outgoing requests. Returns the in-memory
- * token when one is held for the current auth epoch; otherwise reads
- * SecureStore once and — only if the epoch is unchanged, no newer owner was
- * published while reading, and sign-out teardown is not active — warms the
- * owner so the next read is an in-memory hit. A read that races an epoch bump
- * still returns what it read (one-shot request), but never warms the owner,
- * and an owner published during the read wins over the stored value. During
- * sign-out teardown the cold path returns no token and never warms: the
- * stored credentials are scheduled for deletion. While iOS protected data is
- * unavailable the cold path returns no token too: a locked keychain refuses
- * every read, that refusal is the documented unreported state (see
- * `lib/protected-data`), and it must not become a rejected request — whether
- * the lock is known before the read or lands while it runs. A held token
- * keeps serving, and the next unlocked read resolves the stored one.
- */
-export async function getAuthTokenForRequest(): Promise<string | null> {
-  if (MOBILE_USES_UTS) {
-    return null;
-  }
-  const active = getActiveToken();
-  if (active) {
-    return active.token;
-  }
-  if (!isProtectedDataAvailable()) {
-    return null;
-  }
-  const epoch = currentAuthEpoch();
-  if (isSignOutTeardownActive()) {
-    return null;
-  }
-  let token: string | null = null;
-  try {
-    token = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
-  } catch (error) {
-    // The device can lock while the read is in flight, between its retries:
-    // the read then refuses to call the keychain and rejects. That refusal is
-    // the same expected, unreported state as the check above, so answer it
-    // with no token instead of failing the caller. A newer owner published
-    // while the read ran still wins, exactly as on the successful path.
-    const refusedOwner = getActiveToken();
-    if (refusedOwner) {
-      return refusedOwner.token;
-    }
-    if (isProtectedDataAvailable()) {
-      throw error;
-    }
-    return null;
-  }
-  // A sign-in or refresh may have published a newer owner while the cold read
-  // was in flight: prefer it and never overwrite it with the stale read.
-  const published = getActiveToken();
-  if (published) {
-    return published.token;
-  }
-  // One read for both decisions: the flag cannot change between them.
-  const tearingDown = isSignOutTeardownActive();
-  if (token && isCurrentAuthEpoch(epoch) && !tearingDown) {
-    setActiveToken(token, null);
-  }
-  return tearingDown ? null : token;
 }

@@ -1,4 +1,5 @@
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { trpcClient } from '@/lib/trpc';
 
@@ -17,10 +18,10 @@ let refusedToken: string | null = null;
 /** The token a delete would send now, or null when the delete cannot authorize. */
 export async function readUnregisterAuthToken(): Promise<string | null> {
   try {
-    const token = await getAuthTokenForRequest();
+    const token = await kiloApiAccessToken(PROFILE_SCOPE);
     return token === refusedToken ? null : token;
   } catch {
-    // A locked keychain cannot supply the token now; a later cleanup retries.
+    // A missing grant or a locked keychain cannot supply a token now; a later cleanup retries.
     return null;
   }
 }

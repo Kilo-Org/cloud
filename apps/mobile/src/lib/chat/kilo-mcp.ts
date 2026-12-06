@@ -8,7 +8,8 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { KILO_MCP_URL } from '@/lib/config';
 import { getItem, removeItem, setItem, setItemWithSignal } from '@/lib/persist/encrypted-kv';
 import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
@@ -80,11 +81,9 @@ function kiloServer(url: string): RemoteMcpServer {
 const kiloToken = (): Effect.Effect<string, RemoteMcpError> =>
   Effect.tryPromise({
     try: async () => {
-      const token = await getAuthTokenForRequest();
-      if (token === null) {
-        throw new Error('the app is signed out');
-      }
-      return token;
+      // The Kilo tools server verifies a UTS token of the same account. The profile token is the
+      // grant's own identity bearer; the server's catalog scope admits the app's grant.
+      return await kiloApiAccessToken(PROFILE_SCOPE);
     },
     catch: cause =>
       new RemoteMcpError({ serverId: KILO_MCP_SERVER_ID, kind: 'unauthorized', cause }),

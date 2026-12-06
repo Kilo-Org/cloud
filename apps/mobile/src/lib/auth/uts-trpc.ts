@@ -1,4 +1,3 @@
-import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, splitLink, type TRPCLink } from '@trpc/client';
 import { z } from 'zod';
@@ -6,17 +5,35 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { mobileUtsProcedureScopes } from './uts-procedures';
+import { mobileUtsProcedureScopes, MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES } from './uts-procedures';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
+import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 const operationEpoch = z.number().int();
 const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
 
-function scopedBatch(scope: string): TRPCLink<MobileRouter> {
+/**
+ * The organization the person selected, from the same secure store the organization provider
+ * writes. `null` for Personal, a blank value, or a read the keychain could not answer: the batch
+ * then mints a personal token and the receiver answers its own refusal.
+ */
+async function selectedOrganizationId(): Promise<string | null> {
+  try {
+    // Loaded lazily like `./uts-session` below: an ordinary personal batch must not pull the
+    // native keychain graph into its module graph.
+    const { getItemAsync } = await import('./secure-store');
+    const value = await getItemAsync(ORGANIZATION_STORAGE_KEY);
+    return value === null || value === '' ? null : value;
+  } catch {
+    return null;
+  }
+}
+
+function scopedBatch(scope: string, fetchImpl: typeof fetch): TRPCLink<MobileRouter> {
   return httpBatchLink({
     url: WEB_BASE_URL + url,
     methodOverride: 'POST',
@@ -27,39 +44,38 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
       }
       // Resolve the native credential store only when a UTS request is sent.
       const { mobileAccessToken } = await import('./uts-session');
-      const token = await mobileAccessToken(scope, WEB_BASE_URL, epoch);
+      // A batch made only of organization-bound procedures mints a token bound to the selected
+      // organization: the receiver refuses a personal token there and a bound token everywhere
+      // else. Any other batch, a Personal selection, and an unreadable store stay personal.
+      const organizationId = opList.every(
+        op => MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES[op.path] === true
+      )
+        ? await selectedOrganizationId()
+        : null;
+      const token =
+        organizationId === null
+          ? await mobileAccessToken(scope, WEB_BASE_URL, epoch)
+          : await mobileAccessToken(scope, WEB_BASE_URL, epoch, organizationId);
       if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
         throw new MobileUtsError('superseded');
       }
       return { ...buildAuthHeaders(token), ...buildClientMetadataHeaders() };
     },
-    fetch: async (input, init) => {
-      const { fetch } = await import('expo/fetch');
-      // Same control-plane budget as the legacy transport (`deadlineFetch`):
-      // a stalled connection must end as a deadline error so the surfaces that
-      // gate on this read show their recovery action instead of loading
-      // forever. The caller's signal still aborts the request on its own.
-      const response = await withDeadline(
-        CONTROL_PLANE_DEADLINE_MS,
-        async signal => {
-          const res = await fetch(requestUrl.parse(input), {
-            method: init?.method,
-            headers: init?.headers,
-            body: requestBody.parse(init?.body),
-            signal,
-            credentials: 'omit',
-            redirect: 'error',
-          });
-          return res;
-        },
-        init?.signal ?? undefined
-      );
-      return response;
-    },
+    // The shared link fetch owns the control-plane deadline, the per-request latency sample and
+    // the dev forced-state answer, so a UTS call keeps the same budget as every other call.
+    fetch: (input, init) =>
+      fetchImpl(requestUrl.parse(input), {
+        method: init?.method,
+        headers: init?.headers,
+        body: requestBody.parse(init?.body),
+        signal: init?.signal ?? undefined,
+        credentials: 'omit',
+        redirect: 'error',
+      }),
   });
 }
 
-export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
+export function createMobileUtsTrpcLink(fetchImpl: typeof fetch): TRPCLink<MobileRouter> {
   let rest: TRPCLink<MobileRouter> = httpLink({
     url,
     headers: () => {
@@ -70,7 +86,7 @@ export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
   for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
     rest = splitLink({
       condition: op => paths.has(op.path),
-      true: scopedBatch(scope),
+      true: scopedBatch(scope, fetchImpl),
       false: rest,
     });
   }

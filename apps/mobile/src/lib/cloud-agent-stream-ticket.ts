@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { CLOUD_AGENT_SESSIONS_READ_SCOPE } from '@/lib/auth/uts-config';
 import { API_BASE_URL } from '@/lib/config';
 
 /**
@@ -63,7 +64,7 @@ export async function fetchCloudAgentStreamTicket(
   organizationId?: string,
   options?: FetchStreamTicketOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
-  const token = await getAuthTokenForRequest();
+  const token = await kiloApiAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE);
   const body = {
     cloudAgentSessionId: sessionId,
     ...(organizationId ? { organizationId } : {}),
@@ -72,7 +73,7 @@ export async function fetchCloudAgentStreamTicket(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(body),
     ...(options?.signal ? { signal: options.signal } : {}),

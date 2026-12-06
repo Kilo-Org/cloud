@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import {
+  CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  ORGANIZATIONS_SCOPE,
+  PROFILE_SCOPE,
+} from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
@@ -58,7 +62,11 @@ const STAGES = {
   production: { webBaseUrl: 'https://app.kilo.ai', issuer: 'https://uts.kiloapps.io' },
 } as const;
 
-function issued(scope: string, environment: keyof typeof STAGES = 'development') {
+function issued(
+  scope: string,
+  environment: keyof typeof STAGES = 'development',
+  org?: string
+) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     sub: subject.userId,
@@ -68,6 +76,7 @@ function issued(scope: string, environment: keyof typeof STAGES = 'development')
     client_id: 'kilo-mobile',
     aud: 'kilo-api',
     scope,
+    ...(org === undefined ? {} : { org }),
     jti: '00000000-0000-4000-8000-000000000002',
     iat: now,
     exp: now + 600,
@@ -111,6 +120,34 @@ describe('mobile UTS grant ownership', () => {
       refresh_token: refreshToken,
     });
     expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(key, form);
+  });
+
+  it('mints an organization-bound token apart from the personal one', async () => {
+    const epoch = currentAuthEpoch();
+    const organizationId = '00000000-0000-4000-8000-000000000009';
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockResolvedValue(
+      issued(CLOUD_AGENT_SESSIONS_READ_SCOPE, 'development', organizationId)
+    );
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch, organizationId)
+    ).resolves.toBeTypeOf('string');
+    expect(deps.requestUtsTokens).toHaveBeenLastCalledWith(
+      key,
+      new URLSearchParams({
+        scope: CLOUD_AGENT_SESSIONS_READ_SCOPE,
+        resource: 'urn:kilo:service:kilo-api',
+        org: organizationId,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      })
+    );
+    // The personal mint of the same scope is a separate cache entry and renewal.
+    deps.requestUtsTokens.mockResolvedValue(issued(CLOUD_AGENT_SESSIONS_READ_SCOPE));
+    await expect(
+      mobileAccessToken(CLOUD_AGENT_SESSIONS_READ_SCOPE, origin, epoch)
+    ).resolves.toBeTypeOf('string');
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
   });
 
   it('only renews the selected resource and shares concurrent renewals of that scope', async () => {

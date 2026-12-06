@@ -17,8 +17,6 @@ import { detectRepositoryPlatform } from '@/components/agents/new-session-reposi
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -134,13 +132,10 @@ export async function storedModelPreferenceRaw(): Promise<string | null> {
  */
 export async function modelCatalog(): Promise<ModelOption[] | null> {
   try {
-    const token = await getAuthTokenForRequest();
-    const response = await fetch(`${API_BASE_URL}/api/openrouter/models`, {
-      headers: {
-        Accept: 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+    // Loading the gateway adapter also loads the native UTS credential store; this headless
+    // module must not pull it in at import time.
+    const { fetchPersonalGatewayModels } = await import('@/lib/auth/uts-gateway');
+    const response = await fetchPersonalGatewayModels();
     if (!response.ok) {
       return null;
     }

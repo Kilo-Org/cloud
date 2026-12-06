@@ -1,13 +1,5 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-
 import { MOBILE_SCOPES } from './uts-config';
-
-// Mobile opts into routes separately from Web making a scope available.
-export const MOBILE_UTS_PROCEDURE_SCOPES = {
-  'user.getMe': KILO_API_UTS_SCOPES.profileRead,
-  'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
-  'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
-} as const;
+import { MOBILE_UTS_PROCEDURE_SCOPES } from './uts-procedure-scopes';
 
 /** The mobile link's opted-in procedures, grouped by the scope its grant holds. */
 export function mobileUtsProcedureScopes(): ReadonlyMap<string, ReadonlySet<string>> {
@@ -33,3 +25,34 @@ export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
   }
   return paths;
 }
+
+/**
+ * The procedures the receiver admits only for the organization their token is bound to
+ * (`utsOrganizationBound` on the Web procedure): the organization Cloud Agent session surface and
+ * its hosted repository picker. A personal token is refused there, so the link mints an
+ * organization-bound token when every call in a batch is one of these and an organization is
+ * selected. Kept in step with those procedures' `meta` in the Web routers.
+ */
+export const MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES: Readonly<Record<string, true>> = {
+  'organizations.cloudAgentNext.answerPermission': true,
+  'organizations.cloudAgentNext.answerQuestion': true,
+  'organizations.cloudAgentNext.cancelQueuedMessage': true,
+  'organizations.cloudAgentNext.createPreview': true,
+  'organizations.cloudAgentNext.getAttachmentUploadUrl': true,
+  'organizations.cloudAgentNext.getSession': true,
+  'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery': true,
+  'organizations.cloudAgentNext.getWorktreeChanges': true,
+  'organizations.cloudAgentNext.getWorktreeFile': true,
+  'organizations.cloudAgentNext.initiateFromPreparedSession': true,
+  'organizations.cloudAgentNext.interruptSession': true,
+  'organizations.cloudAgentNext.listGitHubRepositories': true,
+  'organizations.cloudAgentNext.listPreviewServices': true,
+  'organizations.cloudAgentNext.prepareSession': true,
+  'organizations.cloudAgentNext.refreshWorktreeChanges': true,
+  'organizations.cloudAgentNext.rejectQuestion': true,
+  'organizations.cloudAgentNext.releasePendingUploads': true,
+  'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,
+  'organizations.cloudAgentNext.sendMessage': true,
+};
+
+export { MOBILE_UTS_PROCEDURE_SCOPES };

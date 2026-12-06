@@ -4,6 +4,7 @@ import {
   type TokenResponse,
   UTS_AUTHORIZE_PATH,
   UTS_GRANT_TYPES,
+  UTS_MAX_TOKENS_PER_CALL,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { Platform } from 'react-native';
@@ -11,7 +12,7 @@ import { Platform } from 'react-native';
 import { hasAttestationCapability } from './admission';
 import { addUtsAttestation } from './uts-attestation';
 import { openMobileUtsBrowser } from './uts-browser';
-import { MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
+import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
@@ -137,7 +138,14 @@ async function authorizeWithKey(
   if (result.kind !== 'code') {
     throw new MobileUtsError('authorization_refused');
   }
-  const form = tokenSelection(scopes);
+  // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens, so the code is
+  // exchanged for the profile token the restore reads plus as many others as fit. The grant
+  // holds every consented scope; the rest are minted lazily by refresh (`mobileAccessToken`).
+  const initialScopes = [
+    PROFILE_SCOPE,
+    ...scopes.filter(scope => scope !== PROFILE_SCOPE).slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
+  ];
+  const form = tokenSelection(initialScopes);
   form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
   form.set('redirect_uri', MOBILE_UTS_REDIRECT);
   form.set('code', result.code);
@@ -167,7 +175,7 @@ async function authorizeWithKey(
   }
   const refreshToken = refreshGrantSchema.parse(response.refresh_token);
   try {
-    const { subject, tokens } = readScopedTokens(response, scopes);
+    const { subject, tokens } = readScopedTokens(response, initialScopes);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     await revokeMobileGrant(refreshToken).catch(() => undefined);

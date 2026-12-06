@@ -69,7 +69,6 @@ describe('opener push path', () => {
       writeSecureStoreValue: vi.fn(() => true),
       deleteSecureStoreValue: vi.fn(() => undefined),
     }));
-    vi.doMock('@/lib/auth/credentials', () => ({ exchangeLegacyToken: vi.fn() }));
     vi.doMock('@/lib/auth/trpc-unauthorized', () => ({
       setTrpcUnauthorizedHandler: vi.fn(),
     }));

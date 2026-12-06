@@ -1,7 +1,5 @@
 import { LATENCY_INGEST_URL } from '@/lib/config';
-import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { type LatencyBatch } from '@/lib/telemetry/request-latency';
 
 /**
@@ -38,11 +36,11 @@ export async function postLatencyBatch(batch: LatencyBatch): Promise<void> {
     return;
   }
   try {
-    const token = await getAuthTokenForRequest();
+    // The ingest endpoint takes an optional bearer, and no client scope names it yet, so the
+    // batch travels without one rather than minting a token the issuer does not register.
     await fetch(resolveLatencyIngestUrl(LATENCY_INGEST_URL), {
       method: 'POST',
       headers: {
-        ...buildAuthHeaders(token),
         ...buildClientMetadataHeaders(),
         'content-type': 'application/json',
       },

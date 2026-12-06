@@ -1319,35 +1319,11 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
-  it('records the device-auth poll’s 410 expired answer as a breadcrumb', async () => {
-    // `classifyPollResponse` renders 410 from this one path as the terminal
-    // "code expired" state, so the answer is the flow working, not a failure.
-    await respond(
-      'https://example.com/api/device-auth/token',
-      new Response('', { status: 410 }),
-      false
-    );
-
-    expect(events).toHaveLength(0);
-    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
-      'POST /api/device-auth/token -> 410',
-    ]);
-  });
-
-  it('still reports a 410 from another path, a GET 410, and a 500 from the device-auth poll', async () => {
+  it('reports a 410 from any path like every other failure', async () => {
     await respond('https://example.com/api/other', new Response('', { status: 410 }), false);
-    const getWrapped = createNetworkErrorFetch(resolvingFetch(new Response('', { status: 410 })));
-    await getWrapped('https://example.com/api/device-auth/token', { method: 'GET' });
-    await respond(
-      'https://example.com/api/device-auth/token',
-      new Response('', { status: 500 }),
-      false
-    );
 
     expect(events.map(event => event.fingerprint)).toEqual([
       ['network-error', 'fetch', '/api/other', 'http.410'],
-      ['network-error', 'fetch', '/api/device-auth/token', 'http.410'],
-      ['network-error', 'fetch', '/api/device-auth/token', 'http.500'],
     ]);
   });
 

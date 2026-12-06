@@ -131,28 +131,24 @@ internal object HomeWidgetStore {
     val previous = HomeWidgetStore.config(context)
     val oldGrant = previous?.optJSONObject("uts")
     val requestedGrant = config.optJSONObject("uts")
-    // A build still on legacy auth configures the legacy bearer; a build on UTS configures only
-    // its child grant. A payload mixing both is refused.
-    val kind = HomeWidgetUtsPolicy.payloadKind(requestedGrant != null, config.has("token"))
-    if (kind != "uts" && kind != "legacy") throw HomeWidgetUts.Refused()
-    if (requestedGrant != null) {
-      val key = requestedGrant.getString("key")
-      check(HomeWidgetUts.hasKey(key) && config.getString("endpoint") == HomeWidgetUts.target(key).web + "/api/mobile/widgets")
-      // A refusal that landed while the exchange was in flight wins, unless it
-      // names the predecessor the issuer replaced with the grant being
-      // configured.
-      val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
-      val configuredGrantId = requestedGrant.text("grantId") ?: oldGrant?.text("grantId")
-      if (HomeWidgetUtsPolicy.refused(
-          refused?.text("key"), refused?.text("scopeKey"), refused?.text("grantId"),
-          key, config.text("scopeKey"), configuredGrantId,
-        )) {
-        throw HomeWidgetUts.Refused()
-      }
-      if (!requestedGrant.has("refreshToken")) {
-        check(oldGrant != null && oldGrant.text("key") == key && previous?.text("scopeKey") == config.text("scopeKey"))
-        config.put("uts", oldGrant)
-      }
+    // The widget's only credential is a UTS child. A payload mixing a legacy bearer is refused.
+    if (requestedGrant == null || config.has("token")) throw HomeWidgetUts.Refused()
+    val key = requestedGrant.getString("key")
+    check(HomeWidgetUts.hasKey(key) && config.getString("endpoint") == HomeWidgetUts.target(key).web + "/api/mobile/widgets")
+    // A refusal that landed while the exchange was in flight wins, unless it
+    // names the predecessor the issuer replaced with the grant being
+    // configured.
+    val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
+    val configuredGrantId = requestedGrant.text("grantId") ?: oldGrant?.text("grantId")
+    if (HomeWidgetUtsPolicy.refused(
+        refused?.text("key"), refused?.text("scopeKey"), refused?.text("grantId"),
+        key, config.text("scopeKey"), configuredGrantId,
+      )) {
+      throw HomeWidgetUts.Refused()
+    }
+    if (!requestedGrant.has("refreshToken")) {
+      check(oldGrant != null && oldGrant.text("key") == key && previous?.text("scopeKey") == config.text("scopeKey"))
+      config.put("uts", oldGrant)
     }
     val refreshAt = config.number("refreshAt") ?: (System.currentTimeMillis() + DEFAULT_REFRESH_MS)
     val edit = prefs(context).edit()
@@ -255,8 +251,8 @@ internal object HomeWidgetStore {
   }
 
   private fun widgetToken(context: Context, config: JSONObject, scope: String, accountEpoch: Long, generation: String): String? {
-    // A build still on legacy auth uses its configured bearer; a UTS build uses only the child.
-    val grant = config.optJSONObject("uts") ?: return config.text("token")
+    // The widget's only credential is a UTS child.
+    val grant = config.optJSONObject("uts") ?: return null
     if (config.getString("endpoint") != HomeWidgetUts.target(grant.getString("key")).web + "/api/mobile/widgets") return null
     if (grant.getLong("accessExpiresAt") > System.currentTimeMillis() + HomeWidgetUts.RENEWAL_MARGIN) return grant.getString("token")
     val renewed = HomeWidgetUts.renew(grant, config)

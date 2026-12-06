@@ -2,12 +2,17 @@
   "ios": {
     "bundleIdentifier": "com.kilocode.kiloapp",
     "requireFullScreen": false,
-    "associatedDomains": ["applinks:app.kilo.ai", "webcredentials:app.kilo.ai"],
+    "associatedDomains": [
+      "applinks:app.kilo.ai",
+      "webcredentials:app.kilo.ai"
+    ],
     "entitlements": {
       "com.apple.developer.usernotifications.time-sensitive": true
     },
     "infoPlist": {
-      "CFBundleLocalizations": ["en"]
+      "CFBundleLocalizations": [
+        "en"
+      ]
     }
   },
   "android": {
@@ -17,11 +22,19 @@
       "android.permission.READ_MEDIA_VIDEO",
       "android.permission.READ_MEDIA_AUDIO"
     ],
-    "permissions": ["android.permission.ACCESS_NOTIFICATION_POLICY"]
+    "permissions": [
+      "android.permission.ACCESS_NOTIFICATION_POLICY"
+    ]
   },
-  "scheme": "kiloapp",
+  "scheme": [
+    "kiloapp",
+    "com.kilocode.kiloapp"
+  ],
   "orientation": "default",
-  "platforms": ["ios", "android"],
+  "platforms": [
+    "ios",
+    "android"
+  ],
   "locales": {
     "en": {
       "ios": {
@@ -38,7 +51,11 @@
   "plugins": [
     [
       "@sentry/react-native/expo",
-      { "experimental_android": { "enableAndroidGradlePlugin": true } }
+      {
+        "experimental_android": {
+          "enableAndroidGradlePlugin": true
+        }
+      }
     ],
     "./plugins/withAndroidRotationSurface",
     "./plugins/withAndroidManifestFix",
@@ -56,7 +73,11 @@
     ],
     [
       "expo-dev-client",
-      { "toolsButton": false, "showMenuAtLaunch": false, "skipOnboarding": true }
+      {
+        "toolsButton": false,
+        "showMenuAtLaunch": false,
+        "skipOnboarding": true
+      }
     ],
     [
       "expo-build-properties",
@@ -66,7 +87,12 @@
         }
       }
     ],
-    ["expo-notifications", { "defaultChannel": "needs-input" }]
+    [
+      "expo-notifications",
+      {
+        "defaultChannel": "needs-input"
+      }
+    ]
   ],
   "extra": {
     "apiBaseUrl": "https://fixture.invalid/api",

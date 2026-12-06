@@ -5,7 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { KILO_MOBILE_CLIENT_ID, UTS_SCOPE_REGISTRY } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
-import { MOBILE_UTS_PROCEDURE_SCOPES, mobileUtsRoutedProcedures } from './uts-procedures';
+import {
+  MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES,
+  MOBILE_UTS_PROCEDURE_SCOPES,
+  mobileUtsRoutedProcedures,
+} from './uts-procedures';
 
 /**
  * The link opts into selected Web procedures whose scope the sign-in grant holds. This suite fails
@@ -277,6 +281,17 @@ describe('mobile UTS procedure coverage', () => {
 
   it('keeps the ratchet to paths the mobile link does not route', () => {
     expect(RATCHET.filter(path => ROUTED.has(path))).toEqual([]);
+  });
+
+  it('keeps no ratchet gaps: every call path is routed', () => {
+    expect(RATCHET).toEqual([]);
+  });
+
+  it('routes every organization-bound procedure the link can mint a bound token for', () => {
+    const routed = mobileUtsRoutedProcedures();
+    expect(Object.keys(MOBILE_UTS_ORGANIZATION_BOUND_PROCEDURES).filter(path => !routed.has(path))).toEqual(
+      []
+    );
   });
 
   it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {

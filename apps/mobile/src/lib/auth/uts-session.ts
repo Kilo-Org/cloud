@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
-import { deleteStoredValue, writeStoredValue } from './secure-store-value';
+import { deleteStoredValue, readStoredValue, writeStoredValue } from './secure-store-value';
 import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
@@ -58,6 +58,30 @@ function storeKey(): string {
   return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
 }
 
+/**
+ * Whether this device holds a stored grant: `true`/`false`, or `undefined` when the store or the
+ * record could not be read. The iOS launch restore uses it to tell a signed-out device from one that
+ * is signed in but has not written its identity hint yet; a read that proves nothing must never end
+ * a Live Activity.
+ */
+export async function hasStoredMobileGrant(): Promise<boolean | undefined> {
+  let raw: string | null;
+  try {
+    raw = await readStoredValue(storeKey(), storageOptions);
+  } catch {
+    return undefined;
+  }
+  if (raw === null) {
+    return false;
+  }
+  try {
+    const parsed = recordSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.kind === 'grant' : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readRecord() {
   const raw = await readStoredValueWithRetry(storeKey(), storageOptions);
   if (raw === null) {
@@ -86,15 +110,25 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<v
   await deleteStoredValue(storeKey(), storageOptions);
 }
 
-async function refresh(key: string, refreshToken: string, scope: string) {
+async function refresh(
+  key: string,
+  refreshToken: string,
+  scope: string,
+  organizationId: string | null
+) {
   const params = tokenSelection([scope]);
+  // A target-bound organization procedure needs the `org` claim; every other scope is personal
+  // and must not carry one, because the receiver refuses a bound token on a personal route.
+  if (organizationId !== null) {
+    params.set('org', organizationId);
+  }
   params.set('grant_type', UTS_GRANT_TYPES.refreshToken);
   params.set('refresh_token', refreshToken);
   const response = await requestUtsTokens(key, params);
   if (response.refresh_token !== undefined) {
     throw new MobileUtsError('invalid_response');
   }
-  return readScopedTokens(response, [scope]);
+  return readScopedTokens(response, [scope], organizationId);
 }
 
 /**
@@ -121,7 +155,7 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
+    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE, null);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (
@@ -250,10 +284,20 @@ export function issueMobileWidgetGrant(
   });
 }
 
-async function renewAccess(owner: Active, scope: string): Promise<string> {
+async function renewAccess(
+  owner: Active,
+  scope: string,
+  cacheKey: string,
+  organizationId: string | null
+): Promise<string> {
   const { session, epoch } = owner;
   try {
-    const { subject, tokens } = await refresh(session.key, session.refreshToken, scope);
+    const { subject, tokens } = await refresh(
+      session.key,
+      session.refreshToken,
+      scope,
+      organizationId
+    );
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
     }
@@ -265,7 +309,7 @@ async function renewAccess(owner: Active, scope: string): Promise<string> {
     ) {
       throw new MobileUtsError('invalid_response');
     }
-    session.tokens.set(scope, token);
+    session.tokens.set(cacheKey, token);
     return token.value;
   } catch (error) {
     if (
@@ -279,14 +323,20 @@ async function renewAccess(owner: Active, scope: string): Promise<string> {
     }
     throw error;
   } finally {
-    owner.renewals.delete(scope);
+    owner.renewals.delete(cacheKey);
   }
 }
 
+/**
+ * A token for one scope, or for one organization and one scope when the caller names an
+ * organization: the receiver refuses a bound token on a personal route, so the two are cached and
+ * renewed apart.
+ */
 export async function mobileAccessToken(
   scope: string,
   origin: string,
-  epoch: number
+  epoch: number,
+  organizationId: string | null = null
 ): Promise<string> {
   const { environment } = mobileUtsConfig();
   const owner = active;
@@ -300,14 +350,15 @@ export async function mobileAccessToken(
   ) {
     throw new MobileUtsError('resource_not_available');
   }
-  const cached = owner.session.tokens.get(scope);
+  const cacheKey = organizationId === null ? scope : `${scope}#org:${organizationId}`;
+  const cached = owner.session.tokens.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt - 30_000) {
     return cached.value;
   }
-  let promise = owner.renewals.get(scope);
+  let promise = owner.renewals.get(cacheKey);
   if (promise === undefined) {
-    promise = renewAccess(owner, scope);
-    owner.renewals.set(scope, promise);
+    promise = renewAccess(owner, scope, cacheKey, organizationId);
+    owner.renewals.set(cacheKey, promise);
   }
   const token = await promise;
   return token;

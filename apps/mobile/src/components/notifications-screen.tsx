@@ -351,8 +351,8 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const queryClient = useQueryClient();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { token: authToken } = useAuth();
-  const isAuthenticated = authToken != null;
+  const { hasSession } = useAuth();
+  const isAuthenticated = hasSession;
 
   const [enablePhase, setEnablePhase] = useState<EnablePhase>(null);
   // The permission read is a native round trip, and the busy flag renders only

@@ -75,7 +75,7 @@ export function NotificationHistoryScreen() {
   const router = useRouter();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { token: authToken } = useAuth();
+  const { hasSession } = useAuth();
   const gate = useNotificationMasterGate();
   const now = useRelativeTimeNow();
   const queryClient = useQueryClient();
@@ -86,7 +86,7 @@ export function NotificationHistoryScreen() {
 
   const preferences = useQuery({
     ...trpc.user.getNotificationPreferences.queryOptions(),
-    enabled: authToken != null,
+    enabled: hasSession,
     // A paused read holds the filter chip skeletons on screen; a settled
     // failure falls back to every chip.
     ...SETTLE_WHILE_OFFLINE,
@@ -97,7 +97,7 @@ export function NotificationHistoryScreen() {
       trpc.user.getNotificationHistory.infiniteQueryOptions(
         { category: category ?? undefined, limit: PAGE_SIZE },
         {
-          enabled: authToken != null,
+          enabled: hasSession,
           // A newest-first list reaches its retention bound by refusing the
           // next page: `maxPages` alone would drop index 0, which is the newest
           // page.

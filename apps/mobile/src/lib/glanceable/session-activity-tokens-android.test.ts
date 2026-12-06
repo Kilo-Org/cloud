@@ -18,6 +18,7 @@ import { resetTokenMutationQueue } from './token-mutation-queue';
 const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  lookup: vi.fn(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
@@ -26,6 +27,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       registerActivityToken: { mutate: mocks.register },
       unregisterActivityToken: { mutate: mocks.unregister },
+      lookupDeliveryRegistrations: { query: mocks.lookup },
     },
   },
 }));
@@ -54,6 +56,28 @@ beforeEach(() => {
   mocks.deviceToken = 'ExponentPushToken[device]';
   mocks.register.mockResolvedValue({ success: true });
   mocks.unregister.mockResolvedValue({ success: true });
+  mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+    await Promise.resolve();
+    return {
+      expo: null,
+      activity: activityTokens.flatMap(token => {
+        const registered = mocks.register.mock.calls
+          .map(([input]) => input)
+          .filter(input => input.token === token);
+        if (registered.length === 0) {
+          return [
+            { id: `reg:${token}:session-9`, updatedAt: '1', token, sessionId: 'session-9' },
+          ];
+        }
+        return registered.map(input => ({
+          id: `reg:${token}:${String(input.sessionId ?? '')}`,
+          updatedAt: '1',
+          token,
+          sessionId: (input.sessionId as string | undefined) ?? null,
+        }));
+      }),
+    };
+  });
   _resetAndroidSessionTokensForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
@@ -219,8 +243,7 @@ describe('a release and a re-follow commute: the later call wins', () => {
     expect(mocks.register).toHaveBeenCalledTimes(1);
     // Only the latest release deletes; the superseded first one does nothing.
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
     const upsertAt = mocks.register.mock.invocationCallOrder[0] ?? 0;
     const deleteAt = mocks.unregister.mock.invocationCallOrder[0] ?? 0;
@@ -306,8 +329,7 @@ describe('the per-session generation map', () => {
     await release;
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
     expect(_androidSessionGenerationCountForTests()).toBe(0);
   });
@@ -349,8 +371,7 @@ describe('releaseAndroidSessionToken', () => {
     await releaseAndroidSessionToken('session-1');
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
   });
 
@@ -359,8 +380,7 @@ describe('releaseAndroidSessionToken', () => {
     await releaseAndroidSessionToken('session-9');
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-9',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-9', updatedAt: '1' }],
     });
   });
 });

@@ -7,7 +7,6 @@ import {
   PROFILE_ATTEMPT_SKIP_REASONS,
   caseResultSignature,
   classifyProfileAttempt,
-  priorResultSignatures,
   profileAdmissionResetStatement,
   settleProfileRunAttempts,
   splitFreshValidCases,
@@ -15,7 +14,12 @@ import {
   type ProfileAttemptClassificationInput,
 } from './profile-failure-history';
 import { caseResults, profileAttemptHistory } from './db-schema';
-import { markProfilesReadyForRun, reuseDeciderCaseResults } from './db';
+import {
+  getCaseResults,
+  getCaseResultsWithCopiedSlots,
+  markProfilesReadyForRun,
+  reuseDeciderCaseResults,
+} from './db';
 import { PROFILE_FAILURE_BUDGET } from './profile-failure';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 
@@ -335,11 +339,12 @@ describe('profile failure history (production migrations and real SQLite)', () =
   }
 
   /**
-   * A binding that records every statement it is asked to prepare, so a per-model read
-   * loop is visible as more than one `case_results` query in one settlement.
+   * A binding that records every statement it is asked to prepare and the size of every
+   * batch, so a split read or a per-model loop is visible to the tests.
    */
-  function captureStatements(): { db: D1Database; statements: string[] } {
+  function captureStatements(): { db: D1Database; statements: string[]; batchSizes: number[] } {
     const statements: string[] = [];
+    const batchSizes: number[] = [];
     const base = sqliteD1(sqlite);
     const proxy = new Proxy(base, {
       get(target, property) {
@@ -348,10 +353,15 @@ describe('profile failure history (production migrations and real SQLite)', () =
             statements.push(sql);
             return target.prepare(sql);
           };
+        if (property === 'batch')
+          return (batch: D1PreparedStatement[]) => {
+            batchSizes.push(batch.length);
+            return target.batch(batch);
+          };
         return Reflect.get(target, property);
       },
     }) as D1Database;
-    return { db: proxy, statements };
+    return { db: proxy, statements, batchSizes };
   }
 
   async function settleFailure(
@@ -739,9 +749,9 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(stored().failure_attempts).toBe(2);
   });
 
-  it('recognises a copied row from local source history', async () => {
+  it('recognises a copied row from the same D1 snapshot as the results', async () => {
     insertRun('source', iso(T0), 'completed');
-    insertResult('source', { latency_ms: 7 });
+    insertResult('source', { latency_ms: 7, retried: false, route_hit: true });
     insertRun('copy', iso(T0 + HOUR));
     await reuseDeciderCaseResults(db, {
       runId: 'copy',
@@ -751,22 +761,77 @@ describe('profile failure history (production migrations and real SQLite)', () =
       entries: [{ model: MODEL, variant: null }],
       minimumRevisions: {},
     });
-    const signatures = await priorResultSignatures(db, {
+
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
       runId: 'copy',
       router: 'efficient',
       engineIdentity: ENGINE,
-      model: MODEL,
-      variant: '',
-      slots: [{ caseId: CASE_ID, rep: 0 }],
     });
-    expect(signatures.size).toBe(1);
-    const copiedRow = sqlite
-      .prepare('SELECT * FROM case_results WHERE run_id = ?')
-      .get('copy') as unknown as CaseResultRow;
-    expect(splitFreshValidCases([copiedRow], signatures)).toEqual({
+    // The batch decodes the two boolean columns exactly like the Drizzle path the rest of
+    // the run reads results with, so signatures and copy detection compare like for like.
+    expect(snapshot.rows).toEqual(await getCaseResults(db, 'copy'));
+    expect(snapshot.rows[0]).toMatchObject({ retried: false, route_hit: true });
+    expect(snapshot.copiedSlots.size).toBe(1);
+
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: snapshot.rows,
+      copiedSlots: snapshot.copiedSlots,
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: 'copied_only',
       freshValid: 0,
       copiedValid: 1,
     });
+  });
+
+  it('reads the results and copied slots in one D1 batch and settles without another read', async () => {
+    insertRun('source', iso(T0), 'completed');
+    insertResult('source', { latency_ms: 7, retried: true, route_hit: false });
+    insertRun('copy', iso(T0 + HOUR));
+    await reuseDeciderCaseResults(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      entries: [{ model: MODEL, variant: null }],
+      minimumRevisions: {},
+    });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+    });
+    // Both reads are one atomic batch, so a grader between them cannot be observed.
+    expect(probe.batchSizes).toEqual([2]);
+    expect(probe.statements).toHaveLength(2);
+    expect(snapshot.rows).toHaveLength(1);
+    expect(snapshot.copiedSlots.size).toBe(1);
+
+    const before = probe.statements.length;
+    await settleProfileRunAttempts(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: snapshot.rows,
+      copiedSlots: snapshot.copiedSlots,
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    // Settling reads no case_results at all when the snapshot's slots are supplied.
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      0
+    );
   });
 
   it('settles a multi-model run with one history read and exact per-pair counts', async () => {

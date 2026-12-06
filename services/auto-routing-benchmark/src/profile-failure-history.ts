@@ -95,7 +95,7 @@ export function isValidNewCaseResult(
 }
 
 /** `case_results` identity beyond `run_id`: one measured slot of one pair. */
-type CaseSlotRow = Pick<CaseResultRow, 'model' | 'variant' | 'case_id' | 'rep'>;
+export type CopiedCaseSlotRow = Pick<CaseResultRow, 'model' | 'variant' | 'case_id' | 'rep'>;
 
 /**
  * Every copied column compared between the current run's row and the candidate source
@@ -110,18 +110,20 @@ const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
  * Distinct `(model, variant, case_id, rep)` valid slots of one run that match a stored
  * measurement in a strictly earlier decider run of the same router and engine.
  *
- * Join order is load-bearing: `prev_run` seeks `IX_benchmark_runs_router_started`, `prev`
- * seeks `(run_id, model, variant)` on the `case_results` PK, and `curr` probes the full
- * five-column PK `(run_id, model, variant, case_id, rep)`. Comparing the copied columns
- * inside SQLite avoids returning historical result bodies over the wire or scanning
- * `json_each` per historical row.
+ * Join order is load-bearing: `run_pairs` derives the run's own pairs with the
+ * `run_id` prefix of the `case_results` PK, `prev_run` seeks
+ * `IX_benchmark_runs_router_started`, `prev` seeks `(run_id, model, variant)` on the same
+ * PK, and `curr` probes the full five-column PK. Comparing the copied columns inside
+ * SQLite avoids returning historical result bodies over the wire, and deriving the pairs
+ * in SQL keeps the whole answer in one statement for a single-snapshot batch.
  *
- * Binds, in order: the `[{model, variant}, …]` pairs as JSON, `router`, `engine_identity`,
- * the current `run_id` (comparison anchor), the current `run_id` (current run's rows).
+ * Binds, in order: the current `run_id` (pair source), `router`, `engine_identity`, the
+ * current `run_id` (comparison anchor), the current `run_id` (current run's rows).
  */
 export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MATERIALIZED (
-    SELECT json_extract(pair.value, '$.model'), json_extract(pair.value, '$.variant')
-    FROM json_each(?) AS pair
+    SELECT DISTINCT model, variant
+    FROM case_results
+    WHERE run_id = ? AND error IS NULL AND timed_out = 0 AND exit_code = 0
   )
   SELECT DISTINCT curr.model, curr.variant, curr.case_id, curr.rep
   FROM benchmark_runs AS prev_run
@@ -151,29 +153,29 @@ export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MA
     AND curr.exit_code = 0
     AND ${COPIED_COLUMNS_MATCH_SQL}`;
 
-/**
- * The one read {@link settleProfileRunAttempts} makes for a whole run: every valid slot of
- * the listed pairs that is a copy of an earlier stored measurement, in a single D1 call
- * regardless of how many models the run settled.
- */
-export async function copiedValidCaseSlotsForRun(
+/** Dedup key of one measured slot; matches the projection of the slots statement. */
+export function copiedCaseSlotKey(
+  model: string,
+  variant: string,
+  caseId: string,
+  rep: number
+): string {
+  return JSON.stringify([model, variant, caseId, rep]);
+}
+
+/** The slots read for one run. Built as a statement so it can share a D1 snapshot batch. */
+export function copiedValidCaseSlotsStatement(
   db: D1Database,
-  input: {
-    runId: string;
-    router: AutoRouter;
-    engineIdentity: string;
-    pairs: readonly { model: string; variant: string }[];
-  }
-): Promise<Set<string>> {
-  if (input.pairs.length === 0) return new Set();
-  const pairsJson = JSON.stringify(input.pairs);
-  const { results } = await db
+  input: { runId: string; router: AutoRouter; engineIdentity: string }
+): D1PreparedStatement {
+  return db
     .prepare(COPIED_VALID_CASE_SLOTS_SQL)
-    .bind(pairsJson, input.router, input.engineIdentity, input.runId, input.runId)
-    .all<CaseSlotRow>();
-  return new Set(
-    results.map(row => JSON.stringify([row.model, row.variant, row.case_id, row.rep]))
-  );
+    .bind(input.runId, input.router, input.engineIdentity, input.runId, input.runId);
+}
+
+/** Set of {@link copiedCaseSlotKey} values from the slots statement's rows. */
+export function parseCopiedValidCaseSlots(rows: readonly CopiedCaseSlotRow[]): Set<string> {
+  return new Set(rows.map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep)));
 }
 
 export type FreshCaseCount = { freshValid: number; copiedValid: number };
@@ -195,70 +197,6 @@ export function splitFreshValidCases(
     else freshValid += 1;
   }
   return { freshValid, copiedValid };
-}
-
-/** The columns {@link caseResultSignature} reads back for one stored measurement. */
-type PriorSignatureRow = Pick<
-  CaseResultRow,
-  'case_id' | 'rep' | (typeof COPIED_CASE_RESULT_COLUMNS)[number]
->;
-
-/**
- * Every stored measurement of one pair at this engine from a strictly earlier decider run.
- * The join seeks `IX_benchmark_runs_router_started` on `prev_run` and the
- * `(run_id, model, variant)` prefix of the `case_results` primary key on `prev`; the
- * caller's `(case, rep)` slot filter runs in JS on the returned rows. The previous shape
- * probed every historical row with `EXISTS (SELECT 1 FROM json_each(?))`, which has no
- * usable index and re-scanned the pair's whole history once per row.
- *
- * Binds, in order: `router`, `engine_identity`, the current `run_id`, `model`, `variant`.
- */
-export const PRIOR_RESULT_SIGNATURES_SQL = `SELECT
-    ${['case_id', 'rep', ...COPIED_CASE_RESULT_COLUMNS]
-      .map(column => `prev.${column}`)
-      .join(',\n    ')}
-  FROM benchmark_runs AS prev_run
-  CROSS JOIN case_results AS prev
-  WHERE prev_run.router = ?
-    AND prev_run.engine_identity = ?
-    AND prev_run.kind = 'decider'
-    AND prev_run.status IN ('completed', 'failed')
-    AND (prev_run.started_at, prev_run.id) < (
-      SELECT started_at, id FROM benchmark_runs WHERE id = ?
-    )
-    AND prev.run_id = prev_run.id
-    AND prev.model = ?
-    AND prev.variant = ?`;
-
-/**
- * Every stored measurement of this pair at this engine from a strictly earlier run,
- * restricted to the run's own (case, repetition) slots. Used to recognise copied rows
- * deterministically from local source history, not from timing or lane bookkeeping that
- * the scheduler prunes.
- */
-export async function priorResultSignatures(
-  db: D1Database,
-  input: {
-    runId: string;
-    router: AutoRouter;
-    engineIdentity: string;
-    model: string;
-    /** Storage-form variant. */
-    variant: string;
-    slots: readonly { caseId: string; rep: number }[];
-  }
-): Promise<Set<string>> {
-  if (input.slots.length === 0) return new Set();
-  const wantedSlots = new Set(input.slots.map(slot => JSON.stringify([slot.caseId, slot.rep])));
-  const { results } = await db
-    .prepare(PRIOR_RESULT_SIGNATURES_SQL)
-    .bind(input.router, input.engineIdentity, input.runId, input.model, input.variant)
-    .all<PriorSignatureRow>();
-  return new Set(
-    results
-      .filter(row => wantedSlots.has(JSON.stringify([row.case_id, row.rep])))
-      .map(caseResultSignature)
-  );
 }
 
 /**
@@ -484,6 +422,11 @@ export type SettleProfileRunAttemptsInput = {
   nowIso?: string;
   /** This run's case results (`getCaseResults`). */
   rows: readonly CaseResultRow[];
+  /**
+   * Valid slots copied from earlier runs, read from the same D1 snapshot as `rows`
+   * (`getCaseResultsWithCopiedSlots`). When supplied, settling issues no extra read.
+   */
+  copiedSlots?: ReadonlySet<string>;
   /** Every enqueued entry of the run, with its settled failure if it has one. */
   attempts: readonly SettleProfileAttempt[];
 };
@@ -537,32 +480,29 @@ export async function settleProfileRunAttempts(
     };
   });
 
-  // One D1 read for the whole run: a single self-join checks every pair that produced a
-  // valid row against earlier runs, instead of one quadratic history scan per model. A
-  // pair with no valid row cannot own a copy, so it asks for no read at all.
-  const pairsToCheck = new Map<string, { model: string; variant: string }>();
-  for (const { attempt, variant, rows } of attemptRows) {
-    const pairKey = JSON.stringify([attempt.entry.model, variant]);
-    if (pairsToCheck.has(pairKey)) continue;
-    if (!rows.some(isValidNewCaseResult)) continue;
-    pairsToCheck.set(pairKey, { model: attempt.entry.model, variant });
-  }
+  // `getCaseResultsWithCopiedSlots` hands over slots read in the same D1 snapshot as
+  // `rows`; only a caller that passed nothing falls back to one read here, and a run with
+  // no valid row asks for none at all.
   const copiedSlots =
-    pairsToCheck.size === 0
-      ? new Set<string>()
-      : await copiedValidCaseSlotsForRun(db, {
-          runId: input.runId,
-          router: input.router,
-          engineIdentity: input.engineIdentity,
-          pairs: [...pairsToCheck.values()],
-        });
+    input.copiedSlots ??
+    (attemptRows.some(item => item.rows.some(isValidNewCaseResult))
+      ? parseCopiedValidCaseSlots(
+          (
+            await copiedValidCaseSlotsStatement(db, {
+              runId: input.runId,
+              router: input.router,
+              engineIdentity: input.engineIdentity,
+            }).all<CopiedCaseSlotRow>()
+          ).results
+        )
+      : new Set<string>());
 
   const assessments = attemptRows.map(({ attempt, variant, rows }) => {
     let freshValid = 0;
     let copiedValid = 0;
     for (const row of rows) {
       if (!isValidNewCaseResult(row)) continue;
-      if (copiedSlots.has(JSON.stringify([row.model, row.variant, row.case_id, row.rep]))) {
+      if (copiedSlots.has(copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep))) {
         copiedValid += 1;
       } else {
         freshValid += 1;

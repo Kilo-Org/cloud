@@ -3162,10 +3162,15 @@ export class GitLabCommitStatusPermissionError extends Error {
     readonly projectId: string | number,
     readonly sha: string,
     readonly state: GitLabCommitStatusState,
-    readonly statusCode: number,
-    message: string
+    readonly requestPath: string,
+    readonly reason: GitLabCommitStatusFailureReason,
+    readonly statusCode: number
   ) {
-    super(message);
+    super(
+      `GitLab rejected the commit status: POST ${requestPath} returned ${statusCode}. ` +
+        "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
+        'typically because the project protects that branch for a higher role than the token holds.'
+    );
     this.name = 'GitLabCommitStatusPermissionError';
   }
 }
@@ -3176,9 +3181,13 @@ export class GitLabCommitStatusPermissionError extends Error {
  * or an intermediate proxy can return arbitrary content, and the status plus
  * this reason are all the diagnostic a caller needs.
  */
-function gitLabCommitStatusFailureReason(
-  status: number
-): 'credential_rejected' | 'permission_denied' | 'not_found' | 'request_failed' {
+export type GitLabCommitStatusFailureReason =
+  | 'credential_rejected'
+  | 'permission_denied'
+  | 'not_found'
+  | 'request_failed';
+
+function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFailureReason {
   switch (status) {
     case 401:
       return 'credential_rejected';
@@ -3247,10 +3256,9 @@ export async function setCommitStatus(
         projectId,
         sha,
         state,
-        response.status,
-        `GitLab rejected the commit status: POST ${requestPath} returned 403. ` +
-          "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
-          'typically because the project protects that branch for a higher role than the token holds.'
+        requestPath,
+        reason,
+        response.status
       );
     }
 

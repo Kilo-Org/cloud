@@ -2830,7 +2830,14 @@ describe('setCommitStatus', () => {
     );
 
     expect(error).toBeInstanceOf(GitLabCommitStatusPermissionError);
-    expect(error).toMatchObject({ projectId: 123, sha: SHA, state: 'success', statusCode: 403 });
+    expect(error).toMatchObject({
+      projectId: 123,
+      sha: SHA,
+      state: 'success',
+      statusCode: 403,
+      requestPath: `/api/v4/projects/123/statuses/${SHA}`,
+      reason: 'permission_denied',
+    });
     expect((error as Error).message).toContain(`POST /api/v4/projects/123/statuses/${SHA}`);
     expect((error as Error).message).toContain('403');
     expect((error as Error).message).not.toContain(PRIVATE_MARKER);

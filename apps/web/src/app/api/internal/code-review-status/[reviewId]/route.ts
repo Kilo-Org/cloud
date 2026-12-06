@@ -2340,6 +2340,8 @@ export async function POST(
               status,
               projectId: review.platform_project_id,
               sha: review.head_sha.substring(0, 8),
+              requestPath: gateCheckError.requestPath,
+              reason: gateCheckError.reason,
             });
           }
         } else {

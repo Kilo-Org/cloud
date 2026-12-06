@@ -2661,7 +2661,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!this.runtimeProxyScopeMatches(input)) return null;
     let token: string | null;
     try {
-      token = await this.readRuntimeToken(input.destination, input.issuer);
+      // An earlier Worker version omits the destination. It reads the canonical backend
+      // audience and never a per-destination UTS grant, which it was not issued.
+      const destination = input.destination ?? 'kilo-api';
+      const admittedIssuer = input.destination === undefined ? 'legacy' : input.issuer;
+      token = await this.readRuntimeToken(destination, admittedIssuer);
     } catch (error) {
       // Revoked/expired is a known denial for this member; anything else is a
       // real failure the Sandbox DO treats as `unavailable`.

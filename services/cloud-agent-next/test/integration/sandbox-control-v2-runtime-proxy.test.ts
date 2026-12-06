@@ -1444,7 +1444,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         for (const ids of ['', 'user_other']) {
           await enforceFor(ids);
           expect(
-            await sessionStub.resolveRuntimeCredentialProxyGrant(handle, 'kilo-api')
+            await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
           ).not.toBeNull();
           expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
           expect(await sync.authorizePresenceRunner(runner)).toMatchObject({ userID: USER_ID });
@@ -1467,7 +1467,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         instance.ctx.storage.kv.delete(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY);
       });
       expect(
-        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, 'kilo-api')
+        await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
       ).not.toBeNull();
       expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
       expect(await sync.authorizePresenceRunner(runner)).toBeNull();
@@ -1503,7 +1503,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     });
     const handle = frame.credentials.proxy.handle;
     await expect(
-      session.resolveRuntimeCredentialProxyGrant(handle, 'kilo-api')
+      session.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
     ).resolves.toMatchObject({
       runtimeAuthorization: { userId: USER_ID, resourceId: sessionId },
     });

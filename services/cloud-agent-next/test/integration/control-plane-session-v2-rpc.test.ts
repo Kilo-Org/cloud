@@ -3083,7 +3083,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
 
     readFence.mockRejectedValue(Object.assign(new Error('sandbox RPC reset'), { retryable: true }));
     await runInDurableObject(sessionStub, async instance => {
-      const resolution = instance.resolveRuntimeCredentialProxyGrant(handle);
+      const resolution = instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api');
       await expect(resolution).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const error = await resolution.catch((caught: unknown) => caught);
       expect(shouldCaptureCloudAgentException(error)).toBe(false);
@@ -3123,7 +3123,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           value: () => Promise.reject(error),
           configurable: true,
         });
-        return await instance.resolveRuntimeCredentialProxyGrant(handle);
+        return await instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api');
       });
 
     // An unrecognized grant failure keeps the retryable 503 answer. A sibling

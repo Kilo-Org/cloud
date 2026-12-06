@@ -35,7 +35,6 @@ import type { RunModelRow, RunRow } from './db';
 import {
   adoptReusableCaseResult,
   completePaidCaseStatements,
-  COUNT_CASE_RESULTS_BY_LANE_SQL,
   countCaseResultsByLane,
   exactPairKey,
   ensureBenchmarkCutover,
@@ -44,7 +43,6 @@ import {
   getCaseResultsWithCopiedSlots,
   getExistingCaseResultIds,
   LANE_CANCELLED_CASE_COUNTS_SQL,
-  LANE_CASE_EXPECTATIONS_SQL,
   laneCancelledCaseCounts,
   laneCaseExpectations,
   LIST_LANE_FAILURES_SQL,
@@ -119,6 +117,7 @@ import {
   claimPaidCaseStatements,
   closeOrphanedSettledCaseRunStatements,
   completeSettledSchedulerRun,
+  discardPendingOutputAndCloseOwnedGenerationStatements,
   paidUnfundedStopOutcome,
   platformCoverageStatements,
   pausePaidUnfundedCaseStatements,
@@ -232,6 +231,7 @@ import {
   resolveSchedulerConfig,
   scheduleRunChunks,
   schedulerBackoffSeconds,
+  LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SCHEDULER_UNSETTLED_SQL,
   startChunk,
@@ -2490,7 +2490,25 @@ async function recoverPendingOutputJob(
     isUnsupportedModelResult(pending.result, message.model) ||
     isUnbilledTransientProviderResult(pending.result)
   ) {
-    await deletePendingDeciderOutput(env.BENCH_DB, key);
+    // The output can never be graded. Drop it and, when this run still owns the generation,
+    // close that exact generation in the same transaction so a completed run does not leave
+    // it `running` forever.
+    const caseKey: PaidCaseKey = {
+      engineIdentity: state.engineIdentity,
+      model: message.model,
+      variant,
+      rep: message.rep,
+      caseId,
+    };
+    const owned = await readOwnedCaseGeneration(env.BENCH_DB, message.runId, caseKey);
+    await env.BENCH_DB.batch(
+      discardPendingOutputAndCloseOwnedGenerationStatements(env.BENCH_DB, {
+        runId: message.runId,
+        ...caseKey,
+        reason: 'Recovery discarded output that could never be graded.',
+        owned,
+      })
+    );
     skipRecovery(
       isCatalogLoadFailureResult(pending.result)
         ? 'catalog_load'
@@ -4512,10 +4530,10 @@ type LaneAccounting = {
 
 /**
  * Pure lane accounting, shared by the plain read and the settled-run snapshot: a lane is
- * done when all its case rows exist, dead when one of its chunk messages dead-lettered
- * (rows win — a message can die after its writes landed). `unfinished` is every lane
- * without a full set of rows; the caller decides whether an unfinished lane is fatal or
- * just missing.
+ * done when every slot its chunks scheduled has a result, dead when one of its chunk
+ * messages dead-lettered (rows win — a message can die after its writes landed). A copied
+ * historical result never stands in for a scheduled slot. `unfinished` is every lane still
+ * owing a slot; the caller decides whether an unfinished lane is fatal or just missing.
  */
 function computeLaneAccounting(input: {
   state: RunState;
@@ -4525,9 +4543,19 @@ function computeLaneAccounting(input: {
   laneFailures: RunLaneFailureRow[];
   expectations: ReadonlyMap<string, number>;
   cancelled: ReadonlyMap<string, number>;
+  /** Scheduled slots with no result (cancelled slots excluded); initialized runs only. */
+  missingScheduled?: ReadonlyMap<string, number>;
 }): LaneAccounting {
-  const { state, caseCount, initialized, laneCounts, laneFailures, expectations, cancelled } =
-    input;
+  const {
+    state,
+    caseCount,
+    initialized,
+    laneCounts,
+    laneFailures,
+    expectations,
+    cancelled,
+    missingScheduled,
+  } = input;
   const countByLane = new Map(laneCounts.map(r => [laneKey(r.model, r.variant, r.rep), r.n]));
   const lanes: Lane[] = state.models
     .filter(m => m.enqueued)
@@ -4547,20 +4575,19 @@ function computeLaneAccounting(input: {
   }
   const unfinished = lanes.filter(lane => {
     const key = laneKey(lane.model, lane.variant, lane.rep);
-    // A lane that materialized chunks is complete at the slots those chunks hold: a
-    // paid run measures only the slots it admitted, and a narrowed run must not wait
-    // on cases it never scheduled. A slot whose case run was cancelled is not owed.
-    // Lanes without chunks keep the catalog count.
     const skipped = cancelled.get(key) ?? 0;
     if (skipped > 0) hasCancelledSlots = true;
-    // A scheduler-initialized run measures exactly what its chunks hold. A lane with no
-    // chunk was either narrowed away (a paid request after reuse) or fully reused, so it
-    // owes nothing — that is how a zero-inference paid run still settles and readies its
-    // pairs. Whole-run legacy work has no marker and keeps the catalog count.
+    // A scheduler-initialized run owes exactly the slots its chunks scheduled: a lane with
+    // no chunk was narrowed away (a paid request after reuse) or fully reused, and a copied
+    // historical result for another case never hides a slot that produced nothing.
+    if (initialized && missingScheduled !== undefined) {
+      return (missingScheduled.get(key) ?? 0) > 0;
+    }
+    // Whole-run legacy work has no marker: it keeps the catalog count, and a lane that
+    // materialized chunks is complete at the slots those chunks hold.
     const expected = Math.max(
       0,
-      (expectations.has(key) ? (expectations.get(key) as number) : initialized ? 0 : caseCount) -
-        skipped
+      (expectations.has(key) ? (expectations.get(key) as number) : caseCount) - skipped
     );
     return (countByLane.get(key) ?? 0) < expected;
   });
@@ -4587,6 +4614,15 @@ async function loadLaneAccounting(
     db.prepare('SELECT 1 AS ok FROM scheduler_runs WHERE run_id = ?').bind(runId).first(),
   ]);
   const initialized = marker !== null;
+  // Mocked unit tests never reach this read: it exists only once the run really is
+  // scheduler-initialized.
+  const missingScheduled = initialized
+    ? new Map(
+        (
+          await db.prepare(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL).bind(runId).all<LaneCaseCount>()
+        ).results.map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
+      )
+    : undefined;
   return {
     ...computeLaneAccounting({
       state,
@@ -4596,6 +4632,7 @@ async function loadLaneAccounting(
       laneFailures,
       expectations,
       cancelled,
+      missingScheduled,
     }),
     initialized,
   };
@@ -4608,7 +4645,7 @@ type SettledLaneAccountingSnapshot =
 
 /**
  * One atomic accounting read for a settled scheduler run: status, the unsettled-chunk and
- * unrecorded-failed-chunk guards, lane counts, lane failures, chunk expectations and
+ * unrecorded-failed-chunk guards, the exact scheduled-slot shortfall, lane failures and
  * cancelled slots come from a single D1 batch, so a healthy lane that writes its last row
  * between the initial read and this snapshot is seen complete instead of recorded dead.
  * Only a `running`, scheduler-initialized run whose whole work really settled can settle a
@@ -4624,9 +4661,8 @@ export async function readSettledLaneAccountingSnapshot(
     db.prepare('SELECT status FROM benchmark_runs WHERE id = ?').bind(runId),
     db.prepare(SCHEDULER_UNSETTLED_SQL).bind(runId),
     db.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL).bind(runId),
-    db.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId),
+    db.prepare(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL).bind(runId),
     db.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
-    db.prepare(LANE_CASE_EXPECTATIONS_SQL).bind(runId),
     db.prepare(LANE_CANCELLED_CASE_COUNTS_SQL).bind(runId),
   ]);
   const status = (results[0] as { results: { status: string }[] } | undefined)?.results[0]?.status;
@@ -4639,19 +4675,11 @@ export async function readSettledLaneAccountingSnapshot(
   if (((results[2] as { results: unknown[] } | undefined)?.results.length ?? 0) > 0) {
     return { kind: 'unsettled' };
   }
-  const laneCounts = ((results[3] as { results: LaneCaseCount[] } | undefined)?.results ?? []).map(
-    row => ({ model: row.model, variant: row.variant, rep: row.rep, n: Number(row.n) })
-  );
+  const missingRows = (results[3] as { results: LaneCaseCount[] } | undefined)?.results ?? [];
   const laneFailures = (results[4] as { results: RunLaneFailureRow[] } | undefined)?.results ?? [];
-  const expectationRows =
-    (
-      results[5] as
-        | { results: { model: string; variant: string; rep: number; n: number }[] }
-        | undefined
-    )?.results ?? [];
   const cancelledRows =
     (
-      results[6] as
+      results[5] as
         | { results: { model: string; variant: string; rep: number; n: number }[] }
         | undefined
     )?.results ?? [];
@@ -4661,13 +4689,14 @@ export async function readSettledLaneAccountingSnapshot(
       state,
       caseCount,
       initialized: true,
-      laneCounts,
+      laneCounts: [],
       laneFailures,
-      expectations: new Map(
-        expectationRows.map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
-      ),
+      expectations: new Map(),
       cancelled: new Map(
         cancelledRows.map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
+      ),
+      missingScheduled: new Map(
+        missingRows.map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
       ),
     }),
   };
@@ -4876,33 +4905,23 @@ export async function finalizeRunIfComplete(
     );
     if (unrecorded.length > 0) {
       // The write and every post-write guard share one D1 batch (one SQLite transaction):
-      // the insert re-checks each lane's shortfall against cancelled slots, and the
-      // accounting below is read from that same transaction. A pause or a late result
-      // between the snapshot and this write therefore can never turn a released pair into
-      // a failure.
-      const [
-        inserted,
-        status,
-        unsettled,
-        unrecordedFailed,
-        counts,
-        failures,
-        expectations,
-        cancelled,
-      ] = await env.BENCH_DB.batch([
-        recordSettledIncompleteLanesStatement(env.BENCH_DB, {
-          runId,
-          lanes: unrecorded,
-          failedAtIso: new Date().toISOString(),
-        }),
-        env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?').bind(runId),
-        env.BENCH_DB.prepare(SCHEDULER_UNSETTLED_SQL).bind(runId),
-        env.BENCH_DB.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL).bind(runId),
-        env.BENCH_DB.prepare(COUNT_CASE_RESULTS_BY_LANE_SQL).bind(runId),
-        env.BENCH_DB.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
-        env.BENCH_DB.prepare(LANE_CASE_EXPECTATIONS_SQL).bind(runId),
-        env.BENCH_DB.prepare(LANE_CANCELLED_CASE_COUNTS_SQL).bind(runId),
-      ]);
+      // the insert re-checks each lane's scheduled slots, and the accounting below is read
+      // from that same transaction. A pause or a late result between the snapshot and this
+      // write therefore can never turn a released pair into a failure.
+      const [inserted, status, unsettled, unrecordedFailed, missingScheduled, failures, cancelled] =
+        await env.BENCH_DB.batch([
+          recordSettledIncompleteLanesStatement(env.BENCH_DB, {
+            runId,
+            lanes: unrecorded,
+            failedAtIso: new Date().toISOString(),
+          }),
+          env.BENCH_DB.prepare('SELECT status FROM benchmark_runs WHERE id = ?').bind(runId),
+          env.BENCH_DB.prepare(SCHEDULER_UNSETTLED_SQL).bind(runId),
+          env.BENCH_DB.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL).bind(runId),
+          env.BENCH_DB.prepare(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL).bind(runId),
+          env.BENCH_DB.prepare(LIST_LANE_FAILURES_SQL).bind(runId),
+          env.BENCH_DB.prepare(LANE_CANCELLED_CASE_COUNTS_SQL).bind(runId),
+        ]);
       const runStatus = (status as { results: { status: string }[] } | undefined)?.results[0]
         ?.status;
       if (runStatus !== 'running') return;
@@ -4918,19 +4937,9 @@ export async function finalizeRunIfComplete(
         state,
         caseCount,
         initialized: true,
-        laneCounts: ((counts as { results: LaneCaseCount[] } | undefined)?.results ?? []).map(
-          row => ({ ...row, n: Number(row.n) })
-        ),
+        laneCounts: [],
         laneFailures: (failures as { results: RunLaneFailureRow[] } | undefined)?.results ?? [],
-        expectations: new Map(
-          (
-            (
-              expectations as
-                | { results: { model: string; variant: string; rep: number; n: number }[] }
-                | undefined
-            )?.results ?? []
-          ).map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
-        ),
+        expectations: new Map(),
         cancelled: new Map(
           (
             (
@@ -4939,6 +4948,11 @@ export async function finalizeRunIfComplete(
                 | undefined
             )?.results ?? []
           ).map(row => [laneKey(row.model, row.variant, row.rep), Number(row.n)])
+        ),
+        missingScheduled: new Map(
+          ((missingScheduled as { results: LaneCaseCount[] } | undefined)?.results ?? []).map(
+            row => [laneKey(row.model, row.variant, row.rep), Number(row.n)]
+          )
         ),
       });
       // Every lane still owing rows must be recorded dead by this transaction; otherwise

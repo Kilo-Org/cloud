@@ -2552,6 +2552,116 @@ export async function completeSettledSchedulerRun(
   return (result.meta.changes ?? 0) > 0;
 }
 
+/**
+ * Statement 1 of {@link discardPendingOutputAndCloseOwnedGenerationStatements}: close the
+ * exact generation a run still owns when recovery discards its only durable output, leaving
+ * `executor_run_id`, `executor_token` and `generation` intact. It only applies once the run
+ * is terminal or the lane has dead-lettered, and never while a chunk of that lane is active.
+ */
+export const CLOSE_DISCARDED_CASE_RUN_SQL = `
+  UPDATE benchmark_case_runs
+  SET status = 'failed', failure_reason = ?1, settled_at = ?2, settlement_id = ?3, updated_at = ?2
+  WHERE engine_identity = ?4 AND model = ?5 AND variant = ?6 AND rep = ?7 AND case_id = ?8
+    AND status = 'running' AND result_usable = 0
+    AND executor_run_id = ?9 AND executor_token = ?10 AND generation = ?11
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS result
+      WHERE result.run_id = ?9 AND result.model = ?5 AND result.variant = ?6
+        AND result.rep = ?7 AND result.case_id = ?8
+    )
+    AND EXISTS (
+      SELECT 1 FROM benchmark_runs AS run
+      WHERE run.id = ?9
+        AND (run.status != 'running' OR EXISTS (
+          SELECT 1 FROM run_lane_failures AS failure
+          WHERE failure.run_id = run.id AND failure.model = ?5
+            AND failure.variant = ?6 AND failure.rep = ?7))
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.status = 'active' AND chunk.run_id = ?9
+        AND chunk.model = ?5 AND chunk.variant = ?6 AND chunk.rep = ?7
+    )
+`;
+
+/** Statement 2 of the discarded-output close: the closed generation's payers. */
+export const CLOSE_DISCARDED_PAYERS_SQL = `
+  UPDATE benchmark_case_payers
+  SET status = 'closed', updated_at = ?1
+  WHERE engine_identity = ?2 AND model = ?3 AND variant = ?4 AND rep = ?5 AND case_id = ?6
+    AND generation = ?7
+    AND status IN ('eligible', 'accepted')
+    AND EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      WHERE case_run.engine_identity = ?2 AND case_run.model = ?3
+        AND case_run.variant = ?4 AND case_run.rep = ?5 AND case_run.case_id = ?6
+        AND case_run.status = 'failed' AND case_run.settlement_id = ?8
+    )
+`;
+
+/** Statement 3 of the discarded-output close: the closed generation's staged request row. */
+export const CLOSE_DISCARDED_REQUEST_CASES_SQL = `
+  UPDATE paid_benchmark_request_cases
+  SET status = 'failed', reason = ?1, updated_at = ?2
+  WHERE engine_identity = ?3 AND model = ?4 AND variant = ?5 AND rep = ?6 AND case_id = ?7
+    AND status IN ('queued', 'running')
+    AND EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      WHERE case_run.engine_identity = ?3 AND case_run.model = ?4
+        AND case_run.variant = ?5 AND case_run.rep = ?6 AND case_run.case_id = ?7
+        AND case_run.status = 'failed' AND case_run.settlement_id = ?8
+    )
+`;
+
+/**
+ * The atomic batch that drops one pending output recovery can never grade and, when the run
+ * still owns its generation, closes that exact generation (case run, payers, staged request
+ * row). Without the close, a completed run would keep the generation `running` forever.
+ */
+export function discardPendingOutputAndCloseOwnedGenerationStatements(
+  db: D1Database,
+  input: {
+    runId: string;
+    engineIdentity: string;
+    model: string;
+    variant: string;
+    rep: number;
+    caseId: string;
+    reason: string;
+    owned: { token: string; generation: number } | null;
+    now?: number;
+  }
+): D1PreparedStatement[] {
+  const at = iso(input.now ?? Date.now());
+  const statements = [
+    db
+      .prepare(
+        `DELETE FROM pending_decider_outputs
+        WHERE run_id = ? AND model = ? AND variant = ? AND case_id = ? AND rep = ?`
+      )
+      .bind(input.runId, input.model, input.variant, input.caseId, input.rep),
+  ];
+  if (!input.owned) return statements;
+  const key = [input.engineIdentity, input.model, input.variant, input.rep, input.caseId] as const;
+  const settlementId = settledMissingSettlementId(input.runId);
+  statements.push(
+    db
+      .prepare(CLOSE_DISCARDED_CASE_RUN_SQL)
+      .bind(
+        input.reason,
+        at,
+        settlementId,
+        ...key,
+        input.runId,
+        input.owned.token,
+        input.owned.generation
+      ),
+    db.prepare(CLOSE_DISCARDED_PAYERS_SQL).bind(at, ...key, input.owned.generation, settlementId),
+    db.prepare(CLOSE_DISCARDED_REQUEST_CASES_SQL).bind(input.reason, at, ...key, settlementId)
+  );
+  return statements;
+}
+
 // ---------------------------------------------------------------------------
 // Quotes and requests
 // ---------------------------------------------------------------------------

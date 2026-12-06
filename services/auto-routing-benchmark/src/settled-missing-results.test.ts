@@ -11,6 +11,9 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { COUNT_CASE_RESULTS_BY_LANE_SQL } from './db';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
+  CLOSE_DISCARDED_CASE_RUN_SQL,
+  CLOSE_DISCARDED_PAYERS_SQL,
+  CLOSE_DISCARDED_REQUEST_CASES_SQL,
   CLOSE_ORPHANED_SETTLED_CASE_RUN_SQL,
   CLOSE_ORPHANED_SETTLED_PAYERS_SQL,
   CLOSE_ORPHANED_SETTLED_REQUEST_CASES_SQL,
@@ -27,6 +30,7 @@ import {
   processJob,
 } from './run';
 import {
+  LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL,
   SCHEDULER_SETTLED_RUNS_SQL,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL,
   SETTLED_INCOMPLETE_LANE_FAILURE_SQL,
@@ -992,18 +996,147 @@ describe('settled scheduler lanes missing case results (production migrations)',
     ]);
   });
 
+  it('closes the owned generation when recovery discards its only output', async () => {
+    const cases = deciderCasesForRouter('efficient', ACTIVE_MEASUREMENT_REVISION);
+    const benchCase = cases.find(candidate => {
+      if ('probe' in candidate || candidate.check.kind !== 'exact') return false;
+      return (
+        candidate.requiredToolCalls === undefined && candidate.id !== 'supp-agent-term-pwd-base'
+      );
+    });
+    if (!benchCase || benchCase.check.kind !== 'exact') throw new Error('need an exact case');
+    const runId = insertRun({ models: ['vendor/throttle'] });
+    insertChunk(runId, 'vendor/throttle', 0, ['case-a'], 'completed');
+    insertChunk(runId, 'vendor/throttle', 1, [benchCase.id], 'completed');
+    insertCaseResult(runId, 'vendor/throttle', 'case-a');
+    insertCaseRun({
+      model: 'vendor/throttle',
+      caseId: benchCase.id,
+      generation: 4,
+      executorRunId: runId,
+      executorToken: 'tok-throttle',
+    });
+    // An unbilled provider throttle: recovery can never grade it.
+    insertPendingOutput({
+      runId,
+      model: 'vendor/throttle',
+      caseId: benchCase.id,
+      payload: {
+        result: {
+          text: '',
+          costUsd: 0,
+          inputTokens: null,
+          cachedInputTokens: null,
+          outputTokens: null,
+          reasoningTokens: null,
+          latencyMs: 1,
+          exitCode: 0,
+          stderrTail: 'HTTP 429 rate limit exceeded',
+          eventCount: 0,
+          lastEventTypes: [],
+          tools: null,
+          timedOut: false,
+        },
+        retried: false,
+      },
+    });
+    insertPayer({ model: 'vendor/throttle', caseId: benchCase.id, generation: 4 });
+    insertRequest();
+    insertRequestCase({ model: 'vendor/throttle', caseId: benchCase.id, generation: 4 });
+    insertModelRequest({ model: 'vendor/throttle', caseId: benchCase.id, generation: 4 });
+    const before = billingRows();
+
+    await dispatchScheduler(env);
+
+    // A recoverable generation keeps the run completable and still open for recovery.
+    expect(runStatus(runId)).toBe('completed');
+    expect(caseRun('vendor/throttle', benchCase.id)).toMatchObject({ status: 'running' });
+
+    await processJob(env, {
+      runId,
+      kind: 'decider',
+      model: 'vendor/throttle',
+      rep: 0,
+      caseIds: [benchCase.id],
+      recoverOutput: true,
+    });
+
+    // The discarded output closes the generation it could never grade.
+    expect(pendingRows(runId)).toEqual([]);
+    expect(caseRun('vendor/throttle', benchCase.id)).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+      executor_run_id: runId,
+      executor_token: 'tok-throttle',
+      generation: 4,
+      result_usable: 0,
+    });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM benchmark_case_payers WHERE model = 'vendor/throttle'`)
+        .get()
+    ).toEqual({ status: 'closed' });
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE model = 'vendor/throttle'`)
+        .get()
+    ).toEqual({ status: 'failed' });
+    expect(billingRows()).toEqual(before);
+  });
+
+  it('recognizes a scheduled slot without a result when another case has a copied result', async () => {
+    const runId = insertRun({ purpose: 'user', models: ['vendor/reused'] });
+    // A historical result for case A lives under this run; the only scheduled slot is case
+    // B, which produced nothing. Counting rows would call the lane complete at 1 == 1.
+    insertCaseResult(runId, 'vendor/reused', 'case-a');
+    insertChunk(runId, 'vendor/reused', 0, ['case-b'], 'completed');
+    insertCaseRun({
+      model: 'vendor/reused',
+      caseId: 'case-b',
+      generation: 1,
+      executorRunId: runId,
+      executorToken: 'tok-reused',
+    });
+
+    await dispatchScheduler(env);
+
+    expect(laneFailures(runId)).toEqual([
+      {
+        model: 'vendor/reused',
+        variant: '',
+        rep: 0,
+        chunk: 0,
+        shard: 0,
+        failure_class: 'ambiguous_execution',
+      },
+    ]);
+    expect(caseRun('vendor/reused', 'case-b')).toMatchObject({
+      status: 'failed',
+      settlement_id: settledMissingSettlementId(runId),
+    });
+    expect(profile('vendor/reused')).toMatchObject({
+      status: 'failed',
+      failure_class: 'ambiguous_execution',
+    });
+    expect(runStatus(runId)).toBe('completed');
+  });
+
   it('plans the settled-lane insert on indexes only', () => {
     const detail = plan(SETTLED_INCOMPLETE_LANE_FAILURE_SQL);
-    expect(detail).not.toMatch(/SCAN (scheduler_chunks|chunk)\b/);
+    expect(detail).not.toMatch(/SCAN (scheduler_chunks|chunk|c)\b/);
     expect(detail).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
-    expect(detail).not.toMatch(/SCAN (case_results|lane_result)\b/);
+    expect(detail).not.toMatch(/SCAN (case_results|cr)\b/);
     expect(detail).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+    expect(detail).not.toMatch(/SCAN (benchmark_runs|r)\b/);
     expect(detail).toMatch(/SEARCH (?:benchmark_runs|scheduler_runs)/);
     // The shared predicate still probes lane deaths by full primary key.
     expect(detail).toMatch(
       /SEARCH failure USING (?:COVERING )?(?:PRIMARY KEY|INDEX sqlite_autoindex_run_lane_failures_1)/
     );
     expect(detail).toMatch(/SEARCH chunk USING/);
+    expect(detail).toMatch(/SEARCH c USING/);
+    expect(detail).toMatch(/SEARCH cr USING/);
+    expect(detail).toMatch(/SEARCH case_run USING/);
   });
 
   it('plans the unrecorded-death probe and all three close statements on indexes only', () => {
@@ -1048,5 +1181,37 @@ describe('settled scheduler lanes missing case results (production migrations)',
     expect(completion).not.toMatch(/SCAN (case_results|result)\b/);
     expect(completion).not.toMatch(/SCAN (pending_decider_outputs|pending)\b/);
     expect(completion).toMatch(/SEARCH benchmark_runs USING/);
+  });
+
+  it('plans the scheduled-slot shortfall and the discarded-output close on indexes only', () => {
+    const missing = plan(LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL);
+    expect(missing).not.toMatch(/SCAN (benchmark_runs|run)\b/);
+    expect(missing).not.toMatch(/SCAN (scheduler_chunks|chunk)\b/);
+    expect(missing).not.toMatch(/SCAN (case_results|cr)\b/);
+    expect(missing).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+    expect(missing).toMatch(/SEARCH run USING/);
+    expect(missing).toMatch(/SEARCH chunk USING/);
+    expect(missing).toMatch(/SEARCH cr USING/);
+    expect(missing).toMatch(/SEARCH case_run USING/);
+
+    for (const sql of [
+      CLOSE_DISCARDED_CASE_RUN_SQL,
+      CLOSE_DISCARDED_PAYERS_SQL,
+      CLOSE_DISCARDED_REQUEST_CASES_SQL,
+    ]) {
+      const closeDetail = plan(sql);
+      expect(closeDetail).not.toMatch(/SCAN (benchmark_case_runs|case_run)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (benchmark_case_payers|payer)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (paid_benchmark_request_cases|request_case)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (case_results|result)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (scheduler_chunks|chunk)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (run_lane_failures|failure)\b/);
+      expect(closeDetail).not.toMatch(/SCAN (benchmark_runs|run)\b/);
+    }
+    expect(plan(CLOSE_DISCARDED_CASE_RUN_SQL)).toMatch(/SEARCH benchmark_case_runs USING/);
+    expect(plan(CLOSE_DISCARDED_PAYERS_SQL)).toMatch(/SEARCH benchmark_case_payers USING/);
+    expect(plan(CLOSE_DISCARDED_REQUEST_CASES_SQL)).toMatch(
+      /SEARCH paid_benchmark_request_cases USING/
+    );
   });
 });

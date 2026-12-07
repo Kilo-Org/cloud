@@ -195,6 +195,7 @@ function createNonceDO() {
     },
     deleteAll: async () => {
       map.clear();
+      alarms.length = 0;
     },
     setAlarm: async (at: number) => {
       alarms.push(at);
@@ -607,15 +608,20 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
     expect(alarms).toHaveLength(1);
   });
 
-  it('alarm() clears all storage', async () => {
-    const { instance, map } = createNonceDO();
+  it('alarm() clears storage and the alarm instead of one key', async () => {
+    const { instance, map, alarms, storage } = createNonceDO();
 
     await instance.consume(1_700_000_000_000);
+    await storage.put('sentinel', true);
     expect(map.has('used')).toBe(true);
+    expect(map.has('sentinel')).toBe(true);
+    expect(await storage.getAlarm()).toBe(1_700_000_000_000);
 
     await instance.alarm();
 
     expect(map.size).toBe(0);
+    expect(alarms).toEqual([]);
+    expect(await storage.getAlarm()).toBeNull();
   });
 
   it('arms the alarm before writing the used marker', async () => {

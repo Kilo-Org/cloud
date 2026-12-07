@@ -1,16 +1,31 @@
-/** Delay before retrying an alarm pass whose obligation already failed. */
+/** Delay before retrying the deadline of an obligation that failed this pass. */
 export const ALARM_FAILURE_BACKOFF_MS = 5_000;
 
+/** One deadline an alarm pass would wake for, and the obligation that owns it. */
+export type AlarmCandidate = {
+  readonly obligation: string;
+  readonly at: number | null;
+};
+
 /**
- * A failed obligation may leave its deadline at or before `now`. Re-arming
- * that past instant makes the runtime deliver the alarm again immediately, so
- * clamp only a due instant; future deadlines from other obligations stay.
+ * Choose the next alarm instant. A failed obligation may leave its own deadline
+ * at or before `now`, which would re-deliver the alarm immediately; clamp only
+ * that candidate, then take the minimum, so a healthy deadline is never pushed
+ * past its own instant.
  */
 export function nextAlarmAfterFailure(
-  at: number | null,
-  failedObligation: boolean,
+  candidates: readonly AlarmCandidate[],
+  failedObligations: ReadonlySet<string>,
   now = Date.now()
 ): number | null {
-  if (at === null || !failedObligation || at > now) return at;
-  return now + ALARM_FAILURE_BACKOFF_MS;
+  let earliest: number | null = null;
+  for (const candidate of candidates) {
+    if (candidate.at === null) continue;
+    const at =
+      candidate.at <= now && failedObligations.has(candidate.obligation)
+        ? now + ALARM_FAILURE_BACKOFF_MS
+        : candidate.at;
+    if (earliest === null || at < earliest) earliest = at;
+  }
+  return earliest;
 }

@@ -56,7 +56,7 @@ function sendRejection(status: number): ExistingChatDeliveryError {
 
 export async function deliverExistingChatMessage(
   env: Env,
-  getStub: () => DurableObjectStub<TriggerDO>,
+  stub: DurableObjectStub<TriggerDO>,
   request: CapturedRequest,
   config: TriggerConfig
 ): Promise<void> {
@@ -96,7 +96,7 @@ export async function deliverExistingChatMessage(
       throw error;
     });
 
-  const saveRequest = (updates: RequestUpdates) => getStub().updateRequest(request.id, updates);
+  const saveRequest = (updates: RequestUpdates) => stub.updateRequest(request.id, updates);
   if (request.processStatus === 'captured') {
     const saved = await saveRequest({
       process_status: 'inprogress',

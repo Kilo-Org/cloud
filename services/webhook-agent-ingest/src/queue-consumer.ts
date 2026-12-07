@@ -1,5 +1,5 @@
 import type { WebhookDeliveryMessage } from './util/queue';
-import type { DispatchClaimResult, TriggerConfig, TriggerDO } from './dos/TriggerDO';
+import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { logger } from './util/logger';
 import {
@@ -397,12 +397,7 @@ async function processWebhookMessage(
       isExistingChatDelivery = true;
       awaitingClaim = false;
       if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
-        await deliverExistingChatMessage(
-          env,
-          () => env.TRIGGER_DO.get(doId),
-          request,
-          triggerConfig
-        );
+        await deliverExistingChatMessage(env, stub, request, triggerConfig);
       }
       message.ack();
       return;
@@ -648,7 +643,7 @@ async function processWebhookMessage(
         capabilityHash: callbackCapability.hash,
       };
       claimingDispatch = dispatch;
-      const claim: DispatchClaimResult = await stub.claimDispatch(webhook.requestId, {
+      const claim = await stub.claimDispatch(webhook.requestId, {
         ...dispatch,
         capabilityExpiresAt: callbackCapability.expiresAt,
         startedAt: new Date().toISOString(),

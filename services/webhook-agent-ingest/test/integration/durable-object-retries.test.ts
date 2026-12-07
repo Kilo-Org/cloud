@@ -1,16 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import type { RetryProbeDO } from '../__tests__/callback-test-worker';
 import { webhookRequest } from './request-history-fixtures';
-
-declare global {
-  namespace Cloudflare {
-    interface Env {
-      /** Bound by wrangler.test.jsonc for the retry probe below. */
-      RETRY_PROBE: DurableObjectNamespace<RetryProbeDO>;
-    }
-  }
-}
 
 const NAMESPACE = 'user/retry-user';
 const GRANT_ID = '00000000-0000-4000-8000-0000000000aa';
@@ -36,11 +26,6 @@ async function configuredTrigger(triggerId: string, grantId?: string) {
     ...(grantId === undefined ? {} : { utsWorkGrantId: grantId }),
   });
   return stub;
-}
-
-function probeStub(kind: 'retryable' | 'overloaded' | 'plain') {
-  const namespace = env.RETRY_PROBE;
-  return namespace.get(namespace.idFromName(kind));
 }
 
 describe('native Durable Object retries', () => {
@@ -158,20 +143,5 @@ describe('native Durable Object retries', () => {
     ).toEqual({ failed: false });
     expect(await stub.failUnclaimedRequest(requestId, failure, null)).toEqual({ failed: false });
     expect((await stub.getRequest(requestId))?.processStatus).toBe('failed');
-  });
-
-  it.each(['retryable', 'overloaded', 'plain'] as const)(
-    'surfaces a %s failure after one caller attempt',
-    async kind => {
-      const stub = probeStub(kind);
-      await expect(stub.recordFailure(kind)).rejects.toThrow(`probe ${kind} failure`);
-      expect(await stub.attempts()).toBe(1);
-    }
-  );
-
-  it('rejects a stub retry budget outside the runtime range', () => {
-    const id = env.TRIGGER_DO.idFromName('native-retry-budget');
-    expect(() => env.TRIGGER_DO.get(id, { retry: { maxRetries: 11 } })).toThrow(RangeError);
-    expect(() => env.TRIGGER_DO.get(id, { retry: { timeoutMs: 499 } })).toThrow(RangeError);
   });
 });

@@ -1,14 +1,11 @@
 import { Hono, type Context } from 'hono';
 import type { HonoContext } from '../index';
-import type { TriggerDO } from '../dos/TriggerDO';
 import { MAX_PAYLOAD_SIZE } from '../util/constants';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { compareWebhookSecret } from '../util/webhook-auth';
 import { decodeUserIdFromPath } from '@kilocode/worker-utils/user-id-encoding';
-
-type CaptureResult = Awaited<ReturnType<TriggerDO['captureRequest']>>;
 
 const inbound = new Hono<HonoContext>();
 
@@ -104,7 +101,7 @@ async function handleWebhookCapture(
   const queryString = url.search ? url.search.slice(1) : null;
 
   try {
-    const result: CaptureResult = await stub.captureRequest({
+    const result = await stub.captureRequest({
       method: c.req.method,
       path: c.req.path,
       queryString,

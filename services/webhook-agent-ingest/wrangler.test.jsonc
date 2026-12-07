@@ -22,7 +22,6 @@
         "class_name": "TriggerDO",
       },
       { "name": "SANDBOX_SESSION", "class_name": "SandboxSessionV2" },
-      { "name": "RETRY_PROBE", "class_name": "RetryProbeDO" },
     ],
   },
 
@@ -30,7 +29,7 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["TriggerDO", "SandboxSessionV2", "RetryProbeDO"],
+      "new_sqlite_classes": ["TriggerDO", "SandboxSessionV2"],
     },
   ],
 

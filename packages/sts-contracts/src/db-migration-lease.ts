@@ -18,10 +18,50 @@ import {
 export const STS_DB_MIGRATION_LEASE_HTTP_PATH = '/v1/ci/db-migration-lease';
 export const STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH = '/v1/ci/db-migration-lease/revoke';
 
-/** The databases STS can issue short-lived migration logins for. */
-export const DB_MIGRATION_LEASE_TARGETS = ['app', 'uts'] as const;
+/**
+ * The databases STS can issue short-lived logins for: `app` and `uts` are DDL-capable migration
+ * leases; `app-readonly` and `app-dml` are least-privilege operator-script leases on the app
+ * database.
+ */
+export const DB_MIGRATION_LEASE_TARGETS = ['app', 'uts', 'app-readonly', 'app-dml'] as const;
 export type DbMigrationLeaseTarget = (typeof DB_MIGRATION_LEASE_TARGETS)[number];
 export const DbMigrationLeaseTargetSchema = z.enum(DB_MIGRATION_LEASE_TARGETS);
+
+/** The operator-script targets: read-only and DML access without DDL. */
+export const DB_OPERATOR_LEASE_TARGETS = ['app-readonly', 'app-dml'] as const;
+export type DbOperatorLeaseTarget = (typeof DB_OPERATOR_LEASE_TARGETS)[number];
+
+const OPERATOR_TARGETS: ReadonlySet<DbMigrationLeaseTarget> = new Set(DB_OPERATOR_LEASE_TARGETS);
+
+/** Whether `target` is an operator-script lease (least privilege, no DDL). */
+export function isDbOperatorLeaseTarget(
+  target: DbMigrationLeaseTarget
+): target is DbOperatorLeaseTarget {
+  return OPERATOR_TARGETS.has(target);
+}
+
+/**
+ * The ephemeral role name prefix for a target: `kilo_mig_` for DDL-capable migrations, `kilo_ro_`
+ * for read-only operator scripts, `kilo_op_` for DML operator scripts.
+ */
+export function dbLeaseRolePrefixForTarget(
+  target: DbMigrationLeaseTarget
+): 'kilo_mig_' | 'kilo_ro_' | 'kilo_op_' {
+  switch (target) {
+    case 'app':
+    case 'uts':
+      return 'kilo_mig_';
+    case 'app-readonly':
+      return 'kilo_ro_';
+    case 'app-dml':
+      return 'kilo_op_';
+  }
+}
+
+/** Bounds on the statement timeout an operator-script lease requests, in milliseconds. */
+export const DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS = 5_000;
+export const DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS = 120_000;
+export const DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS = 1_800_000;
 
 /** Shortest, default (15 minutes) and longest allowed migration lease lifetimes. */
 export const DB_MIGRATION_LEASE_MIN_TTL_SECONDS = 5 * 60;
@@ -32,16 +72,20 @@ export const DB_MIGRATION_LEASE_MAX_TTL_SECONDS = 30 * 60;
 export const DbMigrationLeaseIdSchema = z.uuid();
 
 /**
- * Every ephemeral migration login follows `kilo_mig_<runid>_<rand>`: at most 42 characters
+ * Every ephemeral lease login follows `kilo_mig_<runid>_<rand>` for migrations, `kilo_ro_...` for
+ * read-only operator scripts, and `kilo_op_...` for DML operator scripts: at most 42 characters
  * (well under PostgreSQL's 63-byte identifier cap), safe to quote as a PostgreSQL identifier and
  * matched by the database helper's `check_username`.
  */
-export const DbMigrationRoleNameSchema = z.string().regex(/^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$/);
+export const DbMigrationRoleNameSchema = z
+  .string()
+  .regex(/^kilo_(?:mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}$/);
 
 /**
  * The issue body: `{}` uses the policy grant's target and default lifetime, or the caller may
  * name the target explicitly (must match its policy's grant) and/or request a shorter lifetime
- * (clamped to the policy's `ttlSeconds`).
+ * (clamped to the policy's `ttlSeconds`). `statementTimeoutMs` is allowed only for an operator
+ * target and is clamped to the policy grant's `maxStatementTimeoutMs`.
  */
 export const DbMigrationLeaseRequestSchema = z.strictObject({
   target: DbMigrationLeaseTargetSchema.optional(),
@@ -50,6 +94,12 @@ export const DbMigrationLeaseRequestSchema = z.strictObject({
     .int()
     .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
     .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
+    .optional(),
+  statementTimeoutMs: z
+    .number()
+    .int()
+    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
     .optional(),
 });
 export type DbMigrationLeaseRequest = z.infer<typeof DbMigrationLeaseRequestSchema>;
@@ -97,23 +147,41 @@ const IssuedDbMigrationLeaseSchema = z.strictObject({
     .int()
     .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
     .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
+  statementTimeoutMs: z
+    .number()
+    .int()
+    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    .optional(),
 });
 export type IssuedDbMigrationLease = z.infer<typeof IssuedDbMigrationLeaseSchema>;
 
-export const DbMigrationLeaseResultSchema = z.discriminatedUnion('status', [
-  IssuedDbMigrationLeaseSchema,
-  InvalidRequestSchema,
-  z.strictObject({
-    status: z.literal('denied'),
-    reason: z.enum(DB_MIGRATION_LEASE_DENIED_REASONS),
-  }),
-  z.strictObject({
-    status: z.literal('limited'),
-    reason: z.enum(DB_MIGRATION_LEASE_LIMITED_REASONS),
-    retryAfterSeconds: RetryAfterSchema,
-  }),
-  UnavailableSchema,
-]);
+export const DbMigrationLeaseResultSchema = z
+  .discriminatedUnion('status', [
+    IssuedDbMigrationLeaseSchema,
+    InvalidRequestSchema,
+    z.strictObject({
+      status: z.literal('denied'),
+      reason: z.enum(DB_MIGRATION_LEASE_DENIED_REASONS),
+    }),
+    z.strictObject({
+      status: z.literal('limited'),
+      reason: z.enum(DB_MIGRATION_LEASE_LIMITED_REASONS),
+      retryAfterSeconds: RetryAfterSchema,
+    }),
+    UnavailableSchema,
+  ])
+  .superRefine((result, ctx) => {
+    if (result.status !== 'ok') return;
+    const prefix = dbLeaseRolePrefixForTarget(result.target);
+    if (!result.roleName.startsWith(prefix)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['roleName'],
+        message: `roleName must start with ${prefix} for target ${result.target}`,
+      });
+    }
+  });
 export type DbMigrationLeaseResult = z.infer<typeof DbMigrationLeaseResultSchema>;
 
 /**

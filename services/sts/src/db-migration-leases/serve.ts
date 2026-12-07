@@ -1,6 +1,9 @@
 import {
+  DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DbMigrationLeaseRequestSchema,
   DbMigrationLeaseRevokeRequestSchema,
+  isDbOperatorLeaseTarget,
   type DbMigrationLeaseResult,
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
@@ -82,6 +85,19 @@ export async function serveDbMigrationLease(
     return { status: 'denied', reason: 'target_mismatch' };
   }
 
+  const operator = isDbOperatorLeaseTarget(grant.target);
+  if (!operator && parsed.data.statementTimeoutMs !== undefined) {
+    return { status: 'invalid_request' };
+  }
+  const statementTimeoutMs = operator
+    ? Math.min(
+        parsed.data.statementTimeoutMs ??
+          grant.defaultStatementTimeoutMs ??
+          DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
+        grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS
+      )
+    : undefined;
+
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
     recordDbMigrationLeaseDenial(env, config, caller, waitUntil, 'identity_rejected', 'create', {
@@ -102,6 +118,7 @@ export async function serveDbMigrationLease(
         caller: auditCaller,
         grant,
         ttlSeconds,
+        ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
         requestedAt,
       }),
     deadlineMs: DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
@@ -124,6 +141,9 @@ export async function serveDbMigrationLease(
     connectionUrl: result.connectionUrl,
     expiresAt: new Date(result.expiresAt).toISOString(),
     ttlSeconds: result.ttlSeconds,
+    ...(result.statementTimeoutMs === undefined
+      ? {}
+      : { statementTimeoutMs: result.statementTimeoutMs }),
   };
 }
 

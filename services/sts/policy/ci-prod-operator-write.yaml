@@ -1,0 +1,25 @@
+# DML one-time production operator script: the run-write job of prod-operator-script.yml in GitHub
+# environment production-operator-scripts-write (main-only, workflow_dispatch-only, peer-reviewed).
+# Issues a short-lived `kilo_op_*` login granted `kilo_operator_dml` (SELECT/INSERT/UPDATE/DELETE
+# and sequence use, no DDL, no TRUNCATE) through the DB migration lease target `app-dml`.
+# See docs/prod-operator-scripts.md.
+workload: ci-prod-operator-write
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-operator-scripts-write
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: app-dml
+    ttlSeconds: 1800
+    maxPerRun: 2
+    maxPerHour: 20
+    defaultStatementTimeoutMs: 120000
+    maxStatementTimeoutMs: 1800000

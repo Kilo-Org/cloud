@@ -1837,10 +1837,13 @@ password never crosses the wire to Postgres and never appears in DDL statements 
 ```yaml
 dynamic:
   - grant: db-migration-lease
-    target: app # 'app' | 'uts'
+    target: app # 'app' | 'uts' for migrations; 'app-readonly' | 'app-dml' for operator scripts
     ttlSeconds: 900 # 300..1800, default 900 (15 min)
     maxPerRun: 2 # 1..4, default 2
     maxPerHour: 60 # 1..120, default 60
+    # Operator targets only (5000..1800000 ms; default 120000, maximum 1800000):
+    defaultStatementTimeoutMs: 120000
+    maxStatementTimeoutMs: 1800000
 ```
 
 Rules the loader enforces (`src/policy/schema.ts`):
@@ -1856,6 +1859,19 @@ Rules the loader enforces (`src/policy/schema.ts`):
   - `ci-uts-migrate` (production STS -> `uts-production-migrations.yml`, env
     `uts-production-migrations`, events `[push, workflow_dispatch]`, target `uts`; reads no
     secret)
+  - `ci-prod-operator-read` (production STS -> `prod-operator-script.yml`, env
+    `production-operator-scripts-read`, events `[workflow_dispatch]`, target `app-readonly`,
+    `ttlSeconds: 1800`, `defaultStatementTimeoutMs: 120000`, `maxStatementTimeoutMs: 1800000`;
+    reads no secret)
+  - `ci-prod-operator-write` (production STS -> `prod-operator-script.yml`, env
+    `production-operator-scripts-write`, events `[workflow_dispatch]`, target `app-dml`,
+    `ttlSeconds: 1800`, `defaultStatementTimeoutMs: 120000`, `maxStatementTimeoutMs: 1800000`;
+    reads no secret)
+- An operator target (`app-readonly` / `app-dml`) accepts only `workflow_dispatch`, refuses
+  `jobWorkflowEvents`, and is the only target that may set `defaultStatementTimeoutMs` /
+  `maxStatementTimeoutMs`. The request may lower the timeout; STS clamps it to the policy maximum
+  exactly as it clamps `ttlSeconds`. A migration target (`app` / `uts`) refuses
+  `statementTimeoutMs` with `invalid_request`.
 
 ### Database roles and UTS `CREATE ROLE` coverage
 
@@ -1891,6 +1907,20 @@ Rules the loader enforces (`src/policy/schema.ts`):
   and configured with `ALTER ROLE <login> SET role = '<migration_role>'` and `SET search_path =
   public` — matching `kilocode_migrator` so Drizzle migrations and the `kilocode_web`/
   `kilocode_worker` runtime share the same owner role (`kilocode_app`).
+- **Operator targets (`app-readonly`, `app-dml`):** `sql/setup-lease-issuer-app.sql` idempotently
+  creates `kilo_operator_readonly` (`SELECT` on `public` minus
+  `web_browser_authorities` / `web_browser_continuations` / `uts_guided_subject_reservations`,
+  no `drizzle` or `kilo_mig_lease`, no `CREATE`) and `kilo_operator_dml` (the same tables with
+  `SELECT, INSERT, UPDATE, DELETE`, plus `USAGE, SELECT` on `public` sequences; no DDL, no
+  `TRUNCATE`, no ownership). Both are `NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE
+  NOCREATEDB`, and neither is a member of the migration owner role; `kilo_lease_issuer` holds no
+  membership in either. `ALTER DEFAULT PRIVILEGES FOR ROLE <migration_role> IN SCHEMA public`
+  extends the same rights to objects it creates later. `provision_operator_lease_role` creates the
+  ephemeral `kilo_ro_*` / `kilo_op_*` login (`NOLOGIN`, `CONNECTION LIMIT 4`) with the same
+  three-phase isolation as a migration lease; `create_operator_lease` additionally sets
+  `statement_timeout`, and for `readonly` sets `default_transaction_read_only = on`.
+  `drop_lease` revokes the granted operator role and reassigns any owned object to the configured
+  migration owner, never to an operator role.
 - **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
   FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
   `uts_migrations` and `SELECT, INSERT` on `uts_migrations.applied` so `services/uts/scripts/migrator.ts`

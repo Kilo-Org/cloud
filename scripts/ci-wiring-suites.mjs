@@ -28,6 +28,8 @@ export const wiringSuites = [
   'scripts/inherit-secret-bindings.test.mjs',
   'scripts/r2-temp-credentials.test.mjs',
   'scripts/sts-bundle-action.test.mjs',
+  'scripts/sts-db-lease-action.test.mjs',
+  'scripts/prod-operator-runner.test.mjs',
   'scripts/sts-github-app-token.test.mjs',
   'scripts/ci/mcp-catalog-token.test.mjs',
 ];

@@ -875,6 +875,8 @@ export function dbMigrationLeaseIssuedEvent(input: {
   roleName: string;
   ttlSeconds: number;
   expiresAt: number;
+  /** Operator-script leases only; never for a DDL-capable migration lease. */
+  statementTimeoutMs?: number;
 }): AuditEvent {
   const { caller } = input;
   return stsEvent(input.environment, 'ai.kilo.sts.db_migration_lease.issued', {
@@ -893,6 +895,9 @@ export function dbMigrationLeaseIssuedEvent(input: {
       roleName: input.roleName,
       ttlSeconds: input.ttlSeconds,
       expiresAt: new Date(input.expiresAt).toISOString(),
+      ...(input.statementTimeoutMs === undefined
+        ? {}
+        : { statementTimeoutMs: input.statementTimeoutMs }),
       ...runAttributes(caller.run),
     },
   });

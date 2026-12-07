@@ -1,0 +1,249 @@
+# Runs one allowlisted one-time production operator script from CI, replacing laptop access to
+# production database credentials. The read job gets a short-lived `app-readonly` login
+# (`kilo_operator_readonly`: SELECT only) and the write job a short-lived `app-dml` login
+# (`kilo_operator_dml`: DML, sequences, no DDL/TRUNCATE). Both are workflow_dispatch-only on
+# `refs/heads/main` in a protected GitHub environment, and every run records its lease in STS's
+# `/ci/db-migration-lease` audit. See docs/prod-operator-scripts.md.
+name: Run production operator script
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_id:
+        description: 'Allowlisted operator script'
+        type: choice
+        required: true
+        options:
+          - check-production-db-startup
+          - kiloclaw-org-trial-expiry-inventory
+          - kiloclaw-terminal-renewal-failure
+          - kiloclaw-subscription-alignment
+          - backfill-github-installations
+          - notify-auto-routing-pool-users-dry-run
+          - backfill-compute-spend-alerts
+          - backfill-free-trial-end-at
+          - revoke-device-sessions-for-secret-rotation
+          - remove-discord-integration-row
+      mode:
+        description: 'dry-run (read-only lane) or apply (write lane)'
+        type: choice
+        required: true
+        default: dry-run
+        options: [dry-run, apply]
+      args_json:
+        description: 'JSON array of validated script arguments'
+        type: string
+        required: true
+        default: '[]'
+      statement_timeout_ms:
+        description: 'Lease statement timeout in milliseconds (5000..1800000)'
+        type: string
+        required: true
+        default: '120000'
+      lease_ttl_seconds:
+        description: 'Lease lifetime in seconds (300..1800)'
+        type: string
+        required: true
+        default: '1800'
+      reason:
+        description: 'Why this script runs now (recorded in the run summary)'
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: prod-operator-script
+  cancel-in-progress: false
+
+jobs:
+  run-read-only:
+    # Guard: privileged workflow — only the canonical repository may run it, on main, and only
+    # for a read-only invocation.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.mode == 'dry-run'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    environment: production-operator-scripts-read
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      DATABASE_CA: ${{ vars.DATABASE_CA }}
+      OPERATOR_SCRIPT_ID: ${{ inputs.script_id }}
+      OPERATOR_MODE: ${{ inputs.mode }}
+      OPERATOR_LANE: read
+      OPERATOR_ARGS_JSON: ${{ inputs.args_json }}
+      OPERATOR_STATEMENT_TIMEOUT_MS: ${{ inputs.statement_timeout_ms }}
+      OPERATOR_LEASE_TTL_SECONDS: ${{ inputs.lease_ttl_seconds }}
+      OPERATOR_REASON: ${{ inputs.reason }}
+
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      # Only the selected script's workspaces: the startup probe must not wait for apps/web.
+      - name: Resolve install scope
+        id: scope
+        run: >-
+          node scripts/prod-operator/run.mjs
+          --print-install-args
+          --script-id "$OPERATOR_SCRIPT_ID"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        env:
+          INSTALL_ARGS: ${{ steps.scope.outputs.args }}
+        run: pnpm install --frozen-lockfile $INSTALL_ARGS
+
+      - name: Issue DB operator lease from STS
+        id: db-lease
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: app-readonly
+          ttl-seconds: ${{ inputs.lease_ttl_seconds }}
+          statement-timeout-ms: ${{ inputs.statement_timeout_ms }}
+          sts-url: https://sts.kiloapps.io
+
+      - name: Run operator script
+        env:
+          DATABASE_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
+          DB_LEASE_TARGET: app-readonly
+          DB_LEASE_ROLE_NAME: ${{ steps.db-lease.outputs.ROLE_NAME }}
+        run: >-
+          node scripts/prod-operator/run.mjs
+          --script-id "$OPERATOR_SCRIPT_ID"
+          --mode "$OPERATOR_MODE"
+          --lane "$OPERATOR_LANE"
+          --args-json "$OPERATOR_ARGS_JSON"
+          --statement-timeout-ms "$OPERATOR_STATEMENT_TIMEOUT_MS"
+          --lease-ttl-seconds "$OPERATOR_LEASE_TTL_SECONDS"
+          --reason "$OPERATOR_REASON"
+
+      - name: Upload operator run summary
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: operator-run-summary-read
+          path: operator-run-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Revoke DB operator lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kiloapps.io
+
+  run-write:
+    # Guard: privileged workflow — only the canonical repository may run it, on main, and only
+    # for an apply invocation. The protected write environment requires peer approval.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.mode == 'apply'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    environment: production-operator-scripts-write
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      DATABASE_CA: ${{ vars.DATABASE_CA }}
+      OPERATOR_SCRIPT_ID: ${{ inputs.script_id }}
+      OPERATOR_MODE: ${{ inputs.mode }}
+      OPERATOR_LANE: write
+      OPERATOR_ARGS_JSON: ${{ inputs.args_json }}
+      OPERATOR_STATEMENT_TIMEOUT_MS: ${{ inputs.statement_timeout_ms }}
+      OPERATOR_LEASE_TTL_SECONDS: ${{ inputs.lease_ttl_seconds }}
+      OPERATOR_REASON: ${{ inputs.reason }}
+
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Resolve install scope
+        id: scope
+        run: >-
+          node scripts/prod-operator/run.mjs
+          --print-install-args
+          --script-id "$OPERATOR_SCRIPT_ID"
+          >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        env:
+          INSTALL_ARGS: ${{ steps.scope.outputs.args }}
+        run: pnpm install --frozen-lockfile $INSTALL_ARGS
+
+      - name: Issue DB operator lease from STS
+        id: db-lease
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: app-dml
+          ttl-seconds: ${{ inputs.lease_ttl_seconds }}
+          statement-timeout-ms: ${{ inputs.statement_timeout_ms }}
+          sts-url: https://sts.kiloapps.io
+
+      - name: Run operator script
+        env:
+          DATABASE_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
+          DB_LEASE_TARGET: app-dml
+          DB_LEASE_ROLE_NAME: ${{ steps.db-lease.outputs.ROLE_NAME }}
+        run: >-
+          node scripts/prod-operator/run.mjs
+          --script-id "$OPERATOR_SCRIPT_ID"
+          --mode "$OPERATOR_MODE"
+          --lane "$OPERATOR_LANE"
+          --args-json "$OPERATOR_ARGS_JSON"
+          --statement-timeout-ms "$OPERATOR_STATEMENT_TIMEOUT_MS"
+          --lease-ttl-seconds "$OPERATOR_LEASE_TTL_SECONDS"
+          --reason "$OPERATOR_REASON"
+
+      - name: Upload operator run summary
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: operator-run-summary-write
+          path: operator-run-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Revoke DB operator lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kiloapps.io

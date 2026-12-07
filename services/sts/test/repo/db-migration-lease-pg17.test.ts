@@ -109,6 +109,9 @@ async function ensureNonSuperPostgres(superHref: string): Promise<void> {
  * - issue -> Drizzle-style migration (ALTER existing table, add new partition, ALTER web_* table,
  *   create new table + function, append ledger) -> `kilocode_web` reads & writes the new table and
  *   partition -> drop lease with active sessions -> all objects kept & owned by `kilocode_app`
+ * - operator leases: `app-readonly` is read-only (no writes, no DDL, no auth fence, no drizzle
+ *   schema, statement timeout applied) and `app-dml` can DML but not DDL/TRUNCATE; default
+ *   privileges cover tables created by the migration owner after setup; both drop cleanly
  */
 async function runProductionShapedAppFixture(
   superHref: string,
@@ -225,6 +228,15 @@ async function runProductionShapedAppFixture(
       )
     `);
     await admin.query(`
+      CREATE TABLE public.web_browser_authorities (
+        id int PRIMARY KEY,
+        secret text NOT NULL
+      )
+    `);
+    await admin.query(
+      "INSERT INTO public.web_browser_authorities (id, secret) VALUES (1, 'fence')"
+    );
+    await admin.query(`
       CREATE TABLE public.existing_partitioned (
         id bigint NOT NULL,
         ts date NOT NULL
@@ -331,7 +343,7 @@ async function runProductionShapedAppFixture(
 
   // Verify `kilo_lease_issuer` cannot read/write app tables, SET ROLE kilocode_app, CREATE ROLE,
   // or escalate in-session by calling `provision_lease_role` directly and skipping `finalize_lease_role`.
-  const directProvRole = newMigrationRoleName(`9100${expectedMajor}`);
+  const directProvRole = newMigrationRoleName(`9100${expectedMajor}`, 'app');
   const directProvPw = newMigrationPassword();
   const directProvVerifier = await scramVerifier(directProvPw);
   await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
@@ -388,13 +400,14 @@ async function runProductionShapedAppFixture(
     status: 'dropped',
   });
   // Issue ephemeral migration login via `kilo_lease_issuer`.
-  const roleName = newMigrationRoleName(`4200${expectedMajor}`);
+  const roleName = newMigrationRoleName(`4200${expectedMajor}`, 'app');
   const password = newMigrationPassword();
   const verifier = await scramVerifier(password);
   const created = await pgClient.createLease(issuerConn(dbName), {
     roleName,
     passwordVerifier: verifier,
     validUntil: new Date(Date.now() + 15 * 60 * 1000),
+    target: 'app',
   });
   expect(created).toEqual({ status: 'ok' });
 
@@ -510,6 +523,219 @@ async function runProductionShapedAppFixture(
     expect(rows.rows).toEqual([{ note: 'from_web' }, { note: 'after_drop' }]);
   });
 
+  // Operator roles are NOLOGIN, hold no migration-role membership, and the issuer cannot become
+  // either of them.
+  await withClient(appPgUrl, async admin => {
+    const roles = await admin.query<{
+      rolname: string;
+      rolcanlogin: boolean;
+      rolinherit: boolean;
+      rolcreaterole: boolean;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+    }>(`
+      SELECT rolname, rolcanlogin, rolinherit, rolcreaterole, rolsuper, rolbypassrls
+      FROM pg_roles
+      WHERE rolname IN ('kilo_operator_readonly', 'kilo_operator_dml')
+      ORDER BY rolname
+    `);
+    expect(roles.rows).toEqual([
+      {
+        rolname: 'kilo_operator_dml',
+        rolcanlogin: false,
+        rolinherit: false,
+        rolcreaterole: false,
+        rolsuper: false,
+        rolbypassrls: false,
+      },
+      {
+        rolname: 'kilo_operator_readonly',
+        rolcanlogin: false,
+        rolinherit: false,
+        rolcreaterole: false,
+        rolsuper: false,
+        rolbypassrls: false,
+      },
+    ]);
+    const memberships = await admin.query(`
+      SELECT 1
+      FROM pg_auth_members
+      WHERE member = 'kilo_lease_issuer'::regrole
+        AND roleid IN ('kilo_operator_readonly'::regrole, 'kilo_operator_dml'::regrole)
+    `);
+    expect(memberships.rowCount).toBe(0);
+  });
+
+  // Read-only operator lease: SELECT on public minus the auth fence, no DDL, no writes.
+  const roRole = newMigrationRoleName(`7300${expectedMajor}`, 'app-readonly');
+  const roPassword = newMigrationPassword();
+  const roCreated = await pgClient.createLease(issuerConn(dbName), {
+    roleName: roRole,
+    passwordVerifier: await scramVerifier(roPassword),
+    validUntil: new Date(Date.now() + 15 * 60 * 1000),
+    target: 'app-readonly',
+    statementTimeoutMs: 60_000,
+  });
+  expect(roCreated).toEqual({ status: 'ok' });
+  const roUrl = buildMigrationConnectionUrl(directTarget(dbName), roRole, roPassword);
+  const ro = new pg.Client({ connectionString: roUrl });
+  await ro.connect();
+  try {
+    const who = await ro.query<{
+      session_user: string;
+      current_user: string;
+      statement_timeout: string;
+      read_only: string;
+    }>(`
+      SELECT session_user, current_user,
+             (SELECT setting FROM pg_settings WHERE name = 'statement_timeout') AS statement_timeout,
+             (SELECT setting FROM pg_settings WHERE name = 'default_transaction_read_only') AS read_only
+    `);
+    expect(who.rows[0]).toEqual({
+      session_user: roRole,
+      current_user: 'kilo_operator_readonly',
+      statement_timeout: '60000',
+      read_only: 'on',
+    });
+    expect((await ro.query('SELECT note FROM public.existing_serial')).rows).toEqual([
+      { note: 'seed' },
+    ]);
+    await expect(
+      ro.query("INSERT INTO public.existing_serial (note) VALUES ('readonly_write')")
+    ).rejects.toMatchObject({ code: '25006' });
+    await expect(
+      ro.query('SELECT secret FROM public.web_browser_authorities')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(ro.query('SELECT * FROM drizzle.__drizzle_migrations')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(ro.query('SET ROLE kilocode_app')).rejects.toMatchObject({ code: '42501' });
+    await ro.query('SET default_transaction_read_only = off');
+    await expect(ro.query('CREATE ROLE ro_backdoor LOGIN')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(ro.query('CREATE TABLE public.ro_ddl (id int)')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(ro.query('TRUNCATE public.existing_serial')).rejects.toMatchObject({
+      code: '42501',
+    });
+  } finally {
+    await ro.end().catch(() => undefined);
+  }
+
+  // DML operator lease: SELECT/INSERT/UPDATE/DELETE and sequences, never DDL or TRUNCATE.
+  const opRole = newMigrationRoleName(`7301${expectedMajor}`, 'app-dml');
+  const opPassword = newMigrationPassword();
+  const opCreated = await pgClient.createLease(issuerConn(dbName), {
+    roleName: opRole,
+    passwordVerifier: await scramVerifier(opPassword),
+    validUntil: new Date(Date.now() + 15 * 60 * 1000),
+    target: 'app-dml',
+    statementTimeoutMs: 120_000,
+  });
+  expect(opCreated).toEqual({ status: 'ok' });
+  const opUrl = buildMigrationConnectionUrl(directTarget(dbName), opRole, opPassword);
+  const op = new pg.Client({ connectionString: opUrl });
+  await op.connect();
+  try {
+    const who = await op.query<{
+      session_user: string;
+      current_user: string;
+      statement_timeout: string;
+      read_only: string;
+    }>(`
+      SELECT session_user, current_user,
+             (SELECT setting FROM pg_settings WHERE name = 'statement_timeout') AS statement_timeout,
+             (SELECT setting FROM pg_settings WHERE name = 'default_transaction_read_only') AS read_only
+    `);
+    expect(who.rows[0]).toEqual({
+      session_user: opRole,
+      current_user: 'kilo_operator_dml',
+      statement_timeout: '120000',
+      read_only: 'off',
+    });
+    const inserted = await op.query<{ id: number; note: string }>(
+      "INSERT INTO public.existing_serial (note) VALUES ('op_insert') RETURNING id, note"
+    );
+    expect(inserted.rows[0]?.note).toBe('op_insert');
+    expect(inserted.rows[0]?.id).toBeGreaterThan(1);
+    await op.query("UPDATE public.existing_serial SET note = 'op_update' WHERE id = $1", [
+      inserted.rows[0]?.id,
+    ]);
+    expect(
+      (
+        await op.query<{ note: string }>('SELECT note FROM public.existing_serial WHERE id = $1', [
+          inserted.rows[0]?.id,
+        ])
+      ).rows
+    ).toEqual([{ note: 'op_update' }]);
+    await op.query('DELETE FROM public.existing_serial WHERE id = $1', [inserted.rows[0]?.id]);
+    await expect(op.query('TRUNCATE public.existing_serial')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(op.query('CREATE TABLE public.op_ddl (id int)')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(
+      op.query('ALTER TABLE public.existing_serial ADD COLUMN op_ddl text')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      op.query('SELECT secret FROM public.web_browser_authorities')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(op.query('SELECT * FROM drizzle.__drizzle_migrations')).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(op.query('SET ROLE kilocode_app')).rejects.toMatchObject({ code: '42501' });
+    await expect(op.query('CREATE ROLE op_backdoor LOGIN')).rejects.toMatchObject({
+      code: '42501',
+    });
+  } finally {
+    await op.end().catch(() => undefined);
+  }
+
+  // Default privileges for objects the migration owner creates after setup.
+  await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
+    await web.query(
+      'CREATE TABLE public.default_priv_table (id SERIAL PRIMARY KEY, note text NOT NULL)'
+    );
+  });
+  const roDefault = new pg.Client({ connectionString: roUrl });
+  await roDefault.connect();
+  try {
+    expect((await roDefault.query('SELECT count(*) FROM public.default_priv_table')).rows).toEqual([
+      { count: '0' },
+    ]);
+  } finally {
+    await roDefault.end().catch(() => undefined);
+  }
+  const opDefault = new pg.Client({ connectionString: opUrl });
+  await opDefault.connect();
+  try {
+    await opDefault.query("INSERT INTO public.default_priv_table (note) VALUES ('default')");
+    expect((await opDefault.query('SELECT note FROM public.default_priv_table')).rows).toEqual([
+      { note: 'default' },
+    ]);
+  } finally {
+    await opDefault.end().catch(() => undefined);
+  }
+
+  expect(await pgClient.dropLease(issuerConn(dbName), roRole)).toEqual({ status: 'dropped' });
+  expect(await pgClient.dropLease(issuerConn(dbName), opRole)).toEqual({ status: 'dropped' });
+
+  await withClient(appPgUrl, async admin => {
+    const roles = await admin.query('SELECT rolname FROM pg_roles WHERE rolname IN ($1, $2)', [
+      roRole,
+      opRole,
+    ]);
+    expect(roles.rowCount).toBe(0);
+    // The table created under the migration owner after setup survived and kept its owner.
+    const owner = await admin.query<{ tableowner: string }>(
+      "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'default_priv_table'"
+    );
+    expect(owner.rows[0]?.tableowner).toBe('kilocode_app');
+  });
+
   await withClient(superHref, async superAdmin => {
     await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     await superAdmin.query(`DROP ROLE IF EXISTS ${freshRole}`);
@@ -611,13 +837,14 @@ describe.skipIf(!PG17_SUPER_URL)(
         expect(check.rows[0]).toEqual({ has_usage: false, has_set: true });
       });
 
-      const roleName = newMigrationRoleName('420002');
+      const roleName = newMigrationRoleName('420002', 'uts');
       const password = newMigrationPassword();
       const verifier = await scramVerifier(password);
       const created = await pgClient.createLease(issuerConnection(dbName), {
         roleName,
         passwordVerifier: verifier,
         validUntil: new Date(Date.now() + 3_000),
+        target: 'uts',
       });
       expect(created).toEqual({ status: 'ok' });
 

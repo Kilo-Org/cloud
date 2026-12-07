@@ -11,6 +11,8 @@ const actionPath = new URL('../.github/actions/sts-db-lease/', import.meta.url).
 const OIDC_TOKEN = ['stand-in-header', 'stand-in-payload', 'stand-in-signature'].join('.');
 const LEASE_ID = '11111111-2222-4333-8444-555555555555';
 const ROLE_NAME = 'kilo_mig_987654321_abc123def456';
+const RO_ROLE_NAME = 'kilo_ro_987654321_abc123def456';
+const OP_ROLE_NAME = 'kilo_op_987654321_abc123def456';
 const LEASE_PW = randomBytes(18).toString('base64url');
 const CONN_URL = `postgresql://${ROLE_NAME}:${LEASE_PW}@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`;
 
@@ -132,6 +134,101 @@ test('issues a lease, masks URL and password, and writes outputs without leaking
   assert.ok(!res.argv.includes(OIDC_TOKEN), 'OIDC token must never appear in curl argv');
   assert.ok(!res.argv.includes(LEASE_PW), 'lease password must never appear in argv');
   assert.deepEqual(JSON.parse(res.bodies.trim()), { target: 'app' });
+});
+
+test('issues an app-readonly lease with a statement timeout and masks its operator URL', () => {
+  const connUrl = `postgresql://${RO_ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres?sslmode=verify-full`;
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-readonly',
+          roleName: RO_ROLE_NAME,
+          connectionUrl: connUrl,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 1800,
+          statementTimeoutMs: 120000,
+        },
+      },
+    ],
+    inputs: {
+      INPUT_TARGET: 'app-readonly',
+      INPUT_STATEMENT_TIMEOUT_MS: '120000',
+      INPUT_TTL_SECONDS: '1800',
+    },
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.ok(res.stdout.includes(`::add-mask::${connUrl}`));
+  assert.ok(res.output.includes(`ROLE_NAME=${RO_ROLE_NAME}\n`));
+  assert.deepEqual(JSON.parse(res.bodies.trim()), {
+    target: 'app-readonly',
+    ttlSeconds: 1800,
+    statementTimeoutMs: 120000,
+  });
+});
+
+test('issues an app-dml lease and sends no timeout when none is supplied', () => {
+  const connUrl = `postgresql://${OP_ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres?sslmode=verify-full`;
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-dml',
+          roleName: OP_ROLE_NAME,
+          connectionUrl: connUrl,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+        },
+      },
+    ],
+    inputs: { INPUT_TARGET: 'app-dml' },
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.deepEqual(JSON.parse(res.bodies.trim()), { target: 'app-dml' });
+});
+
+test('refuses an operator lease whose role prefix does not match the target', () => {
+  const connUrl = `postgresql://${ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres?sslmode=verify-full`;
+  const res = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-readonly',
+          roleName: ROLE_NAME,
+          connectionUrl: connUrl,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 1800,
+        },
+      },
+    ],
+    inputs: {
+      INPUT_TARGET: 'app-readonly',
+      INPUT_STATEMENT_TIMEOUT_MS: '120000',
+    },
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /unexpected DB migration lease payload/);
+  assert.equal(res.output, '');
+});
+
+test('rejects an out-of-range statement timeout before requesting an OIDC token', () => {
+  for (const timeout of ['4999', '1800001', '12ms']) {
+    const res = runAction({
+      inputs: { INPUT_TARGET: 'app-dml', INPUT_STATEMENT_TIMEOUT_MS: timeout },
+    });
+    assert.equal(res.status, 1, timeout);
+    assert.match(res.stdout, /statement-timeout-ms/);
+    assert.equal(res.argv, '', timeout);
+  }
 });
 
 test('retries transient 503 using retryAfterSeconds and succeeds on the second attempt', () => {

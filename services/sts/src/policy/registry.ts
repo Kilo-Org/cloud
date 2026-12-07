@@ -89,6 +89,8 @@ export const POLICY_FILES = [
   'ci-meta-janitor-approve.yaml',
   'ci-uts-migrate.yaml',
   'ci-db-migrate-app.yaml',
+  'ci-prod-operator-read.yaml',
+  'ci-prod-operator-write.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

@@ -37,6 +37,7 @@ mode=${INPUT_MODE:-issue}
 target=${INPUT_TARGET:-}
 lease_id=${INPUT_LEASE_ID:-}
 ttl_seconds=${INPUT_TTL_SECONDS:-}
+statement_timeout_ms=${INPUT_STATEMENT_TIMEOUT_MS:-}
 sts_url=${INPUT_STS_URL:-https://sts.kiloapps.io}
 
 case $mode in
@@ -51,11 +52,21 @@ esac
 
 if [[ $mode == issue ]]; then
   case $target in
-    app | uts) ;;
-    *) fail "input target must be app or uts" ;;
+    app | uts) role_prefix=kilo_mig_ ;;
+    app-readonly) role_prefix=kilo_ro_ ;;
+    app-dml) role_prefix=kilo_op_ ;;
+    *) fail "input target must be app, uts, app-readonly or app-dml" ;;
   esac
   if [[ -n $ttl_seconds && ! $ttl_seconds =~ ^[0-9]{1,5}$ ]]; then
     fail "input ttl-seconds must be a positive integer"
+  fi
+  if [[ -n $statement_timeout_ms ]]; then
+    if [[ ! $statement_timeout_ms =~ ^[0-9]{1,7}$ ]]; then
+      fail "input statement-timeout-ms must be an integer"
+    fi
+    if ((10#$statement_timeout_ms < 5000 || 10#$statement_timeout_ms > 1800000)); then
+      fail "input statement-timeout-ms must be between 5000 and 1800000"
+    fi
   fi
   [[ -n ${GITHUB_OUTPUT-} && -f $GITHUB_OUTPUT ]] ||
     fail "GITHUB_OUTPUT is not set; run this action in a GitHub Actions job"
@@ -182,9 +193,16 @@ retry_wait_from_response() {
 
 if [[ $mode == issue ]]; then
   endpoint="$sts_url/v1/ci/db-migration-lease"
-  if [[ -n $ttl_seconds ]]; then
+  if [[ -n $ttl_seconds && -n $statement_timeout_ms ]]; then
+    jq -n --arg target "$target" --argjson ttl "$ttl_seconds" \
+      --argjson timeout "$((10#$statement_timeout_ms))" \
+      '{ target: $target, ttlSeconds: $ttl, statementTimeoutMs: $timeout }' >"$tmp/request.json"
+  elif [[ -n $ttl_seconds ]]; then
     jq -n --arg target "$target" --argjson ttl "$ttl_seconds" \
       '{ target: $target, ttlSeconds: $ttl }' >"$tmp/request.json"
+  elif [[ -n $statement_timeout_ms ]]; then
+    jq -n --arg target "$target" --argjson timeout "$((10#$statement_timeout_ms))" \
+      '{ target: $target, statementTimeoutMs: $timeout }' >"$tmp/request.json"
   else
     jq -n --arg target "$target" '{ target: $target }' >"$tmp/request.json"
   fi
@@ -280,13 +298,13 @@ fi
 # answer must be one object, for the requested target, and carry the lease's own fields: a UUID the
 # revoke path accepts, a single-line ISO-8601 expiry (GITHUB_OUTPUT takes one line), and a
 # connection URL with a non-empty password to mask.
-jq -s -e --arg expected_target "$target" '
+jq -s -e --arg expected_target "$target" --arg expected_prefix "$role_prefix" '
   length == 1 and
   (.[0] | type == "object" and
     .status == "ok" and
     .target == $expected_target and
     (.leaseId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
-    (.roleName | type == "string" and test("^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$")) and
+    (.roleName | type == "string" and startswith($expected_prefix) and test("^kilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}$")) and
     (.connectionUrl | type == "string" and test("^postgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
     (.expiresAt | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")))
 ' "$tmp/response.json" >/dev/null 2>&1 || fail "STS returned an unexpected DB migration lease payload"

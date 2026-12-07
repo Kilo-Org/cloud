@@ -34,6 +34,8 @@ import ciKiloDesktopSentryPreviewPolicy from '../../policy/ci-kilo-desktop-sentr
 import ciKiloDesktopSentryProductionPolicy from '../../policy/ci-kilo-desktop-sentry-production.yaml';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import ciMetaJanitorApprovePolicy from '../../policy/ci-meta-janitor-approve.yaml';
+import ciProdOperatorReadPolicy from '../../policy/ci-prod-operator-read.yaml';
+import ciProdOperatorWritePolicy from '../../policy/ci-prod-operator-write.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
@@ -160,6 +162,8 @@ const sources: Record<PolicyFile, string> = {
   'kilocode-landing.yaml': kilocodeLandingPolicy,
   'latency-ingest.yaml': latencyIngestPolicy,
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
+  'ci-prod-operator-read.yaml': ciProdOperatorReadPolicy,
+  'ci-prod-operator-write.yaml': ciProdOperatorWritePolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,

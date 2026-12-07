@@ -6,15 +6,19 @@ inputs:
     required: false
     default: 'issue'
   target:
-    description: 'Target database (app or uts); required when mode is issue'
+    description: 'Target database (app, uts, app-readonly or app-dml); required when mode is issue'
     required: false
     default: ''
   lease-id:
-    description: 'Lease UUID returned by mode=issue; required when mode is revoke'
+    description: 'Lease UUID returned by mode=issue; required when mode=revoke'
     required: false
     default: ''
   ttl-seconds:
     description: 'Optional requested lease TTL in seconds (300..1800, clamped to policy max)'
+    required: false
+    default: ''
+  statement-timeout-ms:
+    description: 'Optional operator-lease statement timeout in milliseconds (5000..1800000; app-readonly/app-dml only)'
     required: false
     default: ''
   sts-url:
@@ -45,5 +49,6 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_LEASE_ID: ${{ inputs['lease-id'] }}
         INPUT_TTL_SECONDS: ${{ inputs['ttl-seconds'] }}
+        INPUT_STATEMENT_TIMEOUT_MS: ${{ inputs['statement-timeout-ms'] }}
         INPUT_STS_URL: ${{ inputs['sts-url'] }}
       run: bash "$GITHUB_ACTION_PATH/sts-db-lease.sh"

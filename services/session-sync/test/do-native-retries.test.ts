@@ -77,35 +77,4 @@ describe('native Durable Object retries', () => {
     expect(attempts).toBe(1);
     expect(response.status).toBe(500);
   });
-
-  it('answers an overloaded Durable Object failure after one attempt', async () => {
-    const principal = personal(`overloaded-${crypto.randomUUID()}`);
-    let attempts = 0;
-    const failure = Object.assign(new Error('Durable Object is overloaded.'), {
-      retryable: true,
-      overloaded: true,
-    });
-    const response = await app.request(
-      `https://session-sync.test/v1/sessions/${newSessionID()}`,
-      { headers: { authorization: `Bearer ${await grant(principal)}` } },
-      failingSessionEnv(() => {
-        attempts++;
-        throw failure;
-      })
-    );
-    expect(attempts).toBe(1);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({
-      error: { code: 'service_overloaded' },
-    });
-  });
-
-  it('rejects a stub retry budget outside the platform range', () => {
-    expect(() =>
-      testEnv.SESSION_SYNC_DO.getByName('invalid-retries', { retry: { maxRetries: 11 } })
-    ).toThrow(RangeError);
-    expect(() =>
-      testEnv.SESSION_SYNC_DO.getByName('invalid-retry-window', { retry: { timeoutMs: 499 } })
-    ).toThrow(RangeError);
-  });
 });

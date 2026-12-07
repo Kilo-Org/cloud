@@ -1,4 +1,5 @@
 import {
+  type AccountImportRequest,
   type ImportContinuityAttestation,
   type ImportContinuityProvider,
   UTS_ENDPOINTS,
@@ -75,6 +76,150 @@ describe.each(['openai', 'anaconda'] as const)('%s import continuity', provider 
   it('admits a distinct client with an equal public subject, and not as the same registration', async () => {
     expect(await statusOf(provider, 'web-client', 'public_oidc_subject')).toBe('attested');
     expect(await statusOf(provider, 'web-client', 'same_registration')).toBe('invalid');
+  });
+});
+
+const OPENAI_PAIR: ImportContinuityAttestation = {
+  sourceEnvironment: 'production',
+  basis: 'same_registration',
+  legacy: { issuer: 'https://auth.openai.com', clientId: 'openai-uts', teamId: null },
+  uts: { issuer: 'https://auth.openai.com', clientId: 'openai-uts', teamId: null },
+  utsRegistrationVersion: VERSION,
+  evidence: 'fixture-openai',
+};
+
+const APPLE_TEAM = 'fixture-team';
+
+const APPLE_PAIR: ImportContinuityAttestation = {
+  sourceEnvironment: 'production',
+  basis: 'same_registration',
+  legacy: { issuer: 'https://appleid.apple.com', clientId: 'services-id', teamId: APPLE_TEAM },
+  uts: { issuer: 'https://appleid.apple.com', clientId: 'services-id', teamId: APPLE_TEAM },
+  utsRegistrationVersion: VERSION,
+  evidence: 'fixture-apple',
+};
+
+function continuityAdmitting(
+  pairs: Partial<Record<ImportContinuityProvider, ImportContinuityAttestation>>
+) {
+  const versions = Object.fromEntries(
+    Object.keys(pairs).map(provider => [provider, VERSION])
+  ) as Partial<Record<ImportContinuityProvider, string>>;
+  return importContinuityFor(
+    {
+      SIGNIN_OPENAI_CLIENT_ID: 'openai-uts',
+      SIGNIN_APPLE_ENABLED: 'true',
+      SIGNIN_APPLE_CLIENT_ID: 'services-id',
+      SIGNIN_APPLE_TEAM_ID: APPLE_TEAM,
+      SIGNIN_APPLE_KEY_ID: 'fixture-key',
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify(pairs),
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify(versions),
+    },
+    config,
+    async () => ({
+      status: 'read',
+      values: {
+        SIGNIN_OPENAI_CLIENT_SECRET: 'secret',
+        SIGNIN_APPLE_PRIVATE_KEY: 'fixture-key',
+      },
+    })
+  );
+}
+
+const SSO_AUTHORITY = {
+  app_organization_id: '3f1c4c16-1f0a-4c47-9f5e-2b9d4f6a8c21',
+  workos_organization_id: 'org_fixture',
+  workos_connection_id: 'conn_fixture',
+  role: 'member',
+} as const;
+
+type ImportedIdentity = AccountImportRequest['verified_identities'][number];
+
+function ssoIdentity(
+  provider: 'openai' | 'apple',
+  continuity: ImportContinuityAttestation
+): ImportedIdentity {
+  return {
+    provider,
+    provider_subject: 'fixture-subject',
+    verified_email: null,
+    workos_connection_id: null,
+    linked_at: '2026-01-01T00:00:00.000Z',
+    continuity,
+  };
+}
+
+/** A WorkOS identity names the SSO connection; Web always pairs one with the scoped identity. */
+function workosIdentity(connectionId: string): ImportedIdentity {
+  return {
+    provider: 'workos',
+    provider_subject: 'fixture-workos-subject',
+    verified_email: null,
+    workos_connection_id: connectionId,
+    linked_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function mirrorRequest(
+  fields: Partial<Pick<AccountImportRequest, 'status' | 'sso_authority'>> & {
+    identities?: ImportedIdentity[];
+  } = {}
+): AccountImportRequest {
+  const { identities = [ssoIdentity('openai', OPENAI_PAIR)], ...rest } = fields;
+  return {
+    mode: 'web_mirror',
+    rp_id: 'app.kilo.ai',
+    app_user_id: 'fixture-user',
+    primary_email: 'owner@example.com',
+    status: 'active',
+    verified_identities: identities,
+    sso_authority: null,
+    passkeys: [],
+    source_version: 1,
+    ...rest,
+  } as AccountImportRequest;
+}
+
+describe('mirror primary mailbox admission', () => {
+  it('admits a web mirror SSO copy whose identities carry no verified mailbox', async () => {
+    for (const provider of ['openai', 'apple'] as const) {
+      const pair = provider === 'openai' ? OPENAI_PAIR : APPLE_PAIR;
+      const continuity = continuityAdmitting({ [provider]: pair });
+      const request = mirrorRequest({
+        sso_authority: SSO_AUTHORITY,
+        identities: [
+          ssoIdentity(provider, pair),
+          workosIdentity(SSO_AUTHORITY.workos_connection_id),
+        ],
+      });
+      expect(await continuity.admits(request)).toBe('admitted');
+    }
+  });
+
+  it('admits a blocked web mirror copy with no verified mailbox', async () => {
+    const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
+    const request = mirrorRequest({ status: 'blocked' });
+    expect(await continuity.admits(request)).toBe('admitted');
+  });
+
+  it('refuses an active web mirror copy with neither SSO nor a verified mailbox', async () => {
+    const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
+    const request = mirrorRequest({ status: 'active' });
+    expect(await continuity.admits(request)).toBe('refused');
+  });
+
+  it('refuses a non-mirror SSO import with no verified mailbox', async () => {
+    const continuity = continuityAdmitting({ openai: OPENAI_PAIR });
+    const request: AccountImportRequest = {
+      app_user_id: 'fixture-user',
+      primary_email: 'owner@example.com',
+      status: 'active',
+      verified_identities: [ssoIdentity('openai', OPENAI_PAIR)],
+      sso_authority: SSO_AUTHORITY,
+      passkeys: [],
+      source_version: 1,
+    };
+    expect(await continuity.admits(request)).toBe('refused');
   });
 });
 

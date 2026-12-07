@@ -197,8 +197,14 @@ export function importContinuityFor(
         return 'refused';
       }
     }
-    return !scoped ||
-      request.verified_identities.some(method => method.verified_email === request.primary_email)
+    if (!scoped) return 'admitted';
+    // Web's mirror snapshot admits an SSO account, or a blocked one, without a verified primary:
+    // a WorkOS SSO identity carries no mailbox claim and a blocked account may lack one.
+    if ('mode' in request && (request.sso_authority !== null || request.status === 'blocked'))
+      return 'admitted';
+    return request.verified_identities.some(
+      method => method.verified_email === request.primary_email
+    )
       ? 'admitted'
       : 'refused';
   }

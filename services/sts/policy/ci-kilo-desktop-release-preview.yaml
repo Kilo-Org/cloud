@@ -19,13 +19,9 @@ secrets:
   - OSX_NOTARIZATION_KEY_ID
   - OSX_NOTARIZATION_KEY_ISSUER
   - DESKTOP_SENTRY_AUTH_TOKEN
-localOnlySecrets:
-  - OSX_BUILD_CERTIFICATE_BASE64
-  - OSX_P12_PASSWORD
-  - OSX_NOTARIZATION_KEY
-  - OSX_NOTARIZATION_KEY_ID
-  - OSX_NOTARIZATION_KEY_ISSUER
-  - DESKTOP_SENTRY_AUTH_TOKEN
+# Temporary Wave 2 aliases: keep until the local OSX_* reference rows are switched to plain own
+# rows, then remove these aliases in the next PR before deleting the local rows so
+# /shared/OSX_* fallback takes over with zero gap.
 environmentGrants:
   production:
     aliases:

@@ -238,6 +238,62 @@ environmentGrants:
     });
   });
 
+  it('re-projects an unchanged policy sealed at bundle version 1 and drops its cached shared row', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [staging]
+identity: { kind: worker-binding }
+secrets: [PLAIN, SHARED, EXACT]
+environmentGrants:
+  staging:
+    aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, EXACT: CANONICAL }
+`,
+    });
+    class AliasFallbackBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    // The same YAML this index loads, hashed as `load.ts` did at BUNDLE_POLICY_VERSION 1.
+    const v1PolicyHash = await sha256Base64Url(
+      JSON.stringify({
+        bundlePolicyVersion: 1,
+        workload: 'o11y',
+        secrets: ['EXACT', 'PLAIN', 'SHARED'],
+        aliases: ['EXACT:CANONICAL', 'PLAIN:CANONICAL', 'SHARED:CANONICAL'],
+      })
+    );
+    expect(v1PolicyHash).not.toBe(await index.workloadHash('staging', 'o11y'));
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new AliasFallbackBundleDO(state, env);
+      const bundle = await workloadBundle({}, { policyHash: v1PolicyHash });
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        PLAIN: { ...fixture, source: 'own' },
+        SHARED: { ...fixture, source: 'shared' },
+        EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
+      };
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      const storedEtag = state.storage.sql
+        .exec<{ etag: string }>('SELECT etag FROM bundle')
+        .one().etag;
+      // The policy file never changed, yet the version bump forces projection: an old etag is
+      // never a 304, and the cached /shared row for an aliased name never serves.
+      const served = await object.getBundle('o11y', 'staging', { ifNoneMatch: storedEtag });
+      expect(served).toMatchObject({
+        status: 'ok',
+        secrets: {
+          PLAIN: { value: 'fixture', version: 1 },
+          EXACT: { value: 'fixture', version: 1 },
+        },
+        missing: ['SHARED'],
+      });
+      if (served.status !== 'ok') throw new Error('expected a served bundle');
+      expect(served.etag).not.toBe(storedEtag);
+      expect(served.secrets).not.toHaveProperty('SHARED');
+    });
+  });
+
   it('reseals a row written before alias secrets joined the sealed payload', async () => {
     const index = loadPolicies({
       'o11y.yaml': `

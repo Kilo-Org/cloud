@@ -129,7 +129,9 @@ describe.each(CASES)('$workload', entry => {
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
       expect(identity.repoContextRef).toEqual({ callerWorkflowRef: workflow(entry.caller) });
       expect(policy.secrets).toEqual(entry.names);
-      expect(policy.localOnlySecrets).toEqual(entry.names);
+      // Wave 2 of the Infisical dedup moves every name to /shared; the /ci folder may hold a
+      // plain value while the local rows are converted to references, so none is local-only.
+      expect(policy.localOnlySecrets).toBeUndefined();
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
       const aliasNames =
@@ -144,16 +146,18 @@ describe.each(CASES)('$workload', entry => {
         entries: [...entry.names, ...Object.values(aliases), 'SENTRY_AUTH_TOKEN'].map(name => ({
           path: '/shared',
           name,
-          value: `fixture-for-${name}`,
+          value: `shared-fixture-for-${name}`,
           id: name,
           version: 1,
         })),
         refused: [],
       };
+      // Raw /ci rows before Wave 3: an aliased name is an Infisical reference, every other name
+      // is a plain row whose own value differs from any /shared row.
       const plain = [...RELEASE_NAMES, 'UNRELATED_TOKEN'].map(name => ({
         path,
         name,
-        value: `fixture-for-${name}`,
+        value: `own-fixture-for-${name}`,
         id: name,
         version: 1,
       }));
@@ -182,36 +186,80 @@ describe.each(CASES)('$workload', entry => {
             const target = aliases[name];
             return [
               name,
-              {
-                value: `fixture-for-${target ?? name}`,
-                source: 'own',
-                ...(target === undefined ? {} : { sharedTarget: target }),
-              },
+              target === undefined
+                ? { value: `own-fixture-for-${name}`, source: 'own' }
+                : { value: `shared-fixture-for-${target}`, source: 'own', sharedTarget: target },
             ];
           })
         ),
       });
       expect(Object.keys(bundle.secrets)).toEqual(entry.names);
-      expect(
-        resolveWorkloadSecrets(
+      // Without a /ci copy a name without an alias falls through to its canonical /shared row,
+      // while an aliased name resolves only from its own folder: build and release-preview keep
+      // the five aliases until Wave 4, so those names stay missing here.
+      const aliased = entry.names.filter(name => aliases[name] !== undefined);
+      const unaliased = entry.names.filter(name => aliases[name] === undefined);
+      const fallback = resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries: [], refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+      for (const name of aliased) {
+        expect(fallback.secrets).not.toHaveProperty(name);
+      }
+      expect(fallback).toMatchObject({
+        missing: aliased,
+        secrets: Object.fromEntries(
+          unaliased.map(name => [name, { value: `shared-fixture-for-${name}`, source: 'shared' }])
+        ),
+      });
+      // A plain /ci row is what the Wave 2 rollout still holds before Wave 3 converts it to a
+      // reference; it serves as written with its own value, alias or not.
+      const rollout = resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries: plain, refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+      expect(rollout.missing).toEqual([]);
+      for (const name of entry.names) {
+        expect(rollout.secrets[name]).toMatchObject({
+          value: `own-fixture-for-${name}`,
+          source: 'own',
+        });
+      }
+      if (aliasNames.length > 0) {
+        // The kept alias is still load-bearing: a reference row to a row /shared holds but the
+        // policy does not approve for this name is refused, and the name stays missing.
+        const unapproved = acceptFolderRead(
+          plain.map(row =>
+            aliases[row.name] === undefined
+              ? row
+              : { ...row, value: '${prod.shared.SENTRY_AUTH_TOKEN}' }
+          ),
+          null,
+          'prod',
+          sharedReferenceTargets(shared),
+          new Map([[path, aliases]])
+        );
+        const refused = resolveWorkloadSecrets(
           path,
           policy.secrets,
-          { entries: [], refused: [] },
+          unapproved.copy,
           shared,
           policy.aliases,
           policy.localOnlySecrets
-        )
-      ).toEqual({ secrets: {}, missing: entry.names });
-      expect(
-        resolveWorkloadSecrets(
-          path,
-          policy.secrets,
-          { entries: plain, refused: [] },
-          shared,
-          policy.aliases,
-          policy.localOnlySecrets
-        ).missing
-      ).toEqual(aliasNames);
+        );
+        for (const name of aliasNames) {
+          expect(refused.secrets).not.toHaveProperty(name);
+        }
+        expect(refused.missing).toEqual(aliasNames);
+      }
     }
   );
 

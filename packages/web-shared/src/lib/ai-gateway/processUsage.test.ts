@@ -43,11 +43,13 @@ import {
 } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 import { join } from 'node:path';
 import { createReadStream } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   bouncer_usage_event_outbox,
+  finish_reason,
   microdollar_usage,
   microdollar_usage_daily,
   microdollar_usage_daily_repairs,
@@ -4140,5 +4142,31 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
 
     expect(metadata.http_user_agent).toBe(OVERSIZED_METADATA_VALUE);
     expect(metadata.http_x_forwarded_for).toBe('52.10.20.30');
+  });
+
+  test('records an upstream finish reason its lookup index cannot hold as the oversized value', async () => {
+    // Random hex does not compress, so its unique index entry is over the B-tree maximum.
+    const finishReason = randomBytes(1600).toString('hex');
+    const rejection = await db
+      .insert(finish_reason)
+      .values({ finish_reason: finishReason })
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(rejection).toMatchObject({ cause: { code: '54000' } });
+
+    const user = await insertTestUser({
+      id: 'oversized-finish-reason-user',
+      google_user_email: 'oversized-finish-reason@example.com',
+    });
+    const { core, metadata } = await toInsertableDbUsageRecord(
+      { ...usageStats, finish_reason: finishReason },
+      extractUsageContextInfo({ ...contextWith({}), kiloUserId: user.id })
+    );
+
+    expect(metadata.finish_reason).toBe(OVERSIZED_METADATA_VALUE);
+    expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+    expect((await findUserById(user.id))?.microdollars_used).toBe(500);
   });
 });

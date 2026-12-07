@@ -291,12 +291,18 @@ function recordableMaxTokens(
   return null;
 }
 
+/**
+ * `finish_reason` feeds the `finish_reason` lookup table, whose unique index cannot hold a value
+ * over about 2.7 kB. An upstream the caller controls, such as an organization's private provider,
+ * can return any string, so it is bounded like the header-derived lookup values: a too-long value
+ * would otherwise fail the whole usage insert.
+ */
 function recordableFinishReason(
   value: unknown,
   unrecordable: UnrecordableMetadataValue[]
 ): string | null {
   if (value == null) return null;
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return boundedMetadataValue(value);
   unrecordable.push({ field: 'finish_reason', received: typeof value });
   return null;
 }

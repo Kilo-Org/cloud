@@ -42,7 +42,7 @@ import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { GithubAppTokenGrantSchema, type GithubAppTokenGrant } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
-import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
+import { GithubAppTokenCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 import { getTokenSignerStub, pickTokenSignerShard } from './stubs';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -64,7 +64,7 @@ export type GithubAppTokenMintRequest = {
 
 const GithubAppTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
-  caller: GithubHttpCallerSchema,
+  caller: GithubAppTokenCallerSchema,
   grant: GithubAppTokenGrantSchema,
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
@@ -90,12 +90,12 @@ const UNAVAILABLE = {
 
 /**
  * One object per environment (design 6.1 job 3, 4.4): it mints GitHub App installation tokens for
- * GitHub jobs with the App's private key from `MINTING_FOLDER`, signs the App JWT itself, enforces
- * each workload's hourly and run-attempt limits, and owns the
- * `sts:<environment>:github-app-tokens` audit stream. A token is returned only with its
- * `github_app_token.minted` row committed. The App private key and its imported CryptoKey live in
- * memory only; no row or log ever holds them, the App JWT or the token. A stub can call every
- * prototype method, so everything but `mint` and `alarm` is ECMAScript-private.
+ * GitHub jobs and for a Vercel deployment's read-only grant, with the App's private key from
+ * `MINTING_FOLDER`, signs the App JWT itself, enforces each workload's hourly and run-attempt
+ * limits, and owns the `sts:<environment>:github-app-tokens` audit stream. A token is returned
+ * only with its `github_app_token.minted` row committed. The App private key and its imported
+ * CryptoKey live in memory only; no row or log ever holds them, the App JWT or the token. A stub
+ * can call every prototype method, so everything but `mint` and `alarm` is ECMAScript-private.
  */
 export class GithubAppTokenDO extends DurableObject<Env> {
   readonly #config: StsConfig;
@@ -179,6 +179,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     const callStartedAt = Date.now();
+    if (caller.run === null && grant.maxPerRun !== undefined) {
+      // The loader refuses a run limit on a policy whose caller names no run; this holds for a
+      // stub caller too.
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
     const deadline = Math.min(input.requestedAt, callStartedAt) + GITHUB_APP_TOKEN_MINT_BUDGET_MS;
     if (callStartedAt >= deadline) {
       console.error('sts: github app token request reached the object after its budget', {
@@ -193,8 +198,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       .insert(schema.githubAppToken)
       .values({
         workload: caller.workload,
-        runId: caller.run.runId,
-        runAttempt: caller.run.runAttempt ?? null,
+        runId: caller.run?.runId ?? null,
+        runAttempt: caller.run?.runAttempt ?? null,
         installation: grant.installation,
         repositories: JSON.stringify(asked),
         permissions: JSON.stringify(input.permissions),
@@ -541,13 +546,15 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * The refusal for a workload at its limits. Without `maxPerRun`, all its mints in the last hour
    * count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`, so the
    * parallel jobs of one run never spend each other's slots, and the caller's own attempt may make
-   * `maxPerRun` mints in the hour (`run_limit` beyond).
+   * `maxPerRun` mints in the hour (`run_limit` beyond). A Vercel deployment names no run and
+   * always counts hourly (`mint` refuses a run limit for it).
    */
   #limitFor(
     caller: GithubAppTokenAuditCaller,
     grant: GithubAppTokenGrant,
     now: number
   ): GithubAppTokenMintResult | null {
+    const { run } = caller;
     const rows = this.#db
       .select({
         runId: schema.githubAppToken.runId,
@@ -563,7 +570,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       )
       .orderBy(asc(schema.githubAppToken.createdAt))
       .all();
-    if (grant.maxPerRun === undefined) {
+    if (grant.maxPerRun === undefined || run === null) {
       if (rows.length >= grant.maxPerHour) {
         const freeing = rows[rows.length - grant.maxPerHour];
         return {
@@ -574,7 +581,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
       return null;
     }
-    const ownKey = runKey(caller.run.runId, caller.run.runAttempt);
+    const ownKey = runKey(run.runId, run.runAttempt);
     const own = rows.filter(row => runKey(row.runId, row.runAttempt) === ownKey);
     if (own.length >= grant.maxPerRun) {
       const freeing = own[own.length - grant.maxPerRun];

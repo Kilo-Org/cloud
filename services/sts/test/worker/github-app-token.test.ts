@@ -12,6 +12,7 @@ import {
 import { createLocalJWKSet, decodeJwt, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
+import { appTokenAuditCaller } from '../../src/ci-serve';
 import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
@@ -23,7 +24,7 @@ import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
-import { githubAppTokenGrant } from '../../src/policy/schema';
+import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
@@ -1216,6 +1217,119 @@ describe('mint', () => {
     expect(omittedRepos.status).toBe(403);
     expect(omittedRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(installed.calls.length).toBe(callsBeforeDenials);
+  });
+});
+
+describe('appTokenAuditCaller', () => {
+  const run = { jobWorkflowRef: WORKFLOW, runId: '1' };
+
+  it('admits a GitHub job and a Vercel deployment, and no other verified caller', () => {
+    expect(
+      appTokenAuditCaller({ workload: 'web', identity: 'vercel', run: null, claims: {} })
+    ).toEqual({ workload: 'web', identity: 'vercel', channel: 'http', run: null });
+    expect(
+      appTokenAuditCaller({ workload: 'ci-app-token', identity: 'github', run, claims: {} })
+    ).toEqual({ workload: 'ci-app-token', identity: 'github', channel: 'http', run });
+    expect(
+      appTokenAuditCaller({ workload: 'fly', identity: 'fly', run: null, claims: {} })
+    ).toBeNull();
+    expect(
+      appTokenAuditCaller({ workload: 'ci-app-token', identity: 'github', run: null, claims: {} })
+    ).toBeNull();
+  });
+});
+
+describe('mint for a Vercel caller', () => {
+  const index = loadPolicies({
+    'web.yaml': `
+workload: web
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: acme
+  teamId: team_Acme1
+  projectId: prj_Web1
+  projectName: acme-web
+  environments: [production]
+secrets: []
+environmentGrants:
+  production:
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories: [Kilo-Org/kilocode]
+        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 12
+`,
+  });
+
+  function grant(): GithubAppTokenGrant {
+    const policy = index.get('production', 'web');
+    const found = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (found === undefined) throw new Error('no grant');
+    return found;
+  }
+
+  const caller = { workload: 'web', identity: 'vercel', channel: 'http', run: null } as const;
+
+  function mintVercel(overrides: Partial<GithubAppTokenMintRequest> = {}) {
+    return getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller,
+      grant: grant(),
+      repositories: ['Kilo-Org/kilocode'],
+      permissions: { members: 'read', pull_requests: 'read' },
+      requestedAt: Date.now(),
+      ...overrides,
+    });
+  }
+
+  it('mints the read-only grant, stores no run and audits the Vercel identity', async () => {
+    const installed = fake();
+    const result = await mintVercel();
+    expect(result.status).toBe('minted');
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.body).toEqual({
+      repositories: ['kilocode'],
+      permissions: { members: 'read', pull_requests: 'read' },
+    });
+    const rows = await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ run_id: string | null; run_attempt: string | null }>(
+          'SELECT run_id, run_attempt FROM github_app_token'
+        )
+        .toArray()
+    );
+    expect(rows).toEqual([{ run_id: null, run_attempt: null }]);
+    const [event] = await objectEvents();
+    expect(event?.type).toBe('ai.kilo.sts.github_app_token.minted');
+    expect(event?.data.attributes).toMatchObject({
+      workload: 'web',
+      identity: 'vercel',
+      provider: 'github-app',
+      permissions: ['members:read', 'metadata:read', 'pull_requests:read'],
+    });
+    expect(event?.data.attributes).not.toHaveProperty('runId');
+  });
+
+  it('counts a runless caller against maxPerHour alone', async () => {
+    fake();
+    const limited = { ...grant(), maxPerHour: 1 };
+    expect((await mintVercel({ grant: limited })).status).toBe('minted');
+    expect(await mintVercel({ grant: limited })).toMatchObject({
+      status: 'limited',
+      reason: 'rate_limited',
+    });
+  });
+
+  it('refuses a run limit on a caller that names no run', async () => {
+    fake();
+    expect(await mintVercel({ grant: { ...grant(), maxPerRun: 4 } })).toEqual({
+      status: 'denied',
+      reason: 'request_exceeds_grant',
+    });
   });
 });
 

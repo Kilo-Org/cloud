@@ -128,8 +128,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
-  const diffHasCapture =
-    legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
+  const diffHasCapture = legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {

@@ -1908,19 +1908,26 @@ Rules the loader enforces (`src/policy/schema.ts`):
   public` — matching `kilocode_migrator` so Drizzle migrations and the `kilocode_web`/
   `kilocode_worker` runtime share the same owner role (`kilocode_app`).
 - **Operator targets (`app-readonly`, `app-dml`):** `sql/setup-lease-issuer-app.sql` idempotently
-  creates `kilo_operator_readonly` (`SELECT` on `public` minus
-  `web_browser_authorities` / `web_browser_continuations` / `uts_guided_subject_reservations`,
-  no `drizzle` or `kilo_mig_lease`, no `CREATE`) and `kilo_operator_dml` (the same tables with
-  `SELECT, INSERT, UPDATE, DELETE`, plus `USAGE, SELECT` on `public` sequences; no DDL, no
-  `TRUNCATE`, no ownership). Both are `NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE
-  NOCREATEDB`, and neither is a member of the migration owner role; `kilo_lease_issuer` holds no
-  membership in either. `ALTER DEFAULT PRIVILEGES FOR ROLE <migration_role> IN SCHEMA public`
-  extends the same rights to objects it creates later. `provision_operator_lease_role` creates the
-  ephemeral `kilo_ro_*` / `kilo_op_*` login (`NOLOGIN`, `CONNECTION LIMIT 4`) with the same
-  three-phase isolation as a migration lease; `create_operator_lease` additionally sets
-  `statement_timeout`, and for `readonly` sets `default_transaction_read_only = on`.
-  `drop_lease` revokes the granted operator role and reassigns any owned object to the configured
-  migration owner, never to an operator role.
+  verifies `kilo_operator_readonly` (`SELECT` on ordinary and partitioned base tables in `public`
+  minus `web_browser_authorities` / `web_browser_continuations` /
+  `uts_guided_subject_reservations`, no `drizzle` or `kilo_mig_lease`, no `CREATE`) and
+  `kilo_operator_dml` (the same tables with `SELECT, INSERT, UPDATE, DELETE`, plus `USAGE, SELECT`
+  on `public` sequences; no DDL, no `TRUNCATE`, no ownership). Both are `NOLOGIN NOINHERIT
+  NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB`, must hold no role membership at all, and
+  `kilo_lease_issuer` holds no membership in either. A rerun revokes every prior operator grant
+  (including views/matviews, functions, default privileges, and stale restricted-table grants)
+  before granting again; there are no blanket operator `ALTER DEFAULT PRIVILEGES`, so a new table
+  becomes operator-visible only when setup is rerun. A fail-closed block verifies no membership,
+  no `CREATE`, no reserved-schema access, no restricted-table or view privilege, no
+  `TRUNCATE`/`REFERENCES`/`TRIGGER`, no read-only writes, and no executable `SECURITY DEFINER`
+  function in `public`. `provision_operator_lease_role` creates the ephemeral `kilo_ro_*` /
+  `kilo_op_*` login (`NOLOGIN INHERIT`, `CONNECTION LIMIT 4`) with the same three-phase isolation;
+  `create_operator_lease` sets `search_path` and `statement_timeout`, and for `readonly` sets
+  `default_transaction_read_only = on`. The login remains `CURRENT_USER` and inherits the operator
+  role, so a temporary table or large object it creates belongs to the login; `drop_lease` runs
+  `DROP OWNED BY <login>` directly for an operator lease (no `REASSIGN OWNED`) and only reassigns
+  a migration lease's objects to the configured owner. On PG 16+ a migration `REASSIGN OWNED`
+  temporarily grants `postgres` `SET` on the owner role when it lacks it.
 - **`uts` target (`sql/setup-lease-issuer-uts.sql`):** grants `uts_owner WITH SET TRUE, INHERIT
   FALSE` (matching PG 17's prohibition on `GRANT postgres`), plus direct `USAGE` on schema
   `uts_migrations` and `SELECT, INSERT` on `uts_migrations.applied` so `services/uts/scripts/migrator.ts`

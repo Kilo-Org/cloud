@@ -158,6 +158,29 @@ describe('db-migration-lease contracts', () => {
       }).success
     ).toBe(false);
 
+    const baseLease = {
+      status: 'ok',
+      leaseId: '11111111-2222-4333-8444-555555555555',
+      connectionUrl: `postgresql://kilo_ro_42_ab12cd34ef56:${samplePassword}@db.example.test:5432/postgres?sslmode=verify-full`,
+      expiresAt: '2026-12-05T12:15:00.000Z',
+      ttlSeconds: 900,
+    };
+    expect(
+      DbMigrationLeaseResultSchema.safeParse({
+        ...baseLease,
+        target: 'app-readonly',
+        roleName: 'kilo_ro_42_ab12cd34ef56',
+      }).success
+    ).toBe(false);
+    expect(
+      DbMigrationLeaseResultSchema.safeParse({
+        ...baseLease,
+        target: 'app',
+        roleName: 'kilo_mig_42_ab12cd34ef56',
+        statementTimeoutMs: 120000,
+      }).success
+    ).toBe(false);
+
     expect(dbMigrationLeaseResultHttpStatus({ status: 'invalid_request' })).toBe(400);
     expect(
       dbMigrationLeaseResultHttpStatus({ status: 'denied', reason: 'identity_rejected' })

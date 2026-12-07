@@ -1,14 +1,7 @@
 /**
- * The production operator-script registry: the only scripts
- * `.github/workflows/prod-operator-script.yml` may run, the mode and lease lane each one
- * allows, its strict argument grammar, and how it is invoked. The runner
- * (`scripts/prod-operator/run.mjs`) and its tests read this file; it has no side effects.
- *
- * Every entry below is a pure database script that needs no external API credential beyond the
- * short-lived Postgres lease. A script that needs an external secret must first opt into a scoped
- * STS bundle (see docs/prod-operator-scripts.md) before it is added here.
+ * The production operator-script allowlist. Only scripts whose output the runner can reduce to
+ * allowlisted counts belong here: the runner never replays child output.
  */
-
 import { resolve, sep } from 'node:path';
 
 export class OperatorArgumentError extends Error {
@@ -19,17 +12,8 @@ const fail = message => {
   throw new OperatorArgumentError(message);
 };
 
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const SAFE_SLUG = /^[A-Za-z0-9][A-Za-z0-9._:@/+=~-]{0,199}$/;
-const SAFE_TEXT = /^[\x20-\x7e]{1,500}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO =
   /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
-
-function assertPattern(value, name, pattern) {
-  if (typeof value !== 'string' || !pattern.test(value)) fail(`invalid ${name}`);
-  return value;
-}
 
 function assertIso(value, name) {
   if (!ISO.test(value) || Number.isNaN(Date.parse(value))) fail(`invalid ${name}`);
@@ -43,12 +27,6 @@ function assertInteger(value, name, min, max) {
   return parsed;
 }
 
-/**
- * Scans `args` for the flags an entry allows. Positionals are returned in order and bounded by
- * `positionals`; every other argument must be one of `booleans` or `values`. This runs with
- * `shell: false`, so nothing here is shell syntax, but the allowlist still refuses anything the
- * script does not document.
- */
 function scanArgs(args, { positionals = 0, booleans = [], values = [] } = {}) {
   const positional = [];
   const flags = new Map();
@@ -93,215 +71,67 @@ function required(flags, name) {
   return value;
 }
 
-function optionalId(flags, name, pattern = SAFE_ID) {
-  const value = flags.get(name);
-  return value === undefined ? undefined : assertPattern(value, name, pattern);
-}
-
-function pairs(...entries) {
-  return entries.flatMap(([name, value]) => (value === undefined ? [] : [name, String(value)]));
-}
-
-const root = (...args) => ['exec', ...args];
 const webScript = path => ['--filter', 'web', 'script', path];
 const webRun = (folder, name) => ['--filter', 'web', 'script:run', folder, name];
 
-/** `.github/workflows/prod-operator-script.yml` `script_id` choices, in registry order. */
+/** The workflow's `script_id` choices, in registry order. */
 export const SCRIPT_IDS = [
   'check-production-db-startup',
-  'kiloclaw-org-trial-expiry-inventory',
-  'kiloclaw-terminal-renewal-failure',
-  'kiloclaw-subscription-alignment',
-  'backfill-github-installations',
   'notify-auto-routing-pool-users-dry-run',
-  'backfill-compute-spend-alerts',
-  'backfill-free-trial-end-at',
   'revoke-device-sessions-for-secret-rotation',
-  'remove-discord-integration-row',
+  'backfill-free-trial-end-at',
 ];
 
-/**
- * Each entry's `lane` maps every mode it allows to the job lane that runs it. `dry-run` is
- * read-only and uses the `app-readonly` lease; `apply` may write and uses `app-dml`.
- */
+const NOTIFY_KEYS = [
+  'mode',
+  'cutoverAt',
+  'recipients',
+  'unreachable',
+  'routers',
+  'sent',
+  'skipped',
+  'notSent',
+  'ambiguous',
+  'remaining',
+  'failed',
+  'followupRequired',
+];
+
+function parseNotify(stdout) {
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== 'object' || parsed === null || parsed.mode !== 'dry-run') continue;
+    const safe = {};
+    for (const key of NOTIFY_KEYS) {
+      if (key === 'mode') safe.mode = 'dry-run';
+      else if (typeof parsed[key] === 'string') safe[key] = parsed[key];
+      else if (Number.isInteger(parsed[key])) safe[key] = parsed[key];
+      else safe[key] = null;
+    }
+    if (safe.cutoverAt === null) throw new Error('missing cutoverAt');
+    return safe;
+  }
+  throw new Error('no notification summary');
+}
+
 export const SCRIPTS = {
   'check-production-db-startup': {
     lane: { 'dry-run': 'read' },
     install: 'db',
     description: 'Read-only production database startup probe.',
-    build: args => [...root('tsx', 'scripts/check-production-db-startup.ts'), ...noArgs(args)],
-  },
-  'kiloclaw-org-trial-expiry-inventory': {
-    lane: { 'dry-run': 'read' },
-    install: 'web',
-    description: 'Read-only KiloClaw organization trial-expiry inventory.',
-    build: args => {
-      const { flags } = scanArgs(args, { values: ['--as-of'] });
-      const asOf = flags.get('--as-of');
-      return [
-        ...webRun('db', 'kiloclaw-organization-trial-expiry-inventory'),
-        ...pairs(['--as-of', asOf === undefined ? undefined : assertIso(asOf, '--as-of')]),
-      ];
-    },
-  },
-  'kiloclaw-terminal-renewal-failure': {
-    lane: { 'dry-run': 'read', apply: 'write' },
-    install: 'db',
-    description:
-      'Inspect (list) or resolve/waive/retry-message KiloClaw terminal renewal failures.',
-    build: (args, mode) => {
-      const { positional, flags } = scanArgs(args, {
-        positionals: 1,
-        values: [
-          '--subscription-id',
-          '--limit',
-          '--renewal-boundary',
-          '--actor-id',
-          '--reason',
-          '--run-id',
-          '--user-id',
-        ],
-      });
-      const command = positional[0];
-      const subscriptionId = optionalId(flags, '--subscription-id');
-      if (mode === 'dry-run') {
-        if (command !== 'list') fail('dry-run requires the list command');
-        const limit = flags.get('--limit');
-        return [
-          ...root('tsx', 'scripts/kiloclaw-terminal-renewal-failure.ts'),
-          'list',
-          ...pairs(
-            ['--subscription-id', subscriptionId],
-            ['--limit', limit === undefined ? undefined : assertInteger(limit, '--limit', 1, 1000)]
-          ),
-        ];
+    build: args => ['exec', 'tsx', 'scripts/check-production-db-startup.ts', ...noArgs(args)],
+    parse: stdout => {
+      if (!/^Production database startup smoke check passed\.$/m.test(stdout)) {
+        throw new Error('startup check did not pass');
       }
-      if (!['resolve', 'waive', 'retry-message'].includes(command)) {
-        fail('apply requires resolve, waive or retry-message');
-      }
-      const resolved = assertPattern(
-        required(flags, '--subscription-id'),
-        '--subscription-id',
-        SAFE_ID
-      );
-      const boundary = assertIso(required(flags, '--renewal-boundary'), '--renewal-boundary');
-      const common = pairs(['--subscription-id', resolved], ['--renewal-boundary', boundary]);
-      if (command === 'retry-message') {
-        const runId = optionalId(flags, '--run-id', UUID);
-        const userId = optionalId(flags, '--user-id');
-        for (const allowed of ['--actor-id', '--reason']) {
-          if (flags.has(allowed)) fail(`${allowed} is not accepted by retry-message`);
-        }
-        return [
-          ...root('tsx', 'scripts/kiloclaw-terminal-renewal-failure.ts'),
-          'retry-message',
-          ...common,
-          ...pairs(['--run-id', runId], ['--user-id', userId]),
-        ];
-      }
-      const actorId = assertPattern(required(flags, '--actor-id'), '--actor-id', SAFE_ID);
-      const reason = assertPattern(required(flags, '--reason'), '--reason', SAFE_TEXT);
-      for (const forbidden of ['--run-id', '--user-id', '--limit']) {
-        if (flags.has(forbidden)) fail(`${forbidden} is not accepted by ${command}`);
-      }
-      return [
-        ...root('tsx', 'scripts/kiloclaw-terminal-renewal-failure.ts'),
-        command,
-        ...common,
-        '--actor-id',
-        actorId,
-        '--reason',
-        reason,
-      ];
-    },
-  },
-  'kiloclaw-subscription-alignment': {
-    lane: { 'dry-run': 'read', apply: 'write' },
-    install: 'web',
-    description: 'Audit/preview (dry-run) or apply KiloClaw subscription drift repairs.',
-    build: (args, mode) => {
-      const { positional, flags } = scanArgs(args, {
-        positionals: 1,
-        booleans: ['--confirm-sandboxes-destroyed', '--confirm-cancel-credit-access', '--bulk'],
-      });
-      const readCommands = [
-        'audit',
-        'preview-missing-personal',
-        'preview-duplicates',
-        'preview-org',
-        'preview-org-replacement',
-        'preview-changelog-baseline',
-        'preview-multi-row-all-destroyed',
-        'preview-personal-destroyed-current-access',
-        'preview-org-destroyed-current-chain',
-      ];
-      const writeCommands = [
-        'repair-detached',
-        'apply-missing-personal',
-        'apply-duplicates',
-        'apply-org',
-        'apply-org-replacement',
-        'apply-changelog-baseline',
-        'apply-multi-row-all-destroyed',
-        'apply-personal-destroyed-current-access',
-        'apply-org-destroyed-current-chain',
-      ];
-      const command = positional[0];
-      if (mode === 'apply' && command === undefined) {
-        fail('apply requires an explicit command');
-      }
-      const allowed = mode === 'dry-run' ? readCommands : writeCommands;
-      if (command !== undefined && !allowed.includes(command)) {
-        fail(`${command} is not accepted in ${mode}`);
-      }
-      if (flags.has('--confirm-sandboxes-destroyed') && command !== 'apply-duplicates') {
-        fail('--confirm-sandboxes-destroyed is only accepted by apply-duplicates');
-      }
-      if (
-        flags.has('--confirm-cancel-credit-access') &&
-        command !== 'apply-personal-destroyed-current-access'
-      ) {
-        fail(
-          '--confirm-cancel-credit-access is only accepted by apply-personal-destroyed-current-access'
-        );
-      }
-      if (
-        flags.has('--bulk') &&
-        !['apply-missing-personal', 'apply-multi-row-all-destroyed'].includes(command)
-      ) {
-        fail('--bulk is only accepted by apply-missing-personal and apply-multi-row-all-destroyed');
-      }
-      return [
-        ...webRun('db', 'kiloclaw-subscription-alignment'),
-        ...(command === undefined ? [] : [command]),
-        ...(flags.has('--confirm-sandboxes-destroyed') ? ['--confirm-sandboxes-destroyed'] : []),
-        ...(flags.has('--confirm-cancel-credit-access') ? ['--confirm-cancel-credit-access'] : []),
-        ...(flags.has('--bulk') ? ['--bulk'] : []),
-      ];
-    },
-  },
-  'backfill-github-installations': {
-    lane: { 'dry-run': 'read', apply: 'write' },
-    install: 'web',
-    description: 'Report role reconciliation (dry-run) or backfill GitHub installation roles.',
-    build: (args, mode) => {
-      const { flags } = scanArgs(args, { values: ['--reportRoles', '--limit', '--cursor'] });
-      const reportRoles = flags.get('--reportRoles');
-      if (mode === 'dry-run') {
-        if (reportRoles !== 'true') fail('dry-run requires --reportRoles=true');
-      } else if (reportRoles !== undefined) {
-        fail('apply does not accept --reportRoles');
-      }
-      const limit = flags.get('--limit');
-      const cursor = flags.get('--cursor');
-      return [
-        ...webScript('src/scripts/backfill-github-installations.ts'),
-        ...(mode === 'dry-run' ? ['--reportRoles=true'] : []),
-        ...pairs(
-          ['--limit', limit === undefined ? undefined : assertInteger(limit, '--limit', 1, 500)],
-          ['--cursor', cursor === undefined ? undefined : assertPattern(cursor, '--cursor', UUID)]
-        ),
-      ];
+      return { checkPassed: true };
     },
   },
   'notify-auto-routing-pool-users-dry-run': {
@@ -309,51 +139,22 @@ export const SCRIPTS = {
     install: 'web',
     description: 'Read-only dry run of the auto-routing pool notification plan.',
     build: (args, _mode, context) => {
-      const { flags } = scanArgs(args, { values: ['--cutover-at', '--state-dir'] });
-      if (flags.has('--send')) fail('--send is not accepted by this script');
+      const { flags } = scanArgs(args, { values: ['--cutover-at'] });
       const cutoverAt = assertIso(required(flags, '--cutover-at'), '--cutover-at');
       if (Date.parse(cutoverAt) <= Date.now()) fail('--cutover-at must be in the future');
-      const stateDir = assertPattern(
-        required(flags, '--state-dir'),
-        '--state-dir',
-        /^\/[A-Za-z0-9._\-/]{1,300}$/
-      );
-      const tempRoot = context.tempRoot;
-      if (typeof tempRoot !== 'string' || !tempRoot.startsWith('/')) {
-        fail('RUNNER_TEMP is missing');
-      }
-      const resolvedRoot = resolve(tempRoot);
-      const resolvedStateDir = resolve(stateDir);
-      if (!resolvedStateDir.startsWith(`${resolvedRoot}${sep}`)) {
-        fail('--state-dir must be an absolute path under RUNNER_TEMP');
+      const stateDir = context.stateDir;
+      if (typeof stateDir !== 'string' || !stateDir.startsWith('/')) {
+        fail('state directory was not allocated');
       }
       return [
         ...webScript('src/scripts/notify-auto-routing-pool-users.ts'),
         '--cutover-at',
         cutoverAt,
         '--state-dir',
-        resolvedStateDir,
+        stateDir,
       ];
     },
-  },
-  'backfill-compute-spend-alerts': {
-    lane: { apply: 'write' },
-    install: 'web',
-    description: 'Apply the compute spend alert backfill (optionally after one scope).',
-    build: args => {
-      const { positional } = scanArgs(args, { positionals: 1 });
-      const afterScope = positional[0];
-      return [
-        ...webScript('src/scripts/backfill-compute-spend-alerts.ts'),
-        ...(afterScope === undefined ? [] : [assertPattern(afterScope, 'afterScope', SAFE_SLUG)]),
-      ];
-    },
-  },
-  'backfill-free-trial-end-at': {
-    lane: { apply: 'write' },
-    install: 'web',
-    description: 'Apply the free_trial_end_at backfill.',
-    build: args => [...webRun('db', 'backfill-free-trial-end-at'), ...noArgs(args)],
+    parse: parseNotify,
   },
   'revoke-device-sessions-for-secret-rotation': {
     lane: { 'dry-run': 'read', apply: 'write' },
@@ -364,54 +165,61 @@ export const SCRIPTS = {
         booleans: ['--execute', '--yes'],
         values: ['--created-before', '--batch-size'],
       });
-      if (mode === 'dry-run') {
-        if (flags.has('--execute') || flags.has('--yes')) fail('dry-run does not accept --execute');
-      } else if (!flags.has('--execute') || !flags.has('--yes')) {
-        fail('apply requires --execute --yes');
-      }
-      const createdBefore = flags.get('--created-before');
+      const createdBefore = assertIso(required(flags, '--created-before'), '--created-before');
       const batchSize = flags.get('--batch-size');
+      if (flags.has('--execute') || flags.has('--yes')) {
+        fail('the runner adds --execute --yes for apply; do not pass them');
+      }
       return [
         ...webScript('src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts'),
+        `--created-before=${createdBefore}`,
+        ...(batchSize === undefined
+          ? []
+          : [`--batch-size=${assertInteger(batchSize, '--batch-size', 1, 10_000)}`]),
         ...(mode === 'apply' ? ['--execute', '--yes'] : []),
-        ...pairs(
-          [
-            '--created-before',
-            createdBefore === undefined ? undefined : assertIso(createdBefore, '--created-before'),
-          ],
-          [
-            '--batch-size',
-            batchSize === undefined
-              ? undefined
-              : assertInteger(batchSize, '--batch-size', 1, 10_000),
-          ]
-        ),
       ];
     },
+    parse: stdout => {
+      const createdBefore = /^Created before: (\S+)$/m.exec(stdout)?.[1];
+      if (createdBefore === undefined) throw new Error('missing createdBefore');
+      const mode = /^Mode: (execute|dry run)$/m.exec(stdout)?.[1];
+      if (mode === undefined) throw new Error('missing mode');
+      const live =
+        /^Live device sessions to revoke: (\d+) \(app: (\d+), device-auth: (\d+)\)$/m.exec(stdout);
+      if (live === null) throw new Error('missing live session counts');
+      const revoked = /^Revoked: (\d+) in (\d+) batches$/m.exec(stdout);
+      const remaining = /^Live device sessions remaining before cutoff: (\d+)$/m.exec(stdout);
+      const total = /^Sessions with reason secret_rotation: (\d+)$/m.exec(stdout);
+      return {
+        mode: mode === 'execute' ? 'apply' : 'dry-run',
+        createdBefore,
+        liveSessionsBefore: Number(live[1]),
+        appSessionsBefore: Number(live[2]),
+        deviceAuthSessionsBefore: Number(live[3]),
+        revokedTotal: revoked === null ? null : Number(revoked[1]),
+        batches: revoked === null ? null : Number(revoked[2]),
+        liveSessionsRemaining: remaining === null ? null : Number(remaining[1]),
+        totalSecretRotationRevoked: total === null ? null : Number(total[1]),
+      };
+    },
   },
-  'remove-discord-integration-row': {
-    lane: { 'dry-run': 'read', apply: 'write' },
+  'backfill-free-trial-end-at': {
+    lane: { apply: 'write' },
     install: 'web',
-    description: 'Remove one Discord integration row (dry-run unless --execute).',
-    build: (args, mode) => {
-      const { flags } = scanArgs(args, { booleans: ['--execute'], values: ['--integration-id'] });
-      const integrationId = assertPattern(
-        required(flags, '--integration-id'),
-        '--integration-id',
-        UUID
-      );
-      if (mode === 'dry-run' && flags.has('--execute')) fail('dry-run does not accept --execute');
-      if (mode === 'apply' && !flags.has('--execute')) fail('apply requires --execute');
-      return [
-        ...webScript('src/scripts/d2026-11-22_remove-discord-integration-row.ts'),
-        `--integration-id=${integrationId}`,
-        ...(mode === 'apply' ? ['--execute'] : []),
-      ];
+    description: 'Apply the free_trial_end_at backfill.',
+    build: args => [...webRun('db', 'backfill-free-trial-end-at'), ...noArgs(args)],
+    parse: stdout => {
+      if (/^✓ All organizations already have free_trial_end_at set\.$/m.test(stdout)) {
+        return { alreadyComplete: true, backfilledOrganizations: 0 };
+      }
+      const match = /^✓ Backfilled free_trial_end_at for (\d+) organizations$/m.exec(stdout);
+      if (match === null) throw new Error('missing backfill summary');
+      return { alreadyComplete: false, backfilledOrganizations: Number(match[1]) };
     },
   },
 };
 
-/** The install scope for one script: only the workspaces its command can import. */
+/** Scope of a script's install: only the selected workspace closure. */
 export function installFilters(scriptId) {
   const script = SCRIPTS[scriptId];
   if (script === undefined) fail(`unknown script_id ${scriptId}`);
@@ -420,19 +228,30 @@ export function installFilters(scriptId) {
     : ['--filter', 'web...', '--filter', 'kilocode-monorepo'];
 }
 
-/** Builds the full `pnpm` argv for one validated invocation. */
 export function buildCommand(scriptId, mode, args, context = {}) {
   const script = SCRIPTS[scriptId];
   if (script === undefined) fail(`unknown script_id ${scriptId}`);
-  if (!Object.hasOwn(script.lane, mode)) {
-    fail(`${scriptId} does not allow mode ${mode}`);
-  }
+  if (!Object.hasOwn(script.lane, mode)) fail(`${scriptId} does not allow mode ${mode}`);
   return script.build(args, mode, context);
 }
 
-/** The lane a mode runs in; a job that disagrees with this must not start. */
+export function parseOutput(scriptId, stdout) {
+  const script = SCRIPTS[scriptId];
+  if (script === undefined) fail(`unknown script_id ${scriptId}`);
+  return script.parse(stdout);
+}
+
 export function laneForMode(mode) {
   if (mode === 'dry-run') return 'read';
   if (mode === 'apply') return 'write';
   fail(`unknown mode ${mode}`);
+}
+
+/** Validate the allocated state directory is a private directory under RUNNER_TEMP. */
+export function stateDirProblem(stateDir, tempRoot) {
+  if (typeof tempRoot !== 'string' || !tempRoot.startsWith('/')) return 'RUNNER_TEMP is missing';
+  const root = resolve(tempRoot);
+  const dir = resolve(stateDir);
+  const marker = new RegExp(`^${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${sep}`);
+  return marker.test(dir) ? null : '--state-dir must be under RUNNER_TEMP';
 }

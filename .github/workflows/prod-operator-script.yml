@@ -15,15 +15,9 @@ on:
         required: true
         options:
           - check-production-db-startup
-          - kiloclaw-org-trial-expiry-inventory
-          - kiloclaw-terminal-renewal-failure
-          - kiloclaw-subscription-alignment
-          - backfill-github-installations
           - notify-auto-routing-pool-users-dry-run
-          - backfill-compute-spend-alerts
-          - backfill-free-trial-end-at
           - revoke-device-sessions-for-secret-rotation
-          - remove-discord-integration-row
+          - backfill-free-trial-end-at
       mode:
         description: 'dry-run (read-only lane) or apply (write lane)'
         type: choice
@@ -110,7 +104,10 @@ jobs:
       - name: Install dependencies
         env:
           INSTALL_ARGS: ${{ steps.scope.outputs.args }}
-        run: pnpm install --frozen-lockfile $INSTALL_ARGS
+        run: |
+          read -ra install_args <<< "$INSTALL_ARGS"
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u GITHUB_TOKEN \
+            pnpm install --frozen-lockfile --ignore-scripts "${install_args[@]}"
 
       - name: Issue DB operator lease from STS
         id: db-lease
@@ -124,8 +121,12 @@ jobs:
       - name: Run operator script
         env:
           DATABASE_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
+          DB_LEASE_ID: ${{ steps.db-lease.outputs.LEASE_ID }}
           DB_LEASE_TARGET: app-readonly
           DB_LEASE_ROLE_NAME: ${{ steps.db-lease.outputs.ROLE_NAME }}
+          DB_LEASE_EXPIRES_AT: ${{ steps.db-lease.outputs.EXPIRES_AT }}
+          DB_LEASE_TTL_SECONDS: ${{ steps.db-lease.outputs.TTL_SECONDS }}
+          DB_LEASE_STATEMENT_TIMEOUT_MS: ${{ steps.db-lease.outputs.STATEMENT_TIMEOUT_MS }}
         run: >-
           node scripts/prod-operator/run.mjs
           --script-id "$OPERATOR_SCRIPT_ID"
@@ -136,6 +137,15 @@ jobs:
           --lease-ttl-seconds "$OPERATOR_LEASE_TTL_SECONDS"
           --reason "$OPERATOR_REASON"
 
+      - name: Revoke DB operator lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          fail-on-unconfirmed-revoke: 'true'
+          sts-url: https://sts.kiloapps.io
+
       - name: Upload operator run summary
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -144,14 +154,6 @@ jobs:
           path: operator-run-summary.json
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Revoke DB operator lease
-        if: always() && steps.db-lease.outputs.LEASE_ID != ''
-        uses: ./.github/actions/sts-db-lease
-        with:
-          mode: revoke
-          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
-          sts-url: https://sts.kiloapps.io
 
   run-write:
     # Guard: privileged workflow — only the canonical repository may run it, on main, and only
@@ -205,7 +207,10 @@ jobs:
       - name: Install dependencies
         env:
           INSTALL_ARGS: ${{ steps.scope.outputs.args }}
-        run: pnpm install --frozen-lockfile $INSTALL_ARGS
+        run: |
+          read -ra install_args <<< "$INSTALL_ARGS"
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u GITHUB_TOKEN \
+            pnpm install --frozen-lockfile --ignore-scripts "${install_args[@]}"
 
       - name: Issue DB operator lease from STS
         id: db-lease
@@ -219,8 +224,12 @@ jobs:
       - name: Run operator script
         env:
           DATABASE_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
+          DB_LEASE_ID: ${{ steps.db-lease.outputs.LEASE_ID }}
           DB_LEASE_TARGET: app-dml
           DB_LEASE_ROLE_NAME: ${{ steps.db-lease.outputs.ROLE_NAME }}
+          DB_LEASE_EXPIRES_AT: ${{ steps.db-lease.outputs.EXPIRES_AT }}
+          DB_LEASE_TTL_SECONDS: ${{ steps.db-lease.outputs.TTL_SECONDS }}
+          DB_LEASE_STATEMENT_TIMEOUT_MS: ${{ steps.db-lease.outputs.STATEMENT_TIMEOUT_MS }}
         run: >-
           node scripts/prod-operator/run.mjs
           --script-id "$OPERATOR_SCRIPT_ID"
@@ -231,6 +240,15 @@ jobs:
           --lease-ttl-seconds "$OPERATOR_LEASE_TTL_SECONDS"
           --reason "$OPERATOR_REASON"
 
+      - name: Revoke DB operator lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          fail-on-unconfirmed-revoke: 'true'
+          sts-url: https://sts.kiloapps.io
+
       - name: Upload operator run summary
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -239,11 +257,3 @@ jobs:
           path: operator-run-summary.json
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Revoke DB operator lease
-        if: always() && steps.db-lease.outputs.LEASE_ID != ''
-        uses: ./.github/actions/sts-db-lease
-        with:
-          mode: revoke
-          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
-          sts-url: https://sts.kiloapps.io

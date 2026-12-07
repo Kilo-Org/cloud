@@ -16,46 +16,71 @@ gets a short-lived Postgres login from STS and every run is audited.
 - `apply` runs in the `production-operator-scripts-write` environment and gets an `app-dml` lease:
   `kilo_op_<runid>_<rand>` granted `kilo_operator_dml` (`SELECT, INSERT, UPDATE, DELETE`, sequence
   `USAGE, SELECT`, no DDL, no `TRUNCATE`, no ownership).
-- The workflow has no `secrets.*` reference at all. It reads `vars.DATABASE_CA` and the
-  connection URL comes from the STS lease action; the runner strips `GITHUB_TOKEN`,
-  `ACTIONS_ID_TOKEN_REQUEST_*`, and the other CI tokens from the child environment.
+- The workflow has no `secrets.*` reference at all. It reads `vars.DATABASE_CA`, installs
+  dependencies with `--ignore-scripts` and the OIDC/GitHub token variables removed from the
+  environment, and the connection URL comes from the STS lease action. The runner strips the
+  remaining CI tokens from the child environment.
+- `statement_timeout` on the lease is a session default, not a non-overridable server cap. The
+  operator login inherits its least-privilege role (`CURRENT_USER` stays the ephemeral login), so a
+  temporary table or large object it creates is owned by that login and is destroyed by
+  `DROP OWNED BY` at revoke time.
+- Supabase's `postgres` is a non-superuser with `CREATEROLE`/`CREATEDB`. `DROP OWNED BY` removes
+  the login's own temporary objects and large objects; the separate `kilo_mig_lease` cleanup does
+  not touch them.
 - STS policies `ci-prod-operator-read` / `ci-prod-operator-write` allow only `workflow_dispatch`,
   `refs/heads/main`, the workflow ref, and their exact target. Both leases default to 1800
   seconds and clamp `statementTimeoutMs` to 120000..1800000 ms.
-- A write run needs a peer approval in the `production-operator-scripts-write` environment
-  (`prevent_self_review: true`). A read run needs approval in
-  `production-operator-scripts-read` as configured there.
+- Both protected GitHub environments are a **mandatory fail-closed prerequisite before the
+  operator policies merge**: `production-operator-scripts-read` and
+  `production-operator-scripts-write`, each `main`-only, `can_admins_bypass: false`,
+  `prevent_self_review: true`, with required reviewers `Kilo-Org/cloud-codeowners`. Create and
+  verify both, then merge. Without them the workflow cannot obtain approval, and the lease action
+  fails closed on a missing OIDC token.
 
 ## The allowlist
 
 `scripts/prod-operator/registry.mjs` is the only list of runnable scripts; the workflow's
 `script_id` choices and the runner both read it, and `scripts/prod-operator-runner.test.mjs`
-asserts they match. Each entry declares:
+asserts they match. The initial allowlist is four counts-only scripts:
 
-- the modes it allows (`dry-run`, `apply`, or both) and the lane each mode runs in;
-- its strict argument grammar (flags, required values, ranges, UUID/ISO validation);
-- its install scope (`db` for root scripts, `web` for `apps/web` scripts);
-- the `pnpm` command it runs.
+- `check-production-db-startup` (read lane, dry-run only)
+- `notify-auto-routing-pool-users-dry-run` (read lane, dry-run only)
+- `revoke-device-sessions-for-secret-rotation` (read lane for dry-run, write lane for apply)
+- `backfill-free-trial-end-at` (write lane, apply only)
 
-The runner (`scripts/prod-operator/run.mjs`) rejects unknown flags, positionals, duplicate flags,
-control characters, out-of-range numbers, mode/lane mismatches, a lease whose target or role-name
-prefix does not match the lane, and a `DATABASE_URL` whose role does not match
-`DB_LEASE_ROLE_NAME`.
+Each entry declares:
+
+- the modes it allows and the lane each mode runs in;
+- its strict argument grammar;
+- its install scope (`db` or `web`);
+- the `pnpm` command it runs;
+- a **structured parser** that reduces the child's stdout to an allowlisted counts object. The
+  runner never replays stdout or stderr: a failed child, or a success with unexpected output,
+  records only `parseStatus: unparsed`, the exit code, and the timeout/signal flags.
+
+The runner rejects unknown flags, positionals, duplicate flags, control characters, out-of-range
+numbers, mode/lane mismatches, a lease whose target or role-name prefix does not match the lane, a
+`DATABASE_URL` username that does not match `DB_LEASE_ROLE_NAME`, and an effective TTL or
+statement timeout above the request.
+
+The notify dry run receives a fresh mode-`0700` state directory created under the runner's
+`RUNNER_TEMP`; callers cannot supply `--state-dir`. The runner deletes it in a `finally` block.
 
 ## Authoring a script
 
 1. Keep it a pure database script that reads `POSTGRES_URL` (and `POSTGRES_SCRIPT_URL` for
    `apps/web` scripts); the runner sets both from the lease.
-2. Support a non-mutating form. For a read-only script, that is its only form. For a mutating
-   script, add `mode=dry-run` (audit / preview / count / `--reportRoles=true`) and require an
-   explicit apply command or `--execute`.
-3. Print a concise result: counts and decisions, never row contents, emails, user ids, tokens, or
-   connection strings.
-4. Add the entry to `scripts/prod-operator/registry.mjs` with the narrowest argument grammar and
-   the correct lane.
-5. Add the choice to `.github/workflows/prod-operator-script.yml` (`script_id.options`), keeping
-   the order in `SCRIPT_IDS`.
-6. Add a case to `scripts/prod-operator-runner.test.mjs` for the grammar and mode/lane rules.
+2. Print a result the runner can reduce to counts. Do not print row contents, raw ids, emails,
+   tokens, connection strings, or free-form error text.
+3. Support a non-mutating form. A preview and its apply must share one fixed cutoff argument, never
+   a "now" default: `--created-before=<ISO>` is required in both modes.
+4. Keep connection concurrency within the lease's `CONNECTION LIMIT 4`.
+5. Exit nonzero on any partial failure; never swallow transaction errors.
+6. Take no caller-supplied audit actor. The reason is the only free text, and it comes from the
+   workflow input.
+7. Add the entry to `scripts/prod-operator/registry.mjs` with the narrowest grammar, the correct
+   lane, and a counts-only parser.
+8. Add the choice to `.github/workflows/prod-operator-script.yml` and a runner test case.
 
 ## PR review
 

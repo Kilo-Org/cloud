@@ -181,6 +181,20 @@ export const DbMigrationLeaseResultSchema = z
         message: `roleName must start with ${prefix} for target ${result.target}`,
       });
     }
+    if (isDbOperatorLeaseTarget(result.target) && result.statementTimeoutMs === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['statementTimeoutMs'],
+        message: `statementTimeoutMs is required for target ${result.target}`,
+      });
+    }
+    if (!isDbOperatorLeaseTarget(result.target) && result.statementTimeoutMs !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['statementTimeoutMs'],
+        message: `statementTimeoutMs is not allowed for target ${result.target}`,
+      });
+    }
   });
 export type DbMigrationLeaseResult = z.infer<typeof DbMigrationLeaseResultSchema>;
 

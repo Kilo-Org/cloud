@@ -15,6 +15,7 @@ const RO_ROLE_NAME = 'kilo_ro_987654321_abc123def456';
 const OP_ROLE_NAME = 'kilo_op_987654321_abc123def456';
 const LEASE_PW = randomBytes(18).toString('base64url');
 const CONN_URL = `postgresql://${ROLE_NAME}:${LEASE_PW}@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`;
+const RO_URL = `postgresql://${RO_ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres?sslmode=verify-full`;
 
 const STUB_CURL = `#!/usr/bin/env bash
 dir="$STUB_DIR"
@@ -89,6 +90,7 @@ function runAction({ sts = [], inputs = {} } = {}) {
         INPUT_MODE: 'issue',
         INPUT_TARGET: 'app',
         INPUT_STS_URL: 'https://sts.kiloapps.io',
+        INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'false',
         ...inputs,
       },
     });
@@ -131,6 +133,8 @@ test('issues a lease, masks URL and password, and writes outputs without leaking
   assert.ok(res.output.includes(`DATABASE_URL=${CONN_URL}\n`));
   assert.ok(res.output.includes(`LEASE_ID=${LEASE_ID}\n`));
   assert.ok(res.output.includes(`ROLE_NAME=${ROLE_NAME}\n`));
+  assert.ok(res.output.includes('TTL_SECONDS=900\n'));
+  assert.ok(res.output.includes('STATEMENT_TIMEOUT_MS=\n'));
   assert.ok(!res.argv.includes(OIDC_TOKEN), 'OIDC token must never appear in curl argv');
   assert.ok(!res.argv.includes(LEASE_PW), 'lease password must never appear in argv');
   assert.deepEqual(JSON.parse(res.bodies.trim()), { target: 'app' });
@@ -163,6 +167,8 @@ test('issues an app-readonly lease with a statement timeout and masks its operat
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.ok(res.stdout.includes(`::add-mask::${connUrl}`));
   assert.ok(res.output.includes(`ROLE_NAME=${RO_ROLE_NAME}\n`));
+  assert.ok(res.output.includes('TTL_SECONDS=1800\n'));
+  assert.ok(res.output.includes('STATEMENT_TIMEOUT_MS=120000\n'));
   assert.deepEqual(JSON.parse(res.bodies.trim()), {
     target: 'app-readonly',
     ttlSeconds: 1800,
@@ -170,8 +176,12 @@ test('issues an app-readonly lease with a statement timeout and masks its operat
   });
 });
 
-test('issues an app-dml lease and sends no timeout when none is supplied', () => {
+test('requires and sends a statement timeout for an app-dml lease', () => {
   const connUrl = `postgresql://${OP_ROLE_NAME}:${LEASE_PW}@db.nfgbhsncmleckmvzblyn.supabase.co:5432/postgres?sslmode=verify-full`;
+  const missing = runAction({ sts: [], inputs: { INPUT_TARGET: 'app-dml' } });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /statement-timeout-ms is required/);
+
   const res = runAction({
     sts: [
       {
@@ -184,13 +194,18 @@ test('issues an app-dml lease and sends no timeout when none is supplied', () =>
           connectionUrl: connUrl,
           expiresAt: '2026-12-05T12:15:00.000Z',
           ttlSeconds: 900,
+          statementTimeoutMs: 90000,
         },
       },
     ],
-    inputs: { INPUT_TARGET: 'app-dml' },
+    inputs: { INPUT_TARGET: 'app-dml', INPUT_STATEMENT_TIMEOUT_MS: '90000' },
   });
   assert.equal(res.status, 0, res.stdout + res.stderr);
-  assert.deepEqual(JSON.parse(res.bodies.trim()), { target: 'app-dml' });
+  assert.deepEqual(JSON.parse(res.bodies.trim()), {
+    target: 'app-dml',
+    statementTimeoutMs: 90000,
+  });
+  assert.ok(res.output.includes('STATEMENT_TIMEOUT_MS=90000\n'));
 });
 
 test('refuses an operator lease whose role prefix does not match the target', () => {
@@ -207,6 +222,7 @@ test('refuses an operator lease whose role prefix does not match the target', ()
           connectionUrl: connUrl,
           expiresAt: '2026-12-05T12:15:00.000Z',
           ttlSeconds: 1800,
+          statementTimeoutMs: 120000,
         },
       },
     ],
@@ -229,6 +245,91 @@ test('rejects an out-of-range statement timeout before requesting an OIDC token'
     assert.match(res.stdout, /statement-timeout-ms/);
     assert.equal(res.argv, '', timeout);
   }
+});
+
+test('rejects a multiline roleName, a mismatched URL user, and a timeout/target mismatch', () => {
+  const multiline = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app',
+          roleName: `${ROLE_NAME}\n`,
+          connectionUrl: CONN_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+        },
+      },
+    ],
+  });
+  assert.equal(multiline.status, 1);
+  assert.match(multiline.stdout, /unexpected DB migration lease payload/);
+
+  const urlUser = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app',
+          roleName: ROLE_NAME,
+          connectionUrl: CONN_URL.replace(ROLE_NAME, 'kilo_mig_999999999_ab12cd34ef56'),
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+        },
+      },
+    ],
+  });
+  assert.equal(urlUser.status, 1);
+  assert.match(urlUser.stdout, /unexpected DB migration lease payload/);
+
+  const missingTimeout = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app-readonly',
+          roleName: RO_ROLE_NAME,
+          connectionUrl: RO_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 1800,
+        },
+      },
+    ],
+    inputs: { INPUT_TARGET: 'app-readonly', INPUT_STATEMENT_TIMEOUT_MS: '120000' },
+  });
+  assert.equal(missingTimeout.status, 1);
+
+  const unexpectedTimeout = runAction({
+    sts: [
+      {
+        status: 200,
+        body: {
+          status: 'ok',
+          leaseId: LEASE_ID,
+          target: 'app',
+          roleName: ROLE_NAME,
+          connectionUrl: CONN_URL,
+          expiresAt: '2026-12-05T12:15:00.000Z',
+          ttlSeconds: 900,
+          statementTimeoutMs: 120000,
+        },
+      },
+    ],
+  });
+  assert.equal(unexpectedTimeout.status, 1);
+
+  const missingInput = runAction({
+    sts: [],
+    inputs: { INPUT_TARGET: 'app-readonly' },
+  });
+  assert.equal(missingInput.status, 1);
+  assert.match(missingInput.stdout, /statement-timeout-ms is required/);
 });
 
 test('retries transient 503 using retryAfterSeconds and succeeds on the second attempt', () => {
@@ -391,6 +492,17 @@ test('treats an unconfirmed revoke answer as cleanup, never as revoked', () => {
     assert.match(res.stdout, /expiry alarm will drop the role/);
     assert.ok(!res.stdout.includes(`revoked lease ${LEASE_ID}`));
   }
+
+  const strict = runAction({
+    sts: [{ status: 200, body: { status: 'ok', leaseId: LEASE_ID } }],
+    inputs: {
+      INPUT_MODE: 'revoke',
+      INPUT_LEASE_ID: LEASE_ID,
+      INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'true',
+    },
+  });
+  assert.equal(strict.status, 1);
+  assert.match(strict.stdout, /::error title=sts-db-lease::/);
 });
 
 test('refuses an unknown sts-url origin before requesting an OIDC token', () => {

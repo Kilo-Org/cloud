@@ -29,6 +29,14 @@ warn() {
   printf '::warning title=sts-db-lease::%s\n' "${message:0:300}"
 }
 
+unconfirmed_revoke() {
+  if [[ $fail_on_unconfirmed_revoke == true ]]; then
+    fail "$1"
+  fi
+  warn "$1"
+  exit 0
+}
+
 for tool in cat curl jq mktemp rm sleep; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed on the runner"
 done
@@ -39,6 +47,12 @@ lease_id=${INPUT_LEASE_ID:-}
 ttl_seconds=${INPUT_TTL_SECONDS:-}
 statement_timeout_ms=${INPUT_STATEMENT_TIMEOUT_MS:-}
 sts_url=${INPUT_STS_URL:-https://sts.kiloapps.io}
+fail_on_unconfirmed_revoke=${INPUT_FAIL_ON_UNCONFIRMED_REVOKE:-false}
+
+case $fail_on_unconfirmed_revoke in
+  true | false) ;;
+  *) fail "input fail-on-unconfirmed-revoke must be true or false" ;;
+esac
 
 case $mode in
   issue | revoke) ;;
@@ -52,9 +66,21 @@ esac
 
 if [[ $mode == issue ]]; then
   case $target in
-    app | uts) role_prefix=kilo_mig_ ;;
-    app-readonly) role_prefix=kilo_ro_ ;;
-    app-dml) role_prefix=kilo_op_ ;;
+    app | uts)
+      role_prefix=kilo_mig_
+      [[ -z $statement_timeout_ms ]] ||
+        fail "input statement-timeout-ms is not accepted for a migration target"
+      ;;
+    app-readonly)
+      role_prefix=kilo_ro_
+      [[ -n $statement_timeout_ms ]] ||
+        fail "input statement-timeout-ms is required for an operator target"
+      ;;
+    app-dml)
+      role_prefix=kilo_op_
+      [[ -n $statement_timeout_ms ]] ||
+        fail "input statement-timeout-ms is required for an operator target"
+      ;;
     *) fail "input target must be app, uts, app-readonly or app-dml" ;;
   esac
   if [[ -n $ttl_seconds && ! $ttl_seconds =~ ^[0-9]{1,5}$ ]]; then
@@ -240,15 +266,13 @@ while :; do
         if retryable_curl_exit "$curl_exit"; then
           problem="STS revoke request failed (curl exit $curl_exit)"
         else
-          warn "STS revoke request failed (curl exit $curl_exit); expiry alarm will drop the role"
-          exit 0
+          unconfirmed_revoke "STS revoke request failed (curl exit $curl_exit); expiry alarm will drop the role"
         fi
       fi
     elif [[ $status == 200 ]]; then
       if [[ $mode == revoke ]]; then
         if ! single_json_object || ! revoke_confirmed; then
-          warn "STS revoke answer did not confirm lease ${lease_id:0:8}; expiry alarm will drop the role"
-          exit 0
+          unconfirmed_revoke "STS revoke answer did not confirm lease ${lease_id:0:8}; expiry alarm will drop the role"
         fi
       elif ! single_json_object; then
         fail "STS returned a DB migration lease response that is not one JSON object"
@@ -271,8 +295,7 @@ while :; do
     else
       detail=$(refusal_detail)
       if [[ $mode == revoke ]]; then
-        warn "STS revoke returned HTTP ${status:0:3}${detail:+ ($detail)}; expiry alarm will drop the role"
-        exit 0
+        unconfirmed_revoke "STS revoke returned HTTP ${status:0:3}${detail:+ ($detail)}; expiry alarm will drop the role"
       fi
       fail "STS refused DB migration lease with HTTP ${status:0:3}${detail:+ ($detail)}"
     fi
@@ -280,8 +303,7 @@ while :; do
 
   if ((attempt >= MAX_ATTEMPTS)); then
     if [[ $mode == revoke ]]; then
-      warn "STS revoke failed after $MAX_ATTEMPTS attempts ($problem); expiry alarm will drop the role"
-      exit 0
+      unconfirmed_revoke "STS revoke failed after $MAX_ATTEMPTS attempts ($problem); expiry alarm will drop the role"
     fi
     fail "STS DB migration lease failed after $MAX_ATTEMPTS attempts ($problem)"
   fi
@@ -298,15 +320,23 @@ fi
 # answer must be one object, for the requested target, and carry the lease's own fields: a UUID the
 # revoke path accepts, a single-line ISO-8601 expiry (GITHUB_OUTPUT takes one line), and a
 # connection URL with a non-empty password to mask.
-jq -s -e --arg expected_target "$target" --arg expected_prefix "$role_prefix" '
+operator=false
+[[ $target == app-readonly || $target == app-dml ]] && operator=true
+jq -s -e --arg expected_target "$target" --arg expected_prefix "$role_prefix" \
+  --arg expected_timeout "$statement_timeout_ms" --arg operator "$operator" '
   length == 1 and
-  (.[0] | type == "object" and
-    .status == "ok" and
-    .target == $expected_target and
-    (.leaseId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
-    (.roleName | type == "string" and startswith($expected_prefix) and test("^kilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}$")) and
-    (.connectionUrl | type == "string" and test("^postgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
-    (.expiresAt | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")))
+  (.[0] as $lease |
+    ($lease | type == "object" and
+      .status == "ok" and
+      .target == $expected_target and
+      (.leaseId | type == "string" and test("\\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
+      (.roleName | type == "string" and startswith($expected_prefix) and test("\\Akilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}\\z")) and
+      (.connectionUrl | type == "string" and test("\\Apostgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
+      (.connectionUrl | capture("\\Apostgresql://(?<user>[^:@/]+):") | .user == $lease.roleName) and
+      (($operator == "true" and (.statementTimeoutMs | type == "number" and . == ($expected_timeout | tonumber)))
+        or ($operator == "false" and (has("statementTimeoutMs") | not))) and
+      (.ttlSeconds | type == "number" and . == floor) and
+      (.expiresAt | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z"))))
 ' "$tmp/response.json" >/dev/null 2>&1 || fail "STS returned an unexpected DB migration lease payload"
 
 # Mask the connection URL and its password segment (escaping % for GitHub workflow commands).
@@ -323,6 +353,8 @@ jq -r '
   jq -r '"LEASE_ID=" + .leaseId' "$tmp/response.json"
   jq -r '"ROLE_NAME=" + .roleName' "$tmp/response.json"
   jq -r '"EXPIRES_AT=" + .expiresAt' "$tmp/response.json"
+  jq -r '"TTL_SECONDS=" + (.ttlSeconds | tostring)' "$tmp/response.json"
+  jq -r 'if has("statementTimeoutMs") then "STATEMENT_TIMEOUT_MS=" + (.statementTimeoutMs | tostring) else "STATEMENT_TIMEOUT_MS=" end' "$tmp/response.json"
 } >>"$GITHUB_OUTPUT"
 
 role_name=$(jq -r '.roleName' "$tmp/response.json")

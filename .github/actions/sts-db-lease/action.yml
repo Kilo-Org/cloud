@@ -25,6 +25,10 @@ inputs:
     description: 'STS origin, https://sts.kiloapps.io or https://sts-staging.kiloapps.io; also the OIDC audience'
     required: false
     default: 'https://sts.kiloapps.io'
+  fail-on-unconfirmed-revoke:
+    description: 'revoke only: fail the step when STS does not confirm the revoke (default keeps the old warning-only behavior)'
+    required: false
+    default: 'false'
 outputs:
   DATABASE_URL:
     description: 'Masked short-lived postgresql:// connection URL (mode=issue)'
@@ -38,6 +42,12 @@ outputs:
   EXPIRES_AT:
     description: 'ISO-8601 UTC expiry timestamp of the migration login (mode=issue)'
     value: ${{ steps.lease.outputs.EXPIRES_AT }}
+  TTL_SECONDS:
+    description: 'Effective lease TTL in seconds (mode=issue)'
+    value: ${{ steps.lease.outputs.TTL_SECONDS }}
+  STATEMENT_TIMEOUT_MS:
+    description: 'Effective statement timeout in milliseconds, empty for a migration lease (mode=issue)'
+    value: ${{ steps.lease.outputs.STATEMENT_TIMEOUT_MS }}
 runs:
   using: 'composite'
   steps:
@@ -51,4 +61,5 @@ runs:
         INPUT_TTL_SECONDS: ${{ inputs['ttl-seconds'] }}
         INPUT_STATEMENT_TIMEOUT_MS: ${{ inputs['statement-timeout-ms'] }}
         INPUT_STS_URL: ${{ inputs['sts-url'] }}
+        INPUT_FAIL_ON_UNCONFIRMED_REVOKE: ${{ inputs['fail-on-unconfirmed-revoke'] }}
       run: bash "$GITHUB_ACTION_PATH/sts-db-lease.sh"

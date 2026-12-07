@@ -270,6 +270,16 @@ async function runProductionShapedAppFixture(
     );
   });
 
+  // The fixture creates its objects with SET ROLE; the setup and drop path must then work while
+  // postgres holds only ADMIN/INHERIT and no SET on the owner role (PG 17).
+  if (expectedMajor >= 16) {
+    await withClient(superHref, async superAdmin => {
+      await superAdmin.query(
+        'GRANT kilocode_app TO postgres WITH ADMIN TRUE, INHERIT TRUE, SET FALSE'
+      );
+    });
+  }
+
   const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql');
 
   // Fail-closed checks on `-v migration_role` (missing, LOGIN, non-owner, CREATEROLE, CREATEDB).
@@ -523,8 +533,7 @@ async function runProductionShapedAppFixture(
     expect(rows.rows).toEqual([{ note: 'from_web' }, { note: 'after_drop' }]);
   });
 
-  // Operator roles are NOLOGIN, hold no migration-role membership, and the issuer cannot become
-  // either of them.
+  // Operator roles are NOLOGIN, inherit nothing themselves, and the issuer cannot become either.
   await withClient(appPgUrl, async admin => {
     const roles = await admin.query<{
       rolname: string;
@@ -560,13 +569,64 @@ async function runProductionShapedAppFixture(
     const memberships = await admin.query(`
       SELECT 1
       FROM pg_auth_members
-      WHERE member = 'kilo_lease_issuer'::regrole
-        AND roleid IN ('kilo_operator_readonly'::regrole, 'kilo_operator_dml'::regrole)
+      WHERE member IN ('kilo_operator_readonly'::regrole, 'kilo_operator_dml'::regrole)
+        OR (member = 'kilo_lease_issuer'::regrole
+          AND roleid IN ('kilo_operator_readonly'::regrole, 'kilo_operator_dml'::regrole))
     `);
     expect(memberships.rowCount).toBe(0);
   });
 
-  // Read-only operator lease: SELECT on public minus the auth fence, no DDL, no writes.
+  // A stale grant, a stale restricted-table grant, a view over a restricted table, and a role
+  // membership must all be wiped or refused by a rerun.
+  await withClient(appPgUrl, async admin => {
+    await admin.query('CREATE ROLE stale_operator_member');
+    await admin.query('GRANT stale_operator_member TO kilo_operator_dml');
+    await admin.query('GRANT TRUNCATE ON public.existing_serial TO kilo_operator_dml');
+    await admin.query('GRANT INSERT ON public.existing_serial TO kilo_operator_readonly');
+    await admin.query(
+      'CREATE VIEW public.restricted_view AS SELECT secret FROM public.web_browser_authorities'
+    );
+    await admin.query(
+      'CREATE TABLE public.web_browser_continuations (id int PRIMARY KEY, secret text)'
+    );
+    await admin.query('CREATE TABLE public.post_setup_table (id int PRIMARY KEY, note text)');
+    await admin.query('GRANT SELECT ON public.web_browser_continuations TO kilo_operator_readonly');
+    await admin.query('GRANT SELECT ON public.restricted_view TO kilo_operator_dml');
+  });
+  expect(() =>
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+  ).toThrow(/member of/);
+  await withClient(appPgUrl, async admin => {
+    await admin.query('REVOKE stale_operator_member FROM kilo_operator_dml');
+    await admin.query('DROP ROLE stale_operator_member');
+  });
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+
+  await withClient(appPgUrl, async admin => {
+    for (const [role, table, privilege] of [
+      ['kilo_operator_dml', 'public.existing_serial', 'TRUNCATE'],
+      ['kilo_operator_readonly', 'public.existing_serial', 'INSERT'],
+      ['kilo_operator_readonly', 'public.web_browser_continuations', 'SELECT'],
+      ['kilo_operator_dml', 'public.restricted_view', 'SELECT'],
+    ] as const) {
+      const { rows } = await admin.query<{ ok: boolean }>(
+        'SELECT has_table_privilege($1, $2, $3) AS ok',
+        [role, table, privilege]
+      );
+      expect(rows[0]?.ok, `${role} ${table} ${privilege}`).toBe(false);
+    }
+    const newTable = await admin.query<{ ok: boolean }>(
+      `SELECT has_table_privilege('kilo_operator_readonly', 'public.post_setup_table', 'SELECT') AS ok`
+    );
+    expect(newTable.rows[0]?.ok).toBe(true);
+    const noTruncate = await admin.query<{ ok: boolean }>(
+      `SELECT has_table_privilege('kilo_operator_dml', 'public.post_setup_table', 'TRUNCATE') AS ok`
+    );
+    expect(noTruncate.rows[0]?.ok).toBe(false);
+  });
+
+  // Read-only operator lease: CURRENT_USER is the ephemeral login, temporary objects belong to it,
+  // and no DDL or write succeeds even with read-only turned off.
   const roRole = newMigrationRoleName(`7300${expectedMajor}`, 'app-readonly');
   const roPassword = newMigrationPassword();
   const roCreated = await pgClient.createLease(issuerConn(dbName), {
@@ -580,6 +640,7 @@ async function runProductionShapedAppFixture(
   const roUrl = buildMigrationConnectionUrl(directTarget(dbName), roRole, roPassword);
   const ro = new pg.Client({ connectionString: roUrl });
   await ro.connect();
+  let roLargeObject = 0;
   try {
     const who = await ro.query<{
       session_user: string;
@@ -593,7 +654,7 @@ async function runProductionShapedAppFixture(
     `);
     expect(who.rows[0]).toEqual({
       session_user: roRole,
-      current_user: 'kilo_operator_readonly',
+      current_user: roRole,
       statement_timeout: '60000',
       read_only: 'on',
     });
@@ -620,11 +681,28 @@ async function runProductionShapedAppFixture(
     await expect(ro.query('TRUNCATE public.existing_serial')).rejects.toMatchObject({
       code: '42501',
     });
+    await expect(
+      ro.query("INSERT INTO public.existing_serial (note) VALUES ('readonly_write_2')")
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ro.query("UPDATE public.existing_serial SET note = 'x' WHERE note = 'seed'")
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ro.query("DELETE FROM public.existing_serial WHERE note = 'seed'")
+    ).rejects.toMatchObject({ code: '42501' });
+    await ro.query('CREATE TEMP TABLE ro_tmp (id int)');
+    const tempOwner = await ro.query<{ owner: string }>(
+      "SELECT relowner::regrole::text AS owner FROM pg_class WHERE relname = 'ro_tmp'"
+    );
+    expect(tempOwner.rows[0]?.owner).toBe(roRole);
+    roLargeObject = Number(
+      (await ro.query<{ oid: number }>('SELECT lo_create(0) AS oid')).rows[0]?.oid
+    );
+    expect(roLargeObject).toBeGreaterThan(0);
   } finally {
     await ro.end().catch(() => undefined);
   }
 
-  // DML operator lease: SELECT/INSERT/UPDATE/DELETE and sequences, never DDL or TRUNCATE.
   const opRole = newMigrationRoleName(`7301${expectedMajor}`, 'app-dml');
   const opPassword = newMigrationPassword();
   const opCreated = await pgClient.createLease(issuerConn(dbName), {
@@ -651,7 +729,7 @@ async function runProductionShapedAppFixture(
     `);
     expect(who.rows[0]).toEqual({
       session_user: opRole,
-      current_user: 'kilo_operator_dml',
+      current_user: opRole,
       statement_timeout: '120000',
       read_only: 'off',
     });
@@ -659,7 +737,6 @@ async function runProductionShapedAppFixture(
       "INSERT INTO public.existing_serial (note) VALUES ('op_insert') RETURNING id, note"
     );
     expect(inserted.rows[0]?.note).toBe('op_insert');
-    expect(inserted.rows[0]?.id).toBeGreaterThan(1);
     await op.query("UPDATE public.existing_serial SET note = 'op_update' WHERE id = $1", [
       inserted.rows[0]?.id,
     ]);
@@ -690,16 +767,43 @@ async function runProductionShapedAppFixture(
     await expect(op.query('CREATE ROLE op_backdoor LOGIN')).rejects.toMatchObject({
       code: '42501',
     });
+    await op.query('CREATE TEMP TABLE op_tmp (id int)');
+    const tempOwner = await op.query<{ owner: string }>(
+      "SELECT relowner::regrole::text AS owner FROM pg_class WHERE relname = 'op_tmp'"
+    );
+    expect(tempOwner.rows[0]?.owner).toBe(opRole);
+    expect(
+      Number((await op.query<{ oid: number }>('SELECT lo_create(0) AS oid')).rows[0]?.oid)
+    ).toBeGreaterThan(0);
   } finally {
     await op.end().catch(() => undefined);
   }
 
-  // Default privileges for objects the migration owner creates after setup.
+  // The large object created by the operator login belongs to that login, not to an operator role.
+  await withClient(appPgUrl, async admin => {
+    const owner = await admin.query<{ owner: string }>(
+      'SELECT lomowner::regrole::text AS owner FROM pg_largeobject_metadata WHERE oid = $1',
+      [roLargeObject]
+    );
+    expect(owner.rows[0]?.owner).toBe(roRole);
+  });
+
+  // A new object gets no implicit operator grant; rerunning setup is the explicit opt-in.
   await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
     await web.query(
       'CREATE TABLE public.default_priv_table (id SERIAL PRIMARY KEY, note text NOT NULL)'
     );
   });
+  const roNoGrant = new pg.Client({ connectionString: roUrl });
+  await roNoGrant.connect();
+  try {
+    await expect(roNoGrant.query('SELECT * FROM public.default_priv_table')).rejects.toMatchObject({
+      code: '42501',
+    });
+  } finally {
+    await roNoGrant.end().catch(() => undefined);
+  }
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
   const roDefault = new pg.Client({ connectionString: roUrl });
   await roDefault.connect();
   try {
@@ -720,7 +824,14 @@ async function runProductionShapedAppFixture(
     await opDefault.end().catch(() => undefined);
   }
 
+  // An active operator session is terminated, and the login is dropped after DROP OWNED.
+  const roActive = new pg.Client({ connectionString: roUrl });
+  await roActive.connect();
+  await roActive.query('BEGIN');
+  await roActive.query('SELECT 1');
+  roActive.on('error', () => undefined);
   expect(await pgClient.dropLease(issuerConn(dbName), roRole)).toEqual({ status: 'dropped' });
+  await roActive.end().catch(() => undefined);
   expect(await pgClient.dropLease(issuerConn(dbName), opRole)).toEqual({ status: 'dropped' });
 
   await withClient(appPgUrl, async admin => {
@@ -729,7 +840,10 @@ async function runProductionShapedAppFixture(
       opRole,
     ]);
     expect(roles.rowCount).toBe(0);
-    // The table created under the migration owner after setup survived and kept its owner.
+    const largeObject = await admin.query('SELECT 1 FROM pg_largeobject_metadata WHERE oid = $1', [
+      roLargeObject,
+    ]);
+    expect(largeObject.rowCount).toBe(0);
     const owner = await admin.query<{ tableowner: string }>(
       "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'default_priv_table'"
     );

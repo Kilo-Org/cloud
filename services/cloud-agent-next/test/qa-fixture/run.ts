@@ -16,6 +16,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,7 +38,7 @@ import { runtimeKey } from '../../wrapper/src/control-plane/prepare.js';
 import { createTurnManager, type TurnKiloRuntime } from '../../wrapper/src/control-plane/turn.js';
 import { startMockGitHub, type MockGitHub } from './mock-github.js';
 
-const PORT = Number(process.env.QA_FIXTURE_PORT ?? 8799);
+const PORT = Number(process.env.QA_FIXTURE_PORT ?? (await freePort()));
 const BASE = `http://127.0.0.1:${PORT}`;
 const SERVICE_DIR = path.resolve(import.meta.dir, '../..');
 const WRAPPER_MCP = path.join(SERVICE_DIR, 'wrapper/src/github-review-publish-mcp.ts');
@@ -88,6 +89,18 @@ const runtimeAuthorizedKiloToken = (): string => {
 };
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address !== null && typeof address === 'object' ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
 function makeCase(name: CaseName): RunCase {
   return {
     name,
@@ -118,6 +131,18 @@ function prepareInput(run: RunCase) {
   };
 }
 
+function stopWorker(
+  child: ChildProcessWithoutNullStreams,
+  signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM'
+) {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    child.kill(signal);
+  }
+}
+
 async function startWorker(): Promise<{
   child: ChildProcessWithoutNullStreams;
   logs: string[];
@@ -137,15 +162,16 @@ async function startWorker(): Promise<{
       '--persist-to',
       persist,
     ],
-    { cwd: SERVICE_DIR, stdio: ['ignore', 'pipe', 'pipe'] }
+    { cwd: SERVICE_DIR, stdio: ['ignore', 'pipe', 'pipe'], detached: true }
   );
   const logs: string[] = [];
   child.stdout.on('data', chunk => logs.push(String(chunk)));
   child.stderr.on('data', chunk => logs.push(String(chunk)));
   for (let attempt = 0; attempt < 120; attempt += 1) {
     try {
-      const response = await fetch(`${BASE}/qa/not-found`);
-      if (response.status === 404) return { child, logs, persist };
+      const response = await fetch(`${BASE}/qa/health`);
+      const health = (await response.json()) as { fixture?: string };
+      if (health.fixture === 't230-publication-replay') return { child, logs, persist };
     } catch {
       // Not ready.
     }
@@ -539,7 +565,9 @@ async function main(): Promise<void> {
     );
   } finally {
     await mock.close();
-    child.kill('SIGTERM');
+    stopWorker(child);
+    await wait(500);
+    stopWorker(child, 'SIGKILL');
     rmSync(persist, { recursive: true, force: true });
   }
 }

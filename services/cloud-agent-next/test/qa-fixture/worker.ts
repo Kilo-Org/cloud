@@ -125,6 +125,7 @@ function qaStub(env: Env, sandboxId: string): QaStub {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/qa/health') return Response.json({ fixture: 't230-publication-replay' });
     if (url.pathname === '/qa/events') {
       const sandboxId = url.searchParams.get('sandboxId') ?? '';
       const sessionId = url.searchParams.get('sessionId') ?? '';

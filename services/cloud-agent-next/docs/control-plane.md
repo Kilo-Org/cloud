@@ -304,6 +304,20 @@ authoritative owner rather than guess membership from IDs or timestamps. These r
 Apart from user and notification triggers, the only periodic read is the slow status check of
 queued work, one per minute; original backstops remain.
 
+### Chain timing
+
+Transcript ingest and the Session DO's other serialized operations run on one promise chain
+per session, so a slow holder delays the calls behind it. The chain records two values per
+operation: `queueWaitMs`, the time a call waited for the chain (a victim), and `taskMs`, the time
+it held the chain including alarm finalization (a holder). A call over 1 s writes one structured
+warning, `Session DO chain slow operation`, with the operation, both values, and per-operation
+counts of slow waits and slow holds. The line is capped at one per session per 10 s; counts for
+suppressed calls are written by the next recorded call the cap permits, so the cap changes when a
+count is reported, not whether it is reported. A failed write of the warning is itself reported as
+`Session DO chain timing emit failed`; its counts stay pending for the next permitted line, and the
+failed attempt still counts against the 10 s cap. This is observation only: it does not move work
+off the chain, reorder the alarm, or change recovery.
+
 ### Route view
 
 `unknown` | `preparing(step)` | `ready` | `reconnecting` | `failed(reason)`. It is the last view

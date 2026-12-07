@@ -119,7 +119,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
         NEXTAUTH_SECRET: { get: legacySecret },
         KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
-        SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => control },
+        SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => control , getByName(name: string) { return this.get(this.idFromName(name)); }},
       } as unknown as Env,
       {
         waitUntil: promise => {

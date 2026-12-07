@@ -183,6 +183,9 @@ function createInternalApiContext(options: {
       SANDBOX_SESSION: {
         idFromName: vi.fn((id: string) => ({ id })),
         get: options.getSessionStub ?? vi.fn(() => doStub),
+      getByName(name: string) {
+          return this.get(this.idFromName(name));
+        },
       } as unknown as TRPCContext['env']['SANDBOX_SESSION'],
       SESSION_INGEST: {
         fetch: vi.fn(),

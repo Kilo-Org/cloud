@@ -10,7 +10,7 @@ function envFor(verdict: CanDestroyCloudAgentWorktreeSandboxResult) {
   const idFromName = vi.fn((name: string) => name);
   const env = {
     SESSION_INGEST: { canDestroyCloudAgentWorktreeSandbox: vi.fn(async () => verdict) },
-    SANDBOX_SESSION: { idFromName, get: vi.fn(() => ({ getMetadata: async () => null })) },
+    SANDBOX_SESSION: { idFromName, get: vi.fn(() => ({ getMetadata: async () => null })) , getByName(name: string) { return this.get(this.idFromName(name)); }},
   } as unknown as Env;
   return { env, idFromName };
 }

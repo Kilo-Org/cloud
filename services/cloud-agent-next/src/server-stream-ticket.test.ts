@@ -110,6 +110,7 @@ type MockEnv = {
   STREAM_TICKET_NONCE_DO: {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
+    getByName: (name: string) => { consume: () => Promise<boolean> };
   };
   SANDBOX_CONTROL: {
     getByName: ReturnType<typeof vi.fn>;
@@ -117,6 +118,7 @@ type MockEnv = {
   SANDBOX_SESSION: {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
+    getByName: ReturnType<typeof vi.fn>;
   };
 };
 
@@ -129,6 +131,9 @@ function createEnv(): MockEnv {
     STREAM_TICKET_NONCE_DO: {
       idFromName: vi.fn(),
       get: vi.fn(),
+      getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     },
     SANDBOX_CONTROL: {
       getByName: vi.fn(),
@@ -136,6 +141,9 @@ function createEnv(): MockEnv {
     SANDBOX_SESSION: {
       idFromName: vi.fn(),
       get: vi.fn(),
+    getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     },
   };
 }
@@ -166,11 +174,7 @@ function fetchWorker(request: Request, env: MockEnv): Promise<Response> | Respon
  * Instantiates StreamTicketNonceDO against an in-memory storage mock so the
  * alarm lifecycle can be asserted directly without a Workers runtime.
  */
-function createNonceDO(): {
-  instance: StreamTicketNonceDO;
-  map: Map<string, unknown>;
-  alarms: number[];
-} {
+function createNonceDO() {
   const map = new Map<string, unknown>();
   const alarms: number[] = [];
   const storage = {
@@ -197,14 +201,18 @@ function createNonceDO(): {
     delete: async (key: string) => {
       map.delete(key);
     },
+    deleteAll: async () => {
+      map.clear();
+    },
     setAlarm: async (at: number) => {
       alarms.push(at);
     },
+    getAlarm: async () => alarms.at(-1) ?? null,
     deleteAlarm: async () => {},
   };
   const instance = new StreamTicketNonceDO({} as never, {} as never);
   (instance as unknown as { ctx: { storage: typeof storage } }).ctx = { storage };
-  return { instance, map, alarms };
+  return { instance, map, alarms, storage };
 }
 
 function signStreamTicket(overrides: Record<string, unknown> = {}): string {
@@ -285,6 +293,20 @@ describe('server /stream ticket nonce consume', () => {
     expect(new URL(doFetch.mock.calls[0][0].url).searchParams.get('sandboxStatus')).toBe('true');
     expect((await fetchWorker(request(), env)).status).toBe(401);
     expect(doFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid stream filters before consuming the ticket', async () => {
+    const env = createEnv();
+    installNonceStore(env);
+    const request = streamRequest(signStreamTicket());
+    const url = new URL(request.url);
+    url.searchParams.set('eventTypes', 'not-an-event');
+
+    const response = await fetchWorker(new Request(url, request), env);
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toBe('Invalid eventTypes filter');
+    expect(env.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
   });
 
   it('does not route status subscriptions after current session access is revoked', async () => {
@@ -593,13 +615,25 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
     expect(alarms).toHaveLength(1);
   });
 
-  it('alarm() deletes the used flag', async () => {
-    const { instance, map } = createNonceDO();
+  it('alarm() clears all storage', async () => {
+    const { instance, map, alarms } = createNonceDO();
 
     await instance.consume(1_700_000_000_000);
     expect(map.has('used')).toBe(true);
 
     await instance.alarm();
+
+    expect(map.size).toBe(0);
+    expect(alarms).toEqual([1_700_000_000_000]);
+  });
+
+  it('arms the alarm before writing the used marker', async () => {
+    const { instance, map, storage } = createNonceDO();
+    storage.setAlarm = async () => {
+      throw new Error('alarm unavailable');
+    };
+
+    await expect(instance.consume(1_700_000_000_000)).rejects.toThrow('alarm unavailable');
 
     expect(map.has('used')).toBe(false);
   });

@@ -15,7 +15,7 @@ const SESSION_ID = 'sess_test' as SessionId;
 function makeEvent(id: number, payload = '{}'): StoredEvent {
   return {
     id: id,
-    execution_id: 'exec_1',
+    execution_id: 'exc_1',
     session_id: SESSION_ID,
     stream_event_type: 'output',
     payload,
@@ -349,7 +349,7 @@ describe('worktree changes ready streaming', () => {
       live: true,
     },
     { query: 'eventTypes=kilocode', replayIds: [], live: false },
-    { query: 'executionIds=exec_1', replayIds: [], live: false },
+    { query: 'executionIds=exc_1', replayIds: [], live: false },
     { query: 'startTime=1007&endTime=1007', replayIds: [7], live: true },
     { query: 'endTime=1006', replayIds: [5], live: false },
   ])(
@@ -448,6 +448,41 @@ describe('stream handler handleStreamRequest', () => {
       return [{}, serverWs];
     });
   }
+
+  it('rejects invalid filter values before accepting the socket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=not-an-event', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('closes the server socket and answers 500 when a snapshot fails mid-handshake', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveCloudStatus: async () => {
+        throw new Error('status projection failed');
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expect(response.status).toBe(500);
+    await expect(response.text()).resolves.toBe('Stream handshake failed');
+    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+  });
 
   it('sends bare preparing cloud status in the synthetic connected event', async () => {
     const serverWs = makeFakeWebSocket();
@@ -1103,7 +1138,7 @@ describe('stream handler handleStreamRequest', () => {
   it.each([
     { query: 'eventTypes=kilocode', replayed: true },
     { query: 'eventTypes=output', replayed: false },
-    { query: 'executionIds=exec_1', replayed: false },
+    { query: 'executionIds=exc_1', replayed: false },
     { query: 'startTime=2001', replayed: false },
     { query: 'endTime=1999', replayed: false },
     { query: 'startTime=2000&endTime=2000', replayed: true },
@@ -1542,7 +1577,7 @@ describe('stream handler handleStreamRequest', () => {
     { query: 'eventTypes=cloud.message.queued', expected: ['cloud.message.queued'] },
     { query: 'eventTypes=cloud.message.sent', expected: ['cloud.message.sent'] },
     { query: 'eventTypes=output', expected: [] },
-    { query: 'executionIds=exec_other', expected: [] },
+    { query: 'executionIds=exc_other', expected: [] },
     { query: 'startTime=1001', expected: [] },
     { query: 'endTime=999', expected: [] },
   ])('preserves existing accepted snapshot filters for $query', async ({ query, expected }) => {

@@ -201,7 +201,13 @@ describe('egress audit store of a logical sandbox', () => {
       env: {
         ...env,
         HYPERDRIVE: { connectionString: 'postgresql://test' },
-        SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => sessionStub },
+        SANDBOX_SESSION: {
+          idFromName: (name: string) => name,
+          get: () => sessionStub,
+          getByName(name: string) {
+            return this.get(this.idFromName(name));
+          },
+        },
       },
     } as unknown as TRPCContext;
     await expect(

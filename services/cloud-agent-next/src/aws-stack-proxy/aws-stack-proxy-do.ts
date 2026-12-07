@@ -154,8 +154,12 @@ export class AwsStackProxy extends DurableObject<Env> {
     const key = KEYS.revocation(z.ipv4().parse(address), z.uuid().parse(allocationId));
     const grants = await this.loadGrants();
     if (grants.get(address)?.allocationId === allocationId) {
-      await this.ctx.storage.put(key, { requestedAt: Date.now() });
-      await this.ctx.storage.delete(KEYS.grant(address));
+      // The revocation marker and the grant removal must commit together: a
+      // marker without the removal reports 'revoked' while egress stays live.
+      await this.ctx.storage.transaction(async txn => {
+        await txn.put(key, { requestedAt: Date.now() });
+        await txn.delete(KEYS.grant(address));
+      });
       grants.delete(address);
     }
     if (!revocationSchema.safeParse(await this.ctx.storage.get(key)).success) return 'revoked';
@@ -264,7 +268,13 @@ export class AwsStackProxy extends DurableObject<Env> {
     return (socket.deserializeAttachment() as Link | null) ?? undefined;
   }
 
-  private send(socket: WebSocket, message: AwsStackProxyWorkerMessage) {
-    socket.send(JSON.stringify(message));
+  /** A dead link must not fail an RPC whose durable writes already committed. */
+  private send(socket: WebSocket, message: AwsStackProxyWorkerMessage): boolean {
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

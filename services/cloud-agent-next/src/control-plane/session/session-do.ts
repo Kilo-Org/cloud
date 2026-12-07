@@ -3940,97 +3940,133 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    if (this.registration === null) return;
     await this.enqueue(async () => {
-      // The alarm can wake an evicted instance; storage is authoritative.
-      this.messages = await this.loadMessages();
-      if (this.registration === null) return;
-      // Retry any report/callback obligation a previous attempt could not send.
-      await this.repairOutboxes();
-      if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
-        await this.retireSandboxGrantsNow(false);
-      }
-      const now = Date.now();
-      let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
-      let reconciled = false;
-      if (due.length > 0) {
-        // Reconcile a dropped workspace_stopped before applying backstop failure.
-        const epochBefore = this.workspaceStop.epoch;
-        await this.readSandboxView(this.transportPass(false));
-        reconciled = this.workspaceStop.epoch > epochBefore;
-        due = dueBackstopMessages(this.messages, now, this.sessionTimers());
-      }
-      if (due.length > 0) {
-        if (due.some(entry => entry.message.state === 'queued')) {
-          await this.captureQueuedRouteContainer(this.route);
-        }
-        const byReason = new Map<string, string[]>();
-        for (const entry of due) {
-          const ids = byReason.get(entry.reason) ?? [];
-          ids.push(entry.message.messageId);
-          byReason.set(entry.reason, ids);
-        }
-        for (const [reason, ids] of byReason) {
-          await this.settleMessages(ids, 'failed', reason);
-        }
-      }
-      const recovery = this.transportRecovery;
-      if (recovery !== null && recovery.dueAt <= now) {
-        // A reset during the Sandbox RPC must retry this obligation with the same window.
-        const pass: TransportPass = { ...this.transportPass(), recovery };
-        await this.recoverQueued(pass);
-        if (this.transportRecovery === recovery) await this.clearTransportRecovery();
-        if (recovery.since !== undefined && pass.outcome === 'answered') {
-          logControlDiagnostic('session_transport_recovery', {
-            sessionId: this.sessionId,
-            outcome: 'answered',
-            unansweredMs: Math.max(0, Date.now() - recovery.since),
+      try {
+        // The alarm can wake an evicted instance; storage is authoritative.
+        await this.runAlarmObligation('load-messages', async () => {
+          this.messages = await this.loadMessages();
+        });
+        if (this.registration === null) return;
+        // Retry any report/callback obligation a previous attempt could not send.
+        await this.runAlarmObligation('repair-outboxes', () => this.repairOutboxes());
+        await this.runAlarmObligation('retire-sandbox-grants', async () => {
+          if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
+            await this.retireSandboxGrantsNow(false);
+          }
+        });
+        const now = Date.now();
+        let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
+        let reconciled = false;
+        await this.runAlarmObligation('message-backstops', async () => {
+          if (due.length > 0) {
+            // Reconcile a dropped workspace_stopped before applying backstop failure.
+            const epochBefore = this.workspaceStop.epoch;
+            await this.readSandboxView(this.transportPass(false));
+            reconciled = this.workspaceStop.epoch > epochBefore;
+            due = dueBackstopMessages(this.messages, now, this.sessionTimers());
+          }
+          if (due.length > 0) {
+            if (due.some(entry => entry.message.state === 'queued')) {
+              await this.captureQueuedRouteContainer(this.route);
+            }
+            const byReason = new Map<string, string[]>();
+            for (const entry of due) {
+              const ids = byReason.get(entry.reason) ?? [];
+              ids.push(entry.message.messageId);
+              byReason.set(entry.reason, ids);
+            }
+            for (const [reason, ids] of byReason) {
+              await this.settleMessages(ids, 'failed', reason);
+            }
+          }
+        });
+        await this.runAlarmObligation('transport-recovery', async () => {
+          const recovery = this.transportRecovery;
+          if (recovery !== null && recovery.dueAt <= now) {
+            // A reset during the Sandbox RPC must retry this obligation with the same window.
+            const pass: TransportPass = { ...this.transportPass(), recovery };
+            await this.recoverQueued(pass);
+            if (this.transportRecovery === recovery) await this.clearTransportRecovery();
+            if (recovery.since !== undefined && pass.outcome === 'answered') {
+              logControlDiagnostic('session_transport_recovery', {
+                sessionId: this.sessionId,
+                outcome: 'answered',
+                unansweredMs: Math.max(0, Date.now() - recovery.since),
+              });
+            }
+          } else if (
+            reconciled &&
+            this.messages.some(message => message.state === 'queued')
+          ) {
+            await this.recoverQueued(this.transportPass(false));
+          }
+        });
+        await this.runAlarmObligation('cloud-wakeups', async () => {
+          if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
+            const pending = this.wakeups.latest();
+            if (pending?.state === 'pending') {
+              this.wakeups.cancel(pending.id);
+              logControlDiagnostic('cloud_wakeup_cancelled', {
+                sessionId: this.sessionId,
+                reason: 'organization_disabled',
+              });
+              this.publishWakeupEnd(pending.id);
+            }
+          }
+          const wakeup = await this.wakeups.fire({
+            now: Date.now(),
+            expiresAt:
+              this.wakeups.nextAt() === null ? null : await this.wakeupAuthorizationExpiry(),
+            isAdmitted: messageId =>
+              this.db
+                .select({ id: controlPlaneMessages.message_id })
+                .from(controlPlaneMessages)
+                .where(eq(controlPlaneMessages.message_id, messageId))
+                .get() !== undefined,
+            admit: async (messageId, prompt) => {
+              const intent = this.messages.findLast(
+                message => message.intent.turn.type === 'prompt'
+              )?.intent;
+              const agent = intent?.agent;
+              if (intent === undefined || agent?.model === undefined) return false;
+              return (
+                (await this.admitMessage(
+                  await this.withSessionCallbackContext({
+                    messageId,
+                    turn: { type: 'prompt', prompt },
+                    agent: { ...agent, model: agent.model },
+                    ...(intent.finalization === undefined
+                      ? {}
+                      : { finalization: intent.finalization }),
+                  })
+                )) === 'ok'
+              );
+            },
           });
-        }
-      } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
-        await this.recoverQueued(this.transportPass(false));
+          if (wakeup) this.publishWakeupEnd(wakeup.id);
+        });
+      } finally {
+        await this.armAlarm();
       }
-      if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
-        const pending = this.wakeups.latest();
-        if (pending?.state === 'pending') {
-          this.wakeups.cancel(pending.id);
-          logControlDiagnostic('cloud_wakeup_cancelled', {
-            sessionId: this.sessionId,
-            reason: 'organization_disabled',
-          });
-          this.publishWakeupEnd(pending.id);
-        }
-      }
-      const wakeup = await this.wakeups.fire({
-        now: Date.now(),
-        expiresAt: this.wakeups.nextAt() === null ? null : await this.wakeupAuthorizationExpiry(),
-        isAdmitted: messageId =>
-          this.db
-            .select({ id: controlPlaneMessages.message_id })
-            .from(controlPlaneMessages)
-            .where(eq(controlPlaneMessages.message_id, messageId))
-            .get() !== undefined,
-        admit: async (messageId, prompt) => {
-          const intent = this.messages.findLast(
-            message => message.intent.turn.type === 'prompt'
-          )?.intent;
-          const agent = intent?.agent;
-          if (intent === undefined || agent?.model === undefined) return false;
-          return (
-            (await this.admitMessage(
-              await this.withSessionCallbackContext({
-                messageId,
-                turn: { type: 'prompt', prompt },
-                agent: { ...agent, model: agent.model },
-                ...(intent.finalization === undefined ? {} : { finalization: intent.finalization }),
-              })
-            )) === 'ok'
-          );
-        },
-      });
-      if (wakeup) this.publishWakeupEnd(wakeup.id);
-      await this.armAlarm();
     });
+  }
+
+  /** One obligation failing must not leave the remaining work unscheduled. */
+  private async runAlarmObligation(
+    name: string,
+    task: () => Promise<unknown> | void
+  ): Promise<void> {
+    try {
+      await task();
+    } catch (error) {
+      logger
+        .withFields({
+          sessionId: this.sessionId,
+          obligation: name,
+          error: errorMessage(error),
+        })
+        .error('Session alarm obligation failed');
+    }
   }
 
   /**

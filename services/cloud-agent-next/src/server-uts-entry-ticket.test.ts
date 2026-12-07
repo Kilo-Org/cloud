@@ -163,11 +163,20 @@ function createEnv() {
     SandboxContainment: {},
     SandboxSmallContainment: {},
     HYPERDRIVE: { connectionString: 'postgres://test' },
-    STREAM_TICKET_NONCE_DO: { idFromName: vi.fn(), get: vi.fn() },
+    STREAM_TICKET_NONCE_DO: {
+      idFromName: vi.fn(),
+      get: vi.fn(),
+      getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
+    },
     SANDBOX_CONTROL: { getByName: vi.fn() },
     SANDBOX_SESSION: {
       idFromName: vi.fn().mockReturnValue('registered-session'),
       get: vi.fn().mockReturnValue({ fetch: doFetch }),
+    getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     },
     UTS_TICKET_REDEEMER: redeemer.binding,
   };

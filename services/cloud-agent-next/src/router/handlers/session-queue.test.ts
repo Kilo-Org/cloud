@@ -17,7 +17,7 @@ function fixture() {
     cancelQueuedMessage: vi.fn().mockResolvedValue({ dropped: true }),
     admitSubmittedMessage: vi.fn(),
   };
-  const controlNamespace = { idFromName: vi.fn(name => name), get: vi.fn(() => control) };
+  const controlNamespace = { idFromName: vi.fn(name => name), get: vi.fn(() => control) , getByName(name: string) { return this.get(this.idFromName(name)); }};
   const env = {
     SANDBOX_SESSION: controlNamespace,
   } as unknown as Env;

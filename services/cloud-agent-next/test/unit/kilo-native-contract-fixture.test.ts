@@ -143,6 +143,9 @@ function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
         getSessionHistorySource: vi.fn(async () => 'v1'),
         stop: async () => ({ state: 'workspace-stop-retry' as const }),
       })),
+      getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     },
   } as unknown as Env;
   const deps = {

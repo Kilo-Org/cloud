@@ -17,33 +17,43 @@ export type {
 } from '../shared/protocol.js';
 
 /**
- * Types of events that can flow through the streaming system.
- * These map to execution lifecycle events and output streams.
+ * The event types a /stream client may filter on. The runtime allowlist and the
+ * `StreamEventType` union come from one list so they cannot drift.
  */
-export type StreamEventType =
-  | 'output' // stdout/stderr content
-  | 'metadata' // execution metadata updates
-  | 'error' // error occurred during execution
-  | 'complete' // execution completed successfully
-  | 'wrapper_finalizing' // wrapper sealed its current admitted batch
-  | 'interrupted' // execution was interrupted
-  | 'started' // execution started
-  | 'progress' // progress update (e.g., tokens consumed)
-  | 'kilocode' // Kilocode CLI structured events
-  | 'status' // execution status updates
-  | 'heartbeat' // keep-alive during idle periods
-  | 'pong' // response to ping command from DO
-  | 'commands.available' // catalog of kilo slash commands
-  | 'preparing' // lazy workspace preparation step progress
-  | 'cloud.status' // cloud infrastructure status
-  | 'cloud.worktree.changes.ready'
-  | 'cloud.workspace.artifacts.changed'
-  | 'cloud.workspace.preparation.settled'
-  | 'cloud.message.queued' // user message accepted into pending queue
-  | 'cloud.message.sent' // queued user message delivered to Kilo
-  | 'cloud.message.completed' // accepted user message completed execution
-  | 'cloud.message.failed' // user message delivery failed or was canceled
-  | 'wrapper_event_truncated'; // internal size-safety signal (not persisted or broadcast)
+export const STREAM_EVENT_TYPES = [
+  'output', // stdout/stderr content
+  'metadata', // execution metadata updates
+  'error', // error occurred during execution
+  'complete', // execution completed successfully
+  'wrapper_finalizing', // wrapper sealed its current admitted batch
+  'interrupted', // execution was interrupted
+  'started', // execution started
+  'progress', // progress update (e.g., tokens consumed)
+  'kilocode', // Kilocode CLI structured events
+  'status', // execution status updates
+  'heartbeat', // keep-alive during idle periods
+  'pong', // response to ping command from DO
+  'commands.available', // catalog of kilo slash commands
+  'preparing', // lazy workspace preparation step progress
+  'cloud.status', // cloud infrastructure status
+  'cloud.worktree.changes.ready',
+  'cloud.workspace.artifacts.changed',
+  'cloud.workspace.preparation.settled',
+  'cloud.message.queued', // user message accepted into pending queue
+  'cloud.message.sent', // queued user message delivered to Kilo
+  'cloud.message.completed', // accepted user message completed execution
+  'cloud.message.failed', // user message delivery failed or was canceled
+  'wrapper_event_truncated', // internal size-safety signal (not persisted or broadcast)
+] as const;
+
+/** Types of events that can flow through the streaming system. */
+export type StreamEventType = (typeof STREAM_EVENT_TYPES)[number];
+
+/** Upper bound on each /stream list filter after de-duplication. */
+export const MAX_STREAM_FILTER_VALUES = 32;
+
+/** Upper bound on one execution ID filter value (`exc_` plus a ULID). */
+export const MAX_EXECUTION_ID_LENGTH = 64;
 
 /**
  * Event envelope sent to clients connected to the /stream endpoint.

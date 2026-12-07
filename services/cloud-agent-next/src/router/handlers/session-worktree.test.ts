@@ -335,9 +335,10 @@ function fixture(options?: {
     get: vi.fn((name: string) =>
       name === `${userId}:${metadata.identity.sessionId}` ? sourceStub : destinationStub
     ),
-  };
-  const legacySessionNamespace = { idFromName: vi.fn(), get: vi.fn() };
-  const sandboxControlNamespace = { idFromName: vi.fn(), get: vi.fn() };
+  getByName(name: string) { return this.get(this.idFromName(name)); }
+    };
+  const legacySessionNamespace = { idFromName: vi.fn(), get: vi.fn() , getByName(name: string) { return this.get(this.idFromName(name)); }};
+  const sandboxControlNamespace = { idFromName: vi.fn(), get: vi.fn() , getByName(name: string) { return this.get(this.idFromName(name)); }};
   const headers = new Headers();
   if (options?.internalSecret) {
     headers.set('x-internal-api-key', options.internalSecret);

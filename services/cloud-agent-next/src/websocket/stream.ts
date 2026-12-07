@@ -16,7 +16,8 @@ import type {
   StreamErrorCode,
 } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
-import { parseStreamFilters, matchesFilters } from './filters.js';
+import { InvalidStreamFiltersError, parseStreamFilters, matchesFilters } from './filters.js';
+import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 import type { EventQueries } from '../session/queries/index.js';
 import type {
   CloudStatusData,
@@ -159,7 +160,14 @@ export function createStreamHandler(
       }
 
       const url = new URL(request.url);
-      const filters = parseStreamFilters(url, sessionId);
+      let filters: StreamFilters;
+      try {
+        filters = parseStreamFilters(url, sessionId);
+      } catch (error) {
+        if (error instanceof InvalidStreamFiltersError)
+          return new Response(error.message, { status: 400 });
+        throw error;
+      }
       if (
         options?.getUpdateCursor &&
         url.searchParams.has('afterCursor') &&
@@ -167,14 +175,16 @@ export function createStreamHandler(
       ) {
         return new Response('Invalid mutation cursor', { status: 400 });
       }
-      const updateCursor = options?.getUpdateCursor?.();
-      const skipReplay = url.searchParams.get('replay') === 'false';
-      const bootstrap = url.searchParams.get('bootstrap') === 'true';
+
       const pair = new WebSocketPair();
       const client = pair[0];
       const server = pair[1];
+      try {
+        const updateCursor = options?.getUpdateCursor?.();
+        const skipReplay = url.searchParams.get('replay') === 'false';
+        const bootstrap = url.searchParams.get('bootstrap') === 'true';
 
-      // Store filters in attachment for hibernation-safe access
+        // Store filters in attachment for hibernation-safe access
       const attachment: StreamAttachment = {
         filters,
         connectedAt: Date.now(),
@@ -380,7 +390,17 @@ export function createStreamHandler(
         );
       }
 
-      return new Response(null, { status: 101, webSocket: client });
+        return new Response(null, { status: 101, webSocket: client });
+      } catch (error) {
+        logger
+          .withFields({
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          })
+          .error('Client stream handshake failed');
+        closeWebSocketQuietly(server, 1011, 'Stream handshake failed');
+        return new Response('Stream handshake failed', { status: 500 });
+      }
     },
 
     /**

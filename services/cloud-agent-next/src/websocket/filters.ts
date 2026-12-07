@@ -6,8 +6,118 @@
  * - Matching stored events against filters for live broadcast
  */
 
-import type { StreamFilters, StreamEventType, StoredEvent } from './types.js';
-import type { ExecutionId, SessionId } from '../types/ids.js';
+import {
+  MAX_EXECUTION_ID_LENGTH,
+  MAX_STREAM_FILTER_VALUES,
+  STREAM_EVENT_TYPES,
+  type StreamFilters,
+  type StreamEventType,
+  type StoredEvent,
+} from './types.js';
+import { isExecutionId, type ExecutionId, type SessionId } from '../types/ids.js';
+
+const STREAM_EVENT_TYPE_SET: ReadonlySet<string> = new Set(STREAM_EVENT_TYPES);
+const EXECUTION_ID_PATTERN = /^exc_[A-Za-z0-9_-]+$/;
+
+/** A /stream query the Worker must refuse before it accepts a WebSocket. */
+export class InvalidStreamFiltersError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidStreamFiltersError';
+  }
+}
+
+function parseListFilter<T extends string>(
+  value: string,
+  label: string,
+  valid: (item: string) => item is T
+): T[] {
+  const unique: T[] = [];
+  const seen = new Set<string>();
+  for (const item of value.split(',')) {
+    if (item.length === 0) continue;
+    if (!valid(item)) throw new InvalidStreamFiltersError(`Invalid ${label} filter`);
+    if (seen.has(item)) continue;
+    seen.add(item);
+    unique.push(item);
+    if (unique.length > MAX_STREAM_FILTER_VALUES)
+      throw new InvalidStreamFiltersError(`Too many ${label} filters`);
+  }
+  return unique;
+}
+
+/**
+ * Parses the untrusted /stream query once. Invalid or oversized list filters
+ * throw `InvalidStreamFiltersError` so the caller can answer 400 before it
+ * accepts the socket or reads SQLite.
+ */
+function parseStreamFilterLists(url: URL): Pick<StreamFilters, 'executionIds' | 'eventTypes'> {
+  const lists: Pick<StreamFilters, 'executionIds' | 'eventTypes'> = {};
+
+  const executionIdsParam = url.searchParams.get('executionIds');
+  if (executionIdsParam) {
+    lists.executionIds = parseListFilter<ExecutionId>(
+      executionIdsParam,
+      'executionIds',
+      (item): item is ExecutionId =>
+        item === item.trim() &&
+        item.length <= MAX_EXECUTION_ID_LENGTH &&
+        isExecutionId(item) &&
+        EXECUTION_ID_PATTERN.test(item)
+    );
+  }
+
+  const eventTypesParam = url.searchParams.get('eventTypes');
+  if (eventTypesParam) {
+    lists.eventTypes = parseListFilter<StreamEventType>(
+      eventTypesParam,
+      'eventTypes',
+      (item): item is StreamEventType => STREAM_EVENT_TYPE_SET.has(item)
+    );
+  }
+
+  return lists;
+}
+
+export function parseStreamFilters(url: URL, sessionId: SessionId): StreamFilters {
+  const filters: StreamFilters = { sessionId };
+
+  const afterCursor = url.searchParams.get('afterCursor');
+  if (afterCursor !== null && /^(0|[1-9][0-9]*)$/.test(afterCursor)) {
+    const parsed = Number(afterCursor);
+    if (Number.isSafeInteger(parsed)) filters.afterCursor = parsed;
+  }
+
+  const fromIdParam = url.searchParams.get('fromId');
+  if (fromIdParam) {
+    const parsed = parseInt(fromIdParam, 10);
+    if (!isNaN(parsed)) {
+      filters.fromId = parsed;
+    }
+  }
+
+  Object.assign(filters, parseStreamFilterLists(url));
+
+  filters.startTime = parseTimestamp(url.searchParams.get('startTime'));
+  filters.endTime = parseTimestamp(url.searchParams.get('endTime'));
+  if (url.searchParams.get('toolDisplay') === 'preview') filters.toolDisplay = 'preview';
+
+  return filters;
+}
+
+/**
+ * Validates the /stream list filters without building the final filters.
+ * Returns the 400 message, or null when the query is acceptable.
+ */
+export function streamFilterQueryError(url: URL): string | null {
+  try {
+    parseStreamFilterLists(url);
+    return null;
+  } catch (error) {
+    if (error instanceof InvalidStreamFiltersError) return error.message;
+    throw error;
+  }
+}
 
 /**
  * Parse a timestamp value from query parameter.
@@ -38,56 +148,6 @@ function parseTimestamp(value: string | null): number | undefined {
   }
 
   return undefined;
-}
-
-/**
- * Parse query params from /stream URL into StreamFilters.
- *
- * @param url - The request URL containing query parameters
- * @param sessionId - The session ID (extracted from DO context)
- * @returns Parsed stream filters
- *
- * @example
- * ```ts
- * const filters = parseStreamFilters(
- *   new URL('https://example.com/stream?fromId=5&eventTypes=output,error'),
- *   sessionId
- * );
- * // { sessionId, fromId: 5, eventTypes: ['output', 'error'] }
- * ```
- */
-export function parseStreamFilters(url: URL, sessionId: SessionId): StreamFilters {
-  const filters: StreamFilters = { sessionId };
-
-  const afterCursor = url.searchParams.get('afterCursor');
-  if (afterCursor !== null && /^(0|[1-9][0-9]*)$/.test(afterCursor)) {
-    const parsed = Number(afterCursor);
-    if (Number.isSafeInteger(parsed)) filters.afterCursor = parsed;
-  }
-
-  const fromIdParam = url.searchParams.get('fromId');
-  if (fromIdParam) {
-    const parsed = parseInt(fromIdParam, 10);
-    if (!isNaN(parsed)) {
-      filters.fromId = parsed;
-    }
-  }
-
-  const executionIdsParam = url.searchParams.get('executionIds');
-  if (executionIdsParam) {
-    filters.executionIds = executionIdsParam.split(',').filter(Boolean) as ExecutionId[];
-  }
-
-  const eventTypesParam = url.searchParams.get('eventTypes');
-  if (eventTypesParam) {
-    filters.eventTypes = eventTypesParam.split(',').filter(Boolean) as StreamEventType[];
-  }
-
-  filters.startTime = parseTimestamp(url.searchParams.get('startTime'));
-  filters.endTime = parseTimestamp(url.searchParams.get('endTime'));
-  if (url.searchParams.get('toolDisplay') === 'preview') filters.toolDisplay = 'preview';
-
-  return filters;
 }
 
 /**

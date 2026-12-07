@@ -90,7 +90,8 @@ function envStub(): Env {
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: (name: string) => stubs.get(name.split(':').pop() ?? ''),
-    },
+    getByName(name: string) { return this.get(this.idFromName(name)); }
+      },
     SESSION_INGEST: {
       resolveCloudAgentRootSessionForKiloSession: vi.fn(),
       getCloudAgentRootSessionSnapshot: vi.fn(),
@@ -219,7 +220,7 @@ function postAnswer(params: {
   };
   const env = {
     ...envStub(),
-    SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => stub },
+    SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => stub , getByName(name: string) { return this.get(this.idFromName(name)); }},
   } as unknown as Env;
   return {
     stub,

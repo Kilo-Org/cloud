@@ -51,7 +51,8 @@ function setup(scoped = false) {
   const sandboxSessions = {
     idFromName: vi.fn((name: string) => name),
     get: vi.fn(() => stub),
-  };
+  getByName(name: string) { return this.get(this.idFromName(name)); }
+    };
   const context = {
     ...(scoped
       ? { utsSessionReaderUserId: 'user_owner' }
@@ -62,7 +63,8 @@ function setup(scoped = false) {
       CLOUD_AGENT_SESSION: { idFromName: vi.fn(), get: vi.fn() },
       SANDBOX_SESSION: sandboxSessions,
     },
-  } as unknown as TRPCContext;
+  getByName(name: string) { return this.get(this.idFromName(name)); }
+    } as unknown as TRPCContext;
   return { stub, sandboxSessions, caller: router.createCaller(context) };
 }
 
@@ -191,7 +193,8 @@ describe('answerQuestion', () => {
         CLOUD_AGENT_SESSION: { idFromName: vi.fn(), get: vi.fn() },
         SANDBOX_SESSION: sandboxSessions,
       },
-    } as unknown as TRPCContext;
+    getByName(name: string) { return this.get(this.idFromName(name)); }
+      } as unknown as TRPCContext;
     const caller = router.createCaller(context);
 
     await expect(
@@ -221,7 +224,8 @@ describe('answerQuestion', () => {
     const sandboxSessions = {
       idFromName: vi.fn((name: string) => name),
       get: vi.fn(() => ({ answer })),
-    };
+    getByName(name: string) { return this.get(this.idFromName(name)); }
+      };
     const context = {
       userId: 'user_owner',
       authToken: 'test-auth-token',
@@ -230,7 +234,8 @@ describe('answerQuestion', () => {
         CLOUD_AGENT_SESSION: { idFromName: vi.fn(), get: vi.fn() },
         SANDBOX_SESSION: sandboxSessions,
       },
-    } as unknown as TRPCContext;
+    getByName(name: string) { return this.get(this.idFromName(name)); }
+      } as unknown as TRPCContext;
     const caller = router.createCaller(context);
     requireCurrentSessionAccessMock.mockResolvedValue({
       kiloSessionId: 'kilo_root',

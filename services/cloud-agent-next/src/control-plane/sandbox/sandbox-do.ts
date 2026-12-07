@@ -78,6 +78,7 @@ import {
   workspaceSnapshotIdentitySchema,
   workspaceSnapshotStatus,
   type WorkspaceSnapshotIdentity,
+  type WorkspaceSnapshotStatus,
   workspaceSnapshotsEnabled,
   selectWorkspaceSnapshotResult,
   snapshotRestorePending,
@@ -3463,87 +3464,149 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    await this.reconcileProviderLaunch();
-    await this.enqueue(async () => {
-      this.expireUnboundSockets(Date.now());
-      this.redispatchPendingWorkspaceStops();
-      let state = await this.readAllocation();
-      const deadline = await providerDeadline(this.provider, state);
-      if (deadline !== undefined && Date.now() >= deadline.at) {
-        await this.applyEvent({
-          type: 'provider-failed',
-          at: Date.now(),
-          reason: deadline.reason,
-        });
-        state = await this.readAllocation();
-      }
-      const admissionDeadline =
-        state.kind === 'creating' && providerSupports(this.currentProvider(), 'meteredBilling')
-          ? await storedNativeBillingAdmissionDeadlineAt(
-              this.ctx.storage,
-              await listRoutes(this.db),
-              state.allocationId
-            )
-          : undefined;
-      if (
-        admissionDeadline !== undefined &&
-        Date.now() >= admissionDeadline &&
-        state.allocationId !== null
-      ) {
-        await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
-        state = await this.readAllocation();
-      }
-      await failExpiredRoutes(this.routeContext(state));
-      await this.renewDueRouteGrants(state);
-      if (
-        state.kind === 'stopped' &&
-        !this.createInFlight &&
-        (await routeRetryAllowed(this.routeContext(state)))
-      ) {
-        await this.applyEvent({
-          type: 'ensure',
-          at: Date.now(),
-          allocationId: crypto.randomUUID(),
-        });
-        state = await this.readAllocation();
-      }
-      if (state.kind === 'creating' && this.createInFlight) {
-        // N2: the in-flight attempt owns the create deadline and dispatches its
-        // own result, so the tick waits. The alarm keeps the attempt's backstop.
-        await this.armAlarm(state);
-        return;
-      }
-      if (
-        state.kind === 'starting' &&
-        state.firstConnectDeadlineAt !== null &&
-        Date.now() >= state.firstConnectDeadlineAt &&
-        (await this.failPendingWorkspaceRestore(state, 'transient'))
-      )
-        return;
-      await this.applyEvent({
-        type: 'tick',
-        at: Date.now(),
-        nextAllocationId: crypto.randomUUID(),
-        retryAllowed: await this.retryAllowed(),
-      });
-      const current = await this.readAllocation();
-      this.launchReadyRuntimeRefresh(current);
-      await this.armAlarm(current);
-    });
-    this.ctx.waitUntil(this.sweepWorkspaceArtifactOrphans());
-    this.ctx.waitUntil(this.captureIdleWorkspaceSnapshot());
-    if (this.retainedWorkspaceDeletion()) {
-      this.ctx.waitUntil(
-        this.reconcileRetainedWorkspaceDeletion()
-          .catch(error => {
-            logControlDiagnostic('retained_workspace_deletion_failed', {
-              sandboxId: this.sandboxId,
-              error: error instanceof Error ? error.name : 'unknown',
-            });
-          })
-          .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
+    try {
+      await this.runAlarmObligation('reconcile-provider-launch', () =>
+        this.reconcileProviderLaunch()
       );
+      await this.enqueue(async () => {
+        try {
+          await this.runAlarmObligation('expire-unbound-sockets', async () =>
+            this.expireUnboundSockets(Date.now())
+          );
+          await this.runAlarmObligation('redispatch-workspace-stops', async () =>
+            this.redispatchPendingWorkspaceStops()
+          );
+          let state = await this.readAllocation();
+          await this.runAlarmObligation('provider-deadline', async () => {
+            const deadline = await providerDeadline(this.provider, state);
+            if (deadline !== undefined && Date.now() >= deadline.at) {
+              await this.applyEvent({
+                type: 'provider-failed',
+                at: Date.now(),
+                reason: deadline.reason,
+              });
+              state = await this.readAllocation();
+            }
+          });
+          await this.runAlarmObligation('billing-admission-deadline', async () => {
+            const admissionDeadline =
+              state.kind === 'creating' &&
+              providerSupports(this.currentProvider(), 'meteredBilling')
+                ? await storedNativeBillingAdmissionDeadlineAt(
+                    this.ctx.storage,
+                    await listRoutes(this.db),
+                    state.allocationId
+                  )
+                : undefined;
+            if (
+              admissionDeadline !== undefined &&
+              Date.now() >= admissionDeadline &&
+              state.allocationId !== null
+            ) {
+              await this.failCreationRoutesNow(
+                state.allocationId,
+                false,
+                'billing_unavailable'
+              );
+              state = await this.readAllocation();
+            }
+          });
+          await this.runAlarmObligation('expired-routes', async () =>
+            failExpiredRoutes(this.routeContext(state))
+          );
+          await this.runAlarmObligation('renew-route-grants', async () =>
+            this.renewDueRouteGrants(state)
+          );
+          await this.runAlarmObligation('route-retry', async () => {
+            if (
+              state.kind === 'stopped' &&
+              !this.createInFlight &&
+              (await routeRetryAllowed(this.routeContext(state)))
+            ) {
+              await this.applyEvent({
+                type: 'ensure',
+                at: Date.now(),
+                allocationId: crypto.randomUUID(),
+              });
+              state = await this.readAllocation();
+            }
+          });
+          if (state.kind === 'creating' && this.createInFlight) {
+            // N2: the in-flight attempt owns the create deadline and dispatches
+            // its own result, so the tick waits. The alarm keeps its backstop.
+            return;
+          }
+          let restoreFailed = false;
+          await this.runAlarmObligation('workspace-restore-deadline', async () => {
+            if (
+              state.kind === 'starting' &&
+              state.firstConnectDeadlineAt !== null &&
+              Date.now() >= state.firstConnectDeadlineAt
+            )
+              restoreFailed = await this.failPendingWorkspaceRestore(state, 'transient');
+          });
+          if (restoreFailed) return;
+          await this.runAlarmObligation('allocation-tick', async () => {
+            await this.applyEvent({
+              type: 'tick',
+              at: Date.now(),
+              nextAllocationId: crypto.randomUUID(),
+              retryAllowed: await this.retryAllowed(),
+            });
+            this.launchReadyRuntimeRefresh(await this.readAllocation());
+          });
+        } finally {
+          await this.armAlarm(await this.readAllocation());
+        }
+      });
+    } finally {
+      this.ctx.waitUntil(
+        this.sweepWorkspaceArtifactOrphans().catch(error =>
+          this.logAlarmObligationFailure('workspace-artifact-sweep', error)
+        )
+      );
+      this.ctx.waitUntil(
+        this.captureIdleWorkspaceSnapshot().catch(error =>
+          this.logAlarmObligationFailure('workspace-snapshot-capture', error)
+        )
+      );
+      if (this.retainedWorkspaceDeletion()) {
+        this.ctx.waitUntil(
+          this.reconcileRetainedWorkspaceDeletion()
+            .catch(error => {
+              logControlDiagnostic('retained_workspace_deletion_failed', {
+                sandboxId: this.sandboxId,
+                error: error instanceof Error ? error.name : 'unknown',
+              });
+            })
+            .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
+        );
+      }
     }
+  }
+
+  /** One obligation failing must not leave the remaining work unscheduled. */
+  private async runAlarmObligation(
+    name: string,
+    task: () => Promise<unknown> | void
+  ): Promise<void> {
+    try {
+      await task();
+    } catch (error) {
+      this.logAlarmObligationFailure(name, error);
+    }
+  }
+
+  private logAlarmObligationFailure(name: string, error: unknown): void {
+    logControlDiagnostic(
+      'sandbox_alarm_obligation_failed',
+      {
+        sandboxId: this.sandboxId,
+        obligation: name,
+        error: error instanceof Error ? error.name : 'unknown',
+      },
+      'error'
+    );
   }
 
   private async initializeStorage(): Promise<void> {
@@ -9149,7 +9212,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private broadcastStatusSnapshots(state: AllocationState): void {
-    for (const socket of this.ctx.getWebSockets('sandbox-status')) {
+    const sockets = this.ctx.getWebSockets('sandbox-status');
+    if (sockets.length === 0) return;
+    // The allocation projection is identical for every socket; only the
+    // per-workspace snapshot fields differ.
+    const snapshot = this.statusSnapshot(state);
+    const workspaceStatuses = new Map<string, WorkspaceSnapshotStatus>();
+    for (const socket of sockets) {
       const attachment: unknown = socket.deserializeAttachment();
       if (
         typeof attachment === 'object' &&
@@ -9157,17 +9226,41 @@ export class SandboxControlV2 extends DurableObject<Env> {
         'sessionId' in attachment &&
         typeof attachment.sessionId === 'string'
       ) {
-        const identity = workspaceSnapshotIdentitySchema.safeParse(
+        const parsed = workspaceSnapshotIdentitySchema.safeParse(
           'identity' in attachment ? attachment.identity : null
         );
-        this.sendStatusSnapshot(
-          socket,
-          attachment.sessionId,
-          state,
-          identity.success ? identity.data : null
-        );
+        const identity = parsed.success ? parsed.data : null;
+        const key =
+          identity === null
+            ? ''
+            : [
+                identity.sandboxId,
+                identity.userId,
+                identity.workspaceId,
+                identity.directory,
+                identity.orgId ?? '',
+              ].join('\0');
+        let workspaceStatus = workspaceStatuses.get(key);
+        if (workspaceStatus === undefined) {
+          workspaceStatus = workspaceSnapshotStatus(this.db, identity);
+          workspaceStatuses.set(key, workspaceStatus);
+        }
+        this.sendStatusSnapshotData(socket, attachment.sessionId, snapshot, workspaceStatus);
       }
     }
+  }
+
+  private statusSnapshot(state: AllocationState): SandboxStatusSnapshot {
+    return projectAllocationStatusSnapshot({
+      allocation: {
+        ...state,
+        provider: this.currentProvider(),
+        configuration: this.providerPin?.configuration ?? null,
+      },
+      observedAt: Date.now(),
+      inactivityTimeoutMs: this.sandboxIdleTimeoutMs(state),
+      runtimeIdentity: readRuntimeIdentity(this.ctx.storage.kv, state.allocationId),
+    });
   }
 
   private sendStatusSnapshot(
@@ -9176,19 +9269,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     state: AllocationState,
     identity: WorkspaceSnapshotIdentity | null
   ): void {
-    const snapshot = {
-      ...projectAllocationStatusSnapshot({
-        allocation: {
-          ...state,
-          provider: this.currentProvider(),
-          configuration: this.providerPin?.configuration ?? null,
-        },
-        observedAt: Date.now(),
-        inactivityTimeoutMs: this.sandboxIdleTimeoutMs(state),
-        runtimeIdentity: readRuntimeIdentity(this.ctx.storage.kv, state.allocationId),
-      }),
-      ...workspaceSnapshotStatus(this.db, identity),
-    };
+    this.sendStatusSnapshotData(
+      socket,
+      sessionId,
+      this.statusSnapshot(state),
+      workspaceSnapshotStatus(this.db, identity)
+    );
+  }
+
+  private sendStatusSnapshotData(
+    socket: WebSocket,
+    sessionId: string,
+    snapshot: SandboxStatusSnapshot,
+    workspaceStatus: WorkspaceSnapshotStatus
+  ): void {
+    const payload = { ...snapshot, ...workspaceStatus };
     try {
       socket.send(
         JSON.stringify({
@@ -9196,8 +9291,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           executionId: '',
           sessionId,
           streamEventType: 'cloud.sandbox.status',
-          timestamp: new Date(snapshot.observedAt).toISOString(),
-          data: snapshot,
+          timestamp: new Date(payload.observedAt).toISOString(),
+          data: payload,
         })
       );
     } catch {
@@ -9289,10 +9384,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async scheduleWorkspaceArtifactOrphanSweep(): Promise<void> {
-    const at = this.nextWorkspaceArtifactOrphanSweepAt();
-    if (at === null) return;
-    const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
+    // The alarm instant already includes the orphan sweep deadline; arming
+    // through the single owner keeps every pending candidate visible.
+    await this.armAlarm(await this.readAllocation());
   }
 
   private async clearWorkspaceArtifactsForDeletion(): Promise<void> {

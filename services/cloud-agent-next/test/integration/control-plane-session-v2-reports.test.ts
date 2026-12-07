@@ -149,6 +149,30 @@ afterEach(async () => {
   await reset();
 });
 
+describe('session alarm fault isolation', () => {
+  it('still arms the alarm when an earlier obligation throws', async () => {
+    const { stub } = await setup();
+    let armed = 0;
+    await runInDurableObject(stub, instance => {
+      const internals = instance as unknown as {
+        repairOutboxes(): Promise<void>;
+        armAlarm(): Promise<void>;
+      };
+      internals.repairOutboxes = async () => {
+        throw new Error('report queue unavailable');
+      };
+      internals.armAlarm = async () => {
+        armed += 1;
+      };
+    });
+
+    await expect(
+      runInDurableObject(stub, instance => instance.alarm())
+    ).resolves.toBeUndefined();
+    expect(armed).toBe(1);
+  });
+});
+
 describe('SandboxSessionV2 reports and callbacks', () => {
   it.each(['terminal_only', 'persisted', 'replacement', 'initial'] as const)(
     'captures attempted preparation runtime before dispatch: %s',

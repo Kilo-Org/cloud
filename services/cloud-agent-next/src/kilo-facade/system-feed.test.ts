@@ -156,6 +156,9 @@ function openFeed(
           return reply(channel);
         },
       }),
+    getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     },
   } as unknown as Env;
   return openSystemFeedStream({ env, ctx, userId: 'user-1', cloudAgentSessionId, kiloSessionId });

@@ -350,11 +350,17 @@ function makeEnv(doStub: ReturnType<typeof makeDoStub>): Env {
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => ({ toString: () => name })),
       get: vi.fn(() => doStub),
+    getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     } as unknown as Env['SANDBOX_SESSION'],
     // One fake answers for the workspace authority and its chats.
     CLOUD_AGENT_WORKSPACE: {
       idFromName: vi.fn((name: string) => ({ toString: () => name })),
       get: vi.fn(() => doStub),
+    getByName(name: string) {
+        return this.get(this.idFromName(name));
+      },
     } as unknown as Env['CLOUD_AGENT_WORKSPACE'],
     HYPERDRIVE: {
       connectionString: 'postgres://session-create-test',
@@ -6933,11 +6939,13 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       ctx.env.SANDBOX_SESSION = {
         idFromName: vi.fn((name: string) => ({ toString: () => name })),
         get: legacyGet,
-      } as unknown as Env['SANDBOX_SESSION'];
+      getByName(name: string) { return this.get(this.idFromName(name)); }
+        } as unknown as Env['SANDBOX_SESSION'];
       ctx.env.SANDBOX_SESSION = {
         idFromName: vi.fn((name: string) => ({ toString: () => name })),
         get: controlGet,
-      } as unknown as Env['SANDBOX_SESSION'];
+      getByName(name: string) { return this.get(this.idFromName(name)); }
+        } as unknown as Env['SANDBOX_SESSION'];
       admitOperationMock.mockResolvedValueOnce({
         admission: 'duplicate_reconcile_pending',
         row: makeLedgerRow({

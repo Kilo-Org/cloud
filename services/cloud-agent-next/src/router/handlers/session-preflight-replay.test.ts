@@ -53,7 +53,7 @@ function createRouteFixture() {
     makeStub()
   );
   const caller = app.createCaller({
-    env: { SANDBOX_SESSION: { idFromName, get } },
+    env: { SANDBOX_SESSION: { idFromName, get , getByName(name: string) { return this.get(this.idFromName(name)); }} },
     request: new Request('https://worker.test/trpc'),
     userId,
     authToken: 'fixture-token',

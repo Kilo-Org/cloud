@@ -1642,7 +1642,9 @@ jobs:
           workingDirectory: services/sts
           preCommands: |
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+          # `--tag` stays the bundle fingerprint (skip logic reads it); the checked-out commit
+          # travels as the explicit var the STS policy-change audit row attributes itself to.
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ github.sha }}
 
       - name: Deploy sts (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1652,7 +1654,9 @@ jobs:
           workingDirectory: services/sts
           preCommands: |
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+          # `--tag` stays the bundle fingerprint (skip logic reads it); the checked-out commit
+          # travels as the explicit var the STS policy-change audit row attributes itself to.
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ github.sha }}
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.

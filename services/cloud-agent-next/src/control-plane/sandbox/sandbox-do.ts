@@ -3058,14 +3058,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         return { ...fence, scopeView: readScopeGrantView(this.db, scopeGrant) };
       });
-      await receipt(
-        fence === null ? 'denied' : 'allowed',
-        fence === null ? 'fence_denied' : 'fence_returned',
-        input.sessionId
-      );
+      // Only an allowed fence has passed ownership and route verification, so only it may name
+      // the session; a denial or error must not correlate to an unverified request.
+      if (fence === null) await receipt('denied', 'fence_denied');
+      else await receipt('allowed', 'fence_returned', input.sessionId);
       return fence;
     } catch (error) {
-      await receipt('error', 'fence_error', input.sessionId);
+      await receipt('error', 'fence_error');
       throw error;
     }
   }

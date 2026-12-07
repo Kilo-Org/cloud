@@ -61,10 +61,10 @@ describe('signInOutcomeLine', () => {
 /**
  * Handler-level: the email start and the create card receive the request's own geo context from
  * the handler, not from the helper's default, and the raw address and Turnstile token stay out of
- * every line. `config.clientGeoHashKey` is what makes the network hash present.
+ * every line. `methods.clientGeoHashKey` is what makes the network hash present.
  */
 
-const GEO_CONFIG = { ...config, clientGeoHashKey: 'geo-test-key' };
+const GEO_CONFIG = config;
 const GEO_KEY_HASH = /^[0-9a-f]{16}$/;
 const ISSUER = GEO_CONFIG.endpoints.issuer;
 const HOSTNAME = new URL(ISSUER).hostname;
@@ -126,6 +126,7 @@ function emailStart(fetcher: typeof fetch, signInStore: ProviderSignInStore): Si
     settings: SETTINGS,
     store: work => work(signInStore),
     email: emailSignIn(SETTINGS, ISSUER, null, fetcher),
+    clientGeoHashKey: 'geo-test-key',
   };
 }
 

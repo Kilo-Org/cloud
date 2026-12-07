@@ -11,3 +11,4 @@ identity:
 secrets:
   - NEXTAUTH_SECRET
   - SESSION_SYNC_SECRET
+  - CLIENT_GEO_HASH_KEY

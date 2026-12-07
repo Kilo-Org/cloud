@@ -167,8 +167,6 @@ export type UtsConfig = {
   accountImportCanaryId?: string;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
-  /** Keys the privacy-safe client network hash in public auth logs; absent omits the hash. */
-  clientGeoHashKey?: string;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
   loginRotation:
     | { status: 'off' }
@@ -186,8 +184,6 @@ export type Env = {
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
-  /** Keys the privacy-safe client network hash in public auth logs; absent omits the hash. */
-  CLIENT_GEO_HASH_KEY?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -317,7 +313,6 @@ export function readConfig(env: Env): UtsConfig {
       ? {}
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
-    clientGeoHashKey: env.CLIENT_GEO_HASH_KEY,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'
         ? {

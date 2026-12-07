@@ -269,7 +269,7 @@ export async function handleEmailRequest(
         token,
         network.clientIp,
         undefined,
-        await clientGeoContext(request, { hashKey: methods.config.clientGeoHashKey })
+        await clientGeoContext(request, { hashKey: methods.clientGeoHashKey })
       );
       if (checked === 'refused') return checkPage(delivery.siteKey, true);
       if (checked === 'retryable') return upstreamFailurePage(true, returnTo);
@@ -306,13 +306,7 @@ export async function handleEmailRequest(
       return unavailablePage(classifyFailure(error, 'email_start') === 'retryable', returnTo);
     }
     if (stored.outcome !== 'stored') {
-      await logSignInOutcome(
-        request,
-        'email',
-        null,
-        stored.outcome,
-        methods.config.clientGeoHashKey
-      );
+      await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return refusalPage(stored.outcome, returnTo);
     }
     const sent = await delivery.mailer({
@@ -378,13 +372,7 @@ export async function handleEmailRequest(
     }
     if (result.outcome === 'account_missing')
       return refusalPage('link_required', plainReturnPath(result.returnTo));
-    await logSignInOutcome(
-      request,
-      'email_code',
-      null,
-      result.outcome,
-      methods.config.clientGeoHashKey
-    );
+    await logSignInOutcome(request, 'email_code', null, result.outcome, methods.clientGeoHashKey);
     if (result.outcome === 'invalid_code') {
       const message =
         result.entriesLeft > 0
@@ -477,13 +465,7 @@ export async function handleEmailRequest(
     );
     return response;
   }
-  await logSignInOutcome(
-    request,
-    'email_link',
-    null,
-    result.outcome,
-    methods.config.clientGeoHashKey
-  );
+  await logSignInOutcome(request, 'email_link', null, result.outcome, methods.clientGeoHashKey);
   if (result.outcome === 'confirm_other_browser') {
     return messagePage(
       'Sign in to Kilo',

@@ -1,5 +1,6 @@
 import { AdmitExportSchema, DownloadRequestSchema } from './contracts';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { clientGeoHashKey } from './secrets';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
 import { dispatchExport } from './dispatch';
@@ -301,10 +302,15 @@ export default {
       );
     }
     if (authentication.status !== 'authenticated') {
+      // A request that presents the retired shared key is refused before any secret read, and
+      // that refusal must not read the STS bundle either; its line simply omits the network hash.
+      const hashKey = request.headers.has(LEGACY_SERVICE_HEADER)
+        ? undefined
+        : await clientGeoHashKey(env, ctx);
       logExportEvent('warn', 'export_http_unauthorized', {
         method: request.method,
         path: url.pathname,
-        ...(await clientGeoContext(request, { hashKey: env.CLIENT_GEO_HASH_KEY })),
+        ...(await clientGeoContext(request, { hashKey })),
       });
       return authentication.status === 'refused'
         ? authentication.response

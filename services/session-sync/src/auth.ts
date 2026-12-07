@@ -39,7 +39,7 @@ import {
 } from './protocol';
 import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
-import { readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
+import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
 import type { UtsTicketRedeemer } from './live/uts-ticket';
 
@@ -391,7 +391,7 @@ export async function authorizeUtsAccount(
 }
 
 /** The fixed refusal code of one exchange, carried beside the untouched response. */
-type ExchangeDenial = { code?: string };
+type ExchangeDenial = { code?: string; gateReason?: string };
 
 const DENIAL_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -414,12 +414,14 @@ export async function exchange(
   const denial: ExchangeDenial = {};
   const response = await exchangeRequest(request, env, ctx, gate, denial);
   if (response.status === 403) {
+    const hashKey = await clientGeoHashKey(env, ctx);
     console.warn(
       JSON.stringify({
         event: 'session_sync.auth_exchange_denied',
         status: 403,
         code: denial.code !== undefined && DENIAL_CODE.test(denial.code) ? denial.code : 'unknown',
-        ...(await clientGeoContext(request, { hashKey: env.CLIENT_GEO_HASH_KEY })),
+        ...(denial.gateReason === undefined ? {} : { gateReason: denial.gateReason }),
+        ...(await clientGeoContext(request, { hashKey })),
       })
     );
   }
@@ -474,8 +476,12 @@ async function exchangeRequest(
       body.organizationID
     );
     if (decision.kind === 'refused') {
-      // The gate names the refusal reason it built the response with; nothing is parsed back out.
-      if (decision.response.status === 403) denial.code = decision.reason;
+      // The gate carries the public code its body names and its internal reason separately;
+      // neither is parsed back out of the response.
+      if (decision.response.status === 403) {
+        denial.code = decision.code;
+        denial.gateReason = decision.reason;
+      }
       return decision.response;
     }
     let credential: Credential | Response;
@@ -493,7 +499,9 @@ async function exchangeRequest(
       credential = await verifyCredential(token, nextAuthSecret, environment);
     }
     if (credential instanceof Response) {
-      if (credential.status === 403) denial.code = 'invalid_grant';
+      // `verifyCredential` answers 403 only through `unsupportedCredential`, so the public code
+      // of the response body is `unsupported_credential`, not a gate-style `invalid_grant`.
+      if (credential.status === 403) denial.code = 'unsupported_credential';
       return credential;
     }
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);

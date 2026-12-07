@@ -105,6 +105,22 @@ describe('authorityReceipt', () => {
     expect(record).not.toHaveProperty('decision');
   });
 
+  it('drops a free-form workload, caller, scope or reason a regex would have accepted', async () => {
+    const record = await authorityReceipt({
+      operation: 'getToken',
+      outcome: 'denied',
+      workload: 'private-repo',
+      caller: 'private-login',
+      permissionScope: 'private-repo',
+      reason: 'private-repo-owner',
+      durationMs: 1,
+    });
+    expect(record.workload).toBe('unknown');
+    expect(record).not.toHaveProperty('caller');
+    expect(record).not.toHaveProperty('permissionScope');
+    expect(record).not.toHaveProperty('reason');
+  });
+
   it('drops an operation or decision outside its allowlist', async () => {
     const record = await authorityReceipt({
       operation: 'made_up_operation',

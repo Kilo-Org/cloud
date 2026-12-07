@@ -62,6 +62,11 @@ export type SignInMethods = {
   /** The create card's Turnstile check; absent where the mail settings are off. */
   turnstile?: TurnstileCheck;
   /**
+   * The `CLIENT_GEO_HASH_KEY` secret, when the bundle carries it: the key of the privacy-safe
+   * client network hash. Absent omits `clientIpHash` rather than using an unkeyed digest.
+   */
+  clientGeoHashKey?: string;
+  /**
    * The `SIGNIN_EMAIL_HASH_KEY` secret, when configured: it opens a sealed device continuation
    * even where mail sending is off, so a pending email sign-up never loses its device code.
    */
@@ -536,7 +541,7 @@ export async function beginFlow(
         'flow_start',
         provider,
         start.outcome,
-        methods.config.clientGeoHashKey
+        methods.clientGeoHashKey
       );
       return refusalPage(start.outcome, params.returnTo);
     case 'changed':
@@ -621,7 +626,7 @@ export async function beginConnectionFlow(
         : start.kind === 'refused'
           ? start.outcome
           : 'unavailable',
-      methods.config.clientGeoHashKey
+      methods.clientGeoHashKey
     );
     return { kind: 'unavailable' };
   }
@@ -774,7 +779,7 @@ export async function finishFlow(
   const binder = flowBinder(request, cookieName, provider === 'workos');
   if (binder === null) {
     if (identityOf === null) return cancelled();
-    await logSignInOutcome(request, 'flow', provider, 'no_binder', methods.config.clientGeoHashKey);
+    await logSignInOutcome(request, 'flow', provider, 'no_binder', methods.clientGeoHashKey);
     return withCleared(refusalPage('invalid_state', null));
   }
   const cliOrgSso = readCliOrgSsoBinder(binder);
@@ -945,13 +950,7 @@ export async function finishFlow(
     return withCleared(unavailablePage(failure === 'retryable', plainReturnPath(flow.returnTo)));
   }
   if (sessionBeforeSso !== null && result.outcome !== 'signed_in') {
-    await logSignInOutcome(
-      request,
-      'flow',
-      provider,
-      result.outcome,
-      methods.config.clientGeoHashKey
-    );
+    await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
     return redirectWithCookies(cliOrgSsoReturnTo(flow.returnTo, sessionBeforeSso, 'refused'), [
       cleared,
     ]);
@@ -977,22 +976,10 @@ export async function finishFlow(
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
     case 'invalid_state':
-      await logSignInOutcome(
-        request,
-        'flow',
-        provider,
-        result.outcome,
-        methods.config.clientGeoHashKey
-      );
+      await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage('invalid_state', null));
     default:
-      await logSignInOutcome(
-        request,
-        'flow',
-        provider,
-        result.outcome,
-        methods.config.clientGeoHashKey
-      );
+      await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
 }

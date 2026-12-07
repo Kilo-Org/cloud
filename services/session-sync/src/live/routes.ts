@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 
 import { authorizeSyncCredential, authorizeUtsAccount, type Principal } from '../auth';
+import { clientGeoHashKey } from '../secrets';
 import { authorizeCloudAgentPresenceRunner } from '../cloud-agent-upload';
 import { getSessionSyncDOStub } from '../dos/SessionSyncDO';
 import { getTenantStub } from '../dos/SessionSyncTenantDO';
@@ -208,7 +209,7 @@ live.post('/presence/ticket', async c => {
         event: 'cloud_agent_presence_runner_denied',
         code: 'rate_limited',
         status: 429,
-        ...(await clientGeoContext(c.req.raw, { hashKey: c.env.CLIENT_GEO_HASH_KEY })),
+        ...(await clientGeoContext(c.req.raw, { hashKey: await clientGeoHashKey(c.env) })),
       });
       return denied;
     }

@@ -12,11 +12,10 @@ import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
+import { clientGeoHashKey, type SessionSyncSecretsEnv } from './secrets';
 
-export type CloudAgentUploadEnv = {
+export type CloudAgentUploadEnv = Partial<SessionSyncSecretsEnv> & {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
-  /** Keys the privacy-safe client network hash; without it the denial log omits the hash. */
-  CLIENT_GEO_HASH_KEY?: string;
 };
 
 function failure(status: number, code: string, message: string): Response {
@@ -137,7 +136,7 @@ export async function authorizeCloudAgentPresenceRunner(
       event: 'cloud_agent_presence_runner_denied',
       reason,
       code,
-      ...(await clientGeoContext(request, { hashKey: env.CLIENT_GEO_HASH_KEY })),
+      ...(await clientGeoContext(request, { hashKey: await clientGeoHashKey(env) })),
     });
     return failure(status, code, message);
   };

@@ -346,7 +346,7 @@ describe('create card post', () => {
         },
       }
     );
-    methods.config = { ...methods.config, clientGeoHashKey: 'geo-test-key' };
+    methods.clientGeoHashKey = 'geo-test-key';
     const request = postRequest(
       { id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'forged' },
       cookieFor(row.id)

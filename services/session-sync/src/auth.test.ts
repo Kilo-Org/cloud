@@ -332,8 +332,20 @@ describe('exchange', () => {
       'unsupported_credential',
     ],
   ])('rejects %s before any account lookup', async (_name, token, status, code) => {
-    const response = await exchange(exchangeRequest(await token()), env());
-    expect(await errorCode(response)).toEqual({ status, code });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const response = await exchange(exchangeRequest(await token()), env());
+      expect(await errorCode(response)).toEqual({ status, code });
+      if (status === 403) {
+        // The log's code is the response body's code, whichever path refused the credential.
+        const line = warn.mock.calls
+          .map(([value]) => String(value))
+          .find(value => value.includes('session_sync.auth_exchange_denied'));
+        expect(JSON.parse(line ?? '{}')).toMatchObject({ status: 403, code });
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each<[string, () => Promise<string>]>([
@@ -612,6 +624,34 @@ describe('exchange with a UTS access token', () => {
       });
       expect(record.clientIpHash).toMatch(/^[0-9a-f]{16}$/);
       expect(line).not.toContain('203.0.113.77');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs the gate public code separately from its internal reason', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { feed, mint } = await fixture;
+      const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, org: ORGANIZATION });
+      // A personal exchange route rejects an organization-bound token: the body says
+      // `org_mismatch`, while the gate's own reason is `org_forbidden`.
+      const response = await exchange(
+        exchangeRequest(token),
+        env({ UTS_FEED: feed }),
+        undefined,
+        gate
+      );
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+      const line = warn.mock.calls
+        .map(([value]) => String(value))
+        .find(value => value.includes('session_sync.auth_exchange_denied'));
+      expect(JSON.parse(line ?? '{}')).toMatchObject({
+        status: 403,
+        code: 'org_mismatch',
+        gateReason: 'org_forbidden',
+      });
     } finally {
       warn.mockRestore();
     }

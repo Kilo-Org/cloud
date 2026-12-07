@@ -29,6 +29,8 @@ type SandboxHarness = {
   sandboxId: string;
   initialized: Promise<void>;
   enqueue: <T>(task: () => Promise<T>) => Promise<T>;
+  readAllocation: () => Promise<unknown>;
+  runtimeProxyFenceFor: (state: unknown) => unknown;
   getRuntimeCredentialProxyFence: (input: Record<string, unknown>) => Promise<unknown>;
 };
 
@@ -71,6 +73,26 @@ describe('Sandbox DO runtime proxy fence receipts', () => {
     expect(recorded(log)[0]).not.toHaveProperty('sessionId');
   });
 
+  it('logs a fence denial after validation as denied and publishes no session id', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const instance = sandbox();
+    instance.readAllocation = async () => ({ kind: 'creating', allocationId: 'allocation_1' });
+    instance.runtimeProxyFenceFor = () => null;
+
+    const result = await instance.getRuntimeCredentialProxyFence(validFenceRequest);
+
+    expect(result).toBeNull();
+    expect(recorded(log)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'denied',
+        decision: 'fence_denied',
+        sandboxId: 'sbx_1',
+      },
+    ]);
+    expect(recorded(log)[0]).not.toHaveProperty('sessionId');
+  });
+
   it('logs a thrown dependency as error and rethrows the same failure unchanged', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const instance = sandbox();
@@ -85,10 +107,10 @@ describe('Sandbox DO runtime proxy fence receipts', () => {
         operation: 'getRuntimeCredentialProxyFence',
         outcome: 'error',
         decision: 'fence_error',
-        sessionId: 'session_1',
         sandboxId: 'sbx_1',
       },
     ]);
+    expect(recorded(error)[0]).not.toHaveProperty('sessionId');
   });
 });
 

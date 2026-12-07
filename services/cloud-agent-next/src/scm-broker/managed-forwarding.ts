@@ -18,6 +18,13 @@ import {
 import type { GitTokenService } from '../types.js';
 import type { ResolvedScmCapability } from './authorization.js';
 import {
+  containerOutboundBodyLimitCause,
+  containerOutboundBodyLimitResponse,
+  countForwardedRequestBodyBytes,
+  declaredRequestBodyBytes,
+  isManagedReceivePackPost,
+} from './container-outbound-body-limit.js';
+import {
   classifyDiagnosticError,
   classifyScmRoute,
   classifyScmTarget,
@@ -352,16 +359,41 @@ function isGitHubGraphqlPost(request: Request): boolean {
   }
 }
 
+/**
+ * The container outbound handler caps one outbound request body (Cloudflare platform default,
+ * 100 MiB) and the account can raise it. Only the containers path sets this, and only a
+ * receive-pack POST is classified. The Worker names the observed 413 and never rejects a body
+ * itself.
+ */
+export type ScmForwardingOptions = {
+  containerOutboundRequestBodyLimitBytes?: number;
+};
+
 /** The caller must admit the provider identity and resolve any alias before calling this entry. */
 export async function forwardResolvedScmCapability(
   request: Request,
   tokenService: unknown,
   capability: ResolvedScmCapability,
-  outboundContainerId: string
+  outboundContainerId: string,
+  options?: ScmForwardingOptions
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set('Host', new URL(request.url).host);
   request = new Request(request, { headers });
+  const configuredBodyLimitBytes = options?.containerOutboundRequestBodyLimitBytes;
+  const bodyLimitBytes =
+    configuredBodyLimitBytes !== undefined && isManagedReceivePackPost(request)
+      ? configuredBodyLimitBytes
+      : undefined;
+  const declaredBodyBytes = bodyLimitBytes === undefined ? null : declaredRequestBodyBytes(request);
+  // Workers derives the outgoing framing from the body source, so a pass-through stream would
+  // turn a fixed-length push into a chunked upload. Keep that request unchanged and count only
+  // an unknown-length body.
+  const countedBody =
+    bodyLimitBytes === undefined || declaredBodyBytes !== null
+      ? undefined
+      : countForwardedRequestBodyBytes(request);
+  if (countedBody) request = countedBody.request;
   const label = PROVIDER_LABELS[capability.provider];
   const unavailable = () => new Response(`${label} authorization unavailable`, { status: 502 });
   const logFields = {
@@ -430,9 +462,29 @@ export async function forwardResolvedScmCapability(
     );
     return unavailable();
   }
+  const bodyLimitCause =
+    bodyLimitBytes === undefined
+      ? undefined
+      : containerOutboundBodyLimitCause(response.status, bodyLimitBytes, {
+          declaredBodyBytes,
+          forwardedBodyBytes: countedBody?.forwardedBodyBytes() ?? null,
+        });
   if (capability.provider === 'github' && (response.status === 403 || response.status === 429))
     await logGitHubUpstreamError(response, logFields, redeemed.github);
-  else if (response.status >= 400)
+  else if (bodyLimitCause) {
+    logDiagnostic(
+      'warn',
+      {
+        ...logFields,
+        failureStage: 'container-outbound-body-limit',
+        upstreamStatus: response.status,
+        ...bodyLimitCause,
+      },
+      'Managed SCM push body rejected at the container outbound limit'
+    );
+    void response.body?.cancel().catch(() => {});
+    return containerOutboundBodyLimitResponse(bodyLimitCause.bodyLimitBytes);
+  } else if (response.status >= 400)
     logDiagnostic(
       'warn',
       { ...logFields, upstreamStatus: response.status },

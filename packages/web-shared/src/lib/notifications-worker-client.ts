@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -146,9 +147,10 @@ type InternalPostResult =
  * Resolves one worker endpoint behind its three configuration gates, in the
  * order the worker's logs and tests expect: a configured base URL, a base URL
  * that parses as https or loopback http, then its credential. Returns `null`
- * after logging which gate skipped the call, or after capturing a credential
- * that could not be read (a rejected secret read, a refused switch, no STS
- * token), so the caller only has to return its never-rejects value.
+ * after logging which gate skipped the call, or after a credential read that
+ * failed: a mint failure a retry may clear is logged and counted as this
+ * client's own event, anything else (a rejected secret read, a refused switch)
+ * is captured. The caller then only has to return its never-rejects value.
  */
 async function resolveInternalWorkerEndpoint(
   spec: InternalWorkerEndpointSpec,
@@ -188,6 +190,23 @@ async function resolveInternalWorkerEndpoint(
   try {
     credential = await Promise.race([read, expired.promise]);
   } catch (error) {
+    const credentialFailure = retryableServiceCredentialFailure(error);
+    if (credentialFailure !== undefined) {
+      // The mint answered a failure a later attempt may clear, before anything was sent. Every
+      // dispatch of this client is best-effort, and the sender logged the closed reason, so this
+      // line keeps the failure countable without opening an issue; the dispatch answers as not
+      // accepted, which is the retryable result for its caller.
+      console.warn(
+        `[notifications-worker-client] credential unavailable; skipping ${spec.skipSubject}`,
+        {
+          event: 'notifications_worker_credential_unavailable',
+          endpoint: spec.tag,
+          variable: edge.variable,
+          reason: credentialFailure.reason,
+        }
+      );
+      return null;
+    }
     captureException(error, {
       tags: { source: 'notifications-worker-client', endpoint: spec.tag },
     });

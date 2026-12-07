@@ -844,3 +844,99 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     expect(mint).not.toHaveBeenCalled();
   });
 });
+
+describe('notifications-worker-client account security credential failures', () => {
+  const mint = jest.fn();
+  const accountSecurityInput = {
+    recipientUserId: 'user-1',
+    event: 'device_sign_in_approved' as const,
+    idempotencyKey: 'device_sign_in_approved:fixture',
+    origin: { actor: 'owner' as const, device: 'Kilo CLI', location: null },
+  };
+
+  beforeEach(() => {
+    jest.resetModules();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    process.env.KILO_STS_WORKLOAD = 'web';
+    mint.mockReset();
+    jest.doMock('./sts-service-tokens', () => ({
+      ...jest.requireActual<object>('./sts-service-tokens'),
+      stsCallerToken: mint,
+    }));
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    jest.dontMock('./sts-service-tokens');
+  });
+
+  // The client resolves its switches at import time; load it after mocking config.
+  function load(webAuth: string | undefined) {
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+      NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
+      NOTIFICATIONS_SENDER_AUTH: webAuth,
+    }));
+    return import('./notifications-worker-client');
+  }
+
+  async function mintFailure() {
+    const { ServiceTokenError } = await import('@kilocode/service-token-client');
+    return new ServiceTokenError(
+      { reason: 'unavailable', retryAfterSeconds: 10 },
+      { audience: 'notifications', scope: 'notifications:internal.call' }
+    );
+  }
+
+  it('answers a transient credential failure as a retryable dispatch without an issue', async () => {
+    mint.mockRejectedValue(await mintFailure());
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(client.dispatchAccountSecurityPush(accountSecurityInput)).resolves.toBe(false);
+
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sentry.captureException).not.toHaveBeenCalled();
+    // The sender's own line keeps the closed failure reason countable.
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token'),
+      expect.objectContaining({
+        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        reason: 'unavailable',
+      })
+    );
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('credential unavailable'), {
+      event: 'notifications_worker_credential_unavailable',
+      endpoint: 'dispatch',
+      variable: 'NOTIFICATIONS_SENDER_AUTH',
+      reason: 'unavailable',
+    });
+  });
+
+  it('keeps a refused sender configuration reportable', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+
+    await expect(client.dispatchAccountSecurityPush(accountSecurityInput)).resolves.toBe(false);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).name).toBe('ServiceSenderCredentialError');
+    expect(context.tags).toEqual({ source: 'notifications-worker-client', endpoint: 'dispatch' });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('invalid sender configuration'),
+      { variable: 'NOTIFICATIONS_SENDER_AUTH', reason: 'sts_production_only' }
+    );
+  });
+});

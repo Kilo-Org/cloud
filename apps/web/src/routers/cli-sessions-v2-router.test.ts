@@ -57,6 +57,10 @@ import {
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  SessionIngestCredentialUnavailableError,
+  isExpectedSessionIngestCredentialFailure,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -5381,6 +5385,38 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, sessionId));
       expect(persisted?.title).toBe('still renamed');
+    });
+
+    it('reports a rate-limited credential as its own error instead of the dropped caller answer', async () => {
+      const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+      jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.rename({
+        session_id: sessionId,
+        title: 'rate limited rename',
+      });
+
+      expect(result).toEqual({ title: 'rate limited rename' });
+      await flushAfterCallbacks();
+
+      expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      expect((captured as Error).name).toBe('SessionIngestRenameNotifySkippedError');
+      expect((captured as Error).cause).toBe(rateLimited);
+      expect(context).toEqual({
+        tags: {
+          source: 'cli-sessions-v2-router',
+          endpoint: 'rename-notify',
+          credential_stage: 'mint',
+          credential_reason: 'rate_limited',
+        },
+        extra: { sessionId },
+      });
+      // The server Sentry beforeSend evaluates this value: the report is not the class
+      // it drops for the caller's expected answer.
+      expect(isExpectedSessionIngestCredentialFailure(captured)).toBe(false);
     });
 
     it('does not notify when the session is not found', async () => {

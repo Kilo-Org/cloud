@@ -403,6 +403,23 @@ const methodsOf = (id: string) =>
     .where(eq(user_auth_provider.kilo_user_id, id))
     .orderBy(user_auth_provider.provider);
 
+/** Runs the cron's drain until the account has no committed authority effect left. */
+async function drainCommittedEffects(subject: string) {
+  for (let pass = 0; pass < 10; pass++) {
+    const pending = await db.query.uts_web_authority_outbox.findFirst({
+      where: and(
+        eq(uts_web_authority_outbox.stream, 'user'),
+        eq(uts_web_authority_outbox.subject, subject)
+      ),
+      columns: { operation_id: true },
+    });
+    if (!pending) return;
+    // A pass claims one operation per subject, so a replaced method and its session end take two.
+    await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
+  }
+  throw new Error('The authority outbox did not drain');
+}
+
 it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {
   // A deletion request support no longer acts on does not hold the account.
   const { id, input } = await seedWorkosMember(daysAgo(15));
@@ -522,7 +539,7 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
-  await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
+  await drainCommittedEffects(id);
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -548,7 +565,7 @@ it('reconciles a pre-SSO account whose stored address differs only in case', asy
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
-  await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
+  await drainCommittedEffects(id);
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
 });
 

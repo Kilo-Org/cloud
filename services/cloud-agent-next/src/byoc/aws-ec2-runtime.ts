@@ -9,7 +9,11 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { logger } from '../logger.js';
-import { awsAccountAccess, awsBootstrapFingerprint } from './aws-account-access.js';
+import {
+  awsAccountAccess,
+  readAwsBootstrapSnapshot,
+  type AwsBootstrapSnapshot,
+} from './aws-account-access.js';
 import { ByocAwsProviderError } from './aws-errors.js';
 import {
   awsEc2TierSupport,
@@ -35,8 +39,23 @@ async function approvedHostImages(env: Env, ctx?: SecretsExecutionContext): Prom
 
 export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContext) {
   return createAwsRoleSessionCache(
+    // A cached customer session outlives one launch, so it is only served while the bootstrap
+    // principal and role it was minted under are still the current bundle's. One snapshot keys
+    // the session and mints it, so a revalidation between two reads cannot mix the two.
     async (configuration: AwsEc2ByocConfiguration) => {
-      const { credentials, ...access } = await awsAccountAccess(env, configuration, ctx);
+      const snapshot = await readAwsBootstrapSnapshot(env, ctx);
+      return {
+        cacheKey: `${JSON.stringify(configuration)}\n${snapshot.fingerprint}`,
+        key: snapshot,
+      };
+    },
+    async (configuration: AwsEc2ByocConfiguration, snapshot: AwsBootstrapSnapshot) => {
+      const { credentials, ...access } = await awsAccountAccess(
+        env,
+        configuration,
+        ctx,
+        snapshot.configuration
+      );
       const ec2 = createAwsEc2Client({ credentials, region: configuration.region });
       return {
         ...access,
@@ -79,10 +98,6 @@ export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContex
         },
       };
     },
-    Date.now,
-    // A cached customer session outlives one launch, so it is only served while the bootstrap
-    // principal and role it was minted under are still the current bundle's.
-    async configuration =>
-      `${JSON.stringify(configuration)}\n${await awsBootstrapFingerprint(env, ctx)}`
+    Date.now
   );
 }

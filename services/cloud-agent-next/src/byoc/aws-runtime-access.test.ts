@@ -73,21 +73,27 @@ describe('AWS BYOC configuration in the STS bundle', () => {
     stale?: boolean;
     fetchedAt?: string;
   };
+  const bundleResponse = (bundle: Bundle) => ({
+    status: 'ok' as const,
+    workload: 'cloud-agent-next',
+    environment: 'production' as const,
+    etag: '"0123456789abcdef"',
+    stale: bundle.stale ?? false,
+    fetchedAt: bundle.fetchedAt ?? '2026-12-04T00:00:00.000Z',
+    secrets: bundle.secrets,
+    missing: [],
+  });
   const binding = (bundle: Bundle | 'unreachable') => ({
     getBundle: async () => {
       if (bundle === 'unreachable') throw new Error('STS is unreachable');
-      return {
-        status: 'ok' as const,
-        workload: 'cloud-agent-next',
-        environment: 'production' as const,
-        etag: '"0123456789abcdef"',
-        stale: bundle.stale ?? false,
-        fetchedAt: bundle.fetchedAt ?? '2026-12-04T00:00:00.000Z',
-        secrets: bundle.secrets,
-        missing: [],
-      };
+      return bundleResponse(bundle);
     },
   });
+
+  const assumeRoleResponse = (call: number) =>
+    new Response(
+      `<AssumeRoleResponse><Credentials><AccessKeyId>${call % 2 === 1 ? 'ASIAKILO0000000000' : 'ASIACUSTOMER000000'}</AccessKeyId><SecretAccessKey>synthetic</SecretAccessKey><SessionToken>SyntheticToken</SessionToken><Expiration>${new Date(Date.now() + 3_600_000).toISOString()}</Expiration></Credentials></AssumeRoleResponse>`
+    );
 
   /** A production env whose current bundle version the test publishes, as a fresh isolate would. */
   const bundleEnv = (bundle: Bundle) => {
@@ -100,9 +106,7 @@ describe('AWS BYOC configuration in the STS bundle', () => {
     let assumptions = 0;
     const fetcher = vi.fn(async () => {
       assumptions++;
-      return new Response(
-        `<AssumeRoleResponse><Credentials><AccessKeyId>${assumptions === 1 ? 'ASIAKILO0000000000' : 'ASIACUSTOMER000000'}</AccessKeyId><SecretAccessKey>synthetic</SecretAccessKey><SessionToken>SyntheticToken</SessionToken><Expiration>${new Date(Date.now() + 3_600_000).toISOString()}</Expiration></Credentials></AssumeRoleResponse>`
-      );
+      return assumeRoleResponse(assumptions);
     });
     return { fetcher, assumptions: () => assumptions };
   };
@@ -207,6 +211,79 @@ describe('AWS BYOC configuration in the STS bundle', () => {
     });
   });
 
+  it('mints the customer session from the exact bootstrap snapshot that keyed it', async () => {
+    const roleArnV2 = { value: 'arn:aws:iam::999999999999:role/kilo-v2', version: 1 };
+    const first = {
+      secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn },
+    };
+    const second = {
+      secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArnV2 },
+    };
+    let reads = 0;
+    const served = [first, second];
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'production',
+      // Every read is a fresh client, so the next read after the key would already answer
+      // another bundle version: a second read on the miss assumes a snapshot other than the key.
+      get STS() {
+        const bundle = served[Math.min(reads, served.length - 1)] ?? first;
+        return {
+          getBundle: async () => {
+            reads++;
+            return bundleResponse(bundle);
+          },
+        };
+      },
+    };
+    const roleArns: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) => {
+        roleArns.push(new URLSearchParams(await request.text()).get('RoleArn') ?? '');
+        return assumeRoleResponse(roleArns.length);
+      })
+    );
+    const runtime = createAwsEc2RuntimeAccess(env as unknown as Env);
+
+    await runtime(EC2_TEST_CONFIG);
+
+    expect(reads).toBe(1);
+    expect(roleArns).toEqual([roleArn.value, EC2_TEST_CONFIG.roleArn]);
+
+    await runtime(EC2_TEST_CONFIG);
+
+    expect(reads).toBe(2);
+    expect(roleArns).toEqual([
+      roleArn.value,
+      EC2_TEST_CONFIG.roleArn,
+      roleArnV2.value,
+      EC2_TEST_CONFIG.roleArn,
+    ]);
+  });
+
+  it('keeps a transient bootstrap read retryable', async () => {
+    const { env, publish } = bundleEnv({
+      secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn },
+    });
+    const { fetcher } = assumeFetcher();
+    vi.stubGlobal('fetch', fetcher);
+    const runtime = createAwsEc2RuntimeAccess(env as unknown as Env);
+    await runtime(EC2_TEST_CONFIG);
+
+    // A bundle past the stale limit from a fresh client answers `unavailable`: the reader must
+    // leave that retryable instead of reporting a permanent not-ready.
+    publish({
+      secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn },
+      stale: true,
+      fetchedAt: '2020-01-01T00:00:00.000Z',
+    });
+
+    await expect(runtime(EC2_TEST_CONFIG)).rejects.toMatchObject({
+      name: 'SecretUnavailableError',
+      retryable: true,
+    });
+  });
+
   it('keeps a transient bundle outage retryable at launch', async () => {
     const { env, publish } = bundleEnv({
       secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn },
@@ -233,16 +310,21 @@ describe('AWS BYOC configuration in the STS bundle', () => {
 });
 
 describe('owner-local AWS role session cache', () => {
-  it('reuses concurrent and valid access only for the same pinned configuration', async () => {
+  const current = async (config: { role: string }) => ({
+    cacheKey: config.role,
+    key: config.role,
+  });
+
+  it('reuses concurrent and valid access only for the same key', async () => {
     const gate = Promise.withResolvers<void>();
     let now = 0;
     let sequence = 0;
-    const resolve = vi.fn(async (config: { role: string }) => {
+    const resolve = vi.fn(async (_config: { role: string }, key: string) => {
       sequence++;
       await gate.promise;
-      return { config, expiresAt: now + 3_600_000, sequence };
+      return { key, expiresAt: now + 3_600_000, sequence };
     });
-    const access = createAwsRoleSessionCache(resolve, () => now);
+    const access = createAwsRoleSessionCache(current, resolve, () => now);
     const first = access({ role: 'one' });
     const replay = access({ role: 'one' });
     gate.resolve();
@@ -256,12 +338,31 @@ describe('owner-local AWS role session cache', () => {
     expect(resolve).toHaveBeenCalledTimes(3);
   });
   it('does not retain failed role assumptions or share sessions across owners', async () => {
-    const resolve = vi.fn(async (config: { role: string }) => ({ config, expiresAt: 3_600_000 }));
+    const resolve = vi.fn(async (_config: { role: string }, key: string) => ({
+      key,
+      expiresAt: 3_600_000,
+    }));
     resolve.mockRejectedValueOnce(new Error('transient'));
-    const firstOwner = createAwsRoleSessionCache(resolve, () => 0);
+    const firstOwner = createAwsRoleSessionCache(current, resolve, () => 0);
     await expect(firstOwner({ role: 'one' })).rejects.toThrow('transient');
     await firstOwner({ role: 'one' });
-    await createAwsRoleSessionCache(resolve, () => 0)({ role: 'one' });
+    await createAwsRoleSessionCache(current, resolve, () => 0)({ role: 'one' });
     expect(resolve).toHaveBeenCalledTimes(3);
+  });
+  it('mints a session from the exact key it admitted', async () => {
+    const resolve = vi.fn(async (_config: { role: string }, key: string) => ({
+      key,
+      expiresAt: 3_600_000,
+    }));
+    const access = createAwsRoleSessionCache(
+      async (config: { role: string }) => ({
+        cacheKey: config.role,
+        key: `snapshot:${config.role}`,
+      }),
+      resolve,
+      () => 0
+    );
+    await access({ role: 'one' });
+    expect(resolve).toHaveBeenCalledWith({ role: 'one' }, 'snapshot:one');
   });
 });

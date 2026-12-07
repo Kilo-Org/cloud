@@ -302,6 +302,24 @@ describe('EC2 environment builder launch signing secret', () => {
     }
   );
 
+  it('retries a launch while the bootstrap bundle cannot be read', async () => {
+    const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
+    runtime.mockReset();
+    runtime.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+
+    await expect(
+      f
+        .restart()
+        .launch(
+          f.allocation,
+          launch(launchCredential(BUNDLE_SECRET, f.allocation)),
+          f.state,
+          () => {},
+          { audit: false }
+        )
+    ).rejects.toBeInstanceOf(BuilderRetryableError);
+  });
+
   it('retries a launch while the secret broker cannot serve a bundle', async () => {
     const f = fixture(true, { bundleSecret: BUNDLE_SECRET });
     // Earlier cases queue a verifyLaunch they never reach; start from this test's own answer.

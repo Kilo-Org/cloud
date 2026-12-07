@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { ByokPrivateModelSchema } from '@kilocode/db/schema-types';
+import { ByokPrivateModelBaseSchema } from '@kilocode/db/schema-types';
 import { parseByokPrivateProviderModelsResponse } from './private-provider-models';
 import { toByokPrivateModelId } from './private-provider-model-id';
 
@@ -346,7 +346,7 @@ describe('parseByokPrivateProviderModelsResponse', () => {
       data: [{ id: 'huge', context_length: 1e300 }, { id: 'valid' }],
     });
 
-    expect(models.every(model => ByokPrivateModelSchema.safeParse(model).success)).toBe(true);
+    expect(models.every(model => ByokPrivateModelBaseSchema.safeParse(model).success)).toBe(true);
   });
 
   test('trusts an explicit chat signal over the id', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { ByokPrivateProviderDefinitionSchema } from '@kilocode/db/schema-types';
+import { getByokPrivateModelRoute } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import {
   listModelsDevProvidersForPrivateProvider,
@@ -218,18 +219,24 @@ function modelById(models: ImportedByokPrivateModel[], id: string) {
   return model;
 }
 
-/** What saving the proposal as a private provider needs: placeholders filled in. */
+/**
+ * What saving the proposal as a private provider needs: placeholders, the Bedrock region and the
+ * Google Cloud project filled in, the suggested credentials type, and the settings a proposal does
+ * not state. The import-only `guessed` lists are dropped.
+ */
 function toValidDefinition(
   proposal: Awaited<ReturnType<typeof propose>>,
-  values: Record<string, string> = {
-    AWS_REGION: 'eu-west-1',
-    GOOGLE_VERTEX_PROJECT: 'my-project',
-    GOOGLE_VERTEX_LOCATION: 'global',
-    GOOGLE_VERTEX_ENDPOINT: 'aiplatform.googleapis.com',
-    GOOGLE_VERTEX_MISTRAL_LOCATION: 'us-central1',
-  }
+  values: Record<string, string> = {}
 ) {
-  return ByokPrivateProviderDefinitionSchema.parse(applyModelsDevPlaceholders(proposal, values));
+  const definition = applyModelsDevPlaceholders(proposal, values);
+  return ByokPrivateProviderDefinitionSchema.parse({
+    ...definition,
+    credentials_type: proposal.credentials_type,
+    ...(definition.type === 'bedrock' && { region: 'eu-west-1' }),
+    ...(definition.type === 'vertex' && { project: 'my-project' }),
+    ...('api_kinds' in definition && { send_prompt_cache_key: false }),
+    models: definition.models.map(({ guessed: _guessed, ...model }) => model),
+  });
 }
 
 describe('suggested credentials type', () => {
@@ -239,11 +246,17 @@ describe('suggested credentials type', () => {
     ['google-vertex-anthropic', 'service_account'],
     ['anthropic', 'x-api-key'],
     ['openai', 'api_key'],
+    ['mistral', 'api_key'],
     ['openrouter', 'api_key'],
     ['vercel', 'api_key'],
-  ])('suggests the credentials of %s', async (providerId, credentialsType) => {
-    expect((await propose(providerId)).credentials_type).toBe(credentialsType);
-  });
+  ])(
+    'suggests the credentials of %s, which its type accepts',
+    async (providerId, credentialsType) => {
+      const proposal = await propose(providerId);
+      expect(proposal.credentials_type).toBe(credentialsType);
+      expect(toValidDefinition(proposal).credentials_type).toBe(credentialsType);
+    }
+  );
 });
 
 describe('listModelsDevProvidersForPrivateProvider', () => {
@@ -255,7 +268,7 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
       { id: 'mistral', name: 'Mistral', model_count: 1 },
       { id: 'openai', name: 'OpenAI', model_count: 4 },
       { id: 'openrouter', name: 'OpenRouter', model_count: 2 },
-      { id: 'vercel', name: 'Vercel AI Gateway', model_count: 4 },
+      { id: 'vercel', name: 'Vercel AI Gateway', model_count: 2 },
       { id: 'google-vertex', name: 'Vertex', model_count: 5 },
       { id: 'google-vertex-anthropic', name: 'Vertex Anthropic', model_count: 2 },
     ]);
@@ -275,16 +288,14 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     }
   });
 
-  test('proposes Messages for Anthropic with its default base URL', async () => {
+  test('proposes an Anthropic-compatible provider with its default base URL', async () => {
     const proposal = await propose('anthropic');
 
     expect(proposal.placeholders).toEqual([]);
     expect(proposal.definition).toEqual({
+      type: 'anthropic-compatible',
       name: 'Anthropic',
       base_url: 'https://api.anthropic.com/v1',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-      reasoning_format: 'reasoning-details',
       models: [
         {
           id: 'claude-sonnet-5',
@@ -303,9 +314,10 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     const { definition } = await propose('openai');
 
     expect(definition).toMatchObject({
+      type: 'openai-compatible',
       base_url: 'https://api.openai.com/v1',
       api_kinds: ['responses', 'chat_completions'],
-      client_provider: 'openai',
+      client_api: 'responses',
       // OpenAI rejects OpenRouter's `reasoning` object on Chat Completions.
       reasoning_format: 'reasoning-content',
     });
@@ -353,50 +365,31 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
 
   test('strips a trailing slash from the models.dev API root and sets the reasoning format', async () => {
     expect((await propose('deepseek')).definition).toMatchObject({
+      type: 'openai-compatible',
       base_url: 'https://api.deepseek.com',
       api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
+      client_api: 'chat_completions',
       reasoning_format: 'reasoning-content',
     });
-    expect((await propose('openrouter')).definition).toMatchObject({
+    const openRouter = await propose('openrouter');
+    expect(openRouter.definition).toMatchObject({
+      type: 'openai-compatible',
       base_url: 'https://openrouter.ai/api/v1',
+      api_kinds: ['chat_completions'],
       reasoning_format: 'reasoning-details',
     });
+    toValidDefinition(openRouter);
   });
 
-  test('proposes Chat Completions at the default base URL for the Mistral SDK', async () => {
-    expect((await propose('mistral')).definition).toMatchObject({
+  test('proposes a Mistral provider for the Mistral SDK', async () => {
+    const proposal = await propose('mistral');
+
+    expect(proposal.definition).toEqual({
+      type: 'mistral',
+      name: 'Mistral',
       base_url: 'https://api.mistral.ai/v1',
-      api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
-      reasoning_format: 'reasoning-content',
+      models: [expect.objectContaining({ id: 'mistral-large', internal_id: 'mistral-large' })],
     });
-  });
-
-  test("gives Mistral's reasoning models its thinking format, which its other models reject", async () => {
-    const catalog = {
-      mistral: {
-        name: 'Mistral',
-        npm: '@ai-sdk/mistral',
-        models: {
-          'mistral-small-latest': { id: 'mistral-small-latest', reasoning: true },
-          'codestral-latest': { id: 'codestral-latest' },
-        },
-      },
-    };
-    const proposal = await proposeByokPrivateProviderFromModelsDev(
-      catalog,
-      'mistral',
-      noCatalogIds
-    );
-    if (!proposal) throw new Error('no proposal');
-    const { definition } = proposal;
-
-    expect(definition.reasoning_format).toBe('reasoning-content');
-    expect(modelById(definition.models, 'mistral-small-latest').reasoning_format).toBe(
-      'mistral-thinking'
-    );
-    expect(modelById(definition.models, 'codestral-latest')).not.toHaveProperty('reasoning_format');
     toValidDefinition(proposal);
   });
 
@@ -404,7 +397,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     ['azure', 'AZURE_RESOURCE_NAME'],
     ['azure-cognitive-services', 'AZURE_COGNITIVE_SERVICES_RESOURCE_NAME'],
   ])(
-    'proposes the default Azure base URL for %s, under the resource name its models use',
+    'proposes an Azure provider for %s under its resource name, without models of another SDK',
     async (providerId, resourceName) => {
       const catalog = {
         [providerId]: {
@@ -431,166 +424,127 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       if (!proposal) throw new Error('no proposal');
 
       expect(proposal.definition).toMatchObject({
+        type: 'azure',
         base_url: `https://\${${resourceName}}.openai.azure.com/openai/v1`,
         api_kinds: ['responses', 'chat_completions'],
-        client_provider: 'openai',
+        client_api: 'responses',
         reasoning_format: 'reasoning-content',
       });
+      expect(proposal.definition.models.map(model => model.id)).toEqual(['gpt-6']);
+      expect(proposal.credentials_type).toBe('api_key');
       expect(proposal.placeholders).toEqual([{ name: resourceName }]);
-      expect(toValidDefinition(proposal, { [resourceName]: 'acme' }).base_url).toBe(
+      const definition = toValidDefinition(proposal, { [resourceName]: 'acme' });
+      expect('base_url' in definition && definition.base_url).toBe(
         'https://acme.openai.azure.com/openai/v1'
       );
     }
   );
 
-  test('gives Vercel models of another SDK their own settings and ignores native gateway API roots', async () => {
-    const { definition } = await propose('vercel');
-
-    expect(definition).toMatchObject({
-      base_url: 'https://ai-gateway.vercel.sh/v1',
-      api_kinds: ['chat_completions', 'responses'],
-      client_provider: 'openrouter',
-      reasoning_format: 'reasoning-details',
-    });
-    expect(definition.models).toEqual([
-      expect.objectContaining({
-        id: 'anthropic/claude-sonnet-5',
-        base_url: 'https://ai-gateway.vercel.sh',
-        api_kinds: ['messages'],
-        client_provider: 'anthropic',
-      }),
-      expect.objectContaining({ id: 'openai/gpt-6', client_provider: 'openai' }),
-      expect.objectContaining({ id: 'xai/grok-5' }),
-      // The native gateway API root is ignored: the model is served on the provider's base URL.
-      expect.objectContaining({ id: 'google/native' }),
-    ]);
-    expect(definition.models[1]).not.toHaveProperty('base_url');
-    expect(definition.models[1]).not.toHaveProperty('api_kinds');
-    expect(definition.models[2]).not.toHaveProperty('client_provider');
-    expect(definition.models[2]).not.toHaveProperty('base_url');
-    expect(definition.models[3]).not.toHaveProperty('base_url');
-    expect(definition.models[3]).not.toHaveProperty('api_kinds');
-    toValidDefinition(await propose('vercel'));
-  });
-
-  test('proposes Amazon Bedrock endpoints per model, on the most common one', async () => {
-    const proposal = await propose('amazon-bedrock');
+  test('proposes the Vercel AI Gateway without the models of another SDK', async () => {
+    const proposal = await propose('vercel');
     const { definition } = proposal;
 
     expect(definition).toMatchObject({
-      name: 'Amazon Bedrock',
-      base_url: 'https://bedrock-mantle.${AWS_REGION}.api.aws/v1',
-      api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
-      reasoning_format: 'reasoning',
+      type: 'openai-compatible',
+      base_url: 'https://ai-gateway.vercel.sh/v1',
+      api_kinds: ['chat_completions', 'responses'],
+      client_api: 'chat_completions',
+      reasoning_format: 'reasoning-details',
     });
-    expect(proposal.placeholders).toEqual([{ name: 'AWS_REGION', default_value: 'us-east-1' }]);
-    expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
-      { id: 'zai.glm-5', internal_id: 'zai.glm-5' },
-      { id: 'qwen.qwen3-32b', internal_id: 'qwen.qwen3-32b' },
-      { id: 'deepseek.v4', internal_id: 'deepseek.v4' },
-      { id: 'global.anthropic.claude-sonnet-5', internal_id: 'global.anthropic.claude-sonnet-5' },
-      { id: 'openai.gpt-6', internal_id: 'openai.gpt-6' },
+    // The native gateway API root of a model without its own SDK is ignored: the model is served
+    // on the provider's base URL.
+    expect(definition.models.map(model => model.id)).toEqual(['xai/grok-5', 'google/native']);
+    toValidDefinition(proposal);
+  });
+
+  test('proposes Amazon Bedrock with each model on its endpoint, leaving the region to the user', async () => {
+    const proposal = await propose('amazon-bedrock');
+    const { definition } = proposal;
+
+    expect(definition).toMatchObject({ type: 'bedrock', name: 'Amazon Bedrock', region: '' });
+    expect(proposal.placeholders).toEqual([]);
+    expect(
+      definition.models.map(({ id, internal_id, endpoint }) => ({ id, internal_id, endpoint }))
+    ).toEqual([
+      { id: 'zai.glm-5', internal_id: 'zai.glm-5', endpoint: 'mantle-chat' },
+      { id: 'qwen.qwen3-32b', internal_id: 'qwen.qwen3-32b', endpoint: 'mantle-chat' },
+      { id: 'deepseek.v4', internal_id: 'deepseek.v4', endpoint: 'mantle-chat' },
+      {
+        id: 'global.anthropic.claude-sonnet-5',
+        internal_id: 'global.anthropic.claude-sonnet-5',
+        endpoint: 'runtime-anthropic',
+      },
+      { id: 'openai.gpt-6', internal_id: 'openai.gpt-6', endpoint: 'mantle-openai' },
     ]);
 
-    const claude = modelById(definition.models, 'global.anthropic.claude-sonnet-5');
-    expect(claude).toMatchObject({
-      base_url: 'https://bedrock-runtime.${AWS_REGION}.amazonaws.com/anthropic/v1',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-    });
-    expect(modelById(definition.models, 'openai.gpt-6')).toMatchObject({
-      base_url: 'https://bedrock-mantle.${AWS_REGION}.api.aws/openai/v1',
-      api_kinds: ['responses'],
-      client_provider: 'openai',
-    });
-    // Without Chat Completions, the reasoning format does nothing.
-    for (const id of ['global.anthropic.claude-sonnet-5', 'openai.gpt-6']) {
-      expect(modelById(definition.models, id)).not.toHaveProperty('reasoning_format');
-    }
-    const glm = modelById(definition.models, 'zai.glm-5');
-    expect(glm).not.toHaveProperty('base_url');
-    expect(glm).not.toHaveProperty('api_kinds');
-    expect(glm).not.toHaveProperty('client_provider');
-    expect(glm).not.toHaveProperty('reasoning_format');
-
-    const substituted = toValidDefinition(proposal);
-    expect(substituted.base_url).toBe('https://bedrock-mantle.eu-west-1.api.aws/v1');
-    expect(modelById(substituted.models, 'global.anthropic.claude-sonnet-5').base_url).toBe(
+    const saved = toValidDefinition(proposal);
+    const claude = modelById(saved.models, 'global.anthropic.claude-sonnet-5');
+    expect(getByokPrivateModelRoute(saved, claude).baseUrl).toBe(
       'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1'
     );
   });
 
-  test('proposes Google Vertex AI on its OpenAI-compatible endpoint, with Claude and Mistral overrides', async () => {
+  test('proposes Claude, Gemini, Mistral and open models in one Google Vertex AI provider', async () => {
     const proposal = await propose('google-vertex');
     const { definition } = proposal;
 
     expect(definition).toMatchObject({
+      type: 'vertex',
       name: 'Vertex',
-      base_url:
-        'https://${GOOGLE_VERTEX_ENDPOINT}/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}/endpoints/openapi',
-      api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
+      project: '',
+      location: 'global',
     });
-    expect(definition).not.toHaveProperty('request_format');
-    expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
-      { id: 'google/gemini-3-pro', internal_id: 'google/gemini-3-pro' },
-      { id: 'zai-org/glm-5-maas', internal_id: 'zai-org/glm-5-maas' },
-      { id: 'claude-sonnet-5', internal_id: 'claude-sonnet-5' },
-      { id: 'claude-sonnet-4-5-20250929', internal_id: 'claude-sonnet-4-5@20250929' },
-      { id: 'mistral-large', internal_id: 'mistral-large' },
-    ]);
-    // Claude models outnumber each OpenAI-compatible route, but the provider keeps a standard
-    // route: Gemini is the first of equally common ones; the other model overrides it.
-    expect(definition.reasoning_format).toBe('gemini-thought');
-    expect(modelById(definition.models, 'google/gemini-3-pro')).not.toHaveProperty(
-      'reasoning_format'
-    );
-    expect(modelById(definition.models, 'zai-org/glm-5-maas').reasoning_format).toBe(
-      'reasoning-content'
-    );
-    for (const id of ['google/gemini-3-pro', 'zai-org/glm-5-maas']) {
-      expect(modelById(definition.models, id)).not.toHaveProperty('request_format');
-    }
-
-    const vertexRoot =
-      'https://${GOOGLE_VERTEX_ENDPOINT}/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}';
-    for (const id of ['claude-sonnet-5', 'claude-sonnet-4-5-20250929']) {
-      expect(modelById(definition.models, id)).toMatchObject({
-        base_url: vertexRoot,
-        request_format: 'vertex-anthropic',
-        api_kinds: ['messages'],
-        client_provider: 'anthropic',
-      });
-      expect(modelById(definition.models, id)).not.toHaveProperty('reasoning_format');
-    }
-    const mistral = modelById(definition.models, 'mistral-large');
-    expect(mistral).toMatchObject({
-      base_url:
-        'https://${GOOGLE_VERTEX_MISTRAL_LOCATION}-aiplatform.googleapis.com/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_MISTRAL_LOCATION}',
-      request_format: 'vertex-mistral',
-    });
-    expect(mistral).not.toHaveProperty('reasoning_format');
-    expect(mistral).not.toHaveProperty('api_kinds');
-    expect(mistral).not.toHaveProperty('client_provider');
-
-    expect(proposal.placeholders).toEqual([
-      { name: 'GOOGLE_VERTEX_ENDPOINT', default_value: 'aiplatform.googleapis.com' },
-      { name: 'GOOGLE_VERTEX_PROJECT' },
-      { name: 'GOOGLE_VERTEX_LOCATION', default_value: 'global' },
-      { name: 'GOOGLE_VERTEX_MISTRAL_LOCATION', default_value: 'us-central1' },
+    expect(proposal.placeholders).toEqual([]);
+    expect(
+      definition.models.map(({ id, internal_id, family }) => ({ id, internal_id, family }))
+    ).toEqual([
+      // The gateway gives Gemini its publisher.
+      { id: 'gemini-3-pro', internal_id: 'gemini-3-pro', family: 'gemini' },
+      { id: 'zai-org/glm-5-maas', internal_id: 'zai-org/glm-5-maas', family: 'other' },
+      { id: 'claude-sonnet-5', internal_id: 'claude-sonnet-5', family: 'claude' },
+      {
+        id: 'claude-sonnet-4-5-20250929',
+        internal_id: 'claude-sonnet-4-5@20250929',
+        family: 'claude',
+      },
+      // Vertex AI does not serve Mistral in `global`; the form says so.
+      { id: 'mistral-large', internal_id: 'mistral-large', family: 'mistral' },
     ]);
 
-    const substituted = toValidDefinition(proposal);
-    expect(substituted.base_url).toBe(
-      'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/endpoints/openapi'
+    const saved = toValidDefinition(proposal);
+    expect(getByokPrivateModelRoute(saved, modelById(saved.models, 'gemini-3-pro'))).toMatchObject({
+      baseUrl:
+        'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/endpoints/openapi',
+      upstreamModelId: 'google/gemini-3-pro',
+    });
+    expect(
+      getByokPrivateModelRoute(saved, modelById(saved.models, 'claude-sonnet-5')).requestFormat
+    ).toBe('vertex-anthropic');
+  });
+
+  test('gives open models without a publisher the one the OpenAI-compatible endpoint needs', async () => {
+    const catalog = {
+      'google-vertex': {
+        name: 'Vertex',
+        npm: '@ai-sdk/google-vertex',
+        models: {
+          'gemma-4': { id: 'gemma-4', provider: { npm: '@ai-sdk/openai-compatible' } },
+          'xai/grok-5': { id: 'xai/grok-5', provider: { npm: '@ai-sdk/openai-compatible' } },
+        },
+      },
+    };
+    const proposal = await proposeByokPrivateProviderFromModelsDev(
+      catalog,
+      'google-vertex',
+      noCatalogIds
     );
-    expect(modelById(substituted.models, 'claude-sonnet-5').base_url).toBe(
-      'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global'
-    );
-    expect(modelById(substituted.models, 'mistral-large').base_url).toBe(
-      'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1'
-    );
+
+    expect(
+      proposal?.definition.models.map(({ internal_id, family }) => ({ internal_id, family }))
+    ).toEqual([
+      { internal_id: 'google/gemma-4', family: 'other' },
+      { internal_id: 'xai/grok-5', family: 'other-responses' },
+    ]);
   });
 
   test('proposes Claude on Vertex AI from the Claude-only models.dev provider', async () => {
@@ -598,32 +552,25 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     const { definition } = proposal;
 
     expect(definition).toMatchObject({
+      type: 'vertex',
       name: 'Vertex Anthropic',
-      base_url:
-        'https://${GOOGLE_VERTEX_ENDPOINT}/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}',
-      request_format: 'vertex-anthropic',
-      api_kinds: ['messages'],
-      client_provider: 'anthropic',
-      reasoning_format: 'reasoning-details',
+      project: '',
+      location: 'global',
     });
-    expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
-      { id: 'claude-sonnet-4-5-20250929', internal_id: 'claude-sonnet-4-5@20250929' },
-      { id: 'claude-opus-4-1-20250805', internal_id: 'claude-opus-4-1@20250805' },
+    expect(
+      definition.models.map(({ id, internal_id, family }) => ({ id, internal_id, family }))
+    ).toEqual([
+      {
+        id: 'claude-sonnet-4-5-20250929',
+        internal_id: 'claude-sonnet-4-5@20250929',
+        family: 'claude',
+      },
+      { id: 'claude-opus-4-1-20250805', internal_id: 'claude-opus-4-1@20250805', family: 'claude' },
     ]);
-    for (const model of definition.models) {
-      for (const key of ['base_url', 'request_format', 'api_kinds', 'client_provider']) {
-        expect(model).not.toHaveProperty(key);
-      }
-    }
-    expect(proposal.placeholders.map(({ name }) => name)).toEqual([
-      'GOOGLE_VERTEX_ENDPOINT',
-      'GOOGLE_VERTEX_PROJECT',
-      'GOOGLE_VERTEX_LOCATION',
-    ]);
-    expect(toValidDefinition(proposal).request_format).toBe('vertex-anthropic');
+    toValidDefinition(proposal);
   });
 
-  test('proposes a request format only for Vertex Claude and Mistral models', async () => {
+  test('sets endpoints and families only for Bedrock and Vertex AI models', async () => {
     for (const providerId of [
       'anthropic',
       'openai',
@@ -631,11 +578,10 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       'deepseek',
       'mistral',
       'vercel',
-      'amazon-bedrock',
     ]) {
-      expect(JSON.stringify((await propose(providerId)).definition)).not.toContain(
-        'request_format'
-      );
+      const json = JSON.stringify((await propose(providerId)).definition);
+      expect(json).not.toContain('"endpoint"');
+      expect(json).not.toContain('"family"');
     }
   });
 
@@ -673,14 +619,15 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, 'openai', {
       isServableCatalogModelId: servable('openai/gpt-6'),
     });
+    if (!proposal) throw new Error('no proposal');
 
-    expect(proposal?.definition.models.map(model => [model.id, model.internal_id])).toEqual([
+    expect(proposal.definition.models.map(model => [model.id, model.internal_id])).toEqual([
       ['openai/gpt-6', 'gpt-6'],
       ['gpt-6-snapshot', 'gpt-6-snapshot'],
       ['openai/gpt-6-2', 'openai/gpt-6'],
       ['other', 'other'],
     ]);
-    expect(ByokPrivateProviderDefinitionSchema.safeParse(proposal?.definition).success).toBe(true);
+    toValidDefinition(proposal);
   });
 
   test('uses a Kilo catalog id for Bedrock models by their models.dev id', async () => {
@@ -694,28 +641,24 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
 
 describe('applyModelsDevPlaceholders', () => {
   const proposal = {
-    definition: {
-      base_url: 'https://${HOST}/v1/${REGION}',
-      models: [{ id: 'a' }, { id: 'b', base_url: 'https://${REGION}.example.com/${UNSET}' }],
-    },
+    definition: { type: 'azure', base_url: 'https://${HOST}/v1/${REGION}/${UNSET}', models: [] },
   };
 
-  test('substitutes placeholders in the provider and model base URLs', () => {
+  test('substitutes placeholders in the base URL', () => {
     expect(
       applyModelsDevPlaceholders(proposal, { HOST: ' api.example.com ', REGION: 'eu', UNSET: '' })
-    ).toEqual({
-      base_url: 'https://api.example.com/v1/eu',
-      models: [{ id: 'a' }, { id: 'b', base_url: 'https://eu.example.com/${UNSET}' }],
-    });
-    expect(proposal.definition.base_url).toBe('https://${HOST}/v1/${REGION}');
+    ).toEqual({ type: 'azure', base_url: 'https://api.example.com/v1/eu/${UNSET}', models: [] });
+    expect(proposal.definition.base_url).toBe('https://${HOST}/v1/${REGION}/${UNSET}');
   });
 
-  test('ignores values for names that are not placeholders', () => {
+  test('ignores values for names that are not placeholders, and types without a base URL', () => {
     expect(
       applyModelsDevPlaceholders(
         { definition: { base_url: 'https://example.com/v1', models: [] } },
         { toString: 'x', HOST: 'y' }
       ).base_url
     ).toBe('https://example.com/v1');
+    const bedrock = { type: 'bedrock', region: '${HOST}', models: [] };
+    expect(applyModelsDevPlaceholders({ definition: bedrock }, { HOST: 'x' })).toBe(bedrock);
   });
 });

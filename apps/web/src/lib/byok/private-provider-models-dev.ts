@@ -2,26 +2,18 @@ import {
   BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH,
   BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH,
   BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH,
+  ByokPrivateBedrockEndpointSchema,
+  ByokPrivateModelBaseSchema,
   ByokPrivateModelIdSchema,
-  ByokPrivateModelSchema,
-  ByokPrivateProviderReasoningFormatSchema,
   VERTEX_MODEL_ID_PATTERN,
-  type ReasoningOption,
+  type ByokPrivateBedrockEndpoint,
   type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
-  type ByokPrivateProviderRequestFormat,
-  type CustomLlmApiKind,
-  type CustomLlmProvider,
+  type ByokPrivateVertexModelFamily,
+  type ReasoningOption,
 } from '@kilocode/db/schema-types';
-import {
-  AWS_BEDROCK_ENDPOINTS,
-  AwsBedrockEndpointSchema,
-  getAwsBedrockResponseTransforms,
-} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
-import {
-  GcpVertexEndpointSchema,
-  toGcpVertexOpenApiModelId,
-} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
+import { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
+import { GcpVertexEndpointSchema } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { parseAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
 import {
@@ -30,6 +22,7 @@ import {
   toRawModel,
   ModelsDevProviderSchema,
   type ModelsDevCatalog,
+  type ModelsDevModel,
   type ModelsDevProvider,
   type RawModel,
 } from '@/lib/providers/direct-byok/models-dev';
@@ -40,69 +33,51 @@ import {
 import { parseGcpVertexModelsDevModels } from '@/lib/byok/private-provider-vertex-models';
 import { MAX_LISTED_MODELS } from '@/lib/byok/private-provider-models';
 import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
-import { CLIENT_PROVIDER_OF_API_KIND, sameApiKinds } from '@/lib/byok/private-provider-form';
 import { listModelsDevPlaceholders } from '@/lib/byok/private-provider-models-dev-placeholders';
 import type {
   ByokPrivateProviderModelsDevProposal,
   ImportedByokPrivateModel,
   ImportedModelGuess,
   ModelsDevProviderSummary,
+  ProposedByokPrivateProviderDefinition,
 } from '@/lib/byok/types';
 
 const AMAZON_BEDROCK_ID = 'amazon-bedrock';
 const GOOGLE_VERTEX_ID = 'google-vertex';
 const GOOGLE_VERTEX_ANTHROPIC_ID = 'google-vertex-anthropic';
-const VERTEX_ROOT_BASE_URL =
-  'https://${GOOGLE_VERTEX_ENDPOINT}/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}';
-const VERTEX_OPENAPI_BASE_URL = `${VERTEX_ROOT_BASE_URL}/endpoints/openapi`;
-// Vertex serves Mistral only in us-central1 and europe-west4, not in `global`, so its models get
-// their own base URL on a regional host.
-const VERTEX_MISTRAL_BASE_URL =
-  'https://${GOOGLE_VERTEX_MISTRAL_LOCATION}-aiplatform.googleapis.com/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_MISTRAL_LOCATION}';
 
-type Route = {
-  base_url: string;
-  request_format: ByokPrivateProviderRequestFormat;
-  api_kinds: CustomLlmApiKind[];
-  client_provider: CustomLlmProvider;
-  reasoning_format: ByokPrivateProviderReasoningFormat;
-};
+/** A proposal's private provider settings, without its name and models. */
+type ProposedConnection = ProposedByokPrivateProviderDefinition extends infer Definition
+  ? Definition extends unknown
+    ? Omit<Definition, 'name' | 'models'>
+    : never
+  : never;
 
 type Candidate = {
   /** The model's id in its models.dev provider entry. */
   sourceId: string;
   internalId: string;
   raw: RawModel;
-  route: Route;
+  endpoint?: ByokPrivateBedrockEndpoint;
+  family?: ByokPrivateVertexModelFamily;
 };
 
-type ApiOfSdk = Pick<Route, 'api_kinds' | 'client_provider'>;
+type ApiOfSdk = Pick<
+  Extract<ProposedConnection, { type: 'openai-compatible' }>,
+  'api_kinds' | 'client_api'
+>;
 
 const CHAT_COMPLETIONS: ApiOfSdk = {
   api_kinds: ['chat_completions'],
-  client_provider: 'openrouter',
+  client_api: 'chat_completions',
 };
-const MESSAGES: ApiOfSdk = { api_kinds: ['messages'], client_provider: 'anthropic' };
 const RESPONSES: ApiOfSdk = {
   api_kinds: ['responses', 'chat_completions'],
-  client_provider: 'openai',
+  client_api: 'responses',
 };
 const VERCEL_GATEWAY: ApiOfSdk = {
   api_kinds: ['chat_completions', 'responses'],
-  client_provider: 'openrouter',
-};
-
-const VERTEX_ANTHROPIC_ROUTE: Route = {
-  base_url: VERTEX_ROOT_BASE_URL,
-  ...MESSAGES,
-  reasoning_format: 'reasoning-details',
-  request_format: 'vertex-anthropic',
-};
-const VERTEX_MISTRAL_ROUTE: Route = {
-  base_url: VERTEX_MISTRAL_BASE_URL,
-  ...CHAT_COMPLETIONS,
-  reasoning_format: 'reasoning-details',
-  request_format: 'vertex-mistral',
+  client_api: 'chat_completions',
 };
 
 /** SDKs for the native Gemini API, which the gateway cannot proxy. */
@@ -111,13 +86,9 @@ const NATIVE_GEMINI_SDKS: ReadonlySet<string> = new Set([
   '@ai-sdk/google-vertex',
 ]);
 
-/** The APIs an AI SDK package speaks; any other package is taken to speak Chat Completions. */
-function getSdkApis(npm: string | undefined): ApiOfSdk | null {
-  if (npm && NATIVE_GEMINI_SDKS.has(npm)) return null;
+/** The OpenAI-style APIs an AI SDK package speaks; any other package is taken to speak Chat Completions. */
+function getSdkApis(npm: string | undefined): ApiOfSdk {
   switch (npm) {
-    case '@ai-sdk/anthropic':
-    case '@ai-sdk/google-vertex/anthropic':
-      return MESSAGES;
     case '@ai-sdk/openai':
     case '@ai-sdk/azure':
       return RESPONSES;
@@ -145,7 +116,7 @@ const SDK_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
 
 /**
  * The default API root of Azure OpenAI's AI SDK package, under the resource name placeholder that
- * the provider's per-model API roots use too.
+ * models.dev names in the provider's environment variables.
  */
 function azureDefaultBaseUrl(provider: ModelsDevProvider) {
   const resourceName = provider.env?.find(name => name.endsWith('_RESOURCE_NAME'));
@@ -173,158 +144,88 @@ const PROVIDER_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderRea
   groq: 'reasoning',
 };
 
-/**
- * Mistral's reasoning models need its thinking transform. It turns reasoning on, which Mistral's
- * other models reject, so they and the provider default use `reasoning_content`.
- */
-function sdkReasoningFormat(
-  npm: string,
-  model: ModelsDevProvider['models'][string] | undefined
-): ByokPrivateProviderReasoningFormat | undefined {
-  if (npm === '@ai-sdk/mistral') {
-    return model?.reasoning ? 'mistral-thinking' : 'reasoning-content';
-  }
-  return SDK_REASONING_FORMATS[npm];
-}
-
 function stripTrailingSlashes(url: string) {
   return url.replace(/\/+$/, '');
 }
 
 /**
- * The route of a model served through its provider's AI SDK package, or of the provider as a
- * whole when `model` is omitted. A per-model API root counts only together with a per-model
- * package: the API root of a model that names no package of its own belongs to another protocol,
- * such as Vercel's native gateway protocol.
+ * The private provider a models.dev provider becomes, by the AI SDK package it is served through:
+ * Anthropic's and Mistral's become their own types, Azure's an Azure provider, and every other
+ * package an OpenAI-compatible one. Null for the native Gemini API, which the gateway cannot proxy.
  */
-function resolveGenericRoute(
+function resolveGenericConnection(
   providerId: string,
-  provider: ModelsDevProvider,
-  model?: ModelsDevProvider['models'][string]
-): Route | null {
-  const modelNpm = model?.provider?.npm;
-  const npm = modelNpm ?? provider.npm;
-  const apis = getSdkApis(npm);
-  if (!apis) return null;
-  const api = modelNpm ? (model.provider?.api ?? provider.api) : provider.api;
+  provider: ModelsDevProvider
+): ProposedConnection | null {
+  const { npm } = provider;
+  if (npm && NATIVE_GEMINI_SDKS.has(npm)) return null;
+  const base_url = stripTrailingSlashes(provider.api ?? sdkDefaultBaseUrl(npm, provider) ?? '');
+  switch (npm) {
+    case '@ai-sdk/anthropic':
+      return { type: 'anthropic-compatible', base_url };
+    case '@ai-sdk/mistral':
+      return { type: 'mistral', base_url };
+  }
   const reasoning_format =
-    apis.client_provider === 'anthropic'
-      ? 'reasoning-details'
-      : (npm && sdkReasoningFormat(npm, model)) ||
-        (!modelNpm || modelNpm === provider.npm
-          ? PROVIDER_REASONING_FORMATS[providerId]
-          : undefined) ||
-        'reasoning-content';
+    (npm && SDK_REASONING_FORMATS[npm]) ||
+    PROVIDER_REASONING_FORMATS[providerId] ||
+    'reasoning-content';
   return {
-    base_url: stripTrailingSlashes(api ?? sdkDefaultBaseUrl(npm, provider) ?? ''),
-    ...apis,
+    type: npm === '@ai-sdk/azure' ? 'azure' : 'openai-compatible',
+    base_url,
+    ...getSdkApis(npm),
     reasoning_format,
-    request_format: 'standard',
   };
 }
 
-function toReasoningFormat(transform: string | null): ByokPrivateProviderReasoningFormat {
-  if (transform === null) return 'reasoning-details';
-  const format = ByokPrivateProviderReasoningFormatSchema.safeParse(transform);
-  return format.success ? format.data : 'reasoning-details';
-}
-
-function routeKey(route: Route) {
-  return JSON.stringify([
-    route.base_url,
-    [...route.api_kinds].sort(),
-    route.client_provider,
-    route.reasoning_format,
-    route.request_format,
-  ]);
-}
-
-/** The route that most candidates use; the first of equally common ones. */
-function mostCommonRoute(candidates: ReadonlyArray<Candidate>): Route | null {
-  const counts = new Map<string, { route: Route; count: number }>();
-  for (const { route } of candidates) {
-    const entry = counts.get(routeKey(route)) ?? { route, count: 0 };
-    entry.count++;
-    counts.set(routeKey(route), entry);
-  }
-  let best: { route: Route; count: number } | null = null;
-  for (const entry of counts.values()) {
-    if (!best || entry.count > best.count) best = entry;
-  }
-  return best?.route ?? null;
+/**
+ * Whether a model is served like its provider. A model with its own AI SDK package or API root
+ * speaks another protocol or lives elsewhere, which one private provider cannot express.
+ */
+function isServedLikeProvider(provider: ModelsDevProvider, model: ModelsDevModel): boolean {
+  const own = model.provider;
+  if (!own?.npm) return true;
+  if (own.npm !== provider.npm) return false;
+  return !own.api || stripTrailingSlashes(own.api) === stripTrailingSlashes(provider.api ?? '');
 }
 
 function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
   return parseAwsBedrockModelsDevModels(provider).flatMap(raw => {
-    const endpoint = AwsBedrockEndpointSchema.safeParse(raw.endpoint);
-    if (!endpoint.success) return [];
-    const { api, url } = AWS_BEDROCK_ENDPOINTS[endpoint.data];
-    return [
-      {
-        sourceId: raw.id,
-        internalId: raw.id,
-        raw,
-        route: {
-          base_url: url('${AWS_REGION}'),
-          api_kinds: [api],
-          client_provider: CLIENT_PROVIDER_OF_API_KIND[api],
-          reasoning_format: toReasoningFormat(
-            getAwsBedrockResponseTransforms(endpoint.data, raw.id)
-          ),
-          request_format: 'standard',
-        },
-      },
-    ];
+    const endpoint = ByokPrivateBedrockEndpointSchema.safeParse(raw.endpoint);
+    return endpoint.success
+      ? [{ sourceId: raw.id, internalId: raw.id, raw, endpoint: endpoint.data }]
+      : [];
   });
 }
 
 /**
- * Gemini and the open models use Vertex AI's OpenAI-compatible endpoint; Claude and Mistral use
- * their `rawPredict` request formats on their own base URLs.
+ * Gemini keeps its models.dev id, which the gateway gives its publisher. The open and partner
+ * models are stored as the OpenAI-compatible endpoint names them. Claude and Mistral ids become a
+ * path segment of their `rawPredict` URLs, so they must match `VERTEX_MODEL_ID_PATTERN`.
  */
 function selectVertexCandidates(provider: ModelsDevProvider): Candidate[] {
-  return parseGcpVertexModelsDevModels(provider).flatMap(raw => {
+  return parseGcpVertexModelsDevModels(provider).flatMap((raw): Candidate[] => {
     const endpoint = GcpVertexEndpointSchema.safeParse(raw.endpoint);
     if (!endpoint.success) return [];
-    const candidate = (internalId: string, route: Route): Candidate[] => [
-      { sourceId: raw.id, internalId, raw, route },
+    const candidate = (internalId: string, family: ByokPrivateVertexModelFamily): Candidate[] => [
+      { sourceId: raw.id, internalId, raw, family },
     ];
-    const openapiRoute = (
-      apis: ApiOfSdk,
-      reasoning_format: ByokPrivateProviderReasoningFormat
-    ) => ({
-      base_url: VERTEX_OPENAPI_BASE_URL,
-      ...apis,
-      reasoning_format,
-      request_format: 'standard' as const,
-    });
     switch (endpoint.data) {
-      case 'openapi': {
-        const internalId = toGcpVertexOpenApiModelId(raw.id);
-        return candidate(
-          internalId,
-          openapiRoute(
-            CHAT_COMPLETIONS,
-            isGeminiModel(internalId) ? 'gemini-thought' : 'reasoning-content'
-          )
-        );
-      }
+      case 'openapi':
+        return isGeminiModel(raw.id)
+          ? candidate(raw.id, 'gemini')
+          : candidate(toGcpVertexOpenApiModelId(raw.id), 'other');
       case 'openapi-responses':
-        return candidate(
-          toGcpVertexOpenApiModelId(raw.id),
-          openapiRoute({ api_kinds: ['responses'], client_provider: 'openai' }, 'reasoning-details')
-        );
+        return candidate(toGcpVertexOpenApiModelId(raw.id), 'other-responses');
       case 'anthropic':
-        return VERTEX_MODEL_ID_PATTERN.test(raw.id)
-          ? candidate(raw.id, VERTEX_ANTHROPIC_ROUTE)
-          : [];
+        return VERTEX_MODEL_ID_PATTERN.test(raw.id) ? candidate(raw.id, 'claude') : [];
       case 'mistral':
-        return VERTEX_MODEL_ID_PATTERN.test(raw.id) ? candidate(raw.id, VERTEX_MISTRAL_ROUTE) : [];
+        return VERTEX_MODEL_ID_PATTERN.test(raw.id) ? candidate(raw.id, 'mistral') : [];
     }
   });
 }
 
-/** models.dev's Claude-only Vertex provider, which has no API root of its own. */
+/** models.dev's Claude-only Vertex provider. */
 function selectVertexAnthropicCandidates(provider: ModelsDevProvider): Candidate[] {
   return Object.values(provider.models).flatMap(model =>
     isUsableModelsDevModel(model) && VERTEX_MODEL_ID_PATTERN.test(model.id)
@@ -333,36 +234,46 @@ function selectVertexAnthropicCandidates(provider: ModelsDevProvider): Candidate
             sourceId: model.id,
             internalId: model.id,
             raw: toRawModel(model),
-            route: VERTEX_ANTHROPIC_ROUTE,
+            family: 'claude' as const,
           },
         ]
       : []
   );
 }
 
-function selectGenericCandidates(providerId: string, provider: ModelsDevProvider): Candidate[] {
-  return Object.values(provider.models).flatMap(model => {
-    if (!isUsableModelsDevModel(model)) return [];
-    const route = resolveGenericRoute(providerId, provider, model);
-    return route
-      ? [{ sourceId: model.id, internalId: model.id, raw: toRawModel(model), route }]
-      : [];
-  });
+function selectGenericCandidates(provider: ModelsDevProvider): Candidate[] {
+  return Object.values(provider.models).flatMap(model =>
+    isUsableModelsDevModel(model) && isServedLikeProvider(provider, model)
+      ? [{ sourceId: model.id, internalId: model.id, raw: toRawModel(model) }]
+      : []
+  );
 }
 
-/** The importable models of a models.dev provider, with the route that serves each. */
+/** The private provider settings and importable models of a models.dev provider. */
 function collectCandidates(
   providerId: string,
   provider: ModelsDevProvider
-): { route: Route; candidates: Candidate[] } | null {
-  const selected =
-    providerId === AMAZON_BEDROCK_ID
-      ? selectBedrockCandidates(provider)
-      : providerId === GOOGLE_VERTEX_ID
-        ? selectVertexCandidates(provider)
-        : providerId === GOOGLE_VERTEX_ANTHROPIC_ID
-          ? selectVertexAnthropicCandidates(provider)
-          : selectGenericCandidates(providerId, provider);
+): { connection: ProposedConnection; candidates: Candidate[] } | null {
+  let connection: ProposedConnection | null;
+  let selected: Candidate[];
+  switch (providerId) {
+    case AMAZON_BEDROCK_ID:
+      connection = { type: 'bedrock', region: '' };
+      selected = selectBedrockCandidates(provider);
+      break;
+    case GOOGLE_VERTEX_ID:
+      connection = { type: 'vertex', project: '', location: 'global' };
+      selected = selectVertexCandidates(provider);
+      break;
+    case GOOGLE_VERTEX_ANTHROPIC_ID:
+      connection = { type: 'vertex', project: '', location: 'global' };
+      selected = selectVertexAnthropicCandidates(provider);
+      break;
+    default:
+      connection = resolveGenericConnection(providerId, provider);
+      selected = connection ? selectGenericCandidates(provider) : [];
+  }
+  if (!connection) return null;
   const internalIds = new Set<string>();
   const candidates: Candidate[] = [];
   for (const candidate of selected) {
@@ -378,31 +289,27 @@ function collectCandidates(
     internalIds.add(internalId);
     candidates.push(candidate);
   }
-  if (candidates.length === 0) return null;
-  const hasOwnRoute = ![AMAZON_BEDROCK_ID, GOOGLE_VERTEX_ID, GOOGLE_VERTEX_ANTHROPIC_ID].includes(
-    providerId
-  );
-  // A rawPredict format serves one publisher's models only, so the provider prefers a standard route.
-  const route =
-    (hasOwnRoute && resolveGenericRoute(providerId, provider)) ||
-    mostCommonRoute(candidates.filter(({ route }) => route.request_format === 'standard')) ||
-    mostCommonRoute(candidates);
-  return route ? { route, candidates } : null;
+  return candidates.length > 0 ? { connection, candidates } : null;
 }
 
 /**
- * The credentials the provider's API most likely takes: AWS keys for Bedrock, a service account
- * for Vertex, and the `x-api-key` header that Anthropic's own API expects; otherwise a Bearer key.
+ * The credentials the provider's API most likely takes, one its type accepts: AWS keys for
+ * Bedrock, a service account for Vertex, and the `x-api-key` header that Anthropic's API expects;
+ * otherwise a Bearer key.
  */
 function suggestCredentialsType(
-  providerId: string,
-  provider: ModelsDevProvider
+  connection: ProposedConnection
 ): ByokPrivateProviderModelsDevProposal['credentials_type'] {
-  if (providerId === AMAZON_BEDROCK_ID) return 'aws_bedrock';
-  if (providerId === GOOGLE_VERTEX_ID || providerId === GOOGLE_VERTEX_ANTHROPIC_ID) {
-    return 'service_account';
+  switch (connection.type) {
+    case 'bedrock':
+      return 'aws_bedrock';
+    case 'vertex':
+      return 'service_account';
+    case 'anthropic-compatible':
+      return 'x-api-key';
+    default:
+      return 'api_key';
   }
-  return provider.npm === '@ai-sdk/anthropic' ? 'x-api-key' : 'api_key';
 }
 
 function parseProvider(entry: unknown): ModelsDevProvider | null {
@@ -429,32 +336,6 @@ export function listModelsDevProvidersForPrivateProvider(
     (a, b) =>
       a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.id.localeCompare(b.id)
   );
-}
-
-/** The model's own settings, where they differ from the provider's. */
-function toRouteOverrides(
-  route: Route,
-  providerRoute: Route
-): Pick<
-  ByokPrivateModel,
-  'base_url' | 'request_format' | 'api_kinds' | 'client_provider' | 'reasoning_format'
-> {
-  return {
-    ...(route.base_url !== providerRoute.base_url && { base_url: route.base_url }),
-    ...(route.request_format !== providerRoute.request_format && {
-      request_format: route.request_format,
-    }),
-    ...(!sameApiKinds(route.api_kinds, providerRoute.api_kinds) && { api_kinds: route.api_kinds }),
-    ...(route.client_provider !== providerRoute.client_provider && {
-      client_provider: route.client_provider,
-    }),
-    // Only Chat Completions on a standard request format use the reasoning format.
-    ...(route.request_format === 'standard' &&
-      route.api_kinds.includes('chat_completions') &&
-      route.reasoning_format !== providerRoute.reasoning_format && {
-        reasoning_format: route.reasoning_format,
-      }),
-  };
 }
 
 /**
@@ -512,15 +393,17 @@ function positiveLimit(value: number | undefined): number | undefined {
 function storableReasoningOptions(
   options: ReasoningOption[] | undefined
 ): Pick<ByokPrivateModel, 'reasoning_options'> | undefined {
-  const parsed = ByokPrivateModelSchema.shape.reasoning_options.safeParse(options);
+  const parsed = ByokPrivateModelBaseSchema.shape.reasoning_options.safeParse(options);
   return parsed.success && parsed.data ? { reasoning_options: parsed.data } : undefined;
 }
 
 /**
  * An initial private provider configuration from a models.dev provider, for a form to start from.
- * Base URLs may hold `${NAME}` templates (see `placeholders`) or be empty when models.dev does
- * not know the API root. Returns null for a provider that is unknown or has no importable model.
- * Nothing is stored and no credentials are used.
+ * A base URL may hold `${NAME}` templates (see `placeholders`) or be empty when models.dev does not
+ * know the API root; the Bedrock region and Google Cloud project are left for the user. Models
+ * whose own AI SDK package or API root differs from the provider's are left out. Returns null for
+ * a provider that is unknown or has no importable model. Nothing is stored and no credentials are
+ * used.
  */
 export async function proposeByokPrivateProviderFromModelsDev(
   catalog: ModelsDevCatalog,
@@ -531,7 +414,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
   const provider = parseProvider(catalog[providerId]);
   const collected = provider && collectCandidates(providerId, provider);
   if (!provider || !collected) return null;
-  const { route: providerRoute, candidates } = collected;
+  const { connection, candidates } = collected;
 
   const catalogIds = mapModelsDevModelsToCatalogIds(
     provider,
@@ -539,51 +422,45 @@ export async function proposeByokPrivateProviderFromModelsDev(
   );
   const ids = await assignPublicIds(candidates, catalogIds, options.isServableCatalogModelId);
 
-  const models = candidates.map(({ raw, internalId, route }, index): ImportedByokPrivateModel => {
-    // models.dev states an unknown limit as 0 for some models; the defaults apply instead.
-    const contextLength = positiveLimit(raw.context_length);
-    const maxCompletionTokens = positiveLimit(raw.max_completion_tokens);
-    const normalized = normalizeRawModel({
-      ...raw,
-      context_length: contextLength,
-      max_completion_tokens: maxCompletionTokens,
-    });
-    const guessed: ImportedModelGuess[] = [
-      ...(raw.name?.trim() ? [] : (['name'] as const)),
-      ...(contextLength === undefined ? (['context_length'] as const) : []),
-      ...(maxCompletionTokens === undefined ? (['max_completion_tokens'] as const) : []),
-    ];
-    const name = normalized.name.trim().slice(0, BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH);
-    return {
-      id: ids[index],
-      internal_id: internalId,
-      ...(name && { name }),
-      ...(normalized.flags && { flags: normalized.flags }),
-      context_length: normalized.context_length,
-      max_completion_tokens: normalized.max_completion_tokens,
-      ...(guessed.length > 0 && { guessed }),
-      ...(normalized.flags?.includes('reasoning') &&
-        storableReasoningOptions(normalized.reasoning_options)),
-      ...toRouteOverrides(route, providerRoute),
-    };
-  });
+  const models = candidates.map(
+    ({ raw, internalId, endpoint, family }, index): ImportedByokPrivateModel => {
+      // models.dev states an unknown limit as 0 for some models; the defaults apply instead.
+      const contextLength = positiveLimit(raw.context_length);
+      const maxCompletionTokens = positiveLimit(raw.max_completion_tokens);
+      const normalized = normalizeRawModel({
+        ...raw,
+        context_length: contextLength,
+        max_completion_tokens: maxCompletionTokens,
+      });
+      const guessed: ImportedModelGuess[] = [
+        ...(raw.name?.trim() ? [] : (['name'] as const)),
+        ...(contextLength === undefined ? (['context_length'] as const) : []),
+        ...(maxCompletionTokens === undefined ? (['max_completion_tokens'] as const) : []),
+      ];
+      const name = normalized.name.trim().slice(0, BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH);
+      return {
+        id: ids[index],
+        internal_id: internalId,
+        ...(name && { name }),
+        ...(normalized.flags && { flags: normalized.flags }),
+        context_length: normalized.context_length,
+        max_completion_tokens: normalized.max_completion_tokens,
+        ...(guessed.length > 0 && { guessed }),
+        ...(normalized.flags?.includes('reasoning') &&
+          storableReasoningOptions(normalized.reasoning_options)),
+        ...(endpoint && { endpoint }),
+        ...(family && { family }),
+      };
+    }
+  );
 
   return {
-    credentials_type: suggestCredentialsType(providerId, provider),
+    credentials_type: suggestCredentialsType(connection),
     definition: {
+      ...connection,
       name: (provider.name?.trim() || providerId).slice(0, BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
-      base_url: providerRoute.base_url,
-      ...(providerRoute.request_format !== 'standard' && {
-        request_format: providerRoute.request_format,
-      }),
-      api_kinds: providerRoute.api_kinds,
-      client_provider: providerRoute.client_provider,
-      reasoning_format: providerRoute.reasoning_format,
       models,
     },
-    placeholders: listModelsDevPlaceholders([
-      providerRoute.base_url,
-      ...models.map(model => model.base_url),
-    ]),
+    placeholders: listModelsDevPlaceholders(['base_url' in connection ? connection.base_url : '']),
   };
 }

@@ -3099,9 +3099,15 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     ]) {
       assert.equal(lookupArgs[lookupArgs.indexOf(flag) + 1], value, `the lookup passes ${flag}`);
     }
-    for (const flag of ['--config', '--tlsv1.2', '--no-location']) {
+    for (const flag of ['--tlsv1.2', '--no-location']) {
       assert.ok(lookupArgs.includes(flag), `the lookup passes ${flag}`);
     }
+    const configIndex = lookupArgs.indexOf('--config');
+    assert.deepEqual(
+      lookupArgs.slice(configIndex, configIndex + 2),
+      ['--config', '-'],
+      'curl reads its config from stdin, not a file'
+    );
     assert.equal(
       lookupArgs.some(argument => argument.includes('sts-token')),
       false,

@@ -45,6 +45,11 @@ export type ByokPrivateModelRoute = {
    * and Azure's reasoning models reject.
    */
   renameMaxTokens: boolean;
+  /**
+   * Chat Completions requests drop the reasoning a client asks for. Mistral answers it with
+   * thinking chunks that only the Mistral thinking format, which its reasoning models use, maps.
+   */
+  dropsReasoning: boolean;
   extraHeaders: Record<string, string> | undefined;
   extraBody: Record<string, unknown> | undefined;
   removeFromBody: string[] | undefined;
@@ -61,6 +66,7 @@ type RouteConnection = Pick<
   | 'responseTransforms'
   | 'sendPromptCacheKey'
   | 'renameMaxTokens'
+  | 'dropsReasoning'
 >;
 
 /** The Vertex AI API root of a project and location: `…/v1/projects/<project>/locations/<location>`. */
@@ -95,6 +101,7 @@ function getRouteConnection(
     clientApiKind: apiKind,
     sendPromptCacheKey: false,
     renameMaxTokens: false,
+    dropsReasoning: false,
     upstreamModelId: model.internal_id,
   });
   switch (definition.type) {
@@ -111,6 +118,7 @@ function getRouteConnection(
         responseTransforms: toResponseTransforms(definition.reasoning_format),
         sendPromptCacheKey: definition.send_prompt_cache_key,
         renameMaxTokens: definition.type !== 'custom',
+        dropsReasoning: false,
       };
     case 'anthropic-compatible':
       return {
@@ -119,16 +127,19 @@ function getRouteConnection(
         requestFormat: 'standard',
         responseTransforms: null,
       };
-    case 'mistral':
+    case 'mistral': {
+      // The thinking format turns reasoning on, which Mistral's other models reject.
+      const reasoning = model.flags?.includes('reasoning') === true;
       return {
         ...fixed('chat_completions'),
         baseUrl: definition.base_url,
         requestFormat: 'standard',
-        // The thinking format turns reasoning on, which Mistral's other models reject.
-        responseTransforms: model.flags?.includes('reasoning')
+        responseTransforms: reasoning
           ? ReasoningDetailsTransform.MistralThinking
           : ReasoningDetailsTransform.ReasoningContent,
+        dropsReasoning: !reasoning,
       };
+    }
     case 'bedrock': {
       const endpoint = 'endpoint' in model ? model.endpoint : 'mantle-chat';
       const { api, url } = AWS_BEDROCK_ENDPOINTS[endpoint];

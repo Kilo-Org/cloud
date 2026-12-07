@@ -330,6 +330,20 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
+  it('drops the reasoning a client asks a Mistral model without the reasoning flag for', async () => {
+    // Mistral then answers with thinking chunks that only the thinking format maps.
+    const privateProvider = mistralDefinition({
+      models: [{ id: 'small', internal_id: 'mistral-small-latest', ...MODEL_SIZE }],
+    });
+    const request = chatRequest();
+    Object.assign(request.body, { reasoning: { effort: 'high' }, reasoning_effort: 'high' });
+
+    const { body } = await transform(privateProvider, request, 'small');
+
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).not.toHaveProperty('reasoning_effort');
+  });
+
   it('maps the effort Mistral thinking defaults to through the reasoning effort map', async () => {
     const privateProvider = mistralDefinition({
       reasoning_effort_map: { high: 'medium' },

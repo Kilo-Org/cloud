@@ -237,6 +237,10 @@ function createProvider(
       if (route.renameMaxTokens && request.kind === 'chat_completions') {
         replaceMaxTokensWithMaxCompletionTokens(request.body);
       }
+      if (route.dropsReasoning && request.kind === 'chat_completions') {
+        delete request.body.reasoning;
+        delete request.body.reasoning_effort;
+      }
       const body = request.body as Record<string, unknown>;
       // So the effort map sees the effort Mistral thinking would otherwise default to.
       if (route.responseTransforms === ReasoningDetailsTransform.MistralThinking) {

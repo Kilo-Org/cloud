@@ -60,9 +60,6 @@ const pendingRead = vi.fn(async () => pending);
 const namespace = {
   idFromName: vi.fn((id: string) => id),
   get: vi.fn(() => ({ getPendingInteractions: pendingRead })),
-  getByName(name: string) {
-    return this.get(this.idFromName(name));
-  },
 };
 const env = {
   HYPERDRIVE: { connectionString },

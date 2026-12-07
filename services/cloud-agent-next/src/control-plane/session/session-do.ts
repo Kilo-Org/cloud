@@ -28,6 +28,7 @@ import {
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
 import { createCloudWakeups } from './wakeups.js';
+import { nextAlarmAfterFailure } from '../alarm-failure-backoff.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
@@ -932,6 +933,8 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 }
 
 export class SandboxSessionV2 extends DurableObject<Env> {
+  /** Set by a failed alarm obligation so the next alarm backs off a due instant. */
+  private alarmObligationFailed = false;
   readonly sessionId: SessionId;
   private readonly db: DrizzleSqliteDODatabase;
   private readonly wakeups: ReturnType<typeof createCloudWakeups>;
@@ -3940,6 +3943,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    this.alarmObligationFailed = false;
     await this.enqueue(async () => {
       try {
         // The alarm can wake an evicted instance; storage is authoritative.
@@ -4043,7 +4047,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (wakeup) this.publishWakeupEnd(wakeup.id);
         });
       } finally {
-        await this.armAlarm();
+        await this.armAlarm(this.alarmObligationFailed);
       }
     });
   }
@@ -4056,6 +4060,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     try {
       await task();
     } catch (error) {
+      this.alarmObligationFailed = true;
       logger
         .withFields({
           sessionId: this.sessionId,
@@ -4071,7 +4076,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * deadline, transport recovery, the next report or callback obligation.
    * Outbox due times retry failed reporting even once no message is open.
    */
-  private async armAlarm(): Promise<void> {
+  private async armAlarm(failedObligation = false): Promise<void> {
     let statusDueAt: number | null = null;
     try {
       if (
@@ -4152,7 +4157,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     const at = Math.min(...candidates);
-    if (existing !== at) await this.ctx.storage.setAlarm(at);
+    const nextAt = nextAlarmAfterFailure(at, failedObligation);
+    if (nextAt !== null && existing !== nextAt) await this.ctx.storage.setAlarm(nextAt);
     if (
       (statusDueAt !== null && statusDueAt <= Date.now()) ||
       (harnessDueAt !== null && harnessDueAt <= Date.now())

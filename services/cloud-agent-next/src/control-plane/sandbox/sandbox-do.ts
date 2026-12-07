@@ -69,6 +69,7 @@ import {
   commitReadTimeoutSubtypeEnabled,
 } from '../../shared/runtime-environment.js';
 import { z } from 'zod';
+import { nextAlarmAfterFailure } from '../alarm-failure-backoff.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -1110,6 +1111,8 @@ type RouteRenewal =
 
 export class SandboxControlV2 extends DurableObject<Env> {
   readonly sandboxId: string;
+  /** Set by a failed alarm obligation so the next alarm backs off a due instant. */
+  private alarmObligationFailed = false;
   private readonly db: ReturnType<typeof drizzle>;
   private readonly initialized: Promise<void>;
   private readonly workspaceArtifacts: WorkspaceArtifactIndex;
@@ -3464,6 +3467,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    this.alarmObligationFailed = false;
     try {
       await this.runAlarmObligation('reconcile-provider-launch', () =>
         this.reconcileProviderLaunch()
@@ -3533,15 +3537,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
             return;
           }
           let restoreFailed = false;
-          await this.runAlarmObligation('workspace-restore-deadline', async () => {
+          let restoreCheckFailed = false;
+          try {
             if (
               state.kind === 'starting' &&
               state.firstConnectDeadlineAt !== null &&
               Date.now() >= state.firstConnectDeadlineAt
             )
               restoreFailed = await this.failPendingWorkspaceRestore(state, 'transient');
-          });
-          if (restoreFailed) return;
+          } catch (error) {
+            restoreCheckFailed = true;
+            this.alarmObligationFailed = true;
+            this.logAlarmObligationFailure('workspace-restore-deadline', error);
+          }
+          // A failed restore check must not let the generic tick stop the allocation.
+          if (restoreFailed || restoreCheckFailed) return;
           await this.runAlarmObligation('allocation-tick', async () => {
             await this.applyEvent({
               type: 'tick',
@@ -3552,7 +3562,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.launchReadyRuntimeRefresh(await this.readAllocation());
           });
         } finally {
-          await this.armAlarm(await this.readAllocation());
+          await this.armAlarm(await this.readAllocation(), this.alarmObligationFailed);
         }
       });
     } finally {
@@ -3575,7 +3585,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 error: error instanceof Error ? error.name : 'unknown',
               });
             })
-            .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
+            .finally(() =>
+              this.enqueue(async () =>
+                this.armAlarm(await this.readAllocation(), this.alarmObligationFailed)
+              )
+            )
         );
       }
     }
@@ -3589,6 +3603,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     try {
       await task();
     } catch (error) {
+      this.alarmObligationFailed = true;
       this.logAlarmObligationFailure(name, error);
     }
   }
@@ -9380,8 +9395,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async scheduleWorkspaceArtifactOrphanSweep(): Promise<void> {
-    // The alarm instant already includes the orphan sweep deadline; arming
-    // through the single owner keeps every pending candidate visible.
+    // An upload must not push an earlier pending sweep alarm later.
+    const sweepAt = this.nextWorkspaceArtifactOrphanSweepAt();
+    const existing = await this.ctx.storage.getAlarm();
+    if (sweepAt !== null && existing !== null && existing <= sweepAt) return;
     await this.armAlarm(await this.readAllocation());
   }
 
@@ -9523,8 +9540,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return candidates.length === 0 ? null : Math.min(...candidates);
   }
 
-  private async armAlarm(state: AllocationState): Promise<void> {
-    const at = await this.alarmInstant(state);
+  private async armAlarm(
+    state: AllocationState,
+    failedObligation = false
+  ): Promise<void> {
+    const at = nextAlarmAfterFailure(await this.alarmInstant(state), failedObligation);
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Write only when the instant
     // changes; `getAlarm` is null inside the handler, so its re-arm still runs.

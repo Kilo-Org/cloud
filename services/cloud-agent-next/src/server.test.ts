@@ -189,7 +189,6 @@ type MockEnv = {
   STREAM_TICKET_NONCE_DO: {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
-    getByName: (name: string) => { consume: () => Promise<boolean> };
   };
   SANDBOX_CONTROL: {
     getByName: ReturnType<typeof vi.fn>;
@@ -197,7 +196,6 @@ type MockEnv = {
   SANDBOX_SESSION: {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
-    getByName: ReturnType<typeof vi.fn>;
   };
   INTERNAL_CREDENTIAL_ACCEPT?: Env['INTERNAL_CREDENTIAL_ACCEPT'];
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
@@ -225,9 +223,6 @@ function createEnv(): MockEnv {
     STREAM_TICKET_NONCE_DO: {
       idFromName: vi.fn(),
       get: vi.fn(),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
     SANDBOX_CONTROL: {
       getByName: vi.fn(),
@@ -237,9 +232,6 @@ function createEnv(): MockEnv {
       get: vi.fn(() => ({
         isRuntimeAuthorizationRecoveryInProgress: vi.fn().mockResolvedValue(false),
       })),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   };
 }

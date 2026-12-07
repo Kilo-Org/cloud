@@ -118,9 +118,6 @@ async function env(overrides: Partial<Env> = {}) {
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => name),
       get: vi.fn(() => ({ getSessionMessagesPage: pageStub, getSessionToolPartDetail: pageStub })),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
     ...overrides,
   } as unknown as Env;

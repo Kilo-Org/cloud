@@ -38,9 +38,6 @@ it('advances eight failing expired leases so the ninth hosted delete completes a
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
   vi.mocked(getPgDb).mockReturnValue(db);
@@ -153,9 +150,6 @@ it('resumes an abandoned managed reservation from its exact receipt and never er
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
   try {
@@ -238,9 +232,6 @@ it('foreground replay claims the original expired hosted journal without generic
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
       get: () => ({ deletePersonalSessionIfCurrent }),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
   try {

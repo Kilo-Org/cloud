@@ -583,13 +583,7 @@ function reconcileRetryContext(deleteHostedWorkspaceSession: Mock, deleteSession
     request: { headers: new Headers() } as unknown as Request,
     env: {
       SESSION_INGEST: { deleteHostedWorkspaceSession },
-      SANDBOX_SESSION: {
-        idFromName: (name: string) => name,
-        get: () => ({ deleteSession }),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
+      SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => ({ deleteSession }) },
     },
   } as unknown as TRPCContext;
 }
@@ -754,9 +748,6 @@ function liveDeleteContext(
       SANDBOX_SESSION: {
         idFromName: (name: string) => name,
         get: () => ({ deleteSession, ...scoped }),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
       },
     },
   } as unknown as TRPCContext;

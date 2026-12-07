@@ -11,5 +11,7 @@ export function getWorkspaceStub(
   ownerId: string,
   workspaceSessionId: string
 ): WorkspaceStub {
-  return env.CLOUD_AGENT_WORKSPACE.getByName(sessionDoName(ownerId, workspaceSessionId));
+  return env.CLOUD_AGENT_WORKSPACE.get(
+    env.CLOUD_AGENT_WORKSPACE.idFromName(sessionDoName(ownerId, workspaceSessionId))
+  );
 }

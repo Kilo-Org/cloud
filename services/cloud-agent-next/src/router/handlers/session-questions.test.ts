@@ -51,9 +51,6 @@ function setup(scoped = false) {
   const sandboxSessions = {
     idFromName: vi.fn((name: string) => name),
     get: vi.fn(() => stub),
-    getByName(name: string) {
-      return this.get(this.idFromName(name));
-    },
   };
   const context = {
     ...(scoped
@@ -64,9 +61,6 @@ function setup(scoped = false) {
       HYPERDRIVE: { connectionString: 'postgresql://handler-test' },
       CLOUD_AGENT_SESSION: { idFromName: vi.fn(), get: vi.fn() },
       SANDBOX_SESSION: sandboxSessions,
-    },
-    getByName(name: string) {
-      return this.get(this.idFromName(name));
     },
   } as unknown as TRPCContext;
   return { stub, sandboxSessions, caller: router.createCaller(context) };
@@ -197,9 +191,6 @@ describe('answerQuestion', () => {
         CLOUD_AGENT_SESSION: { idFromName: vi.fn(), get: vi.fn() },
         SANDBOX_SESSION: sandboxSessions,
       },
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     } as unknown as TRPCContext;
     const caller = router.createCaller(context);
 
@@ -230,9 +221,6 @@ describe('answerQuestion', () => {
     const sandboxSessions = {
       idFromName: vi.fn((name: string) => name),
       get: vi.fn(() => ({ answer })),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     };
     const context = {
       userId: 'user_owner',
@@ -241,9 +229,6 @@ describe('answerQuestion', () => {
       env: {
         CLOUD_AGENT_SESSION: { idFromName: vi.fn(), get: vi.fn() },
         SANDBOX_SESSION: sandboxSessions,
-      },
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
       },
     } as unknown as TRPCContext;
     const caller = router.createCaller(context);

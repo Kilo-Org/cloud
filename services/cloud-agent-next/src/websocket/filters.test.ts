@@ -59,10 +59,12 @@ describe('WebSocket Filters', () => {
     });
 
     it('should parse executionIds as comma-separated list', () => {
-      const url = new URL('https://example.com/stream?executionIds=exc_1,exc_2,exc_3');
+      const url = new URL(
+        'https://example.com/stream?executionIds=exc_1,msg_abc123,exc_2'
+      );
       const filters = parseStreamFilters(url, sessionId);
 
-      expect(filters.executionIds).toEqual(['exc_1', 'exc_2', 'exc_3']);
+      expect(filters.executionIds).toEqual(['exc_1', 'msg_abc123', 'exc_2']);
     });
 
     it('should parse eventTypes as comma-separated list', () => {
@@ -88,6 +90,18 @@ describe('WebSocket Filters', () => {
       );
 
       expect(() => parseStreamFilters(url, sessionId)).toThrow(InvalidStreamFiltersError);
+    });
+
+    it('accepts the wire-only stream event types', () => {
+      const url = new URL(
+        'https://example.com/stream?eventTypes=connected,bootstrap.complete,cloud.sandbox.status'
+      );
+
+      expect(parseStreamFilters(url, sessionId).eventTypes).toEqual([
+        'connected',
+        'bootstrap.complete',
+        'cloud.sandbox.status',
+      ]);
     });
 
     it('rejects an unknown event type', () => {

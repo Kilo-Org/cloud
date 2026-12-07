@@ -59,13 +59,7 @@ function setup(
   } = {}
 ) {
   const sessionStub = { getMetadata: vi.fn().mockResolvedValue(metadata) };
-  const session = {
-    idFromName: vi.fn(name => name),
-    get: vi.fn(() => sessionStub),
-    getByName(name: string) {
-      return this.get(this.idFromName(name));
-    },
-  };
+  const session = { idFromName: vi.fn(name => name), get: vi.fn(() => sessionStub) };
   const controlStub = {
     listWorkspaceArtifacts: vi.fn().mockResolvedValue(list),
     getWorkspaceArtifact: vi.fn().mockResolvedValue({

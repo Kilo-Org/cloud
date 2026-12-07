@@ -44,6 +44,9 @@ export const STREAM_EVENT_TYPES = [
   'cloud.message.completed', // accepted user message completed execution
   'cloud.message.failed', // user message delivery failed or was canceled
   'wrapper_event_truncated', // internal size-safety signal (not persisted or broadcast)
+  'connected', // synthetic connect snapshot emitted by /stream
+  'bootstrap.complete', // synthetic negotiated-bootstrap terminator
+  'cloud.sandbox.status', // status subscription frames (sandboxStatus=true)
 ] as const;
 
 /** Types of events that can flow through the streaming system. */
@@ -52,8 +55,14 @@ export type StreamEventType = (typeof STREAM_EVENT_TYPES)[number];
 /** Upper bound on each /stream list filter after de-duplication. */
 export const MAX_STREAM_FILTER_VALUES = 32;
 
-/** Upper bound on one execution ID filter value (`exc_` plus a ULID). */
+/** Upper bound on one execution ID filter value (prefix plus a ULID). */
 export const MAX_EXECUTION_ID_LENGTH = 64;
+
+/**
+ * Execution IDs a /stream client may filter on. `exc_` is the execution
+ * namespace; `msg_` is the service-issued message ID used as an execution ID.
+ */
+export type StreamExecutionId = ExecutionId | `msg_${string}`;
 
 /**
  * Event envelope sent to clients connected to the /stream endpoint.
@@ -117,7 +126,7 @@ export type StreamFilters = {
   fromId?: EventId;
   afterCursor?: number;
   /** Only return events for these execution IDs */
-  executionIds?: ExecutionId[];
+  executionIds?: StreamExecutionId[];
   /** Only return events of these types */
   eventTypes?: StreamEventType[];
   /** Only return events at or after this timestamp (Unix ms, inclusive) */
@@ -135,7 +144,7 @@ export type ParsedStreamParams = {
   sessionId: SessionId;
   fromId?: EventId;
   afterCursor?: number;
-  executionIds?: ExecutionId[];
+  executionIds?: StreamExecutionId[];
   eventTypes?: StreamEventType[];
   startTime?: number;
   endTime?: number;

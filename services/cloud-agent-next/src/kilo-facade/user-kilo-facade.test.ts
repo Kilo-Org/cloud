@@ -126,9 +126,6 @@ function envStub(stop?: SandboxSessionV2['stop']): Env {
     SANDBOX_SESSION: {
       idFromName: vi.fn(() => 'sandbox-session-do-id'),
       get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1'), stop })),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
 }
@@ -2458,13 +2455,7 @@ describe('handleKiloFacadeRequest', () => {
 describe('UserKiloFacade producer messages', () => {
   it('emits a native-shaped global connection event in the public virtual-server directory', async () => {
     const env = {
-      SANDBOX_SESSION: {
-        idFromName: vi.fn(),
-        get: vi.fn(),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
+      SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn() },
     } as unknown as Env;
     const facade = new UserKiloFacade({} as DurableObjectState, env);
     const response = facade.openPublicGlobalEventStream();
@@ -2488,13 +2479,7 @@ describe('UserKiloFacade producer messages', () => {
   it('uses comment frames for public keepalives rather than undeclared heartbeat events', async () => {
     vi.useFakeTimers();
     const env = {
-      SANDBOX_SESSION: {
-        idFromName: vi.fn(),
-        get: vi.fn(),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
+      SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn() },
     } as unknown as Env;
     const facade = new UserKiloFacade({} as DurableObjectState, env);
     const body = facade.openPublicSessionEventStream(kiloSessionId).body;
@@ -2514,13 +2499,7 @@ describe('UserKiloFacade producer messages', () => {
 
   it('emits a native-shaped scoped connection event while no producer is live', async () => {
     const env = {
-      SANDBOX_SESSION: {
-        idFromName: vi.fn(),
-        get: vi.fn(),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
+      SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn() },
     } as unknown as Env;
     const facade = new UserKiloFacade({} as DurableObjectState, env);
     const response = facade.openPublicSessionEventStream(kiloSessionId);
@@ -2546,13 +2525,7 @@ describe('UserKiloFacade producer messages', () => {
 
   it('fans Cloud Agent extension events out before a native wrapper producer is live', async () => {
     const env = {
-      SANDBOX_SESSION: {
-        idFromName: vi.fn(),
-        get: vi.fn(),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
+      SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn() },
     } as unknown as Env;
     const facade = new UserKiloFacade({} as DurableObjectState, env);
     const globalBody = facade.openPublicGlobalEventStream().body;
@@ -2593,13 +2566,7 @@ describe('UserKiloFacade producer messages', () => {
     const resolveCloudAgentRootSessionForKiloSession = vi.fn(async () => null);
     const env = {
       SESSION_INGEST: { resolveCloudAgentRootSessionForKiloSession },
-      SANDBOX_SESSION: {
-        idFromName: vi.fn(),
-        get: vi.fn(),
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
+      SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn() },
     } as unknown as Env;
     const facade = new UserKiloFacade({} as DurableObjectState, env);
     const body = facade.openPublicGlobalEventStream().body;

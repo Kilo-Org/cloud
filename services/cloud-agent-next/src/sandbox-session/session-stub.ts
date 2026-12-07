@@ -13,5 +13,6 @@ export function getSandboxSessionStub(
   options?: DurableObjectNamespaceGetDurableObjectOptions
 ): SessionStub {
   assertControlSessionId(sessionId);
-  return env.SANDBOX_SESSION.getByName(sessionDoName(ownerId, sessionId), options);
+  const id = env.SANDBOX_SESSION.idFromName(sessionDoName(ownerId, sessionId));
+  return options ? env.SANDBOX_SESSION.get(id, options) : env.SANDBOX_SESSION.get(id);
 }

@@ -40,5 +40,7 @@ export async function consumeStreamTicketNonce(
   nonce: string,
   expiresAtMs: number
 ): Promise<boolean> {
-  return env.STREAM_TICKET_NONCE_DO.getByName(nonce).consume(expiresAtMs);
+  const doId = env.STREAM_TICKET_NONCE_DO.idFromName(nonce);
+  const stub = env.STREAM_TICKET_NONCE_DO.get(doId);
+  return stub.consume(expiresAtMs);
 }

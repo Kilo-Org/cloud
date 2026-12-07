@@ -215,12 +215,12 @@ export class AwsStackProxy extends DurableObject<Env> {
       snapshotAt,
       acknowledged: false,
     } satisfies Link);
-    this.send(socket, {
+    const sent = this.send(socket, {
       type: 'snapshot',
       grants: [...(await this.loadGrants()).values()],
       freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
     });
-    await this.ctx.storage.put(KEYS.freshSentAt, snapshotAt);
+    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, snapshotAt);
   }
 
   private async heartbeat(socket: WebSocket, link: Extract<Link, { phase: 'ready' }>) {
@@ -236,8 +236,11 @@ export class AwsStackProxy extends DurableObject<Env> {
         .map(([key]) => key);
       if (settled.length) await this.ctx.storage.delete(settled);
     }
-    this.send(socket, { type: 'renew', freshForMs: AWS_STACK_PROXY_FRESHNESS_MS });
-    await this.ctx.storage.put(KEYS.freshSentAt, Date.now());
+    const sent = this.send(socket, {
+      type: 'renew',
+      freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
+    });
+    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, Date.now());
   }
 
   /** The proxy names a sandbox and allocation; only a matching grant row authorizes the request. */

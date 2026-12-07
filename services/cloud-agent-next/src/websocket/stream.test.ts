@@ -466,6 +466,24 @@ describe('stream handler handleStreamRequest', () => {
     expect(serverWs.sentMessages).toEqual([]);
   });
 
+  it('rethrows a transient handshake failure after closing the server socket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const transient = Object.assign(new Error('Durable Object reset'), { retryable: true });
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveCloudStatus: async () => {
+        throw transient;
+      },
+    });
+
+    await expect(
+      handler.handleStreamRequest(
+        new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+      )
+    ).rejects.toBe(transient);
+    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+  });
+
   it('closes the server socket and answers 500 when a snapshot fails mid-handshake', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);

@@ -22,15 +22,7 @@ function setup(...reads: Array<() => Promise<null>>) {
   const stubs = reads.map(getMetadata => ({ getMetadata: vi.fn(getMetadata) }));
   const get = vi.fn();
   for (const stub of stubs) get.mockReturnValueOnce(stub);
-  const env = {
-    SANDBOX_SESSION: {
-      idFromName,
-      get,
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
-    },
-  } as unknown as SessionStubEnv;
+  const env = { SANDBOX_SESSION: { idFromName, get } } as unknown as SessionStubEnv;
   const read = (budget = createDOReplayBudget()) =>
     readSessionDO(
       env,

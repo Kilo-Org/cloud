@@ -17,9 +17,6 @@ function fixture() {
     SANDBOX_SESSION: {
       idFromName: vi.fn(),
       get: vi.fn(() => ({ getSessionMessagesPage })),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
   return {

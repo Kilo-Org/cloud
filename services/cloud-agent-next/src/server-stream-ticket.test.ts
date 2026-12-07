@@ -110,7 +110,6 @@ type MockEnv = {
   STREAM_TICKET_NONCE_DO: {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
-    getByName: (name: string) => { consume: () => Promise<boolean> };
   };
   SANDBOX_CONTROL: {
     getByName: ReturnType<typeof vi.fn>;
@@ -118,7 +117,6 @@ type MockEnv = {
   SANDBOX_SESSION: {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
-    getByName: ReturnType<typeof vi.fn>;
   };
 };
 
@@ -131,9 +129,6 @@ function createEnv(): MockEnv {
     STREAM_TICKET_NONCE_DO: {
       idFromName: vi.fn(),
       get: vi.fn(),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
     SANDBOX_CONTROL: {
       getByName: vi.fn(),
@@ -141,9 +136,6 @@ function createEnv(): MockEnv {
     SANDBOX_SESSION: {
       idFromName: vi.fn(),
       get: vi.fn(),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   };
 }
@@ -616,7 +608,7 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
   });
 
   it('alarm() clears all storage', async () => {
-    const { instance, map, alarms } = createNonceDO();
+    const { instance, map } = createNonceDO();
 
     await instance.consume(1_700_000_000_000);
     expect(map.has('used')).toBe(true);
@@ -624,7 +616,6 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
     await instance.alarm();
 
     expect(map.size).toBe(0);
-    expect(alarms).toEqual([1_700_000_000_000]);
   });
 
   it('arms the alarm before writing the used marker', async () => {

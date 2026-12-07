@@ -162,9 +162,6 @@ function fixture(options: { name?: string } = {}): Fixture {
         exportWorkspaceAuthoritySeed: exportSeed,
         getMetadata: () => getMetadata(name.slice(name.lastIndexOf(':') + 1)),
       }),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
   const ctx = {

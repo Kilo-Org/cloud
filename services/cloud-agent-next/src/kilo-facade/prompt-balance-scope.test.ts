@@ -92,9 +92,6 @@ function envStub(): Env {
     SANDBOX_SESSION: {
       idFromName: vi.fn(() => 'sandbox-session-do-id'),
       get: vi.fn(),
-      getByName(name: string) {
-        return this.get(this.idFromName(name));
-      },
     },
   } as unknown as Env;
 }

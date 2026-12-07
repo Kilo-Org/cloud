@@ -162,6 +162,47 @@ describe('AWS stack proxy DO', () => {
     expect(stored.revocation).toEqual({ requestedAt: expect.any(Number) });
   });
 
+  it('rolls back a revoke when deleting the grant fails', async () => {
+    const sandbox = grant();
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    await link.prove();
+    await proxy.grant(stack, sandbox);
+
+    await runInDurableObject(proxy, instance => {
+      const storage = (
+        instance as unknown as {
+          ctx: {
+            storage: {
+              transaction: (fn: (txn: unknown) => Promise<unknown>) => Promise<unknown>;
+            };
+          };
+        }
+      ).ctx.storage;
+      const original = storage.transaction.bind(storage);
+      storage.transaction = fn =>
+        original(async txn => {
+          (txn as { delete: () => Promise<void> }).delete = async () => {
+            throw new Error('delete failed');
+          };
+          return fn(txn);
+        });
+    });
+
+    await expect(proxy.revoke(sandbox.address, sandbox.allocationId)).rejects.toThrow(
+      'delete failed'
+    );
+
+    const stored = await runInDurableObject(proxy, async (_instance, state) => ({
+      grant: await state.storage.get(`grant:${sandbox.address}`),
+      revocation: await state.storage.get(
+        `revocation:${sandbox.address}/${sandbox.allocationId}`
+      ),
+    }));
+    expect(stored.grant).toEqual(sandbox);
+    expect(stored.revocation).toBeUndefined();
+  });
+
   it('settles a pending revoke when a new link applies a snapshot without the grant', async () => {
     const sandbox = grant();
     const other = grant('10.84.1.21');

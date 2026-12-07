@@ -151,13 +151,7 @@ function setup(
     status: 'running',
   });
   const sessionStub = { getMetadata, listPreviewServices };
-  const session = {
-    idFromName: vi.fn(name => name),
-    get: vi.fn(() => sessionStub),
-    getByName(name: string) {
-      return this.get(this.idFromName(name));
-    },
-  };
+  const session = { idFromName: vi.fn(name => name), get: vi.fn(() => sessionStub) };
   const sandbox = { getByName: vi.fn(() => ({ previewTarget, previewServices })) };
   const context = {
     userId: contextUserId,

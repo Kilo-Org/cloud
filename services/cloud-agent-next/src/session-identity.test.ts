@@ -28,15 +28,7 @@ describe('session identity', () => {
       const retiredId = `${prefix}_12345678-1234-1234-1234-123456789abc`;
       const idFromName = vi.fn();
       const get = vi.fn();
-      const env = {
-        SANDBOX_SESSION: {
-          idFromName,
-          get,
-          getByName(name: string) {
-            return this.get(this.idFromName(name));
-          },
-        },
-      } as unknown as SessionStubEnv;
+      const env = { SANDBOX_SESSION: { idFromName, get } } as unknown as SessionStubEnv;
       expect(isControlSession(retiredId)).toBe(false);
       expect(sessionIdSchema.safeParse(retiredId).success).toBe(false);
       expect(SESSION_ID_RE.test(retiredId)).toBe(false);
@@ -45,15 +37,6 @@ describe('session identity', () => {
       expect(get).not.toHaveBeenCalled();
     }
   );
-
-  it('names the Session DO through getByName', () => {
-    const stub = { fetch: vi.fn() };
-    const getByName = vi.fn(() => stub);
-    const env = { SANDBOX_SESSION: { getByName } } as unknown as SessionStubEnv;
-
-    expect(getSandboxSessionStub(env, 'owner', sessionId)).toBe(stub);
-    expect(getByName).toHaveBeenCalledWith(`owner:${sessionId}`, undefined);
-  });
 
   it('preserves an owner containing colons when naming and reading the Session DO', () => {
     const name = sessionDoName('oauth/google:12345', sessionId);

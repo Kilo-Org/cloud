@@ -18,6 +18,7 @@ import type {
 import type { SessionId, EventId } from '../types/ids.js';
 import { InvalidStreamFiltersError, parseStreamFilters, matchesFilters } from './filters.js';
 import { closeWebSocketQuietly } from '../shared/websocket-close.js';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import type { EventQueries } from '../session/queries/index.js';
 import type {
   CloudStatusData,
@@ -399,6 +400,8 @@ export function createStreamHandler(
           })
           .error('Client stream handshake failed');
         closeWebSocketQuietly(server, 1011, 'Stream handshake failed');
+        // Keep the Worker's 503 mapping: the stream did not fail, the hop did.
+        if (isTransientDurableObjectFailure(error)) throw error;
         return new Response('Stream handshake failed', { status: 500 });
       }
     },

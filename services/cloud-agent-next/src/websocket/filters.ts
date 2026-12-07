@@ -10,14 +10,15 @@ import {
   MAX_EXECUTION_ID_LENGTH,
   MAX_STREAM_FILTER_VALUES,
   STREAM_EVENT_TYPES,
+  type StreamExecutionId,
   type StreamFilters,
   type StreamEventType,
   type StoredEvent,
 } from './types.js';
-import { isExecutionId, type ExecutionId, type SessionId } from '../types/ids.js';
+import type { SessionId } from '../types/ids.js';
 
 const STREAM_EVENT_TYPE_SET: ReadonlySet<string> = new Set(STREAM_EVENT_TYPES);
-const EXECUTION_ID_PATTERN = /^exc_[A-Za-z0-9_-]+$/;
+const EXECUTION_ID_PATTERN = /^(?:exc|msg)_[A-Za-z0-9_-]{1,60}$/;
 
 /** A /stream query the Worker must refuse before it accepts a WebSocket. */
 export class InvalidStreamFiltersError extends Error {
@@ -56,13 +57,12 @@ function parseStreamFilterLists(url: URL): Pick<StreamFilters, 'executionIds' | 
 
   const executionIdsParam = url.searchParams.get('executionIds');
   if (executionIdsParam) {
-    lists.executionIds = parseListFilter<ExecutionId>(
+    lists.executionIds = parseListFilter<StreamExecutionId>(
       executionIdsParam,
       'executionIds',
-      (item): item is ExecutionId =>
+      (item): item is StreamExecutionId =>
         item === item.trim() &&
         item.length <= MAX_EXECUTION_ID_LENGTH &&
-        isExecutionId(item) &&
         EXECUTION_ID_PATTERN.test(item)
     );
   }
@@ -162,7 +162,7 @@ function parseTimestamp(value: string | null): number | undefined {
  */
 export function matchesFilters(event: StoredEvent, filters: StreamFilters): boolean {
   if (filters.executionIds && filters.executionIds.length > 0) {
-    if (!filters.executionIds.includes(event.execution_id as ExecutionId)) {
+    if (!filters.executionIds.includes(event.execution_id as StreamExecutionId)) {
       return false;
     }
   }

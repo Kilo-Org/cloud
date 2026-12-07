@@ -19,15 +19,7 @@ function fixture() {
   const caller = testRouter.createCaller({
     userId: 'user-1',
     authToken: 'test-token',
-    env: {
-      SANDBOX_SESSION: {
-        idFromName: vi.fn(),
-        get,
-        getByName(name: string) {
-          return this.get(this.idFromName(name));
-        },
-      },
-    },
+    env: { SANDBOX_SESSION: { idFromName: vi.fn(), get } },
     request: new Request('https://example.com'),
   } as unknown as TRPCContext);
   return { caller, kiloRequest, get };

@@ -319,10 +319,9 @@ describe('event retention', () => {
       queries.upsert({ ...base, entityId: 'worktree-changes/1', payload: '{"revision":2}' });
 
       expect(queries.pruneBeyondRetention(2, 10)).toEqual({ deleted: 1, hasMore: false });
-      expect(queries.findByEntityPrefix('worktree-changes/').map(row => row.entity_id)).toEqual([
-        'worktree-changes/1',
-        'worktree-changes/3',
-      ]);
+      expect(queries.findByEntityId('worktree-changes/1')).not.toBeNull();
+      expect(queries.findByEntityId('worktree-changes/2')).toBeNull();
+      expect(queries.findByEntityId('worktree-changes/3')).not.toBeNull();
     });
   });
 

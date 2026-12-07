@@ -3,15 +3,20 @@ import {
   webStsDeployment,
   type WebStsDeployment,
 } from '@/lib/internal-api-auth';
-import { recordUtsSignInObservation } from '@/lib/auth/uts-account-import';
+import { persistUtsSignInProof } from '@/lib/auth/uts-account-import';
 import { lookupSso } from '@/lib/organizations/workos-authority';
-import { createOrUpdateUser } from '@/lib/user';
+import { announceWorkosSettlement, createOrUpdateUser, settleWorkosMethod } from '@/lib/user';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
+import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deliverSnapshot, pendingAuthority, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
+  organization_membership_removals,
+  organization_memberships,
+  organizations,
   passkey_credentials as passkeys,
   user_auth_provider as methods,
+  uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
 import {
@@ -27,7 +32,13 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
+import {
+  addSsoUserToOrganization,
+  lockOrganizationMembershipMutation,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
   hasPendingDeletionRequest,
   isBlockedAccount,
@@ -43,6 +54,7 @@ import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/accou
 import {
   utsAuthMethodProofSchema,
   WORKOS_PROOF_ISSUER,
+  type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
@@ -50,7 +62,7 @@ import {
   readUserAuthorityVersion,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, gt, ne, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -151,6 +163,15 @@ async function enrollMailbox(
 
 type WorkosSignIn = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
 
+type ExistingAccount = {
+  id: string;
+  google_user_email: string;
+  is_bot: boolean;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  account_deletion_requested_at: string | null;
+};
+
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
   if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
@@ -179,11 +200,10 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
   });
 }
 
-async function provisionWorkos(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
+async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   const email = getDeliveredEmailAddress(input.email);
-  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email))) return refused;
-  const proof = await workosProof(input, environment);
-  if (!proof) return refused;
+  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email)))
+    return { outcome: 'refused', reason: 'email_domain_blocked' } as const;
   const result = await createOrUpdateUser(
     {
       provider: 'workos',
@@ -205,21 +225,281 @@ async function provisionWorkos(input: WorkosSignIn, environment: WebStsDeploymen
       ssoSignup: { organizationId: input.appOrganizationId, domain: input.domain, proof },
     }
   );
-  if (result.success) return { id: result.user.id };
+  if (result.success) return { outcome: 'created', id: result.user.id } as const;
   if (result.error === 'EMAIL-ALREADY-USED') {
     const raced = await db.query.user_auth_provider.findFirst({
       where: exactProviderKey(input.provider, input.subject),
       columns: { kilo_user_id: true },
     });
-    return raced ? { id: raced.kilo_user_id } : emailInUse;
+    return raced
+      ? ({ outcome: 'linked', id: raced.kilo_user_id } as const)
+      : ({ outcome: 'email_in_use' } as const);
   }
-  return result.error === 'SIGNUP-UNAVAILABLE' ? retry : refused;
+  return result.error === 'SIGNUP-UNAVAILABLE'
+    ? retry
+    : ({ outcome: 'refused', reason: 'signup_refused' } as const);
+}
+
+type MailboxOwner =
+  | { outcome: 'none' }
+  | { outcome: 'ambiguous' }
+  | { outcome: 'owner'; account: ExistingAccount };
+
+/** The account whose primary address delivers to this mailbox, when exactly one does. */
+async function mailboxOwner(email: string): Promise<MailboxOwner> {
+  const found = await db
+    .select({
+      id: users.id,
+      google_user_email: users.google_user_email,
+      is_bot: users.is_bot,
+      blocked_at: users.blocked_at,
+      blocked_reason: users.blocked_reason,
+      account_deletion_requested_at: users.account_deletion_requested_at,
+    })
+    .from(users)
+    .where(primaryMailboxIndex(email))
+    .orderBy(users.id)
+    .limit(2);
+  if (found.length === 0) return { outcome: 'none' };
+  const [account] = found;
+  if (found.length !== 1 || getDeliveredEmailAddress(account.google_user_email) !== email)
+    return { outcome: 'ambiguous' };
+  return { outcome: 'owner', account };
+}
+
+/**
+ * Why this account must not take the live WorkOS identity, or `null` when it may.
+ */
+function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
+  if (
+    account.is_bot ||
+    account.id.startsWith('uts_') ||
+    account.id.startsWith('sales-demo-member-')
+  )
+    return 'account_ineligible';
+  if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
+  if (isBlockedAccount(account)) return 'account_blocked';
+  if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';
+  if (getLowerDomainFromEmail(account.google_user_email) !== input.domain) return 'domain_mismatch';
+  return null;
+}
+
+/** The organization refused the membership the settlement needs, so nothing may commit. */
+class WorkosMembershipMissingError extends Error {
+  constructor() {
+    super('The SSO source organization accepted no membership');
+    this.name = 'WorkosMembershipMissingError';
+  }
+}
+
+/**
+ * Settles the live WorkOS identity onto the Web account that holds it in one locked transaction:
+ * the exact WorkOS subject, or else the one account whose primary address delivers to the proven
+ * mailbox. Linking replaces the account's sign-in methods exactly as a Web SSO sign-in does, so a
+ * stale WorkOS profile id is replaced rather than refused. Every invariant is re-verified on the
+ * locked row before the first write.
+ */
+async function reconcileWorkosSignIn(
+  input: WorkosSignIn,
+  proof: UtsAuthMethodProof,
+  exactId: string | undefined
+): Promise<
+  | { outcome: 'account'; id: string }
+  | { outcome: 'refused'; reason: string }
+  | typeof retry
+  | typeof emailInUse
+> {
+  const deliveredEmail = getDeliveredEmailAddress(input.email);
+  let accountId: string;
+  if (exactId !== undefined) {
+    const existing = await db.query.kilocode_users.findFirst({
+      where: eq(users.id, exactId),
+      columns: { id: true },
+    });
+    if (!existing) return { outcome: 'refused', reason: 'account_missing' };
+    accountId = existing.id;
+  } else {
+    const owner = await mailboxOwner(deliveredEmail);
+    if (owner.outcome === 'ambiguous') return { outcome: 'refused', reason: 'account_ambiguous' };
+    if (owner.outcome === 'none') {
+      const provisioned = await provisionWorkos(input, proof);
+      if (provisioned.outcome === 'created') return { outcome: 'account', id: provisioned.id };
+      if (provisioned.outcome === 'linked')
+        return reconcileWorkosSignIn(input, proof, provisioned.id);
+      return provisioned;
+    }
+    accountId = owner.account.id;
+  }
+  // A mailbox UTS already holds for another sign-up must never be adopted by this one.
+  const reserved = await webMirrorAccountOperator()?.emailReserved(accountId, deliveredEmail);
+  if (reserved !== false)
+    return reserved ? { outcome: 'refused', reason: 'email_reserved' } : retry;
+
+  try {
+    const settled = await withWebAuthorityWriter(async tx => {
+      // Canonical order for a membership write: the membership mutation, the group-policy advisory
+      // lock and the organization row the first settings row takes a key share on, the SSO domain
+      // authority, then the account row.
+      await lockOrganizationMembershipMutation(tx, input.appOrganizationId, accountId);
+      const memberBefore = await tx.query.organization_memberships.findFirst({
+        where: and(
+          eq(organization_memberships.organization_id, input.appOrganizationId),
+          eq(organization_memberships.kilo_user_id, accountId)
+        ),
+        columns: { role: true },
+      });
+      if (!memberBefore) {
+        await lockOrganizationGroupPolicy(tx, input.appOrganizationId);
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, input.appOrganizationId))
+          .for('key share');
+      }
+      await lockSsoDomainAuthorities(tx, [input.domain]);
+      const [locked] = await tx.select().from(users).where(eq(users.id, accountId)).for('update');
+      if (!locked) return { outcome: 'refused', reason: 'account_missing' } as const;
+
+      const authority = await resolveSsoAuthorityForDomain(input.domain, tx);
+      if (
+        authority.status !== 'required' ||
+        authority.sourceOrganizationId !== input.appOrganizationId
+      )
+        return { outcome: 'refused', reason: 'sso_policy_changed' } as const;
+
+      const methodOwner = await tx.query.user_auth_provider.findFirst({
+        where: exactProviderKey('workos', input.subject),
+        columns: { kilo_user_id: true },
+      });
+      // A concurrent callback can link the exact subject after the pre-lock lookup, so the locked
+      // state decides: an already-linked account only refreshes its proof.
+      const alreadyLinked = methodOwner?.kilo_user_id === locked.id;
+      if (exactId !== undefined && !alreadyLinked)
+        return { outcome: 'refused', reason: 'workos_subject_moved' } as const;
+      if (exactId === undefined) {
+        // The mailbox still names this account, and nothing else.
+        if (getDeliveredEmailAddress(locked.google_user_email) !== deliveredEmail)
+          return { outcome: 'refused', reason: 'mailbox_changed' } as const;
+        const ambiguous = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(and(primaryMailboxIndex(deliveredEmail), ne(users.id, locked.id)))
+          .limit(1);
+        if (ambiguous.length !== 0)
+          return { outcome: 'refused', reason: 'account_ambiguous' } as const;
+        if (methodOwner && !alreadyLinked)
+          return { outcome: 'refused', reason: 'workos_subject_taken' } as const;
+      }
+
+      const identityRefusal = workosIdentityRefusal(locked, input);
+      if (identityRefusal) return { outcome: 'refused', reason: identityRefusal } as const;
+      const fence = await deletionFenceVerdict({
+        email: locked.google_user_email,
+        userId: locked.id,
+        executor: tx,
+      });
+      // A fence that cannot be evaluated is retried, never reported as a deletion.
+      if (fence === 'unavailable') return retry;
+      if (fence === 'active')
+        return { outcome: 'refused', reason: 'account_deletion_requested' } as const;
+
+      const version = await readUserAuthorityVersion(tx, locked.id);
+      if (version?.deleted) return { outcome: 'refused', reason: 'account_deleted' } as const;
+      if (version?.mailboxUnconfirmed)
+        return { outcome: 'refused', reason: 'mailbox_unconfirmed' } as const;
+      if (await pendingAuthority(tx, locked.id)) return retry;
+
+      const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
+        where: eq(uts_mailbox_proof_corrections.user_id, locked.id),
+        columns: { id: true },
+      });
+      if (correction) return { outcome: 'refused', reason: 'mailbox_proof_correction' } as const;
+      const handoff = await tx.query.uts_auth_import_handoffs.findFirst({
+        where: and(
+          eq(uts_auth_import_handoffs.user_id, locked.id),
+          eq(uts_auth_import_handoffs.cancelled, false),
+          gt(uts_auth_import_handoffs.hold_until, sql`now()`)
+        ),
+        columns: { id: true },
+      });
+      if (handoff) return retry;
+      const removal = await tx.query.organization_membership_removals.findFirst({
+        where: and(
+          eq(organization_membership_removals.organization_id, input.appOrganizationId),
+          eq(organization_membership_removals.kilo_user_id, locked.id)
+        ),
+        columns: { id: true },
+      });
+      if (removal) return { outcome: 'refused', reason: 'organization_removed' } as const;
+
+      // Every write below commits together or not at all. An already-linked account refreshes its
+      // proof instead of replacing its methods again, which would end the other callback's session.
+      const linked = alreadyLinked
+        ? undefined
+        : await settleWorkosMethod(
+            tx,
+            locked,
+            {
+              provider: 'workos',
+              provider_account_id: input.subject,
+              google_user_email: locked.google_user_email,
+              google_user_name: '',
+              google_user_image_url: '',
+              hosted_domain: input.domain,
+              display_name: null,
+            },
+            // The full mirror snapshot delivers right after this commit, so UTS retires the
+            // replaced methods after it adds the replacement instead of quarantining the account
+            // for a standalone removal that lands first.
+            { proof, retireRemovedMethods: false }
+          );
+      if (alreadyLinked)
+        await persistUtsSignInProof(
+          tx,
+          locked.id,
+          { provider: 'workos', provider_account_id: input.subject },
+          proof
+        );
+      await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
+        isNewUser: false,
+        tx,
+      });
+      const membership = await tx.query.organization_memberships.findFirst({
+        where: and(
+          eq(organization_memberships.organization_id, input.appOrganizationId),
+          eq(organization_memberships.kilo_user_id, locked.id)
+        ),
+        columns: { role: true },
+      });
+      if (!membership) throw new WorkosMembershipMissingError();
+      return { outcome: 'settled', id: locked.id, linked } as const;
+    });
+    if (settled.outcome === 'refused') return settled;
+    if (settled.outcome === 'retry') return retry;
+    if (settled.linked)
+      await announceWorkosSettlement(
+        { google_user_email: settled.linked.user.google_user_email, display_name: null },
+        settled.linked
+      );
+    return { outcome: 'account', id: settled.id };
+  } catch (error) {
+    if (error instanceof WorkosMembershipMissingError)
+      return { outcome: 'refused', reason: 'membership_missing' };
+    throw error;
+  }
 }
 
 async function resolve(
   input: UtsSignInResolveRequest,
   environment: WebStsDeployment['environment']
 ): Promise<UtsSignInResolveResponse> {
+  // The reason names no account or credential, only which check refused the copy.
+  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
+    console.warn(
+      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
+    );
+    return outcome;
+  };
   let id: string | undefined;
   if (input.provider === 'email') {
     const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
@@ -244,31 +524,17 @@ async function resolve(
     }
     id = method?.kilo_user_id;
     if (input.provider === 'workos') {
-      if (id === undefined) {
-        const provisioned = await provisionWorkos(input, environment);
-        if ('outcome' in provisioned) return provisioned;
-        id = provisioned.id;
-      } else {
-        // UTS authenticated this exact subject in its own WorkOS callback: that is its proof.
-        const proof = await workosProof(input, environment);
-        if (!proof) return refused;
-        await recordUtsSignInObservation(
-          id,
-          { provider: 'workos', provider_account_id: input.subject },
-          proof
-        );
-      }
+      // UTS authenticated this exact subject in its own WorkOS callback: that is its proof.
+      const proof = await workosProof(input, environment);
+      if (!proof) return refuse('workos_identity');
+      const settled = await reconcileWorkosSignIn(input, proof, id);
+      if (settled.outcome === 'refused') return refuse(settled.reason);
+      if (settled.outcome !== 'account') return settled;
+      id = settled.id;
     }
   }
   if (id === undefined) return missing;
   const subject = id;
-  // The reason names no account or credential, only which check refused the copy.
-  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
-    console.warn(
-      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
-    );
-    return outcome;
-  };
   // The owner's own row answers a blocked or deleted status before anything downstream: the copy
   // may refuse such an account for another reason and the SSO redirect may still be configured,
   // but neither may hide that the account is gone.
@@ -291,6 +557,9 @@ async function resolve(
   const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
+  // An undelivered session end defers the copy; the drain publishes once that effect settles.
+  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
+    return retry;
   if (source.outcome !== 'snapshot') return refuse(source.reason);
   // The authority version can mark the account deleted before its row carries the reason.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);

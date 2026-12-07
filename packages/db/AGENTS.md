@@ -171,6 +171,59 @@ A proposal to change these tables beyond that must include evidence: the
 measured row-count and byte growth, and the latency of existing reads against
 the changed table.
 
+## Enkrypt usage ledger
+
+`enkrypt_usage_v2` holds one row per Enkrypt guardrail call, several per
+request, in monthly partitions. It is the billing record of guardrail charges
+and the source of the organization request logs. It replaced `enkrypt_usage`,
+whose text and UUID identifier columns made rows 60–80% larger: 193 bytes on
+average against 108–120. Keep each row narrow: the bytes are paid on every
+call, in the table and in every index.
+
+When adding a column:
+
+- Store repeating text as a lookup id, never as text. Reuse `usage_model`,
+  `usage_project`, `usage_session`, `enkrypt_usage_decision`,
+  `enkrypt_usage_guardrail` and `enkrypt_usage_detector`, or add a lookup
+  table. That covers models, projects, sessions, providers, API kinds,
+  decisions, detector names and error categories. Bound values before they
+  reach a lookup, as the writer does for model ids.
+- Reference the organization and user by `organization_numeric_id` and
+  `user_numeric_id`, not by `organizations.id` or `kilo_user_id`.
+- Use the smallest type that fits: `smallint` for closed sets, `integer` for
+  dictionaries, `bigint` only for ids that grow with traffic, such as
+  sessions.
+- Leave out values another table already has. Anything about the inference
+  request, such as its served model, provider, cost or tokens, is one join away
+  through `microdollar_usage_id`.
+- Put per-scan diagnostics in the guardrail report, not the ledger. That
+  includes total and cached characters, verdict cache outcomes, attempts and
+  error details. The gateway archives the report in the request's AI provider
+  metadata in R2 (`lib/r2/kilo-routing-decision.ts`), where the request sheet
+  reads it.
+- Never store scanned text, prompts, responses or Enkrypt explanations. They
+  are user content; captured Enkrypt requests and responses go to the R2
+  request log (`EnkryptRequestLog`).
+- Make a column nullable when its value can be unknown or absent, and store
+  null rather than a sentinel such as `0`, an empty array or a nil UUID.
+  Readers otherwise mistake the sentinel for data.
+- Arrays are only for short lists of lookup ids, such as `fired_detector_ids`.
+  Store no JSON or text arrays.
+
+Columns are ordered widest alignment first so rows carry no padding. An added
+column always goes to the end of the physical row, whatever its position in
+`schema.ts`, so measure the row size before and after with `pg_column_size`.
+
+Add no foreign keys, and no index without a read path that needs it. Both cost
+on every insert into every partition. The writer
+(`recordEnkryptUsageLocally` in
+`packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) resolves
+all of a write's ids in one statement. A new lookup belongs in that statement,
+not in an extra round trip.
+
+A proposal to add a column must state its measured per-row bytes and why the
+value cannot live in a lookup, a joined table or the guardrail report.
+
 ## User IDs
 
 A user ID is NOT always a UUID. It is an arbitrary string that may be a UUID or

@@ -12464,6 +12464,9 @@ export type EnkryptUsage = typeof enkrypt_usage.$inferSelect;
 // `user_numeric_id` to `kilocode_users`, `requested_model_id` to `usage_model`, `project_id` to
 // `usage_project`, `session_numeric_id` to `usage_session`, `decision_id` to
 // `enkrypt_usage_decision` and `guardrail_id` to `enkrypt_usage_guardrail`.
+//
+// Before adding a column, read "Enkrypt usage ledger" in `packages/db/AGENTS.md`: no repeating
+// text, no values another table or the guardrail report already holds, and no sentinels.
 export const enkrypt_usage_v2 = pgTable(
   'enkrypt_usage_v2',
   {

@@ -104,6 +104,12 @@ function createCacheDO() {
     // The fixture supplies only the writer bindings this Durable Object uses.
     writerEnv as unknown as Env
   );
+  const runAlarm = cacheDO.alarm.bind(cacheDO);
+  // Match the Workers runtime, which clears the firing alarm before invoking alarm().
+  cacheDO.alarm = async () => {
+    storage.clearAlarmForTest();
+    await runAlarm();
+  };
   return { cacheDO, storage };
 }
 

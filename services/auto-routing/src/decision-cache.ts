@@ -133,7 +133,7 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
 
   private async scheduleAlarm(time: number): Promise<void> {
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm <= Date.now() || time < alarm) {
+    if (alarm === null || time < alarm) {
       await this.ctx.storage.setAlarm(time);
     }
   }
@@ -185,11 +185,9 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       if (nextAttemptAt !== null) nextAlarm = Math.min(nextAlarm, nextAttemptAt);
     }
     if (!Number.isFinite(nextAlarm)) return;
-    // attemptUsage() awaits external I/O, so a concurrent write may have armed a future run;
-    // ignore any already-due timestamp (<= now) from the alarm currently firing in unit mocks.
-    const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || currentAlarm <= now || nextAlarm < currentAlarm)
-      await this.ctx.storage.setAlarm(nextAlarm);
+    // attemptUsage() awaits external I/O, so a concurrent write may have armed an earlier run
+    // (including one that already became due while awaiting); never overwrite it.
+    await this.scheduleAlarm(nextAlarm);
   }
 }
 

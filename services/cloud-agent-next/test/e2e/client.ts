@@ -67,12 +67,9 @@ export type DriverConfig = {
   workerUrl: string;
   expectControlPlane?: boolean;
   user: DriverUser;
-  /** Local profile only: mints JWTs. Deployed profile uses `bearerToken`. */
+  /** Local minting only; the deployed driver uses a control-token provider. */
   nextAuthSecret?: string;
-  /**
-   * Deployed profile: the source personal API token. Used verbatim only when
-   * `getBearerToken` is absent. Takes precedence over `nextAuthSecret` minting.
-   */
+  /** A pre-minted bearer for standalone drivers without a control-token provider. */
   bearerToken?: string;
   /**
    * Deployed profile: resolves the bearer for each tRPC call. The control token
@@ -1380,7 +1377,10 @@ export function openStream(
   function openSocket(ticket: string): void {
     const generation = ++currentGeneration;
     const target = buildUrl(ticket);
-    const ws = new WebSocket(target, { headers: workerAccessHeaders(target) });
+    const ws = new WebSocket(target, {
+      headers: workerAccessHeaders(target),
+      followRedirects: false,
+    });
     currentWs = ws;
     let opened = false;
 

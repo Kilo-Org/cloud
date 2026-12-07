@@ -2887,7 +2887,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<CloudWakeupReply> {
     await this.initialized;
     const command = cloudWakeupCommandSchema.parse(input);
-    return this.enqueue(async () => {
+    return this.enqueue('changeWakeup', async () => {
       if (this.registration === null || (scope && !this.runtimeProxyScopeMatches(scope))) {
         logControlDiagnostic('cloud_wakeup_rejected', {
           sessionId: this.sessionId,

@@ -412,7 +412,10 @@ export async function fetchCatalogCall(options: {
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
-  const postInput = row.kind === 'mutation' || path === 'organizations.requestLogs.list';
+  const postInput =
+    row.kind === 'mutation' ||
+    path === 'organizations.requestLogs.list' ||
+    path === 'requestLogs.list';
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
   if (!postInput && sendInput) {
     url.searchParams.set('input', JSON.stringify(input));

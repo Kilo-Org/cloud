@@ -23,6 +23,7 @@ import {
   insertDeviceSession,
   insertGatePass,
   sqlStateOf,
+  waitForLockWaiters,
 } from './harness';
 
 /**
@@ -697,20 +698,22 @@ async function enterWrongCodes(sessionHash: Buffer, clientIp: string, count: num
 
 function exchangeInput(
   code: string,
-  overrides: Partial<DeviceExchangeInput> = {}
+  overrides: Partial<NonNullable<DeviceExchangeInput['firstParty']>> = {}
 ): DeviceExchangeInput {
   return {
     environment,
     deviceCodeHash: sha256(code),
     clientId: 'kilo-cli',
-    clientClass: 'desktop',
-    proof: { jkt: randomBytes(32), jti: randomUUID() },
-    grantId: randomUUID(),
+    firstParty: {
+      clientClass: 'desktop',
+      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      grantId: randomUUID(),
+      device,
+      ...overrides,
+    },
     refreshTokenHash: sha256(token()),
-    device,
     scopes: null,
     resources: null,
-    ...overrides,
   };
 }
 
@@ -861,6 +864,71 @@ describe('device grant', () => {
     );
     expect(networks).toEqual({ v4: '192.0.2.0/24', v6: '2001:db8:1::/48', none: null });
   });
+
+  it.each(['account', 'network'] as const)(
+    'admits exactly one concurrent wrong lookup for the last %s attempt',
+    async limit => {
+      const { userCodeHash } = await deviceCode();
+      const account = await insertAccount(owner);
+      const first = await browserSession(account);
+      const second = await browserSession(
+        limit === 'account' ? account : await insertAccount(owner)
+      );
+      const host = ownNetwork();
+      const clientIp = limit === 'account' ? null : host(1);
+      const counter =
+        limit === 'account'
+          ? { table: 'account_user_code_failures', key: 'account_id', id: account, max: 10 }
+          : {
+              table: 'network_user_code_failures',
+              key: 'client_network',
+              id: host(0) + '/24',
+              max: 30,
+            };
+      await owner.query(
+        `INSERT INTO uts.${counter.table} (${counter.key}, failures, window_started_at) VALUES ($1, $2, now())`,
+        [counter.id, counter.max - 1]
+      );
+      expect(
+        (await signIn.readDeviceCode({ userCodeHash, sessionTokenHash: first.hash, clientIp }))
+          .outcome
+      ).toBe('pending');
+
+      const blocker = await db.connectAsOwner();
+      const {
+        rows: [{ pid }],
+      } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const connections = await Promise.all([db.connect('uts_app_a'), db.connect('uts_app_a')]);
+      await blocker.query('BEGIN');
+      await blocker.query(
+        `SELECT failures FROM uts.${counter.table} WHERE ${counter.key} = $1 FOR UPDATE`,
+        [counter.id]
+      );
+      const guesses = Promise.all(
+        connections.map((connection, index) =>
+          identityStoreSignIn(new IdentityStore(connection)).readDeviceCode({
+            userCodeHash: randomBytes(32),
+            sessionTokenHash: index === 0 ? first.hash : second.hash,
+            clientIp,
+          })
+        )
+      );
+      try {
+        await waitForLockWaiters(owner, pid, 2);
+      } finally {
+        await blocker.query('ROLLBACK');
+      }
+      expect((await guesses).map(result => result.outcome).sort()).toEqual([
+        'too_many_attempts',
+        'unknown_code',
+      ]);
+      const { rows } = await owner.query(
+        `SELECT failures FROM uts.${counter.table} WHERE ${counter.key} = $1`,
+        [counter.id]
+      );
+      expect(rows).toEqual([{ failures: counter.max }]);
+    }
+  );
 
   it('answers pending, then slow_down for a poll inside the interval, which grows by 5 seconds', async () => {
     const { code } = await deviceCode();

@@ -207,6 +207,10 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `on` admits third-party device-code grants; absent keeps them refused. */
+  UTS_THIRD_PARTY_DEVICE_GRANTS?: string;
+  /** `on` offers an organization choice on third-party consent; absent keeps the picker off. */
+  UTS_THIRD_PARTY_CONSENT_ORG_PICKER?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;

@@ -214,7 +214,7 @@ describe('metadata fetch', () => {
       'document does not validate',
     ],
     [
-      'grant types without the code grant',
+      'grant types without an interactive grant',
       json(document({ grant_types: ['refresh_token'] })),
       'document does not validate',
     ],

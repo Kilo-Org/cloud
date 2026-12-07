@@ -231,6 +231,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     if (resolved.kind === 'refused') return directError('invalid_client', 'unknown client', 401);
     const record = resolved.client;
+    if (!record.authorizationCode) {
+      return directError('unauthorized_client', 'this client does not use authorization_code');
+    }
     // A copy cached under an earlier rule is checked again, never trusted.
     if (!record.redirectUris.includes(redirectUri) || !isAllowedThirdPartyRedirect(redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');

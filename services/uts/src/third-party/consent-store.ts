@@ -72,25 +72,26 @@ export async function grantConsent(
       );
     if (!member) return { outcome: 'org_denied' };
   }
-  let activation: string | null = null;
+  let selectedSso = null;
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
     if (orgId === null || scopes.length !== 1) return { outcome: 'org_denied' };
-    const proof = await selectedOrgSsoFromBrowser(
+    selectedSso = await selectedOrgSsoFromBrowser(
       tx,
       session.id,
       session.accountId,
       orgId,
       new Date(session.authTime).toISOString()
     );
-    if (!proof) return { outcome: 'org_denied' };
-    activation = proof.activation;
+    if (!selectedSso) return { outcome: 'org_denied' };
   }
 
   const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
     WHERE account_id = ${session.accountId} AND client_id = ${clientId}
       AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
-      AND selected_sso_activation IS NOT DISTINCT FROM ${activation}::uuid AND status = 'active'`);
-  if (typeof rows[0]?.id === 'string') return { outcome: 'granted', consentId: rows[0].id };
+      AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid AND status = 'active' FOR SHARE`);
+  if (typeof rows[0]?.id === 'string') {
+    return { outcome: 'granted', consentId: rows[0].id, ...(selectedSso && { selectedSso }) };
+  }
 
   const [gate] = await tx
     .select({
@@ -148,7 +149,7 @@ export async function grantConsent(
   const passId: unknown = gatePass.rows[0]?.id;
   if (typeof passId !== 'string') throw new Error('consent gate insert returned no ID');
   await tx.execute(sql`INSERT INTO ${thirdPartyConsents} (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation)
-    VALUES (${consentId}, ${session.accountId}, ${clientId}, ${orgId}, ${sql.param(scopes)}::text[], ${passId}, ${activation})`);
+    VALUES (${consentId}, ${session.accountId}, ${clientId}, ${orgId}, ${sql.param(scopes)}::text[], ${passId}, ${selectedSso?.activation ?? null})`);
   const clientRef = await auditClientId(clientId);
   const eventId = await writeAuditEvent(tx, {
     environment,
@@ -170,7 +171,7 @@ export async function grantConsent(
   });
   await tx.execute(sql`INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
     VALUES (${session.accountId}, 'third_party_client_approved', ${JSON.stringify({ clientId: clientRef })}::jsonb, ${eventId})`);
-  return { outcome: 'granted', consentId };
+  return { outcome: 'granted', consentId, ...(selectedSso && { selectedSso }) };
 }
 
 export async function withdrawConsent(

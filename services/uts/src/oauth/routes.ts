@@ -227,8 +227,20 @@ export function oauthService(
     const secret = userCodeSecret(read);
     const signInPages = signInHandoff(
       signIn,
-      consentStep({ config, thirdParty, scopes }, signIn.methods)
+      consentStep(
+        {
+          config,
+          thirdParty,
+          scopes,
+          organizationPickerEnabled: env.UTS_THIRD_PARTY_CONSENT_ORG_PICKER === 'on',
+        },
+        signIn.methods
+      )
     );
+    const deviceThirdParty =
+      env.UTS_THIRD_PARTY_DEVICE_GRANTS === 'on'
+        ? { clients: service.deps.clients, store: thirdParty }
+        : undefined;
     return {
       signIn,
       handoff: handoff === null ? signInPages : handoff(signInPages),
@@ -236,8 +248,13 @@ export function oauthService(
         secret.status === 'on'
           ? {
               status: 'served',
-              grant: deviceCodeGrant(service.deps, signInStore),
-              pages: { ...signIn, userCodeSecret: secret.secret, scopes },
+              grant: deviceCodeGrant(service.deps, signInStore, deviceThirdParty?.clients),
+              pages: {
+                ...signIn,
+                userCodeSecret: secret.secret,
+                scopes,
+                thirdParty: deviceThirdParty,
+              },
             }
           : { status: secret.status },
       attestation: attestationService(

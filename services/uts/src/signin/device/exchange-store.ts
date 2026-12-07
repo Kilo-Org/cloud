@@ -1,12 +1,31 @@
-import { eq, sql } from 'drizzle-orm';
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
-import { accounts, deviceCodes, deviceSessions, refreshGrants } from '../../db/schema';
+import {
+  accounts,
+  deviceCodes,
+  deviceSessions,
+  refreshGrants,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../../db/schema';
 import { endGrant } from '../../grants/end';
-import { consumeProof, selectTokenScopes } from '../../grants/refresh-queries';
+import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
+import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../../subjects/selected-sso';
+import { declaresDeviceGrant } from '../../third-party/store';
+import { base64url } from '../../token/credentials';
+import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
 import type { DeviceExchangeInput, DeviceExchangeResult } from '../store';
 import { writeSignInAudit } from '../store-effects';
@@ -24,27 +43,8 @@ export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput
 ): Promise<DeviceExchangeResult> {
-  const {
-    environment,
-    deviceCodeHash,
-    clientId,
-    clientClass,
-    proof,
-    grantId,
-    refreshTokenHash,
-    device,
-  } = input;
-  requireInputs(
-    environment,
-    deviceCodeHash,
-    clientId,
-    clientClass,
-    proof.jkt,
-    proof.jti,
-    grantId,
-    refreshTokenHash
-  );
-  const jkt = bytes(proof.jkt);
+  const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
+  requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
   const refresh = bytes(refreshTokenHash);
   const [stored] = await tx
     .select({
@@ -66,35 +66,7 @@ export async function exchangeDeviceCode(
     .for('update');
   if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
   const retry = stored.status === 'consumed';
-  if (retry) {
-    if (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt)) {
-      const revoked =
-        stored.grantId === null
-          ? null
-          : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
-      if (revoked !== null) {
-        await writeSignInAudit(
-          tx,
-          environment,
-          'ai.kilo.uts.device_code.reused',
-          6003,
-          99,
-          'denied',
-          'grant revoked',
-          revoked,
-          {
-            clientId: await auditClientId(clientId),
-            deviceCodeId: stored.id,
-            grantId: stored.grantId,
-          }
-        );
-      }
-      return {
-        outcome: 'invalid_grant',
-        feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
-      };
-    }
-  } else {
+  if (!retry) {
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
@@ -112,6 +84,38 @@ export async function exchangeDeviceCode(
         feedEntries: [],
       };
     }
+  }
+  if (firstParty === undefined) {
+    return await exchangeThirdPartyDeviceCode(tx, input, stored.id, retry);
+  }
+  const { clientClass, device, grantId, proof } = firstParty;
+  const jkt = bytes(proof.jkt);
+  if (retry && (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt))) {
+    const revoked =
+      stored.grantId === null
+        ? null
+        : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
+    if (revoked !== null) {
+      await writeSignInAudit(
+        tx,
+        environment,
+        'ai.kilo.uts.device_code.reused',
+        6003,
+        99,
+        'denied',
+        'grant revoked',
+        revoked,
+        {
+          clientId: await auditClientId(clientId),
+          deviceCodeId: stored.id,
+          grantId: stored.grantId,
+        }
+      );
+    }
+    return {
+      outcome: 'invalid_grant',
+      feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
+    };
   }
 
   if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
@@ -207,11 +211,154 @@ export async function exchangeDeviceCode(
   return {
     outcome: 'issued',
     subjectId: accountId,
+    grantId,
+    orgRole: null,
     orgId: null,
     authTime: new Date(authTime),
     amr,
     tokenIds,
     scopes: chosen.scopes,
     refreshExpiresAt: new Date(refreshExpiresAt),
+  };
+}
+
+async function exchangeThirdPartyDeviceCode(
+  tx: UtsDb,
+  input: DeviceExchangeInput,
+  id: string,
+  reused: boolean
+): Promise<DeviceExchangeResult> {
+  const { environment, clientId, refreshTokenHash } = input;
+  if (reused) {
+    const accountId = await endGrant(tx, 'third_party', id, 'reuse_detected');
+    if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+    await writeSignInAudit(
+      tx,
+      environment,
+      'ai.kilo.uts.device_code.reused',
+      6003,
+      99,
+      'denied',
+      'grant revoked',
+      accountId,
+      {
+        clientId: await auditClientId(clientId),
+        deviceCodeId: id,
+        grantId: id,
+      }
+    );
+    return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
+  }
+
+  const familyTable = alias(thirdPartyGrantFamilies, 'family');
+  const [family] = await tx
+    .select({
+      accountId: familyTable.accountId,
+      orgId: familyTable.orgId,
+      scopes: familyTable.scopes,
+      authTime: familyTable.authTime,
+      amr: familyTable.amr,
+      browserSessionId: familyTable.selectedSsoBrowserSessionId,
+      connection: familyTable.selectedSsoConnection,
+      organization: familyTable.selectedSsoOrganization,
+      activation: thirdPartyConsents.selectedSsoActivation,
+    })
+    .from(familyTable)
+    .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
+    .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, familyTable.consentId))
+    .where(
+      and(
+        eq(familyTable.id, id),
+        eq(familyTable.clientId, clientId),
+        eq(familyTable.status, 'active'),
+        gt(familyTable.expiresAt, now),
+        eq(thirdPartyClients.status, 'active'),
+        gt(thirdPartyClients.cacheExpiresAt, now),
+        declaresDeviceGrant,
+        eq(thirdPartyConsents.status, 'active')
+      )
+    )
+    .for('update', { of: familyTable });
+  if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
+  const { accountId, orgId, authTime, amr } = family;
+  if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+    const proof =
+      family.browserSessionId !== null && orgId !== null
+        ? await selectedOrgSsoFromBrowser(
+            tx,
+            family.browserSessionId,
+            accountId,
+            orgId,
+            new Date(authTime).toISOString()
+          )
+        : null;
+    if (
+      !proof ||
+      proof.connection !== family.connection ||
+      proof.organization !== family.organization ||
+      proof.activation !== family.activation
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+  }
+  if (orgId !== null) {
+    // The authorization-code contract stores the activation on the code; a device family carries
+    // the browser session that approved it instead, so re-check that same session's SSO proof
+    // against the organization's current connection (the join is activation-bound).
+    const requirement = await selectedOrgSsoRequirement(tx, accountId, orgId);
+    if (
+      requirement === 'not_member' ||
+      (requirement === 'required' &&
+        (family.browserSessionId === null ||
+          !(await browserSessionSatisfiesOrgSso(tx, family.browserSessionId, accountId, orgId))))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+  }
+  const { active, role } = await grantAuthority(tx, accountId, orgId);
+  if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  const chosen = selectTokenScopes(family.scopes, input, role);
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
+
+  await tx
+    .update(code)
+    .set({ status: 'consumed', consumedAt: now, grantId: id })
+    .where(eq(code.id, id));
+  const deadline = await createThirdPartyRefresh(tx, id, refreshTokenHash);
+  const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
+  await writeSignInAudit(
+    tx,
+    environment,
+    'ai.kilo.uts.grant.created',
+    3002,
+    1,
+    'success',
+    null,
+    accountId,
+    {
+      grantType: 'device_code',
+      clientId: await auditClientId(clientId),
+      clientKind: 'third_party',
+      grantId: id,
+      deviceCodeId: id,
+      refreshRef: base64url(refreshTokenHash.subarray(0, 6)),
+      tokenRefs: tokenIds,
+      scopes: chosen.scopes,
+      audiences: chosen.audiences,
+      tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
+      org: orgId,
+    }
+  );
+  return {
+    outcome: 'issued',
+    grantId: id,
+    subjectId: accountId,
+    orgId,
+    orgRole: role,
+    authTime: new Date(authTime),
+    amr,
+    tokenIds,
+    scopes: chosen.scopes,
+    refreshExpiresAt: new Date(deadline),
   };
 }

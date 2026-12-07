@@ -1,10 +1,28 @@
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
-import { accounts, browserSessions, deviceCodes, gatePasses, stepUps } from '../../db/schema';
+import {
+  accounts,
+  browserSessions,
+  deviceCodes,
+  gatePasses,
+  stepUps,
+  thirdPartyClients,
+} from '../../db/schema';
+import { grantAuthority } from '../../grants/refresh-queries';
+import { createThirdPartyFamily } from '../../grants/third-party-family';
+import { identifyClient } from '../../oauth/clients';
+import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
+import { grantConsent } from '../../third-party/consent-store';
+import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../../subjects/selected-sso';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
-import { clientNetwork, countUserCodeFailure, userCodeEntriesLeft } from '../rate-store';
+import { checkUserCode, clientNetwork } from '../rate-store';
 import type {
   DeviceCodeCreated,
   DeviceCodeInput,
@@ -60,34 +78,35 @@ function pendingUserCode(hash: Uint8Array) {
 export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
   const live = await liveBrowserSession(tx, entry.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
-  if (!(await userCodeEntriesLeft(tx, live.accountId, entry.clientIp)))
-    return { outcome: 'too_many_attempts' };
-  const [code] = await tx
-    .select({
-      clientId: c.clientId,
-      scopes: c.scopes,
-      createdAt: c.createdAt,
-      expiresAt: c.expiresAt,
-      userAgent: c.userAgent,
-      country: c.country,
-      city: c.city,
-      accountEmail: accounts.primaryEmail,
-    })
-    .from(c)
-    .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
-    .where(pendingUserCode(entry.userCodeHash));
-  if (!code) {
-    await countUserCodeFailure(tx, live.accountId, entry.clientIp);
-    return { outcome: 'unknown_code' };
-  }
+  const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
+    tx
+      .select({
+        id: c.id,
+        clientId: c.clientId,
+        scopes: c.scopes,
+        createdAt: c.createdAt,
+        expiresAt: c.expiresAt,
+        userAgent: c.userAgent,
+        country: c.country,
+        city: c.city,
+        accountEmail: accounts.primaryEmail,
+      })
+      .from(c)
+      .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
+      .where(pendingUserCode(entry.userCodeHash))
+  );
+  if (result.outcome !== 'found') return { outcome: result.outcome };
+  const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
-  return {
-    outcome: 'pending',
+  const view = {
     ...code,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
   };
+  return identifyClient(code.clientId).kind === 'third_party'
+    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId, deviceCodeId }
+    : { ...view, outcome: 'pending' };
 }
 
 export async function decideDeviceCode(
@@ -96,6 +115,11 @@ export async function decideDeviceCode(
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
+  const pending = pendingUserCode(userCodeHash);
+  const expected =
+    input.thirdParty === undefined
+      ? pending
+      : and(pending, eq(c.id, input.thirdParty.deviceCodeId));
   const initial = await liveBrowserSession(tx, sessionTokenHash);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -115,20 +139,27 @@ export async function decideDeviceCode(
       await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
-        .where(pendingUserCode(userCodeHash));
+        .where(
+          and(
+            expected,
+            input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined
+          )
+        );
     }
     return 'no_session';
   }
-  if (!(await userCodeEntriesLeft(tx, live.accountId, clientIp))) return 'too_many_attempts';
+  const checked = await checkUserCode(tx, live.accountId, clientIp, async () =>
+    tx.select({ id: c.id }).from(c).where(expected)
+  );
+  if (checked.outcome !== 'found') return checked.outcome;
   const [code] = await tx
     .select({ id: c.id, clientId: c.clientId, scopes: c.scopes, country: c.country, city: c.city })
     .from(c)
-    .where(pendingUserCode(userCodeHash))
+    .where(and(pending, eq(c.id, checked.row.id)))
     .for('update');
-  if (!code) {
-    await countUserCodeFailure(tx, live.accountId, clientIp);
-    return 'unknown_code';
-  }
+  if (!code) return 'unknown_code';
+  const thirdParty = identifyClient(code.clientId).kind === 'third_party';
+  if (thirdParty && input.thirdParty === undefined) return 'client_denied';
   const accountId = live.accountId;
   const clientId = await auditClientId(code.clientId);
   const attributes = { clientId, deviceCodeId: code.id, sessionId: live.id };
@@ -177,6 +208,72 @@ export async function decideDeviceCode(
     );
     return 'gate_required';
   }
+  let consent: GrantConsentResult | undefined;
+  let selectedSso: { connection: string; organization: string; activation: string } | null = null;
+  if (thirdParty && input.thirdParty !== undefined) {
+    const { orgId, consent: ticked, scopes } = input.thirdParty;
+    const [client] = await tx
+      .select({ id: thirdPartyClients.clientId })
+      .from(thirdPartyClients)
+      .where(
+        and(
+          eq(thirdPartyClients.clientId, code.clientId),
+          eq(thirdPartyClients.status, 'active'),
+          gt(thirdPartyClients.cacheExpiresAt, now),
+          declaresDeviceGrant
+        )
+      )
+      .for('share');
+    if (
+      !client ||
+      clientScopeRefusal(code.scopes, { kind: 'third_party', clientId: code.clientId }, scopes) !==
+        null
+    ) {
+      return 'client_denied';
+    }
+    if (
+      ticked.length !== code.scopes.length ||
+      !code.scopes.every(scope => ticked.includes(scope))
+    ) {
+      return 'consent_required';
+    }
+    const { active, role } = await grantAuthority(tx, accountId, orgId);
+    if (
+      !active ||
+      (orgId !== null && !(await browserSessionSatisfiesOrgSso(tx, live.id, accountId, orgId))) ||
+      orgScopeRefusal(code.scopes, orgId, role, scopes) !== null ||
+      accountOnlyRefusal(code.scopes, orgId, scopes) !== null
+    ) {
+      return 'org_denied';
+    }
+    if (orgId !== null) {
+      selectedSso = await selectedOrgSsoFromBrowser(
+        tx,
+        live.id,
+        accountId,
+        orgId,
+        new Date(live.authTime).toISOString()
+      );
+      // A required organization must leave a proof the redemption and refresh can re-check.
+      if (
+        selectedSso === null &&
+        (await selectedOrgSsoRequirement(tx, accountId, orgId)) === 'required'
+      ) {
+        return 'org_denied';
+      }
+    }
+    consent = await grantConsent(tx, {
+      environment,
+      sessionTokenHash,
+      clientId: code.clientId,
+      orgId,
+      scopes: code.scopes,
+    });
+    if (consent.outcome !== 'granted') {
+      return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;
+    }
+  }
+
   const g = gatePasses;
   const {
     rows: [pass],
@@ -187,7 +284,7 @@ export async function decideDeviceCode(
       now() + interval '10 minutes', 'consumed', now()) returning ${g.id}
   `);
   const amr = [...live.amr, ...(step ? ['passkey'] : []), 'device_grant'];
-  await tx
+  const [approved] = await tx
     .update(c)
     .set({
       status: 'approved',
@@ -198,7 +295,26 @@ export async function decideDeviceCode(
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
     })
-    .where(eq(c.id, code.id));
+    .where(eq(c.id, code.id))
+    .returning({ authTime: sql<string>`${c.authTime}` });
+  if (consent?.outcome === 'granted' && input.thirdParty !== undefined) {
+    // The family carries the verified selected-organization proof so redemption and refresh can
+    // re-check the same organization, whichever scope the device requested.
+    const ssoProof = consent.selectedSso ?? selectedSso;
+    await createThirdPartyFamily(tx, {
+      id: code.id,
+      accountId,
+      clientId: code.clientId,
+      consentId: consent.consentId,
+      scopes: code.scopes,
+      orgId: input.thirdParty.orgId,
+      authTime: ssoProof === null ? approved.authTime : live.authTime,
+      amr,
+      selectedSsoBrowserSessionId: ssoProof === null ? null : live.id,
+      selectedSsoConnection: ssoProof?.connection ?? null,
+      selectedSsoOrganization: ssoProof?.organization ?? null,
+    });
+  }
   const auditId = await writeSignInAudit(
     tx,
     environment,
@@ -212,6 +328,7 @@ export async function decideDeviceCode(
       ...attributes,
       gatePassId: pass.id,
       gateChecks: checks,
+      ...(consent?.outcome === 'granted' && { consentId: consent.consentId, grantId: code.id }),
       scopes: code.scopes,
       deviceCountry: code.country,
     }

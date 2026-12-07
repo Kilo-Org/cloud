@@ -20,6 +20,30 @@ const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
 const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
 
+/**
+ * The account and its active membership of `orgId`, without any SSO judgement: an SSO sign-in for
+ * another organization cannot stand in for this one, so callers verify the selected organization's
+ * authority through `browserSessionSatisfiesOrgSso` (a browser session) or
+ * `selectedOrgAuthorityIsCurrent` (a stored proof).
+ */
+export async function grantAuthority(tx: UtsDb, accountId: string, orgId: string | null) {
+  const [account] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  const [member] =
+    orgId === null
+      ? []
+      : await tx
+          .select({ status: orgMemberships.status, role: orgMemberships.role })
+          .from(orgMemberships)
+          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
+  return {
+    active: account?.status === 'active' && (orgId === null || member?.status === 'active'),
+    role: member?.role ?? null,
+  };
+}
+
 export type ScopedRefresh = {
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
@@ -146,6 +170,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       scopes: thirdPartyGrantFamilies.scopes,
       authTime: thirdPartyGrantFamilies.authTime,
       amr: thirdPartyGrantFamilies.amr,
+      browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
       expiresAt: thirdPartyGrantFamilies.expiresAt,
       deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,

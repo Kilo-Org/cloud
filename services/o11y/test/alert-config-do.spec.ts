@@ -1,5 +1,6 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, it, expect, beforeEach } from 'vitest';
+import type { AlertConfigDO } from '../src/alerting/AlertConfigDO';
 import {
   getAlertingConfig,
   listAlertingConfigs,
@@ -202,5 +203,76 @@ describe('AlertConfigDO TTFB via ttfb-config-store', () => {
     await deleteTtfbAlertingConfig(env, 'openai/gpt-4');
     expect(await listAlertingConfigs(env)).toHaveLength(1);
     expect(await listTtfbAlertingConfigs(env)).toHaveLength(0);
+  });
+});
+
+function retryStub(name: string): DurableObjectStub<AlertConfigDO> {
+  return env.ALERT_CONFIG_DO.get(env.ALERT_CONFIG_DO.idFromName(name));
+}
+
+/** The tables, key-value entries and alarm a replay of a marked read must leave alone. */
+function snapshotStorage(stub: DurableObjectStub<AlertConfigDO>) {
+  return runInDurableObject(stub, async (_instance, state) => ({
+    alertRows: state.storage.sql.exec('SELECT * FROM alert_config ORDER BY model').toArray(),
+    ttfbRows: state.storage.sql.exec('SELECT * FROM ttfb_alert_config ORDER BY model').toArray(),
+    keys: [...state.storage.list()],
+    alarm: await state.storage.getAlarm(),
+  }));
+}
+
+describe('AlertConfigDO marked reads', () => {
+  it('answers repeated empty reads identically without touching storage', async () => {
+    const stub = retryStub('retry-reads-empty');
+    // The first read runs the schema migration; every later read must answer without a write.
+    expect(await stub.list()).toEqual([]);
+    const before = await snapshotStorage(stub);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await stub.list()).toEqual([]);
+      expect(await stub.get('openai/gpt-4')).toBeNull();
+      expect(await stub.listTtfb()).toEqual([]);
+      expect(await stub.getTtfb('openai/gpt-4')).toBeNull();
+    }
+
+    expect(await snapshotStorage(stub)).toEqual(before);
+  });
+
+  it('answers repeated populated reads identically without touching storage', async () => {
+    const stub = retryStub('retry-reads-populated');
+    const config = makeConfig('openai/gpt-4');
+    const ttfb = makeTtfbConfig('openai/gpt-4');
+    await stub.upsert(config);
+    await stub.upsertTtfb(ttfb);
+    const before = await snapshotStorage(stub);
+
+    const readAll = async () => [
+      await stub.list(),
+      await stub.get('openai/gpt-4'),
+      await stub.listTtfb(),
+      await stub.getTtfb('openai/gpt-4'),
+    ];
+    const first = await readAll();
+    expect(first).toEqual([[config], config, [ttfb], ttfb]);
+    expect(await readAll()).toEqual(first);
+
+    expect(await snapshotStorage(stub)).toEqual(before);
+  });
+
+  it('cannot mark a write: replaying a stale upsert overwrites the newer row', async () => {
+    const stub = retryStub('retry-reads-stale-upsert');
+    const stale = makeConfig('openai/gpt-4', {
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      errorRateSlo: 0.9,
+    });
+    const fresh = makeConfig('openai/gpt-4', {
+      updatedAt: '2026-01-02T00:00:00.000Z',
+      errorRateSlo: 0.5,
+    });
+    await stub.upsert(stale);
+    await stub.upsert(fresh);
+
+    // A duplicate delivery of the first write would land after the second one.
+    await stub.upsert(stale);
+    expect(await stub.get('openai/gpt-4')).toEqual(stale);
   });
 });

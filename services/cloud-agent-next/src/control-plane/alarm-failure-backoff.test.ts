@@ -7,10 +7,10 @@ import {
 } from './alarm-failure-backoff.js';
 
 const now = 1_700_000_000_000;
-const candidate = (
-  obligation: string,
-  at: number | null
-): AlarmCandidate<string> => ({ obligations: [obligation], at });
+const candidate = (obligation: string, at: number | null): AlarmCandidate<string> => ({
+  obligations: [obligation],
+  at,
+});
 
 describe('nextAlarmAfterFailure', () => {
   it('keeps a healthy deadline instead of backing off the global minimum', () => {
@@ -24,32 +24,28 @@ describe('nextAlarmAfterFailure', () => {
     const candidates = [candidate('backend', now - 100)];
     const backoff = new Map([['backend', now + ALARM_FAILURE_BACKOFF_MS]]);
 
-    expect(nextAlarmAfterFailure(candidates, backoff, now)).toBe(
-      now + ALARM_FAILURE_BACKOFF_MS
-    );
+    expect(nextAlarmAfterFailure(candidates, backoff, now)).toBe(now + ALARM_FAILURE_BACKOFF_MS);
   });
 
   it('honors a pending retry on an intervening healthy alarm', () => {
     const backoff = new Map([['backend', now + ALARM_FAILURE_BACKOFF_MS]]);
 
-    expect(
-      nextAlarmAfterFailure([candidate('backend', now)], backoff, now)
-    ).toBe(now + ALARM_FAILURE_BACKOFF_MS);
+    expect(nextAlarmAfterFailure([candidate('backend', now)], backoff, now)).toBe(
+      now + ALARM_FAILURE_BACKOFF_MS
+    );
     expect(backoff.get('backend')).toBe(now + ALARM_FAILURE_BACKOFF_MS);
   });
 
   it('does not shorten a routine re-arm with a pending retry', () => {
     const backoff = new Map([['backend', now + ALARM_FAILURE_BACKOFF_MS]]);
 
-    expect(
-      nextAlarmAfterFailure([candidate('backend', now + 10_000)], backoff, now)
-    ).toBe(now + 10_000);
+    expect(nextAlarmAfterFailure([candidate('backend', now + 10_000)], backoff, now)).toBe(
+      now + 10_000
+    );
   });
 
   it('does not change a due instant when its obligation did not fail', () => {
-    expect(
-      nextAlarmAfterFailure([candidate('wakeup', now - 100)], new Map(), now)
-    ).toBe(now - 100);
+    expect(nextAlarmAfterFailure([candidate('wakeup', now - 100)], new Map(), now)).toBe(now - 100);
   });
 
   it('clamps every obligation that shares a deadline', () => {
@@ -58,9 +54,7 @@ describe('nextAlarmAfterFailure', () => {
     ];
     const backoff = new Map([['restore', now + ALARM_FAILURE_BACKOFF_MS]]);
 
-    expect(nextAlarmAfterFailure(candidates, backoff, now)).toBe(
-      now + ALARM_FAILURE_BACKOFF_MS
-    );
+    expect(nextAlarmAfterFailure(candidates, backoff, now)).toBe(now + ALARM_FAILURE_BACKOFF_MS);
   });
 
   it('ignores absent candidates', () => {

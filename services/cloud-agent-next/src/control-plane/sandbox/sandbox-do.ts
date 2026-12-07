@@ -3483,8 +3483,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
             this.expireUnboundSockets(Date.now())
           );
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops, async () =>
-            this.redispatchPendingWorkspaceStops()
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
+            async () => this.redispatchPendingWorkspaceStops()
           );
           let state = await this.readAllocation();
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.providerDeadline, async () => {
@@ -3498,25 +3499,28 @@ export class SandboxControlV2 extends DurableObject<Env> {
               state = await this.readAllocation();
             }
           });
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline, async () => {
-            const admissionDeadline =
-              state.kind === 'creating' &&
-              providerSupports(this.currentProvider(), 'meteredBilling')
-                ? await storedNativeBillingAdmissionDeadlineAt(
-                    this.ctx.storage,
-                    await listRoutes(this.db),
-                    state.allocationId
-                  )
-                : undefined;
-            if (
-              admissionDeadline !== undefined &&
-              Date.now() >= admissionDeadline &&
-              state.allocationId !== null
-            ) {
-              await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
-              state = await this.readAllocation();
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline,
+            async () => {
+              const admissionDeadline =
+                state.kind === 'creating' &&
+                providerSupports(this.currentProvider(), 'meteredBilling')
+                  ? await storedNativeBillingAdmissionDeadlineAt(
+                      this.ctx.storage,
+                      await listRoutes(this.db),
+                      state.allocationId
+                    )
+                  : undefined;
+              if (
+                admissionDeadline !== undefined &&
+                Date.now() >= admissionDeadline &&
+                state.allocationId !== null
+              ) {
+                await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
+                state = await this.readAllocation();
+              }
             }
-          });
+          );
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expiredRoutes, async () =>
             failExpiredRoutes(this.routeContext(state))
           );
@@ -3558,9 +3562,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 Date.now() >= state.firstConnectDeadlineAt
               )
                 restoreFailed = await this.failPendingWorkspaceRestore(state, 'transient');
-              this.alarmBackoffUntil.delete(
-                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline
-              );
+              this.alarmBackoffUntil.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
             } catch (error) {
               restoreCheckFailed = true;
               this.alarmBackoffUntil.set(
@@ -3608,11 +3610,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 error: error instanceof Error ? error.name : 'unknown',
               });
             })
-            .finally(() =>
-              this.enqueue(async () =>
-                this.armAlarm(await this.readAllocation())
-              )
-            )
+            .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
         );
       }
     }
@@ -3629,18 +3627,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await task();
       this.alarmBackoffUntil.delete(obligation);
     } catch (error) {
-      this.alarmBackoffUntil.set(
-        obligation,
-        Date.now() + ALARM_FAILURE_BACKOFF_MS
-      );
+      this.alarmBackoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
       this.logAlarmObligationFailure(obligation, error);
     }
   }
 
-  private logAlarmObligationFailure(
-    obligation: SandboxAlarmObligation,
-    error: unknown
-  ): void {
+  private logAlarmObligationFailure(obligation: SandboxAlarmObligation, error: unknown): void {
     logControlDiagnostic(
       'sandbox_alarm_obligation_failed',
       {
@@ -9614,10 +9606,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async alarmInstant(state: AllocationState): Promise<number | null> {
-    return nextAlarmAfterFailure(
-      await this.alarmCandidates(state),
-      this.alarmBackoffUntil
-    );
+    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil);
   }
 
   private async armAlarm(state: AllocationState): Promise<void> {

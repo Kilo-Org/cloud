@@ -3958,7 +3958,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         });
         if (this.registration === null) return;
         // Retry any report/callback obligation a previous attempt could not send.
-        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () => this.repairOutboxes());
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
+          this.repairOutboxes()
+        );
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.retireSandboxGrants, async () => {
           if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
             await this.retireSandboxGrantsNow(false);
@@ -4069,10 +4071,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await task();
       this.alarmBackoffUntil.delete(obligation);
     } catch (error) {
-      this.alarmBackoffUntil.set(
-        obligation,
-        Date.now() + ALARM_FAILURE_BACKOFF_MS
-      );
+      this.alarmBackoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
       logger
         .withFields({
           sessionId: this.sessionId,

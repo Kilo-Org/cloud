@@ -9,6 +9,9 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import type { BlockBlacklistedDomainsCountsResponse } from '../api/backfills/block-blacklisted-domains/route';
 import type { BlockBlacklistedDomainsBackfillResponse } from '@/lib/abuse/block-blacklisted-domains';
+import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
+import { addUnconfirmedClosures } from '@/lib/abuse/unconfirmed-closures';
+import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
 type BatchLog = {
   processed: number;
@@ -17,6 +20,12 @@ type BatchLog = {
 
 export function BlockBlacklistedDomainsBackfill() {
   const [logs, setLogs] = useState<BatchLog[]>([]);
+  // Kept across clicks: a later batch that confirms every close must not hide
+  // the closures an earlier batch could not confirm.
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedDeviceClosures>({
+    'session-ingest': 0,
+    'event-service': 0,
+  });
   const queryClient = useQueryClient();
 
   const { data: counts, isLoading } = useQuery<BlockBlacklistedDomainsCountsResponse>({
@@ -41,6 +50,7 @@ export function BlockBlacklistedDomainsBackfill() {
     },
     onSuccess: data => {
       setLogs(prev => [{ processed: data.processed, timestamp: new Date() }, ...prev]);
+      setUnconfirmed(prev => addUnconfirmedClosures(prev, data.unconfirmedClosures));
       void queryClient.invalidateQueries({
         queryKey: ['block-blacklisted-domains-counts'],
       });
@@ -86,6 +96,8 @@ export function BlockBlacklistedDomainsBackfill() {
         >
           {mutation.isPending ? 'Blocking...' : isDone ? 'Nothing to do' : 'Block next 50 000'}
         </Button>
+
+        <UnconfirmedSocketClosuresWarning totals={unconfirmed} />
       </div>
 
       {logs.length > 0 && (

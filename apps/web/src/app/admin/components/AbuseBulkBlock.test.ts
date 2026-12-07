@@ -100,11 +100,15 @@ async function clickAndFlush(button: HTMLButtonElement) {
 }
 
 it('refuses 3,000 IDs without submitting or changing the input', async () => {
-  mockAdminFetch
-    .mockReset()
-    .mockResolvedValueOnce(
-      Response.json({ success: true, updatedCount: 0, alreadyBlockedCount: 0, skippedCount: 0 })
-    );
+  mockAdminFetch.mockReset().mockResolvedValueOnce(
+    Response.json({
+      success: true,
+      updatedCount: 0,
+      alreadyBlockedCount: 0,
+      skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    })
+  );
   const pastedIds = Array.from({ length: 3000 }, (_, index) => `user-${index}`).join('\n');
 
   await withForm(async container => {
@@ -143,7 +147,13 @@ it('resubmits only unconfirmed IDs and shows the already-blocked count', async (
   mockAdminFetch
     .mockResolvedValueOnce(Response.json(failure, { status: 500 }))
     .mockResolvedValueOnce(
-      Response.json({ success: true, updatedCount: 1, alreadyBlockedCount: 1, skippedCount: 0 })
+      Response.json({
+        success: true,
+        updatedCount: 1,
+        alreadyBlockedCount: 1,
+        skippedCount: 0,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      })
     );
 
   await withForm(async container => {
@@ -171,5 +181,70 @@ it('resubmits only unconfirmed IDs and shows the already-blocked count', async (
       block_reason: 'test reason',
     });
     expect(container.textContent).toContain('Already blocked: 1.');
+    expect(container.textContent).not.toContain('Socket closures unconfirmed');
+  });
+});
+
+it('shows unconfirmed closures by receiver apart from the committed count', async () => {
+  mockAdminFetch.mockReset().mockResolvedValueOnce(
+    Response.json({
+      success: true,
+      updatedCount: 2,
+      alreadyBlockedCount: 0,
+      skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 3, 'event-service': 5 },
+    })
+  );
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-1\nuser-2');
+      setInput(reason, 'test reason');
+    });
+    await clickAndFlush(button);
+
+    expect(container.textContent).toContain('Updated 2 users');
+    expect(container.textContent).toContain('Socket closures unconfirmed');
+    expect(container.textContent).toContain('session-ingest: 3, event-service: 5');
+  });
+});
+
+it('shows unconfirmed closures when a batch outcome is unknown', async () => {
+  mockAdminFetch.mockReset().mockResolvedValueOnce(
+    Response.json(
+      {
+        success: false,
+        error: 'Confirmed 1000 blocks. Batch outcome unknown; re-check and resubmit the IDs shown.',
+        foundIds: ['user-1000'],
+        batchFailure: {
+          code: 'batch_outcome_unknown',
+          committedCount: 1000,
+          batchSize: 1,
+          unconfirmedClosures: { 'session-ingest': 4, 'event-service': 0 },
+        },
+      },
+      { status: 500 }
+    )
+  );
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-0\nuser-1');
+      setInput(reason, 'test reason');
+    });
+    await clickAndFlush(button);
+
+    expect(container.textContent).toContain('Confirmed 1000 blocks');
+    expect(container.textContent).toContain('Socket closures unconfirmed');
+    expect(container.textContent).toContain('session-ingest: 4');
+    expect(container.textContent).not.toContain('event-service: 0');
   });
 });

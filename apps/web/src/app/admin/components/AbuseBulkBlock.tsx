@@ -36,6 +36,7 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import type { BulkBlockResponse } from '@/lib/abuse/bulkBlock';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
+import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
 function BulkBlockTab() {
   const [rawIds, setRawIds] = useState('');
@@ -130,15 +131,28 @@ function BulkBlockTab() {
           )}
 
           {result?.success && (
-            <Alert className="mt-2">
-              <AlertDescription>
-                Updated {result.updatedCount.toLocaleString()} users with reason &ldquo;
-                {reason.trim()}&rdquo;. Already blocked:{' '}
-                {result.alreadyBlockedCount.toLocaleString()}.
-                {result.skippedCount > 0 &&
-                  ` No longer eligible: ${result.skippedCount.toLocaleString()}.`}
-              </AlertDescription>
-            </Alert>
+            <>
+              <Alert className="mt-2">
+                <AlertDescription>
+                  Updated {result.updatedCount.toLocaleString()} users with reason &ldquo;
+                  {reason.trim()}&rdquo;. Already blocked:{' '}
+                  {result.alreadyBlockedCount.toLocaleString()}.
+                  {result.skippedCount > 0 &&
+                    ` No longer eligible: ${result.skippedCount.toLocaleString()}.`}
+                </AlertDescription>
+              </Alert>
+              <UnconfirmedSocketClosuresWarning
+                totals={result.unconfirmedClosures}
+                className="mt-2"
+              />
+            </>
+          )}
+
+          {result && !result.success && result.batchFailure && (
+            <UnconfirmedSocketClosuresWarning
+              totals={result.batchFailure.unconfirmedClosures}
+              className="mt-2"
+            />
           )}
         </div>
       </div>

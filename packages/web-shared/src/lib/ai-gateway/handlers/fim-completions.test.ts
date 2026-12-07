@@ -311,7 +311,8 @@ describe('POST /api/fim/completions', () => {
           });
         });
 
-        const { FIM_UPSTREAM_DURATION_BUDGET_MS, handleFimCompletionsRequest } = await import('./fim-completions');
+        const { FIM_UPSTREAM_DURATION_BUDGET_MS, handleFimCompletionsRequest } =
+          await import('./fim-completions');
         const pending = handleFimCompletionsRequest(
           new Request(makeRequest(undefined, false, { 'x-vercel-id': 'sfo1::fim-timeout' }), {
             signal: client.signal,

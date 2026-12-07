@@ -3046,6 +3046,13 @@
       "when": 1796606891414,
       "tag": "0434_premium_runaways",
       "breakpoints": true
+    },
+    {
+      "idx": 435,
+      "version": "7",
+      "when": 1796615073376,
+      "tag": "0435_shiny_iron_monger",
+      "breakpoints": true
     }
   ]
 }

@@ -1540,7 +1540,7 @@ api.get('/session/:sessionId/messages', async c => {
   // Best-effort: a snapshot read failure must not fail the message page; the
   // live session events still carry goal updates.
   let sessionMetadata: Record<string, unknown> | null = null;
-  const rawSessionInfo = await sessionInfoPromise;
+  const rawSessionInfo: unknown = await sessionInfoPromise;
   if (typeof rawSessionInfo === 'object' && rawSessionInfo !== null) {
     const info =
       'kind' in rawSessionInfo && rawSessionInfo.kind === 'value' && 'info' in rawSessionInfo

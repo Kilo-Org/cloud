@@ -6,7 +6,3 @@ import { type AuthErrorMessageKey } from '@/lib/auth/auth-error-messages';
  * the banner in the new language.
  */
 export type DeviceAuthError = { kind: 'key'; key: AuthErrorMessageKey };
-
-export function deviceAuthErrorKey(key: AuthErrorMessageKey): DeviceAuthError {
-  return { kind: 'key', key };
-}

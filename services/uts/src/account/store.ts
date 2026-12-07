@@ -169,7 +169,7 @@ export function identityStoreAccount(store: IdentityStore): AccountStore {
     createBotKey: input => store.transaction(tx => createBotKey(tx, input)),
 
     async listBotKeys(session) {
-      const row = await store.drizzle(db => readBotKeys(db, session));
+      const row = await store.transaction(tx => readBotKeys(tx, session));
       if (row === undefined) return { outcome: 'invalid_session' };
       return row.keys === null
         ? { outcome: 'not_org_admin' }

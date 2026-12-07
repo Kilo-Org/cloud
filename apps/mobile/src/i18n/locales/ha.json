@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Ba a iya tabbatar da wannan na'urar ba. Sake gwadawa.",
     "couldNotOpenBrowser": "Ba a iya buɗe burauza ba. Sake gwadawa.",
     "signInTimedOut": "Wa'adin shiga ya ƙare. Sake gwadawa.",
-    "accessDeniedByUser": "Mai amfani bai ba da izini ba.",
-    "codeExpired": "Wa'adin lambar ya ƙare.",
     "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa."
   },
   "models": {

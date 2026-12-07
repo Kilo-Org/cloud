@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Tsy afaka nanamarina ity fitaovana ity. Andramo indray.",
     "couldNotOpenBrowser": "Tsy voasokatra ny mpitety tranonkala. Andramo indray azafady.",
     "signInTimedOut": "Tapitra ny fotoana nomena hidirana. Andramo indray azafady.",
-    "accessDeniedByUser": "Nolavin'ny mpampiasa ny fidirana.",
-    "codeExpired": "Lany daty ny kaody.",
     "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady."
   },
   "models": {

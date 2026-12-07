@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Nuk u arrit të verifikohej kjo pajisje. Provo përsëri.",
     "couldNotOpenBrowser": "Nuk u arrit të hapej shfletuesi. Provo përsëri.",
     "signInTimedOut": "Koha për të hyrë ka mbaruar. Provo përsëri.",
-    "accessDeniedByUser": "Përdoruesi e refuzoi qasjen.",
-    "codeExpired": "Kodi ka skaduar.",
     "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri."
   },
   "models": {

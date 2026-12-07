@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Meeshaa kana mirkaneessuun hin danda'amne. Irra deebi'ii yaali.",
     "couldNotOpenBrowser": "Biraawzarii banuun hin danda'amne. Irra deebi'ii yaali.",
     "signInTimedOut": "Yeroon seensaaf kenname darbeera. Irra deebi'ii yaali.",
-    "accessDeniedByUser": "Fayyadamaan hayyama dhorkeera.",
-    "codeExpired": "Yeroon koodichaa darbeera.",
     "tooManySignInAttempts": "Yaalii seensaa baay'etu godhame. Xiqqoo eegiitii irra deebi'ii yaali."
   },
   "models": {

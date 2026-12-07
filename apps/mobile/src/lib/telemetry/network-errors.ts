@@ -987,22 +987,6 @@ function recordTransportFailure(
   }
 }
 
-/**
- * Record a caller-owned transport failure (no HTTP response was received) as
- * a breadcrumb only. This is the same transient treatment
- * {@link createNetworkErrorFetch} applies to its own no-response failures, for
- * transports that cannot go through that wrapper (the refresh request's
- * `XMLHttpRequest` route). Never an event: the caller already classifies the
- * outcome as transient and retries, so an event would report the network, not
- * a defect. An answered error status still goes through
- * {@link reportNetworkError}.
- */
-export function reportNetworkTransportFailure(
-  context: Pick<NetworkErrorContext, 'source' | 'url' | 'method' | 'durationMs' | 'error'>
-): void {
-  recordTransportFailure(context);
-}
-
 function requestMethod(input: RequestInfo | URL, init?: RequestInit): string | undefined {
   if (init?.method !== undefined) {
     return init.method;

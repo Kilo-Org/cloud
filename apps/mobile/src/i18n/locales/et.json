@@ -3893,8 +3893,6 @@
     "retryableAdmission": "Seda seadet ei õnnestunud kinnitada. Proovi uuesti.",
     "couldNotOpenBrowser": "Brauseri avamine ebaõnnestus. Proovi uuesti.",
     "signInTimedOut": "Sisselogimine aegus. Proovi uuesti.",
-    "accessDeniedByUser": "Kasutaja keelas juurdepääsu.",
-    "codeExpired": "Kood on aegunud.",
     "tooManySignInAttempts": "Liiga palju sisselogimiskatseid. Oota hetk ja proovi uuesti."
   },
   "models": {

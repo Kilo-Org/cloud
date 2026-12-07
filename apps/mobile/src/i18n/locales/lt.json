@@ -4033,8 +4033,6 @@
     "retryableAdmission": "Nepavyko patikrinti šio įrenginio. Bandyk dar kartą.",
     "couldNotOpenBrowser": "Nepavyko atidaryti naršyklės. Bandyk dar kartą.",
     "signInTimedOut": "Prisijungimui skirtas laikas baigėsi. Bandyk dar kartą.",
-    "accessDeniedByUser": "Naudotojas nesuteikė prieigos",
-    "codeExpired": "Kodo galiojimas baigėsi",
     "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą."
   },
   "models": {

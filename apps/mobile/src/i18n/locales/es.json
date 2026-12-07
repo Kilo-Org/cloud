@@ -3963,8 +3963,6 @@
     "retryableAdmission": "No se pudo verificar este dispositivo. Inténtalo de nuevo.",
     "couldNotOpenBrowser": "No se pudo abrir el navegador. Inténtalo de nuevo.",
     "signInTimedOut": "Se agotó el tiempo para iniciar sesión. Inténtalo de nuevo.",
-    "accessDeniedByUser": "El usuario ha denegado el acceso.",
-    "codeExpired": "El código ha caducado.",
     "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Espera e inténtalo de nuevo."
   },
   "models": {

@@ -8,8 +8,7 @@ import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, orgMemberships } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import { lockOrganizationAuthorityShared } from '../subjects/authority-locks';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import { browserSessionSatisfiesOrgSso, lockSelectedOrgAuthority } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
 const session = browserSessions;
@@ -73,7 +72,7 @@ export async function mintBrowserToken(tx: UtsDb, input: MintInput): Promise<Min
     }
     orgRole = role;
   } else if (orgId !== null) {
-    await lockOrganizationAuthorityShared(tx, orgId);
+    await lockSelectedOrgAuthority(tx, live.accountId, orgId);
     const [member] = await tx
       .select({ role: membership.role })
       .from(membership)

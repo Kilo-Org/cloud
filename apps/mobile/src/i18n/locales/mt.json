@@ -4103,8 +4103,6 @@
     "retryableAdmission": "Dan l-apparat ma setax jiġi vverifikat. Erġa' pprova.",
     "couldNotOpenBrowser": "Ma setax jinfetaħ il-brawżer. Erġa' pprova.",
     "signInTimedOut": "Il-ħin biex tidħol skada. Erġa' pprova.",
-    "accessDeniedByUser": "L-utent ċaħad l-aċċess.",
-    "codeExpired": "Il-kodiċi skada.",
     "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova."
   },
   "models": {

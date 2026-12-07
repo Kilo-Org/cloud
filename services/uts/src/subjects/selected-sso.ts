@@ -53,7 +53,7 @@ function authorityChanging(): never {
   });
 }
 
-async function lockSelectedOrgAuthority(tx: UtsDb, subject: string, orgId: string) {
+export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string, orgId: string) {
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
   `);
@@ -253,17 +253,18 @@ export async function browserSessionSatisfiesOrgSso(
     .from(orgSsoPolicies)
     .where(eq(orgSsoPolicies.orgId, orgId));
   if (policy?.enforcement !== 'required') return true;
+  const connection = alias(ssoConnections, 'sso_connection');
   const [proof] = await tx
-    .select({ id: ssoConnections.id })
+    .select({ id: connection.id })
     .from(browserSessions)
     .innerJoin(
-      ssoConnections,
+      connection,
       and(
-        eq(ssoConnections.orgId, orgId),
-        eq(ssoConnections.workosConnectionId, browserSessions.ssoConnectionId),
-        eq(ssoConnections.workosOrganizationId, browserSessions.ssoOrganizationId),
-        eq(ssoConnections.selectedSsoActivation, browserSessions.selectedSsoActivation),
-        eq(ssoConnections.status, 'active')
+        eq(connection.orgId, orgId),
+        eq(connection.workosConnectionId, browserSessions.ssoConnectionId),
+        eq(connection.workosOrganizationId, browserSessions.ssoOrganizationId),
+        eq(connection.selectedSsoActivation, browserSessions.selectedSsoActivation),
+        eq(connection.status, 'active')
       )
     )
     .where(
@@ -274,7 +275,7 @@ export async function browserSessionSatisfiesOrgSso(
         sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`
       )
     )
-    .for('share', { noWait: true });
+    .for('share', { of: connection, noWait: true });
   return proof !== undefined;
 }
 

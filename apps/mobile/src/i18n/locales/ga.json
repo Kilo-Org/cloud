@@ -4103,8 +4103,6 @@
     "retryableAdmission": "Níorbh fhéidir an gléas seo a fhíorú. Bain triail eile as.",
     "couldNotOpenBrowser": "Níorbh fhéidir an brabhsálaí a oscailt. Bain triail as arís le do thoil.",
     "signInTimedOut": "Chuaigh an síniú isteach thar am. Bain triail as arís le do thoil.",
-    "accessDeniedByUser": "Dhiúltaigh an t-úsáideoir rochtain.",
-    "codeExpired": "Tá an cód imithe in éag.",
     "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil."
   },
   "models": {

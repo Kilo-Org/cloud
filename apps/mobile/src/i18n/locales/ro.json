@@ -3963,8 +3963,6 @@
     "retryableAdmission": "Nu s-a putut verifica acest dispozitiv. Încearcă din nou.",
     "couldNotOpenBrowser": "Nu s-a putut deschide browserul. Încearcă din nou.",
     "signInTimedOut": "Timpul alocat autentificării a expirat. Încearcă din nou.",
-    "accessDeniedByUser": "Utilizatorul a refuzat accesul.",
-    "codeExpired": "Codul a expirat.",
     "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou."
   },
   "models": {

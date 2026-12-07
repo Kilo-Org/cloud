@@ -28,6 +28,7 @@ describe('sandbox status subscription', () => {
   const getTicket = jest.fn<() => Promise<{ ticket: string; expiresAt: number }>>();
   const onSnapshot = jest.fn();
   const onDisconnected = jest.fn();
+  const onStreamFailure = jest.fn();
   const subscribe = () =>
     subscribeSandboxStatus({
       baseUrl: 'wss://worker.test',
@@ -35,6 +36,7 @@ describe('sandbox status subscription', () => {
       getTicket,
       onSnapshot,
       onDisconnected,
+      onStreamFailure,
     });
   const frame = (data: unknown = snapshot) => ({
     eventId: 0,
@@ -128,6 +130,38 @@ describe('sandbox status subscription', () => {
     ticket.resolve({ ticket: 'late-ticket', expiresAt: 100 });
     await Promise.resolve();
     expect(createManager).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a terminal stream failure once with a stable code', async () => {
+    const dispose = subscribe();
+    await Promise.resolve();
+    config.onStateChange({
+      status: 'error',
+      error: 'Max reconnection attempts exceeded',
+      retryable: false,
+      code: 'handshake_exhausted',
+    });
+    config.onStateChange({
+      status: 'error',
+      error: 'Max reconnection attempts exceeded',
+      retryable: false,
+      code: 'handshake_exhausted',
+    });
+    expect(onStreamFailure).toHaveBeenCalledTimes(1);
+    expect(onStreamFailure).toHaveBeenCalledWith('handshake_exhausted');
+    dispose();
+  });
+
+  it('does not report a failure without a stable code', async () => {
+    const dispose = subscribe();
+    await Promise.resolve();
+    config.onStateChange({
+      status: 'error',
+      error: 'Authentication failed after ticket refresh. Check server configuration.',
+      retryable: false,
+    });
+    expect(onStreamFailure).not.toHaveBeenCalled();
+    dispose();
   });
 
   it('does not present cached status when ticket acquisition fails', async () => {

@@ -70,6 +70,7 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'cloudAgentNext.deleteWorkspaceArtifact': true,
   'organizations.cloudAgentNext.deleteWorkspaceArtifact': true,
   'cloudAgentNext.reportTerminalClientFailure': true,
+  'cloudAgentNext.reportSandboxStatusStreamFailure': true,
   // Sharing a Claude payer binds a paid Claude organization to another Kilo scope.
   'claudeBilling.share': true,
   'claudeBilling.sharePersonal': true,

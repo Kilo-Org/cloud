@@ -303,6 +303,7 @@ describe('cloud-agent-next websocket-manager', () => {
 
     await jest.advanceTimersByTimeAsync(5000);
     expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+    expect(manager.getState()).toMatchObject({ code: 'ticket_refresh_failed' });
   });
 
   it('mints a fresh single-use ticket after a 1006 close with no reason', async () => {
@@ -348,6 +349,7 @@ describe('cloud-agent-next websocket-manager', () => {
       status: 'error',
       error: 'Max reconnection attempts exceeded',
       retryable: false,
+      code: 'handshake_exhausted',
     });
 
     await jest.advanceTimersByTimeAsync(60_000);
@@ -438,6 +440,7 @@ describe('cloud-agent-next websocket-manager', () => {
       status: 'error',
       error: 'Max reconnection attempts exceeded',
       retryable: false,
+      code: 'handshake_exhausted',
     });
 
     const socketCount = MockWebSocket.instances.length;

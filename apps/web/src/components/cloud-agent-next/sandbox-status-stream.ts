@@ -2,7 +2,10 @@ import {
   baseGetSandboxStatusNextOutputSchema,
   type SandboxStatusSnapshot,
 } from '@/routers/cloud-agent-next-schemas';
-import { createWebSocketManager } from '@/lib/cloud-agent-next/websocket-manager';
+import {
+  createWebSocketManager,
+  type WebSocketFailureCode,
+} from '@/lib/cloud-agent-next/websocket-manager';
 
 export function subscribeSandboxStatus({
   baseUrl,
@@ -10,17 +13,20 @@ export function subscribeSandboxStatus({
   getTicket,
   onSnapshot,
   onDisconnected,
+  onStreamFailure,
 }: {
   baseUrl: string;
   sessionId: string;
   getTicket: () => Promise<{ ticket: string }>;
   onSnapshot: (snapshot: SandboxStatusSnapshot) => void;
   onDisconnected: () => void;
+  onStreamFailure?: (code: WebSocketFailureCode) => void;
 }) {
   let disposed = false;
   let manager: ReturnType<typeof createWebSocketManager> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryDelayMs = 1_000;
+  const reportedFailures = new Set<WebSocketFailureCode>();
   const connect = () => {
     void getTicket()
       .then(ticket => {
@@ -34,7 +40,14 @@ export function subscribeSandboxStatus({
           singleUseTicket: true,
           onRefreshTicket: async () => (await getTicket()).ticket,
           onStateChange: state => {
-            if (!disposed && state.status !== 'connected') onDisconnected();
+            if (disposed) return;
+            if (state.status === 'error' && state.code !== undefined) {
+              if (!reportedFailures.has(state.code)) {
+                reportedFailures.add(state.code);
+                onStreamFailure?.(state.code);
+              }
+            }
+            if (state.status !== 'connected') onDisconnected();
           },
           onError: () => {
             if (!disposed) onDisconnected();

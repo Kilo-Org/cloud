@@ -1562,9 +1562,7 @@ async function withCursorVar(value: string, body: () => Promise<void>): Promise<
 async function storageSnapshot(target: DurableObjectStub<ScimSyncDO>) {
   return runInDurableObject(target, async (_instance, state) => {
     const db = drizzle(state.storage);
-    const keys = [...(await state.storage.list()).entries()].sort(([a], [b]) =>
-      a.localeCompare(b)
-    );
+    const keys = [...(await state.storage.list()).entries()].sort(([a], [b]) => a.localeCompare(b));
     return {
       alarm: await state.storage.getAlarm(),
       keys,

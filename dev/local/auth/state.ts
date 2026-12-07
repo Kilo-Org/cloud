@@ -122,7 +122,6 @@ function syntheticValue(name: string): string {
       .privateKey.export({ format: 'pem', type: 'pkcs8' })
       .toString();
   }
-  if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';
   if (name === 'UTS_RUNTIME_DELEGATION_PEPPER') return `1:${randomBytes(32).toString('base64url')}`;
   return randomBytes(32).toString('base64url');
 }

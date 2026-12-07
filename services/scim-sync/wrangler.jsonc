@@ -48,6 +48,10 @@
     // applied over REST so the app keeps the advisory locks, the depth check,
     // the soft-delete side effects and the removal tombstone in one place.
     "BACKEND_API_URL": "https://app.kilo.ai",
+    // Public WorkOS client ID of the production environment. The Events API authorizes on the API
+    // key, so this identifier names the environment without being a credential; staging binds its
+    // own value from the Secrets Store below.
+    "WORKOS_CLIENT_ID": "client_01K1V7KF5MXBPGS665QA5JRXSX",
     // Production pins the app credential to STS (`ENVIRONMENT=production`); WEB_INTERNAL_AUTH
     // governs non-production deployments only, and staging declares its legacy value below.
 
@@ -67,8 +71,8 @@
   },
   // STS serves the runtime secret bundle and mints the scoped service tokens over the
   // account-internal binding. `props.caller` is what STS authorizes on and must equal this
-  // Worker's top-level name; services/sts/policy/cloudflare-scim-sync.yaml grants
-  // WORKOS_API_KEY and WORKOS_CLIENT_ID. Staging uses its own Secrets Store bindings.
+  // Worker's top-level name; services/sts/policy/cloudflare-scim-sync.yaml grants WORKOS_API_KEY.
+  // Staging uses its own Secrets Store bindings.
   "services": [
     {
       "binding": "STS",

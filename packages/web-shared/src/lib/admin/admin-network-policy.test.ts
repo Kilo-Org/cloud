@@ -2,7 +2,9 @@ import { describe, expect, test } from '@jest/globals';
 import {
   ADMIN_EDGE_PATH_PATTERNS,
   adminNetworkFirewallRule,
+  canonicalAdminPath,
   checkAdminAllowedNetworksForDeployment,
+  classifyAdminEdgePath,
   isAdminEdgePath,
   normalizeClientAddress,
   parseAdminAllowedNetworks,
@@ -248,5 +250,117 @@ describe('adminNetworkFirewallRule', () => {
       })),
       action: { mitigate: { action: 'deny' } },
     });
+  });
+});
+
+describe('canonicalAdminPath', () => {
+  test.each([
+    ['/%61dmin/api/users', '/admin/api/users'],
+    ['/%2561dmin/api/users', '/admin/api/users'],
+    ['/%2Fadmin', '/admin'],
+    ['/admin%2E', '/admin.'],
+    [String.raw`\admin\users`, '/admin/users'],
+  ])('decodes %s to %s', (raw, decoded) => {
+    expect(canonicalAdminPath(raw)).toEqual({
+      kind: 'canonical',
+      pathname: decoded,
+      encoded: true,
+    });
+  });
+
+  test('reports a plain path as unencoded', () => {
+    expect(canonicalAdminPath('/admin/users')).toEqual({
+      kind: 'canonical',
+      pathname: '/admin/users',
+      encoded: false,
+    });
+  });
+
+  test.each(['/%ZZadmin', '/admin/%4', '/admin/%'])('refuses the malformed path %s', raw => {
+    expect(canonicalAdminPath(raw)).toEqual({ kind: 'malformed' });
+  });
+
+  test('treats a decoded percent as a literal, not a new sequence', () => {
+    expect(canonicalAdminPath('/admin%25')).toEqual({
+      kind: 'canonical',
+      pathname: '/admin%',
+      encoded: true,
+    });
+  });
+
+  test('stops at a speculative decode that fails instead of refusing the path', () => {
+    // The wire decodes `%25FF` once to the literal `%FF`; only a second,
+    // speculative round fails on it.
+    expect(canonicalAdminPath('/api/scim/v2/Users/%25FF')).toEqual({
+      kind: 'canonical',
+      pathname: '/api/scim/v2/Users/%FF',
+      encoded: true,
+    });
+  });
+});
+
+describe('classifyAdminEdgePath', () => {
+  test.each(['/admin', '/admin/users', '/ADMIN/api/users', '/api/trpc/admin.users.list'])(
+    'matches %s as sent',
+    raw => {
+      expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'plain-admin' });
+    }
+  );
+
+  test.each([
+    '/%61dmin/api/users',
+    '/%2561dmin/api/users',
+    '/%2Fadmin',
+    '/api/trpc/%61dmin.users.list',
+    '/api/trpc/%61dmin.users.list%2F',
+    // An encoded `?` is batch-member data: the later comma member is still an
+    // admin procedure the guard must see.
+    '/api/trpc/foo%3Fbar,%61dmin.users.list',
+  ])('matches %s only after decoding', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'encoded-admin' });
+    expect(isAdminEdgePath(raw)).toBe(true);
+  });
+
+  test.each([
+    '/administrator',
+    '/admin%2E',
+    '/users/profile',
+    '/api/scim/v2/Users/%25FF',
+    '/api/trpc/organizations.updatePlan%3Fbatch=1',
+  ])('leaves %s alone', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'other' });
+    expect(isAdminEdgePath(raw)).toBe(false);
+  });
+
+  test('strips a wire query before decoding and keeps later batch members', () => {
+    expect(classifyAdminEdgePath('/api/trpc/organizations.updatePlan?batch=1')).toEqual({
+      kind: 'plain-admin',
+    });
+    expect(classifyAdminEdgePath('/api/trpc/foo%3Fbar,admin.users.list')).toEqual({
+      kind: 'plain-admin',
+    });
+  });
+
+  test.each(['/api/trpc/admin.users.list/', '/api/trpc/organizations.updatePlan/'])(
+    'matches the trailing-slash form %s as sent',
+    raw => {
+      expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'plain-admin' });
+      expect(isAdminEdgePath(raw)).toBe(true);
+    }
+  );
+
+  test.each(['/api/trpc/user.getMe%2Cadmin.users.list', '/api/trpc/user.getMe%2cadmin.users.list'])(
+    'matches the encoded batch separator %s as sent',
+    raw => {
+      // A `%2C` batch already carries the encoded separator the firewall
+      // pattern matches, so it is not an evasion and the proxy lets it reach
+      // the app guard.
+      expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'plain-admin' });
+    }
+  );
+
+  test.each(['/%ZZadmin', '/admin/%4'])('refuses the malformed path %s', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'malformed' });
+    expect(isAdminEdgePath(raw)).toBe(false);
   });
 });

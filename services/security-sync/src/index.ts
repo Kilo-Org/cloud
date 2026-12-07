@@ -34,6 +34,7 @@ import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from 
 import { processSecurityFindingDismissal } from './dismiss';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 import { runSecurityNotificationSweep } from './notifications/sweep';
+import { redactedRepoRef } from './log-redaction.js';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -798,7 +799,7 @@ async function processSecuritySyncMessage(
     ownerKey: body.ownerKey,
     synced: result.synced,
     errors: result.errors,
-    staleRepos: result.staleRepos,
+    staleRepos: result.staleRepos.map(redactedRepoRef),
     durationMs: Date.now() - startTime,
   });
 

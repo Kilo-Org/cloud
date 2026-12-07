@@ -17,6 +17,11 @@ export type Env = SecretsEnv & {
   AXIOM_DATASET: string;
   AXIOM_URL: string;
   AUDIT_ENVIRONMENT: AuditEnvironment;
+  /**
+   * JSON object of `{ "<stream>": <last pre-cutover sequence> }`. Only raises a stream's hole-scan
+   * floor, and the raised floor persists in Durable Object storage.
+   */
+  AUDIT_LEGACY_FLOOR_OVERRIDES?: string;
   CREDENTIAL_ISSUANCE_RECEIPTS?: string;
   CREDENTIAL_ISSUANCE_WEB_QUEUE?: Pick<Queue<Uint8Array>, 'send'>;
 };

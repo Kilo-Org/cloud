@@ -52,6 +52,7 @@ import {
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
 import { resolveNotificationRecipientUserIds } from './notifications/recipients';
+import { errorClass, redactedRepoRef } from './log-redaction.js';
 
 const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 
@@ -227,23 +228,25 @@ export type SyncResult = {
   holderRunId?: string | null;
 };
 
+type AlertsDisabledReason =
+  | 'dependabot_alerts_disabled'
+  | 'dependabot_alerts_not_available'
+  | 'repository_archived';
+
 type FetchAlertsResult =
   | { status: 'success'; alerts: DependabotAlertRaw[] }
   | { status: 'repo_not_found' }
-  | { status: 'alerts_disabled'; httpStatus: number; bodyExcerpt: string }
+  | { status: 'alerts_disabled'; httpStatus: number; reason: AlertsDisabledReason }
   | { status: 'access_blocked' }
   | { status: 'auth_invalid' };
 
-const ALERTS_DISABLED_BODY_EXCERPT_LIMIT = 200;
-
-/** Collapse whitespace, redact token-shaped values, then bound the excerpt. */
-function redactAlertsDisabledBody(body: string): string {
-  return body
-    .replace(/\s+/g, ' ')
-    .replace(/bearer\s+\S+/gi, 'bearer [redacted]')
-    .replace(/gh[pousr]_[A-Za-z0-9]+/g, '[redacted]')
-    .replace(/github_pat_[A-Za-z0-9_]+/g, '[redacted]')
-    .slice(0, ALERTS_DISABLED_BODY_EXCERPT_LIMIT);
+/** Classify the GitHub refusal without retaining any of its body text. */
+function classifyAlertsDisabledBody(body: string): AlertsDisabledReason {
+  if (body.includes('Dependabot alerts are disabled')) return 'dependabot_alerts_disabled';
+  if (body.includes('Dependabot alerts are not available')) {
+    return 'dependabot_alerts_not_available';
+  }
+  return 'repository_archived';
 }
 
 function createEmptySyncResult(): SyncResult {
@@ -1089,7 +1092,7 @@ export async function fetchAllDependabotAlerts(
         return {
           status: 'alerts_disabled',
           httpStatus: response.status,
-          bodyExcerpt: redactAlertsDisabledBody(body),
+          reason: classifyAlertsDisabledBody(body),
         };
       }
 
@@ -2223,7 +2226,8 @@ function selectedRepositoryId(
 ): number {
   const repositoryId = config.repoNameToId.get(repoFullName);
   if (repositoryId === undefined) {
-    throw new Error(`Repository ${repoFullName} is not in the installation`);
+    // This error can surface as an invocation exception, which the runtime logs.
+    throw new Error(`Repository ${redactedRepoRef(repoFullName)} is not in the installation`);
   }
   return repositoryId;
 }
@@ -2388,7 +2392,7 @@ export async function syncOwner(params: {
     console.warn('Manual sync repository is not accessible for owner, skipping', {
       runId,
       owner,
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
     });
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: toSecurityAgentCommandOwner(owner),
@@ -2447,10 +2451,11 @@ export async function syncOwner(params: {
         ? null
         : Math.max(0, params.budgetMs - (Date.now() - startTime));
     const repoStartedAt = Date.now();
+    const repoRef = redactedRepoRef(selectedRepoFullName);
     let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' = 'synced';
     console.info('Security sync repo started', {
       runId,
-      repoFullName: selectedRepoFullName,
+      repo_ref: repoRef,
       remainingBudgetMs,
       chunkIndex,
     });
@@ -2502,8 +2507,9 @@ export async function syncOwner(params: {
         repoFullName: selectedRepoFullName,
         failureCode: 'SYNC_FAILED',
       });
-      console.error(`Failed to sync ${selectedRepoFullName}`, {
-        error: error instanceof Error ? error.message : String(error),
+      console.error(`Failed to sync repo ${repoRef}`, {
+        repo_ref: repoRef,
+        ...errorClass(error),
       });
       if (!firstError && error instanceof Error) {
         firstError = error;
@@ -2512,7 +2518,7 @@ export async function syncOwner(params: {
     } finally {
       console.info('Security sync repo finished', {
         runId,
-        repoFullName: selectedRepoFullName,
+        repo_ref: repoRef,
         durationMs: Date.now() - repoStartedAt,
         outcome,
         remainingBudgetMs,
@@ -2527,6 +2533,7 @@ export async function syncOwner(params: {
     const noProgressChunks = successfulRepos > 0 ? 0 : admission + 1;
     const stoppedForNoProgress = noProgressChunks >= SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT;
 
+    const lastCompletedRepo = [...completedRepos].at(-1) ?? null;
     if (!stoppedForNoProgress) {
       console.info('Security sync owner budget exhausted; continuation required', {
         runId,
@@ -2538,8 +2545,9 @@ export async function syncOwner(params: {
           params.budgetMs === undefined
             ? null
             : Math.max(0, params.budgetMs - (Date.now() - startTime)),
-        lastCompletedRepo: [...completedRepos].at(-1) ?? null,
-        nextRepo,
+        lastCompletedRepoRef:
+          lastCompletedRepo === null ? null : redactedRepoRef(lastCompletedRepo),
+        nextRepoRef: nextRepo === null ? null : redactedRepoRef(nextRepo),
         chunkIndex,
         noProgressChunks,
         stoppedForNoProgress,
@@ -2671,8 +2679,10 @@ export async function syncOwner(params: {
       },
     });
   } catch (error) {
-    console.error('Failed to write audit log', {
-      error: error instanceof Error ? error.message : String(error),
+    console.error('Security sync audit write failed', {
+      runId,
+      repository_count: repositories.length,
+      ...errorClass(error),
     });
   }
 
@@ -2738,9 +2748,9 @@ export async function syncOwner(params: {
     findingsSynced: totalResult.synced,
     errors: totalResult.errors,
     skippedRepos: totalResult.skipped,
-    authInvalidRepos: totalResult.authInvalidRepos,
+    authInvalidRepos: totalResult.authInvalidRepos.map(redactedRepoRef),
     reauthRequired: totalResult.reauthRequired,
-    staleRepos: totalResult.staleRepos,
+    staleRepos: totalResult.staleRepos.map(redactedRepoRef),
     missingSelectedRepos: config.missingSelectedRepoCount,
     durationMs: Date.now() - startTime,
   };
@@ -2811,7 +2821,7 @@ async function syncRepo(params: {
     console.warn('GitHub installation needs reauthorization; skipping repo sync', {
       platformIntegrationId,
       installationId,
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
     });
     await markIntegrationAuthInvalid(database, platformIntegrationId);
     await recordSecurityAgentRepositorySyncFailure(database, {
@@ -2823,7 +2833,7 @@ async function syncRepo(params: {
   }
 
   if (fetchResult.status === 'repo_not_found') {
-    console.warn(`Repository ${repoFullName} no longer exists, marking as stale`);
+    console.warn(`Repository ${redactedRepoRef(repoFullName)} no longer exists, marking as stale`);
     result.staleRepos.push(repoFullName);
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
@@ -2834,11 +2844,11 @@ async function syncRepo(params: {
   }
 
   if (fetchResult.status === 'alerts_disabled') {
-    console.info(`Dependabot alerts disabled for ${repoFullName}, skipping`, {
+    console.info(`Dependabot alerts disabled for ${redactedRepoRef(repoFullName)}, skipping`, {
       runId,
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
       httpStatus: fetchResult.httpStatus,
-      bodyExcerpt: fetchResult.bodyExcerpt,
+      reason: fetchResult.reason,
     });
     result.skipped = 1;
     await recordSecurityAgentRepositorySyncFailure(database, {
@@ -2850,7 +2860,7 @@ async function syncRepo(params: {
   }
 
   if (fetchResult.status === 'access_blocked') {
-    console.warn(`Repository ${repoFullName} access blocked, marking as stale`);
+    console.warn(`Repository ${redactedRepoRef(repoFullName)} access blocked, marking as stale`);
     result.staleRepos.push(repoFullName);
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
@@ -2864,7 +2874,7 @@ async function syncRepo(params: {
 
   const findings = fetchResult.alerts.map(alert => parseDependabotAlert(alert));
   console.info(`Fetched ${fetchResult.alerts.length} alerts, parsed ${findings.length} findings`, {
-    repo: repoFullName,
+    repo_ref: redactedRepoRef(repoFullName),
   });
 
   for (const finding of findings) {
@@ -2956,16 +2966,20 @@ async function syncRepo(params: {
       if (error instanceof LegacyFindingMismatchError) {
         // Fail closed: the older row keeps its history and this alert is not stored.
         result.skipped++;
-        console.warn(`Skipped an alert that does not match the older finding for ${repoFullName}`, {
-          alertNumber: finding.source_id,
-          reason: 'legacy_finding_mismatch',
-        });
+        console.warn(
+          `Skipped an alert that does not match the older finding for ${redactedRepoRef(repoFullName)}`,
+          {
+            alertNumber: finding.source_id,
+            reason: 'legacy_finding_mismatch',
+          }
+        );
         continue;
       }
       result.errors++;
-      console.error(`Error upserting finding for ${repoFullName}`, {
+      console.error('Security finding upsert failed', {
+        repo_ref: redactedRepoRef(repoFullName),
         alertNumber: finding.source_id,
-        error: error instanceof Error ? error.message : String(error),
+        ...errorClass(error),
       });
     }
   }
@@ -2981,7 +2995,9 @@ async function syncRepo(params: {
   });
   const { count: supersededCount, supersededFindingIds } = supersedeResult;
   if (supersededCount > 0) {
-    console.info(`Superseded ${supersededCount} duplicate finding(s) for ${repoFullName}`);
+    console.info(
+      `Superseded ${supersededCount} duplicate finding(s) for ${redactedRepoRef(repoFullName)}`
+    );
     const dequeued = await dequeueSupersededFindings(database, supersededFindingIds);
     if (dequeued > 0) {
       console.info(`Dequeued ${dequeued} superseded finding(s) from auto-analysis queue`);
@@ -2992,7 +3008,7 @@ async function syncRepo(params: {
     finalizedNewFindingNotifications.cancelled > 0
   ) {
     console.info('Finalized staged Security Agent Notifications', {
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
       pending: finalizedNewFindingNotifications.pending,
       cancelled: finalizedNewFindingNotifications.cancelled,
     });

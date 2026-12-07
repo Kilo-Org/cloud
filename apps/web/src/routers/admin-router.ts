@@ -21,6 +21,8 @@ import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin, platformAdminDomains } from '@/lib/admin/platform-admin';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
 import {
@@ -577,22 +579,100 @@ function adminRoleSnapshot(user: User) {
   };
 }
 
+// A reason is operator-typed text that every platform admin can read in the
+// audit table. NUL, C0 controls and lone surrogates break a text round trip and
+// have no place in it; an email address is redacted before the value is stored.
+const sessionViewReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(
+    value =>
+      value.isWellFormed() &&
+      !Array.from(value).some(character => {
+        const code = character.codePointAt(0) ?? 0;
+        return code < 0x20 || code === 0x7f;
+      }),
+    'A reason must be well-formed text without control characters'
+  )
+  .optional();
+
+// A session page refetches its content, so one admin reading one stored
+// session can otherwise write hundreds of rows a minute. A reasonless view
+// checks a short Redis window; a repeat inside it is the same access event and
+// is not recorded again. The key names the stored session, so opening a second
+// session always records, and a view that carries a `reason` is never
+// coalesced: the admin stated a new justification.
+//
+// The window opens only after the row is durable. Two requests that overlap
+// therefore both audit, and a failed insert never leaves a window that would
+// suppress its own retry; a concurrent duplicate is far safer than a skipped
+// durable row. A Redis failure reads as "not coalesced", so the audit is
+// attempted.
+const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
+
+async function sessionViewAuditWindowOpen(
+  ctx: AdminActionContext,
+  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
+  sessionId: string
+): Promise<boolean> {
+  try {
+    const redis = await getRedisClient();
+    return (
+      (await redis.get(
+        adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId })
+      )) !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function openSessionViewAuditWindow(
+  ctx: AdminActionContext,
+  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
+  sessionId: string
+): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(
+      adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
+      '1',
+      { px: SESSION_VIEW_AUDIT_WINDOW_MS }
+    );
+  } catch {
+    // The row is durable already; a lost window only records the next view again.
+  }
+}
+
 // Viewing a session's conversation exposes customer content, so each content
-// fetch is recorded against the session owner.
+// view is recorded against the session owner. It records before the transcript
+// read on purpose: the attempt is the audited fact, and a failed or slow fetch
+// must not erase it. `reason` is optional because current UI callers send only
+// the session id; a caller that has a justification (a support ticket, say)
+// attaches it here.
 async function recordSessionContentView(
   ctx: AdminActionContext,
   action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  { sessionId, ownerKiloUserId }: { sessionId: string; ownerKiloUserId: string }
+  {
+    sessionId,
+    ownerKiloUserId,
+    reason: rawReason,
+  }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
-  await recordAdminAction(ctx, {
+  const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
+  if (reason === undefined && (await sessionViewAuditWindowOpen(ctx, action, sessionId))) return;
+  const persisted = await recordAdminAction(ctx, {
     action,
     target: userActionTarget(ownerKiloUserId),
     message:
       action === 'cloud_agent_session.messages.view'
         ? 'Viewed session messages'
         : 'Viewed session API conversation history',
-    metadata: { sessionId },
+    metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
   });
+  if (persisted && reason === undefined) await openSessionViewAuditWindow(ctx, action, sessionId);
 }
 
 export const adminRouter = createTRPCRouter({
@@ -3038,7 +3118,7 @@ export const adminRouter = createTRPCRouter({
       }),
 
     getMessages: sessionViewerProcedure
-      .input(z.object({ session_id: sessionIdSchema }))
+      .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
           const [session] = await db
@@ -3060,8 +3140,9 @@ export const adminRouter = createTRPCRouter({
           }
 
           await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-            sessionId: input.session_id,
+            sessionId: session.sessionId,
             ownerKiloUserId: session.userId,
+            reason: input.reason,
           });
 
           try {
@@ -3088,6 +3169,9 @@ export const adminRouter = createTRPCRouter({
         // V1 session — original logic
         const [session] = await db
           .select({
+            // The uuid column returns its canonical spelling, so an uppercase
+            // request never splits the coalescing key or the audit metadata.
+            sessionId: cliSessions.session_id,
             ui_messages_blob_url: cliSessions.ui_messages_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3103,8 +3187,9 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
+          reason: input.reason,
         });
 
         if (!session.ui_messages_blob_url) {
@@ -3120,7 +3205,7 @@ export const adminRouter = createTRPCRouter({
       }),
 
     getApiConversationHistory: sessionViewerProcedure
-      .input(z.object({ session_id: sessionIdSchema }))
+      .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
           // V2 sessions have no separate raw API conversation history
@@ -3130,6 +3215,7 @@ export const adminRouter = createTRPCRouter({
         // V1 session — original logic
         const [session] = await db
           .select({
+            sessionId: cliSessions.session_id,
             api_conversation_history_blob_url: cliSessions.api_conversation_history_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3149,8 +3235,9 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.api_history.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
+          reason: input.reason,
         });
 
         try {

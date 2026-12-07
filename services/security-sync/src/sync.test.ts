@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
+import { redactedRepoRef } from './log-redaction.js';
 import {
   fetchAllDependabotAlerts,
   isFindingEligibleForAutoAnalysis,
@@ -484,27 +486,28 @@ describe('Worker GitHub auth-invalid sync', () => {
     const disabledLog = info.mock.calls.find(
       ([message]) =>
         typeof message === 'string' &&
-        message.includes('Dependabot alerts disabled for acme/widgets, skipping')
+        message.includes(
+          `Dependabot alerts disabled for ${redactedRepoRef('acme/widgets')}, skipping`
+        )
     );
-    expect(disabledLog?.[1]).toMatchObject({ httpStatus: 422 });
-    const excerpt = (disabledLog?.[1] as { bodyExcerpt?: string } | undefined)?.bodyExcerpt ?? '';
-    expect(excerpt).toContain('Dependabot alerts are disabled');
-    expect(excerpt).not.toContain(longToken);
-    expect(excerpt).not.toContain('ghp_');
-    expect(excerpt.length).toBeLessThanOrEqual(200);
+    expect(disabledLog?.[1]).toMatchObject({
+      httpStatus: 422,
+      reason: 'dependabot_alerts_disabled',
+    });
+    const emitted = JSON.stringify(info.mock.calls);
+    expect(emitted).not.toContain('Dependabot alerts are disabled');
+    expect(emitted).not.toContain(longToken);
     db.insert = originalInsert;
   });
 
-  it('redacts a bare ghp_ token in a disabled-alerts body', async () => {
+  it.each([
+    ['Dependabot alerts are not available for this repository.', 'dependabot_alerts_not_available'],
+    ['This archived repository cannot use Dependabot alerts.', 'repository_archived'],
+  ])('classifies %s without retaining its body', async (body, reason) => {
     const { db } = createFakeDb();
     const gitTokenService = createGitTokenService();
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    const bareToken = `ghp_${'B'.repeat(250)}`;
-    stubFetch(
-      new Response(`Dependabot alerts are disabled for this repository. token ${bareToken}`, {
-        status: 422,
-      })
-    );
+    stubFetch(new Response(body, { status: 422 }));
 
     await expect(
       syncOwner({
@@ -518,15 +521,196 @@ describe('Worker GitHub auth-invalid sync', () => {
     const disabledLog = info.mock.calls.find(
       ([message]) =>
         typeof message === 'string' &&
-        message.includes('Dependabot alerts disabled for acme/widgets, skipping')
+        message.includes(
+          `Dependabot alerts disabled for ${redactedRepoRef('acme/widgets')}, skipping`
+        )
     );
-    const excerpt = (disabledLog?.[1] as { bodyExcerpt?: string } | undefined)?.bodyExcerpt ?? '';
-    expect(excerpt).toContain('Dependabot alerts are disabled');
-    expect(excerpt).toContain('[redacted]');
-    expect(excerpt).not.toContain(bareToken);
-    expect(excerpt).not.toContain('ghp_');
-    expect(excerpt.length).toBeLessThanOrEqual(200);
-    info.mockRestore();
+    expect(disabledLog?.[1]).toMatchObject({ httpStatus: 422, reason });
+    expect(JSON.stringify(info.mock.calls)).not.toContain(body);
+  });
+
+  it('does not log a long repository name that straddles the old truncation boundary', async () => {
+    const longName = `acme/${'segment-'.repeat(30)}`;
+    const { db } = createFakeDb({ repositories: [longName] });
+    const gitTokenService = createGitTokenService();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    stubFetch(new Response('Dependabot alerts are disabled for this repository.', { status: 422 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ skipped: 1 });
+
+    const emitted = JSON.stringify(info.mock.calls);
+    expect(emitted).not.toContain(longName.slice(0, 64));
+    expect(emitted).toContain(redactedRepoRef(longName));
+  });
+
+  it('resolves with one error and logs an allowlisted class when a finding insert fails', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets', 'acme/api'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-1',
+          completedRepos: ['acme/api'],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 0,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          chunkIndex: 0,
+        },
+      },
+    });
+    const gitTokenService = createGitTokenService();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    db.transaction = async () => {
+      throw Object.assign(new Error('insert into security_findings values acme/widgets'), {
+        name: 'PostgresError',
+        code: '23505',
+      });
+    };
+    stubFetch(Response.json([createDependabotAlert()]));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ synced: 0, errors: 1 });
+
+    const upsertLog = errors.mock.calls.find(
+      ([message]) => message === 'Security finding upsert failed'
+    );
+    expect(upsertLog?.[1]).toMatchObject({
+      repo_ref: redactedRepoRef('acme/widgets'),
+      error_class: 'PostgresError',
+      sql_state: '23505',
+    });
+    const emitted = JSON.stringify(errors.mock.calls);
+    expect(emitted).not.toContain('acme/widgets');
+    expect(emitted).not.toContain('insert into');
+  });
+
+  it('logs an allowlisted class and SQLSTATE, not the driver message, when the audit write fails', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    let executeCount = 0;
+    const mutableDb = db as unknown as {
+      execute: () => Promise<{ rows: unknown[] }>;
+      insert: () => {
+        values: (values: Record<string, unknown>) => unknown;
+      };
+    };
+
+    mutableDb.execute = async () => {
+      executeCount++;
+      if (executeCount === 1)
+        return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
+      if (executeCount === 2) {
+        return {
+          rows: [
+            {
+              eligible: true,
+              matched: false,
+              findingId,
+              wasInserted: true,
+              previousStatus: null,
+              previousSeverity: null,
+              effectiveStatus: 'open',
+              effectiveSeverity: 'high',
+              findingCreatedAt: '2026-05-18T10:00:00.000Z',
+              ownedByUserId: 'user-1',
+              ownedByOrganizationId: null,
+              source: 'dependabot',
+              sourceId: '23',
+              repoFullName: 'acme/widgets',
+              title: 'Prototype pollution in lodash',
+              packageName: 'lodash',
+              packageEcosystem: 'npm',
+              manifestPath: 'package.json',
+              patchedVersion: '4.17.21',
+              ghsaId: 'GHSA-1234-5678-90ab',
+              cveId: null,
+              cweIds: ['CWE-1321'],
+              cvssScore: '7.5',
+              dependabotHtmlUrl: 'https://github.com/acme/widgets/security/dependabot/23',
+              firstDetectedAt: '2026-05-18T10:00:00.000Z',
+              fixedAt: null,
+              slaDueAt: '2026-06-17T10:00:00.000Z',
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    };
+    mutableDb.insert = () => ({
+      values: (values: Record<string, unknown>) => {
+        if (values.action === SecurityAuditLogAction.SyncCompleted) {
+          throw Object.assign(new Error('insert into security_audit_log values acme/widgets'), {
+            name: 'PostgresError',
+            code: '23503',
+          });
+        }
+        return {
+          onConflictDoNothing: () => ({
+            returning: async () => [{ id: 'audit-row-1' }],
+          }),
+          onConflictDoUpdate: async () => undefined,
+        };
+      },
+    });
+    stubFetch(new Response(JSON.stringify([createDependabotAlert()]), { status: 200 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ synced: 1 });
+
+    const auditLog = errors.mock.calls.find(
+      ([message]) => message === 'Security sync audit write failed'
+    );
+    expect(auditLog?.[1]).toMatchObject({ error_class: 'PostgresError', sql_state: '23503' });
+    const emitted = JSON.stringify(errors.mock.calls);
+    expect(emitted).not.toContain('acme/widgets');
+    expect(emitted).not.toContain('insert into');
+  });
+
+  it('keeps the customer repository name out of every emitted log', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const spies = [
+      vi.spyOn(console, 'info').mockImplementation(() => undefined),
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined),
+      vi.spyOn(console, 'error').mockImplementation(() => undefined),
+    ];
+    stubFetch(new Response('Dependabot alerts are disabled for this repository.', { status: 422 }));
+
+    await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-1',
+    });
+
+    const emitted = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
+    expect(emitted).not.toContain('acme/widgets');
+    expect(emitted).toContain(redactedRepoRef('acme/widgets'));
   });
 
   it('throws non-401 GitHub errors', async () => {

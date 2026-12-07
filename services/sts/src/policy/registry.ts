@@ -26,6 +26,7 @@ export const POLICY_FILES = [
   'ci-kilo-desktop-sentry-production.yaml',
   'ci-kilocode-release.yaml',
   'ci-kilocode-release-jetbrains.yaml',
+  'ci-kilocode-release-macos.yaml',
   'ci-kilocode-app-key.yaml',
   'ci-kilocode-app-key-v2.yaml',
   'ci-kilocode-scan-notify.yaml',

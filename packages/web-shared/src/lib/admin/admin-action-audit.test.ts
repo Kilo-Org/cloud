@@ -115,6 +115,16 @@ describe('recordAdminAction', () => {
     expect(events[0]).toMatchObject({ targetType: null, targetId: null, persisted: true });
   });
 
+  test('returns whether the row was stored', async () => {
+    await expect(
+      recordAdminAction(ctxFor(), {
+        action: 'email_test.send',
+        target: null,
+        message: 'Sent test email',
+      })
+    ).resolves.toBe(true);
+  });
+
   test('still emits the log event, flagged unpersisted, when the insert fails', async () => {
     const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
       throw new Error('database unavailable');
@@ -127,7 +137,7 @@ describe('recordAdminAction', () => {
           target: organizationActionTarget('org-1'),
           message: 'Deleted organization',
         })
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(false);
     } finally {
       insert.mockRestore();
     }

@@ -45,6 +45,7 @@ import ciKilocodeLandingReviewBotPolicy from '../../policy/ci-kilocode-landing-r
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
 import ciKilocodePublishVersionPolicy from '../../policy/ci-kilocode-publish-version.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
+import ciKilocodeReleaseMacosPolicy from '../../policy/ci-kilocode-release-macos.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
 import ciUtsMigratePolicy from '../../policy/ci-uts-migrate.yaml';
@@ -129,6 +130,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
   'ci-kilocode-publish-version.yaml': ciKilocodePublishVersionPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
+  'ci-kilocode-release-macos.yaml': ciKilocodeReleaseMacosPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,
   'ci-uts-migrate.yaml': ciUtsMigratePolicy,

@@ -674,8 +674,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
-      dispatchPush: input =>
-        getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
+      dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
 
@@ -734,8 +733,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
-      dispatchPush: input =>
-        getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
+      dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
 }

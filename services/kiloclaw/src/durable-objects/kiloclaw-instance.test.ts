@@ -27,12 +27,6 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-// Node has no workerd retry layer; the DO's static retryable() block needs the
-// workerd-only module to exist.
-vi.mock('cloudflare:durable-objects', () => ({
-  retryable: () => {},
-}));
-
 // -- Mock fly client --
 // Keep real error classifiers + FlyApiError; mock all API functions.
 vi.mock('../fly/client', async () => {

@@ -1,3 +1,4 @@
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
@@ -7,8 +8,9 @@ export default defineConfig({
       // Node unit tests do not run inside workerd, so the workerd-only
       // `cloudflare:durable-objects` module (imported by DO classes for
       // retryable()) is replaced with a no-op stand-in.
-      'cloudflare:durable-objects': fileURLToPath(
-        new URL('./src/test-stubs/cloudflare-durable-objects.ts', import.meta.url)
+      'cloudflare:durable-objects': resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        './src/test-stubs/cloudflare-durable-objects.ts'
       ),
     },
   },

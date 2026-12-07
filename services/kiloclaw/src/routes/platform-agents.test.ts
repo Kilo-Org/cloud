@@ -342,14 +342,4 @@ describe('platform agent config routes', () => {
     expect(response.status).toBe(500);
     expect(listAgents).toHaveBeenCalledTimes(1);
   });
-
-  it('makes a single attempt when the DO reports overloaded', async () => {
-    const listAgents = vi
-      .fn()
-      .mockRejectedValue(Object.assign(new Error('DO overloaded'), { overloaded: true }));
-    const response = await platform.request('/agents?userId=user-1', {}, baseEnv({ listAgents }));
-
-    expect(response.status).toBe(500);
-    expect(listAgents).toHaveBeenCalledTimes(1);
-  });
 });

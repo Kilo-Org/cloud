@@ -20,12 +20,6 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-// Node has no workerd retry layer; the DO's static retryable() block needs the
-// workerd-only module to exist.
-vi.mock('cloudflare:durable-objects', () => ({
-  retryable: () => {},
-}));
-
 // -- Mock fly/apps --
 vi.mock('../fly/apps', async () => {
   const { appNameFromUserId } = await vi.importActual('../fly/apps');

@@ -13,12 +13,6 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-// The worker re-exports its Durable Object classes, whose static blocks mark
-// retryable reads from this workerd-only module.
-vi.mock('cloudflare:durable-objects', () => ({
-  retryable: () => {},
-}));
-
 vi.mock('./routes', async () => {
   const { Hono } = await import('hono');
   const empty = new Hono();

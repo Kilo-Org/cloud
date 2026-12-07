@@ -1608,7 +1608,10 @@ platform.post('/provision', async c => {
         );
       });
       if (instanceMarkedDestroyed) {
-        await stub.allowProvisionReservationReleaseOnFinalize().catch(releaseSignalError => {
+        // Fresh stub: the destroy call above may have failed, and a stub whose
+        // request errored must not carry the follow-up RPC.
+        const releaseStub = await resolveInstanceStub(c.env, userId, provisionedInstanceId);
+        await releaseStub.allowProvisionReservationReleaseOnFinalize().catch(releaseSignalError => {
           console.error(
             '[platform] Failed to confirm reservation cleanup release; DO will retry after Postgres confirmation:',
             releaseSignalError
@@ -1739,12 +1742,17 @@ platform.post('/provision', async c => {
           );
         });
         if (instanceMarkedDestroyed) {
-          await stub.allowProvisionReservationReleaseOnFinalize().catch(releaseSignalError => {
-            console.error(
-              '[platform] Failed to confirm reservation cleanup release; DO will retry after Postgres confirmation:',
-              releaseSignalError
-            );
-          });
+          // Fresh stub: the destroy call above may have failed, and a stub whose
+          // request errored must not carry the follow-up RPC.
+          const releaseStub = await resolveInstanceStub(c.env, userId, provisionedInstanceId);
+          await releaseStub
+            .allowProvisionReservationReleaseOnFinalize()
+            .catch(releaseSignalError => {
+              console.error(
+                '[platform] Failed to confirm reservation cleanup release; DO will retry after Postgres confirmation:',
+                releaseSignalError
+              );
+            });
         }
         if (provisionRegistry && !instanceMarkedDestroyed) {
           await provisionRegistry.stub
@@ -2975,10 +2983,10 @@ platform.post('/morning-briefing/enable', async c => {
 
   const { userId, cron, timezone } = result.data;
   try {
-    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
-    const response = await withMorningBriefingWarmupRetry(() =>
-      stub.enableMorningBriefing({ cron, timezone })
-    );
+    const response = await withMorningBriefingWarmupRetry(async () => {
+      const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+      return stub.enableMorningBriefing({ cron, timezone });
+    });
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3004,8 +3012,10 @@ platform.post('/morning-briefing/disable', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
-    const response = await withMorningBriefingWarmupRetry(() => stub.disableMorningBriefing());
+    const response = await withMorningBriefingWarmupRetry(async () => {
+      const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+      return stub.disableMorningBriefing();
+    });
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3032,10 +3042,10 @@ platform.post('/morning-briefing/interests', async c => {
 
   const { userId, topics } = result.data;
   try {
-    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
-    const response = await withMorningBriefingWarmupRetry(() =>
-      stub.updateBriefingInterests({ topics })
-    );
+    const response = await withMorningBriefingWarmupRetry(async () => {
+      const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+      return stub.updateBriefingInterests({ topics });
+    });
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3066,10 +3076,10 @@ platform.post('/morning-briefing/user-location', async c => {
   const { userId, userLocation } = result.data;
   const normalized = userLocation === null ? null : userLocation.length > 0 ? userLocation : null;
   try {
-    const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
-    const response = await withMorningBriefingWarmupRetry(() =>
-      stub.updateUserLocation({ userLocation: normalized })
-    );
+    const response = await withMorningBriefingWarmupRetry(async () => {
+      const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
+      return stub.updateUserLocation({ userLocation: normalized });
+    });
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3098,10 +3108,13 @@ platform.post('/morning-briefing/run', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
-    const response = await withMorningBriefingWarmupRetry(() => stub.runMorningBriefing(), {
-      includeTimeout: false,
-    });
+    const response = await withMorningBriefingWarmupRetry(
+      async () => {
+        const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+        return stub.runMorningBriefing();
+      },
+      { includeTimeout: false }
+    );
     if (!response) {
       return jsonError(
         'Morning Briefing unavailable (controller too old)',
@@ -3139,9 +3152,11 @@ platform.post('/morning-briefing/onboarding-briefing', async c => {
   if ('error' in iidResult) return iidResult.error;
 
   try {
-    const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
     const response = await withMorningBriefingWarmupRetry(
-      () => stub.startOnboardingBriefing(result.data.settingsHref),
+      async () => {
+        const stub = await resolveInstanceStub(c.env, result.data.userId, iidResult.instanceId);
+        return stub.startOnboardingBriefing(result.data.settingsHref);
+      },
       { includeTimeout: false }
     );
     if (!response) {
@@ -3796,7 +3811,7 @@ platform.post('/destroy', async c => {
 
   try {
     const destroyOptions = result.data.reason ? { reason: result.data.reason } : undefined;
-    const stub = await resolveInstanceStub(c.env, userId, instanceId);
+    const stub = c.env.KILOCLAW_INSTANCE.get(c.env.KILOCLAW_INSTANCE.idFromName(doKey));
     const destroyResult = await stub.destroy(destroyOptions);
 
     // Remove the instance from the registry (best-effort).
@@ -4413,8 +4428,10 @@ function liveDoVolumeIds(debug: {
  * that fallback would read an unrelated, empty instanceId-keyed DO —
  * `getDebugState()` would report `status: null` and no tracked volumes,
  * silently passing the destroy guards against the wrong instance. The key
- * derivation can throw, so callers get the failure as a DO-call failure
- * (fail closed) rather than a silent mismatch.
+ * derivation decodes legacy user-keyed sandbox IDs, so it can throw on
+ * malformed input; callers must invoke it where that throw either becomes a
+ * rejected promise or is caught, so the failure surfaces as a DO-call failure
+ * (fail closed) instead of an uncaught synchronous throw.
  */
 function resolveOrphanVolumeStub(
   env: AppEnv['Bindings'],
@@ -4473,7 +4490,13 @@ platform.get('/admin/orphan-volume-scan', async c => {
   // failure would otherwise read as a false negative.
   const [volumesResult, debugResult] = await Promise.allSettled([
     fly.listVolumes({ apiToken, appName: flyApp }),
-    resolveOrphanVolumeStub(c.env, { id: instanceId, sandboxId }).getDebugState(),
+    // Deferred: deriving the DO key decodes legacy user-keyed sandbox IDs and
+    // can throw on malformed input. Inside the settled promise that throw
+    // becomes doStatusError instead of aborting the request and leaving the
+    // listVolumes promise floating.
+    Promise.resolve().then(() =>
+      resolveOrphanVolumeStub(c.env, { id: instanceId, sandboxId }).getDebugState()
+    ),
   ]);
 
   let volumes: FlyVolume[] = [];

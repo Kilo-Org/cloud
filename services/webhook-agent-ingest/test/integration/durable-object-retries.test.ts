@@ -77,7 +77,7 @@ describe('native Durable Object retries', () => {
     expect(await stub.hasLiveCallbackCapability(requestId, OTHER_HASH)).toBe(false);
 
     expect(await readAll()).toEqual(before);
-    expect(await stub.listRequests()).toHaveLength(1);
+    expect((await stub.listRequests()).requests).toHaveLength(1);
     expect((await stub.getRequest(requestId))?.processStatus).toBe('inprogress');
     await runInDurableObject(stub, async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();

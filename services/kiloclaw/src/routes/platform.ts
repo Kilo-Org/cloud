@@ -2332,7 +2332,7 @@ platform.get('/pairing', async c => {
 
   try {
     const stub = await resolveInstanceStub(c.env, userId, iidResult.instanceId);
-    const pairing = await stub.listPairingRequests(forceRefresh);
+    const pairing = await Promise.resolve(stub.listPairingRequests(forceRefresh));
     return c.json(pairing, 200);
   } catch (err) {
     const { message, status } = sanitizeError(err, 'pairing list');

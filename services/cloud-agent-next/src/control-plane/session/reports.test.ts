@@ -140,6 +140,23 @@ describe('projectSettledMessageFailure', () => {
     });
   });
 
+  it('projects an IP allow-list clone refusal to the legacy authentication subtype with the specific sentence', () => {
+    const failure = projectSettledMessageFailure(
+      message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      { workspaceSubtype: 'git_ip_allow_list_blocked' }
+    );
+
+    // Code Review maps the legacy authentication subtype to repository_auth_failed and
+    // treats it as non-retryable; the message keeps the actionable copy.
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_authentication_failed',
+    });
+    expect(failure?.message).toContain('IP allow list');
+    expect(failure?.message).toContain('AWS compute');
+  });
+
   it('keeps the internal report on the specific subtype and its diagnostic', () => {
     const report = buildControlPlaneMessageReport({
       cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',

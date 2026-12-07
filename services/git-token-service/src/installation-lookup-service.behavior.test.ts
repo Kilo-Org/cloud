@@ -323,6 +323,37 @@ describe('InstallationLookupService', () => {
       githubAppType: 'standard',
       repoName: 'repository',
       permissions: { contents: 'write', pull_requests: 'write' },
+      ownedByOrganizationId: orgId,
+    });
+  });
+
+  it('reports a personal managed installation without an owner organization', async () => {
+    const service = createService([
+      {
+        platform_installation_id: '100',
+        platform_account_login: 'renamed-owner',
+        github_app_type: 'standard',
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user-1',
+        repository_access: 'all',
+        repositories: null,
+        permissions: { contents: 'write', pull_requests: 'write' },
+      },
+    ]);
+
+    await expect(
+      service.findManagedInstallationForRepo({
+        githubRepo: 'renamed-owner/repository',
+        userId: 'user-1',
+      })
+    ).resolves.toEqual({
+      success: true,
+      installationId: '100',
+      accountLogin: 'renamed-owner',
+      githubAppType: 'standard',
+      repoName: 'repository',
+      permissions: { contents: 'write', pull_requests: 'write' },
+      ownedByOrganizationId: null,
     });
   });
 

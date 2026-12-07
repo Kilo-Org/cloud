@@ -1193,6 +1193,57 @@ describe('SandboxControlV2 routes and forwarding', () => {
     );
   });
 
+  it('emits one countable event for a confirmed IP allow-list clone refusal', async () => {
+    const { stub } = await setup(createFakeProvider());
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const ctx = {
+        db,
+        notify: async () => {},
+      } as unknown as RouteContext;
+      const attemptId = 'attempt-ip-allow-list';
+      writeRoute(db, {
+        sessionId: SESSION,
+        spec: routeSpec(SESSION),
+        grant: null,
+        credentialSource: null,
+        state: 'preparing',
+        attemptId,
+        attemptDeadlineAt: 5_000,
+        reason: null,
+      });
+      const captured: Record<string, unknown>[] = [];
+      const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+        const bounded = fields as unknown as Record<string, unknown>;
+        if (bounded.diagnosticEvent === 'git_ip_allow_list_blocked') captured.push(bounded);
+        return logger;
+      });
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        await onRouteFailed(
+          ctx,
+          SESSION,
+          'workspace_setup_failed',
+          'git_ip_allow_list_blocked',
+          true
+        );
+      } finally {
+        withFields.mockRestore();
+        warn.mockRestore();
+      }
+      expect(captured).toEqual([
+        expect.objectContaining({
+          diagnosticEvent: 'git_ip_allow_list_blocked',
+          sessionId: SESSION,
+          attemptId,
+          reason: 'workspace_setup_failed',
+          stage: 'wrapper_reported',
+          subtype: 'git_ip_allow_list_blocked',
+        }),
+      ]);
+    });
+  });
+
   it.each(['ready', 'failed'] as const)(
     'notifies all routes including the last preparing route when it becomes %s',
     async lastState => {

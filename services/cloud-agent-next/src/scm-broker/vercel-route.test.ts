@@ -225,6 +225,115 @@ describe('prepared Vercel forwarding route', () => {
     });
   });
 
+  it('keeps a managed Vercel request on the provider fetch with a stale shared-route redemption', async () => {
+    const providerFetch = vi.fn(async (request: Request) => {
+      expect(request.url).toBe('https://api.github.com/repos/acme/repo/pulls/42');
+      expect(request.headers.get('authorization')).toBe('Bearer synthetic-upstream-token');
+      return new Response('direct');
+    });
+    vi.stubGlobal('fetch', providerFetch);
+    const sts = { mintTokens: vi.fn() };
+    const redeem = vi.fn(async () => ({
+      success: true,
+      authorization: 'Bearer synthetic-upstream-token',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+      // A stale result from before the route field was removed must not divert the request.
+      egress: {
+        route: 'shared',
+        organizationId: '11111111-1111-4111-8111-111111111111',
+      },
+    }));
+    const envWithEgress = {
+      GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+      STS: sts,
+    } as unknown as Env;
+
+    const response = await handleVercelScmForward(
+      forwarded('/repos/acme/repo/pulls/42', {
+        headers: {
+          Authorization: 'Bearer kcp1.original-alias',
+          'vercel-forwarded-host': 'api.github.com',
+        },
+      }),
+      envWithEgress,
+      'sbx-test',
+      admitManaged
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('direct');
+    expect(redeem).toHaveBeenCalledOnce();
+    expect(providerFetch).toHaveBeenCalledOnce();
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('keeps a managed restricted-route request on the provider fetch with a stale shared-route redemption', async () => {
+    const providerFetch = vi.fn(async (request: Request) => {
+      expect(request.url).toBe('https://api.github.com/repos/acme/repo/pulls/42');
+      return new Response('direct');
+    });
+    vi.stubGlobal('fetch', providerFetch);
+    const sts = { mintTokens: vi.fn() };
+    const redeem = vi.fn(async () => ({
+      success: true,
+      authorization: 'Bearer synthetic-upstream-token',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+      egress: {
+        route: 'shared',
+        organizationId: '11111111-1111-4111-8111-111111111111',
+      },
+    }));
+    const app = new Hono<HonoContext>();
+    registerVercelEgressRoute(app);
+    const bindings = {
+      GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+      STS: sts,
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitEgressForward: async () => ({
+            ok: true,
+            policy: { allowlist: ['api.github.com'] },
+            expiresAt: Date.now() + 60_000,
+          }),
+          admitScmForward: async () => ({
+            ok: true,
+            authority: {
+              type: 'managed',
+              provider: 'github',
+              capability: 'kgh2.resolved',
+              outboundContainerId: 'binding-test',
+            },
+          }),
+        }),
+      },
+    } as unknown as Env;
+
+    const response = await app.fetch(
+      new Request(
+        'https://worker.test/scm/vercel/sbx-test/repos/acme/repo/pulls/42',
+        forwarded('/repos/acme/repo/pulls/42', {
+          headers: {
+            Authorization: 'Bearer kcp1.original-alias',
+            'vercel-forwarded-host': 'api.github.com',
+          },
+        })
+      ),
+      bindings
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('direct');
+    expect(redeem).toHaveBeenCalledOnce();
+    expect(providerFetch).toHaveBeenCalledOnce();
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+  });
+
   it('streams 2,097,169 bytes above the replay cap once, without reading the whole body before fetch', async () => {
     const size = 2_097_169;
     let generated = 0;

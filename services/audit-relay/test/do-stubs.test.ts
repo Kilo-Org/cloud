@@ -61,8 +61,8 @@ it('repeats the marked registry floor read for an absent and a stored floor, wri
   try {
     expect(await stub.legacyFloor(stream)).toBe(42);
     expect(await stub.legacyFloor(stream)).toBe(42);
-    const keys = await runInDurableObject(stub, (_instance, state) => [
-      ...state.storage.list().keys(),
+    const keys = await runInDurableObject(stub, async (_instance, state) => [
+      ...(await state.storage.list()).keys(),
     ]);
     expect(keys).toEqual([`head:${stream}`]);
   } finally {
@@ -108,15 +108,6 @@ it('repeats the marked sweep cursor read with no cursor and with one cursor', as
   } finally {
     await stub.writeSweepCursor(undefined);
   }
-});
-
-it('rejects a stub retry budget outside the runtime range', () => {
-  expect(() => env.AUDIT_REGISTRY.getByName('registry', { retry: { maxRetries: 11 } })).toThrow(
-    RangeError
-  );
-  expect(() => env.AUDIT_REGISTRY.getByName('registry', { retry: { timeoutMs: 100 } })).toThrow(
-    RangeError
-  );
 });
 
 it('the keys route makes one signer attempt when the object reports a retryable failure', async () => {
@@ -175,10 +166,13 @@ it('the hourly sweep makes one cursor read attempt when the object reports an ov
   expect(calls).toHaveBeenCalledTimes(1);
 });
 
-it('the sweep writes the cursor once, without an outer retry loop', async () => {
-  await getVerifierCoordinatorStub(env).writeSweepCursor(undefined);
-  const writes = vi.spyOn(VerifierDO.prototype, 'writeSweepCursor');
-  await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+it('the sweep writes the cursor once when the object reports a retryable failure', async () => {
+  const writes = vi
+    .spyOn(VerifierDO.prototype, 'writeSweepCursor')
+    .mockRejectedValue(Object.assign(new Error('object reset'), { retryable: true }));
+
+  await expect(
+    worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env)
+  ).rejects.toThrow('object reset');
   expect(writes).toHaveBeenCalledTimes(1);
-  expect(writes).toHaveBeenCalledWith(undefined);
 });

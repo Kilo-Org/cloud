@@ -1,5 +1,7 @@
 import {
   isAllowedByokPrivateProviderHeaderName,
+  resolveByokPrivateModelSettings,
+  type ByokPrivateModelSettings,
   type ByokPrivateProviderCredentials,
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
@@ -7,14 +9,6 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   appendByokPrivateProviderApiPath,
-  getByokPrivateModelApiKinds,
-  getByokPrivateModelBaseUrl,
-  getByokPrivateModelClientApiKind,
-  getByokPrivateModelDisablesUrlSuffix,
-  getByokPrivateModelRequestFormat,
-  getByokPrivateModelRequestOptions,
-  getByokPrivateModelResponseTransform,
-  getByokPrivateModelSendsPromptCacheKey,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
@@ -34,8 +28,13 @@ import {
   toMistralChatCompletionsBody,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
 import { getFallbackReasoningOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
+import {
+  isOpenAiModel,
+  replaceMaxTokensWithMaxCompletionTokens,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 
-const ANTHROPIC_VERSION = '2023-06-01';
+/** The version Anthropic's own API requires on Messages requests; compatible upstreams ignore it. */
+export const ANTHROPIC_VERSION = '2023-06-01';
 
 /** The stored private provider credentials do not parse, so no request can authenticate. */
 export class InvalidByokPrivateProviderCredentialsError extends Error {
@@ -91,21 +90,20 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
  * it does for custom LLMs. Every URL keeps the base URL's origin.
  */
 function getByokPrivateModelUpstreamUrls(
-  definition: ByokPrivateProviderDefinition,
-  model: ByokPrivateModel,
+  settings: ByokPrivateModelSettings,
+  internalId: string,
   stream: boolean
 ): Pick<DirectByokUpstream, 'apiUrl' | 'apiUrlOverrides' | 'disableUrlSuffix'> {
-  const baseUrl = getByokPrivateModelBaseUrl(definition, model);
-  const requestFormat = getByokPrivateModelRequestFormat(definition, model);
-  if (requestFormat !== 'standard') {
-    const publisher = requestFormat === 'vertex-anthropic' ? 'anthropic' : 'mistralai';
+  const baseUrl = settings.base_url;
+  if (settings.request_format !== 'standard') {
+    const publisher = settings.request_format === 'vertex-anthropic' ? 'anthropic' : 'mistralai';
     return {
-      apiUrl: getGcpVertexRawPredictUrl(baseUrl, publisher, model.internal_id, stream),
+      apiUrl: getGcpVertexRawPredictUrl(baseUrl, publisher, internalId, stream),
       apiUrlOverrides: {},
       disableUrlSuffix: true,
     };
   }
-  if (getByokPrivateModelDisablesUrlSuffix(definition, model)) {
+  if (settings.disable_url_suffix) {
     return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
   }
   if (!baseUrl.includes('?')) {
@@ -147,10 +145,15 @@ function applyExtraHeaders(
   }
 }
 
+export type ByokPrivateProviderUpstreamAuth = Pick<
+  DirectByokUpstream,
+  'apiKey' | 'apiKeyHeader' | 'awsBedrock'
+>;
+
 /** The upstream authentication for private provider credentials. */
 export async function resolveByokPrivateProviderUpstreamAuth(
   credentials: ByokPrivateProviderCredentials
-): Promise<Pick<DirectByokUpstream, 'apiKey' | 'apiKeyHeader' | 'awsBedrock'>> {
+): Promise<ByokPrivateProviderUpstreamAuth> {
   switch (credentials.type) {
     case 'api_key':
       return { apiKey: credentials.api_key, apiKeyHeader: null };
@@ -166,61 +169,72 @@ export async function resolveByokPrivateProviderUpstreamAuth(
   }
 }
 
+type ServedModel = { model: ByokPrivateModel; settings: ByokPrivateModelSettings };
+
 function createProvider(
   providerId: ByokPrivateProviderId,
   definition: ByokPrivateProviderDefinition
 ): DirectByokProvider {
-  const privateModels = new Map(definition.models.map(model => [model.id, model]));
+  const servedModels = new Map<string, ServedModel>(
+    definition.models.map(model => [
+      model.id,
+      { model, settings: resolveByokPrivateModelSettings(definition, model) },
+    ])
+  );
   const models = definition.models.map(toDirectByokModel);
-  const privateModel = ({ id }: Pick<DirectByokModel, 'id'>) => {
-    const model = privateModels.get(id);
-    if (!model) throw new Error(`Private provider ${providerId} has no model ${id}`);
-    return model;
+  const served = ({ id }: Pick<DirectByokModel, 'id'>) => {
+    const entry = servedModels.get(id);
+    if (!entry) throw new Error(`Private provider ${providerId} has no model ${id}`);
+    return entry;
   };
   return {
     id: providerId,
     private_provider: { name: definition.name },
     models: async () => models,
-    upstreamModelId: model => privateModel(model).internal_id,
-    getModelChatApi: model => getByokPrivateModelClientApiKind(definition, privateModel(model)),
-    getModelChatApis: model => getByokPrivateModelApiKinds(definition, privateModel(model)),
-    catalogModeOverride: model => privateModels.get(model.id)?.serve_catalog_models,
+    upstreamModelId: model => served(model).model.internal_id,
+    getModelChatApi: model => served(model).settings.client_api_kind,
+    getModelChatApis: model => served(model).settings.api_kinds,
+    catalogModeOverride: model => servedModels.get(model.id)?.model.serve_catalog_models,
     chatCompletionsHeaders: credentialHeaders,
     async resolveUpstream({ credential, model, stream }) {
-      const served = privateModel(model);
+      const { model: privateModel, settings } = served(model);
       return {
-        ...getByokPrivateModelUpstreamUrls(definition, served, stream),
+        ...getByokPrivateModelUpstreamUrls(settings, privateModel.internal_id, stream),
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),
-        supportedChatApis: getByokPrivateModelApiKinds(definition, served),
+        supportedChatApis: settings.api_kinds,
         // The Vertex AI formats return Anthropic Messages or Mistral's reasoning as is.
         responseTransforms:
-          getByokPrivateModelRequestFormat(definition, served) === 'standard'
-            ? getByokPrivateModelResponseTransform(definition, served)
+          settings.request_format === 'standard' &&
+          settings.reasoning_format !== 'reasoning-details'
+            ? settings.reasoning_format
             : null,
       };
     },
     transformRequest({ model, request, extraHeaders, directByokModel }) {
-      const served = privateModel(directByokModel);
-      const options = getByokPrivateModelRequestOptions(definition, served);
+      const { settings } = served(directByokModel);
+      // `model` names the served model (`modelFamilyId`). Before the request options, so they can
+      // still remove or set either field.
+      if (
+        settings.request_format === 'standard' &&
+        request.kind === 'chat_completions' &&
+        isOpenAiModel(model)
+      ) {
+        replaceMaxTokensWithMaxCompletionTokens(request.body);
+      }
       const body = request.body as Record<string, unknown>;
-      applyReasoningEffortMap(request, options.reasoning_effort_map);
-      for (const path of options.remove_from_body ?? []) deleteAtPath(body, path);
+      applyReasoningEffortMap(request, settings.reasoning_effort_map);
+      for (const path of settings.remove_from_body ?? []) deleteAtPath(body, path);
       // A copy, so later request transforms never change the loaded definition.
-      if (options.extra_body) Object.assign(body, structuredClone(options.extra_body));
+      if (settings.extra_body) Object.assign(body, structuredClone(settings.extra_body));
       // An organization's upstream has no use for the user and session ids Kilo adds. This runs
       // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
-      const requestFormat = getByokPrivateModelRequestFormat(definition, served);
-      if (
-        requestFormat !== 'standard' ||
-        !getByokPrivateModelSendsPromptCacheKey(definition, served)
-      ) {
+      if (settings.request_format !== 'standard' || !settings.send_prompt_cache_key) {
         delete body.prompt_cache_key;
       }
-      switch (requestFormat) {
+      switch (settings.request_format) {
         case 'standard':
           if (request.kind === 'messages') {
-            // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.
             extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
             // `model` names the served model (`modelFamilyId`), so newer Claude models keep working
             // after Kilo clients change the system prompt, tools or history.
@@ -237,7 +251,7 @@ function createProvider(
           if (request.kind === 'chat_completions') toMistralChatCompletionsBody(request.body);
           break;
       }
-      applyExtraHeaders(extraHeaders, options.extra_headers);
+      applyExtraHeaders(extraHeaders, settings.extra_headers);
     },
   };
 }

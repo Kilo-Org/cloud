@@ -37,9 +37,11 @@ export const BYOKApiKeyResponseSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   created_by: z.string(),
-  /** The key is an organization's own private provider; its `provider_name` is the private provider name. */
-  is_private_provider: z.boolean(),
-  /** The private provider's non-secret configuration, or null for provider keys. */
+  /**
+   * The private provider's non-secret configuration, or null for provider keys and for members who
+   * may not read it. Private provider keys (`isByokPrivateProviderId`) are named after it in
+   * `provider_name`.
+   */
   private_provider: ByokPrivateProviderDefinitionSchema.nullable(),
 });
 

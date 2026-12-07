@@ -69,6 +69,26 @@ describe('applyGeminiReasoningRequestTransform thinking config', () => {
     if (!tagged) expect(body).not.toHaveProperty('google.thought_tag_marker');
   });
 
+  it("carries the effort of OpenRouter's reasoning object, which Kilo clients send", () => {
+    const body = request({ reasoning: { effort: 'low' } });
+
+    applyGeminiReasoningRequestTransform(body);
+
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).toMatchObject({
+      google: { thinking_config: { thinking_level: 'low', include_thoughts: true } },
+    });
+  });
+
+  it('leaves thinking alone when the reasoning object turns reasoning off', () => {
+    const body = request({ reasoning: { enabled: false } });
+
+    applyGeminiReasoningRequestTransform(body);
+
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).not.toHaveProperty('google');
+  });
+
   it('keeps other google fields beside thinking_config', () => {
     const body = request({ reasoning_effort: 'high', google: { other: 'kept' } });
 

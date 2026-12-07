@@ -7,7 +7,6 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { ListPreviewServicesOutputSchema } from '../../shared/preview-services.js';
 import { previewTargetSchema } from '../../shared/preview-target.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { protectedProcedure } from '../auth.js';
 
 const previewServicesInputSchema = z.intersection(
@@ -40,11 +39,11 @@ export const listPreviewServices = protectedProcedure
           cloudAgentSessionId: input.cloudAgentSessionId,
           expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
         });
-        return withDORetry(
-          () => getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId),
-          session => session.listPreviewServices(),
-          'listPreviewServices'
-        );
+        return getSandboxSessionStub(
+          ctx.env,
+          ctx.userId,
+          input.cloudAgentSessionId
+        ).listPreviewServices();
       }
 
       const organizationId = verifiedOrganizationId ?? input.organizationId ?? null;
@@ -55,16 +54,11 @@ export const listPreviewServices = protectedProcedure
         expectedOrganizationId: organizationId,
       });
       if (target.status === 'ok') {
-        return withDORetry(
-          () => getSandboxControlStub(ctx.env, target.coordinates.logicalSandboxId),
-          sandbox =>
-            sandbox.previewServices({
-              ownerId: ctx.userId,
-              organizationId,
-              scopeId: input.worktreeId,
-            }),
-          'previewServices'
-        );
+        return getSandboxControlStub(ctx.env, target.coordinates.logicalSandboxId).previewServices({
+          ownerId: ctx.userId,
+          organizationId,
+          scopeId: input.worktreeId,
+        });
       }
       if (target.status === 'not_ready') return { services: [], status: 'not_ready' as const };
       if (target.status === 'not_running') return { services: [], status: 'not_running' as const };

@@ -35,7 +35,6 @@ const {
   assertOrganizationMembershipMock,
   generateSessionIdMock,
   generateKiloSessionIdMock,
-  withDORetryMock,
   createSessionForCloudAgentMock,
   deleteSessionForCloudAgentMock,
   createRuntimeAuthorizationMock,
@@ -51,7 +50,6 @@ const {
   assertOrganizationMembershipMock: vi.fn(),
   generateSessionIdMock: vi.fn(),
   generateKiloSessionIdMock: vi.fn(),
-  withDORetryMock: vi.fn(),
   createSessionForCloudAgentMock: vi.fn(),
   deleteSessionForCloudAgentMock: vi.fn(),
   createRuntimeAuthorizationMock: vi.fn(),
@@ -87,14 +85,6 @@ vi.mock('../../session-identity.js', async importOriginal => {
 
 vi.mock('../../utils/kilo-session-id.js', () => ({
   generateKiloSessionId: () => generateKiloSessionIdMock(),
-}));
-
-vi.mock('../../utils/do-retry.js', () => ({
-  withDORetry: (
-    getStub: () => unknown,
-    operation: (stub: unknown) => Promise<unknown>,
-    operationName: string
-  ) => withDORetryMock(getStub, operation, operationName),
 }));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', () => ({
@@ -450,18 +440,6 @@ beforeEach(() => {
         resource_key: input.resourceKey ?? null,
       }),
     })
-  );
-  withDORetryMock.mockImplementation(
-    async (getStub: () => unknown, operation: (stub: unknown) => Promise<unknown>) => {
-      try {
-        return await operation(getStub());
-      } catch (error) {
-        if (error instanceof Error && 'retryable' in error && error.retryable === true) {
-          return operation(getStub());
-        }
-        throw error;
-      }
-    }
   );
 });
 
@@ -1497,7 +1475,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
         kiloSessionId: DESTINATION_KILO_SESSION_ID,
       });
-      expect(sourceStub.getAvailableCommands).toHaveBeenCalledTimes(retryable ? 2 : 1);
+      expect(sourceStub.getAvailableCommands).toHaveBeenCalledTimes(1);
       expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledWith(
         expect.objectContaining({ initialCommands: undefined })
       );
@@ -2007,23 +1985,22 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     }
   );
 
-  it('reads committed metadata before retrying a retryable registration transport failure', async () => {
-    const { caller, input, metadata, destinationStub } = fixture();
+  it('records reconciliation pending when a retryable registration transport failure is not replayed', async () => {
+    const { caller, input, destinationStub } = fixture();
     const transportError = Object.assign(new Error('retryable transport failure'), {
       retryable: true,
     });
     destinationStub.registerSessionFromMetadata.mockRejectedValueOnce(transportError);
-    destinationStub.getMetadata.mockResolvedValueOnce(destinationMetadata(metadata));
 
-    await expect(caller.createWorktreeChat(input)).resolves.toEqual({
-      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
-      kiloSessionId: DESTINATION_KILO_SESSION_ID,
-      worktreeId: WORKTREE_ID,
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
     });
-    expect(destinationStub.getMetadata).toHaveBeenCalledTimes(1);
+    expect(destinationStub.getMetadata).not.toHaveBeenCalled();
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.anything(), {
+      rowId: LEDGER_ROW_ID,
+    });
     expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
-    expect(markReconcilePendingMock).not.toHaveBeenCalled();
   });
 
   it('resumes the recorded IDs when ownership exists but destination metadata is absent', async () => {
@@ -2182,7 +2159,9 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
         });
       }
 
-      await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'CONFLICT' });
+      await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+        code: path === 'transport retry' ? 'INTERNAL_SERVER_ERROR' : 'CONFLICT',
+      });
 
       expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(
         path === 'transport retry' ? 1 : 0

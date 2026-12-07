@@ -3,7 +3,6 @@ import { parseSessionMetadata } from '../persistence/session-metadata.js';
 import type { CloudAgentSessionState } from '../persistence/types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { readSessionDO } from './session-read-rpc.js';
 
@@ -33,11 +32,7 @@ export async function fetchSessionMetadata(
         async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
         replayBudget
       )
-    : await withDORetry(
-        () => getSandboxSessionStub(env, userId, sessionId),
-        stub => stub.getMetadata(),
-        'getMetadata'
-      );
+    : await getSandboxSessionStub(env, userId, sessionId).getMetadata();
   if (!metadata) return null;
   try {
     return parseSessionMetadata(metadata);

@@ -126,13 +126,6 @@ vi.mock('../agent-sandbox/vercel/vercel-sandbox-rest-client.js', () => ({
   },
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: async (
-    getStub: () => unknown,
-    operation: (stub: unknown) => Promise<unknown>
-  ): Promise<unknown> => operation(getStub()),
-}));
-
 vi.mock('../logger.js', () => ({
   logger: {
     withFields: () => ({

@@ -25,7 +25,6 @@ import {
 } from '../../session/queue-message.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
 
 const expectedOrgSession = z.object({
@@ -329,12 +328,11 @@ export function createSessionQuestionHandlers() {
             ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
           });
         }
-        const pending = await withDORetry(
-          () => getSandboxSessionStub(env, userId, sessionId),
-          (session): Promise<{ questions: unknown[]; permissions: unknown[] }> =>
-            session.getPendingInteractions(),
-          'getPendingInteractions'
-        );
+        const pending = await getSandboxSessionStub(
+          env,
+          userId,
+          sessionId
+        ).getPendingInteractions();
         return ctx.cloudAgentAuthority ? { ...pending, permissions: [] } : pending;
       }),
   };

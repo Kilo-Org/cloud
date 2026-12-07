@@ -5,7 +5,6 @@ import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { SandboxSessionV2 } from '../../control-plane/session/session-do.js';
 import type { SessionId } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 
@@ -47,10 +46,7 @@ export function createSessionRecoveryHandlers() {
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
           try {
-            return await withDORetry<
-              DurableObjectStub<SandboxSessionV2>,
-              { capturedAt: number | null } | null
-            >(getStub, stub => stub.getWorkspaceSnapshotRecovery(), 'getWorkspaceSnapshotRecovery');
+            return await getStub().getWorkspaceSnapshotRecovery();
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             logger
@@ -82,11 +78,7 @@ export function createSessionRecoveryHandlers() {
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
           try {
-            return await withDORetry<DurableObjectStub<SandboxSessionV2>, { success: true }>(
-              getStub,
-              stub => stub.removeWorkspaceSnapshot(),
-              'removeWorkspaceSnapshot'
-            );
+            return await getStub().removeWorkspaceSnapshot();
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             logger.withFields({ error: message }).error('Failed to remove workspace snapshot');

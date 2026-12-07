@@ -53,7 +53,6 @@ import {
 } from '../../session/runtime-authorization-persistence.js';
 import { sessionIdFromDoName } from '../../session-identity.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
@@ -288,11 +287,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
-    const metadata = await withDORetry(
-      () => getSandboxSessionStub(this.env, authority.ownerId, childSessionId),
-      (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-      'getMetadata'
-    );
+    const metadata = await getSandboxSessionStub(
+      this.env,
+      authority.ownerId,
+      childSessionId
+    ).getMetadata();
     return metadata?.identity.sessionId === childSessionId &&
       metadata.identity.userId === authority.ownerId &&
       (metadata.identity.orgId ?? null) === authority.organizationId &&
@@ -602,11 +601,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (this.ownerId === null || this.workspaceSessionId === null) return undefined;
     const ownerId = this.ownerId;
     const workspaceSessionId = this.workspaceSessionId;
-    const seed = await withDORetry<SessionStub, WorkspaceAuthoritySeed | null>(
-      () => getSandboxSessionStub(this.env, ownerId, workspaceSessionId),
-      stub => stub.exportWorkspaceAuthoritySeed(),
-      'exportWorkspaceAuthoritySeed'
-    );
+    const seed = await getSandboxSessionStub(
+      this.env,
+      ownerId,
+      workspaceSessionId
+    ).exportWorkspaceAuthoritySeed();
     const record = seed === null ? undefined : workspaceAuthorityFromAnchor(seed, Date.now());
     if (
       seed === null ||

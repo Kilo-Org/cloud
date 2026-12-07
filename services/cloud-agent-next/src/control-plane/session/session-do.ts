@@ -20,6 +20,7 @@ import {
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import {
   cloudWakeupCommandSchema,
   cloudWakeupInstruction,
@@ -29,7 +30,7 @@ import {
 } from '../../shared/cloud-wakeup.js';
 import { createCloudWakeups } from './wakeups.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
-import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import {
   renewRuntimeAuthorization,
@@ -255,7 +256,6 @@ import type {
 } from '../../shared/workspace-runtime-status.js';
 import type { SessionId } from '../../types/ids.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { StreamEvent, StoredEvent } from '../../websocket/types.js';
 import {
   createStreamHandler,
@@ -932,6 +932,21 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 }
 
 export class SandboxSessionV2 extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(
+      this.prototype.getMetadata,
+      this.prototype.getAvailableCommands,
+      this.prototype.exportWorkspaceAuthoritySeed,
+      this.prototype.hasSessionSyncDescendant,
+      this.prototype.getWakeup,
+      this.prototype.getSessionHistorySource,
+      this.prototype.getPreparationAttempts,
+      this.prototype.getLatestPreparationAttempt
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   readonly sessionId: SessionId;
   private readonly db: DrizzleSqliteDODatabase;
   private readonly wakeups: ReturnType<typeof createCloudWakeups>;
@@ -995,8 +1010,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * Sandbox-peer factory. The default resolves the production `SANDBOX_CONTROL`
    * binding; tests inject a fake to drive the Session DO without a sandbox.
    */
-  sandboxPeerFor: (sandboxId: string) => ControlPlaneSandboxPeer | null = sandboxId =>
-    this.resolveSandboxPeer(sandboxId);
+  sandboxPeerFor: (
+    sandboxId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ) => ControlPlaneSandboxPeer | null = (sandboxId, options) =>
+    this.resolveSandboxPeer(sandboxId, options);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1108,11 +1126,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer === null) {
       return { status: 'not_running' };
     }
-    return withDORetry(
-      () => this.sandboxPeerFor(sandboxId) ?? peer,
-      stub => stub.previewTarget(scope),
-      'previewTarget'
-    );
+    return (this.sandboxPeerFor(sandboxId) ?? peer).previewTarget(scope);
   }
 
   private async currentWrapperId(): Promise<string | undefined> {
@@ -1784,7 +1798,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     utsPrepareBearer?: string,
     sidebarAdmission?: string
   ): Promise<ControlPlaneSessionRegisterResult> {
-    // N3: a repeated register (for example a `withDORetry` replay carrying the
+    // N3: a repeated register (for example a native retry replay carrying the
     // seal) must not touch the seal again. Match the stored intent and replay
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
@@ -2443,7 +2457,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const peer = this.sandboxPeerFor(sandboxId);
     if (!peer) throw new Error('Runtime credential proxy sandbox peer unavailable');
     return withTimeout(
-      withDORetry(() => this.sandboxPeerFor(sandboxId) ?? peer, read, operation),
+      read(this.sandboxPeerFor(sandboxId) ?? peer),
       this.sessionTimers().scopeResolutionMs,
       `Runtime credential proxy ${operation} timed out`
     );
@@ -2473,17 +2487,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let outcome: ScopeHandleResolution;
     try {
       outcome = await withTimeout(
-        withDORetry(
-          () => this.scopeResolutionPeer() ?? peer,
-          current =>
-            current.resolveScopeHandle({
-              handle,
-              originProof,
-              ...(purpose === undefined ? {} : { purpose }),
-              ...(destination === undefined ? {} : { destination }),
-            }),
-          'resolveScopeHandle'
-        ),
+        (this.scopeResolutionPeer() ?? peer).resolveScopeHandle({
+          handle,
+          originProof,
+          ...(purpose === undefined ? {} : { purpose }),
+          ...(destination === undefined ? {} : { destination }),
+        }),
         this.sessionTimers().scopeResolutionMs,
         'Scope handle resolution timed out'
       );
@@ -2912,13 +2921,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const peer = this.sandboxPeer();
     if (peer)
       this.ctx.waitUntil(
-        withDORetry(
-          () => this.sandboxPeer() ?? peer,
-          async stub => {
-            await stub.endWakeup?.(this.sessionId, id);
-          },
-          'session.end_wakeup'
-        ).catch(() => {
+        (async () => {
+          await (this.sandboxPeer() ?? peer).endWakeup?.(this.sessionId, id);
+        })().catch(() => {
           logControlDiagnostic(
             'cloud_wakeup_end_failed',
             { sessionId: this.sessionId, id },
@@ -3084,13 +3089,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
       const current = openMessages(this.messages).map(message => message.messageId);
       let result: ControlPlaneCancelWorkspaceResult;
+      const rpcPass = this.transportPass();
       try {
         if (peer === null) throw new Error('Sandbox unavailable');
-        result = await withDORetry(
-          () => this.sandboxPeer() ?? peer,
-          current => current.cancelWorkspace({ sessionId: this.sessionId, requestedAt }),
-          'session.cancel_workspace',
-          this.sandboxRpcConfig(this.transportPass())
+        result = await withCallScope({ deadlineAt: rpcPass.deadlineAt }, () =>
+          (this.sandboxPeer(rpcPass.deadlineAt) ?? peer).cancelWorkspace({
+            sessionId: this.sessionId,
+            requestedAt,
+          })
         );
       } catch {
         return { state: 'workspace-stop-retry' };
@@ -3105,11 +3111,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!bot) await this.settleMessages(open, 'cancelled', 'interrupted');
     if (peer !== null) {
       try {
-        await withDORetry(
-          () => this.sandboxPeer() ?? peer,
-          current => current.abort({ sessionId: this.sessionId }),
-          'session.abort',
-          this.sandboxRpcConfig(this.transportPass())
+        const rpcPass = this.transportPass();
+        await withCallScope({ deadlineAt: rpcPass.deadlineAt }, () =>
+          (this.sandboxPeer(rpcPass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
         );
       } catch {
         // Abort is best effort (spec §5).
@@ -3128,11 +3132,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneStatusResult | null> {
     if (peer === null) return null;
     try {
-      return await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.status({ sessionId: this.sessionId }),
-        'session.status',
-        this.sandboxRpcConfig(pass)
+      return await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).status({ sessionId: this.sessionId })
       );
     } catch {
       return null;
@@ -4656,11 +4657,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // No route (an unregistered or already released sandbox) makes this a
       // no-op. A failed release stays visible to the caller, which reports the
       // failed revocation close instead of assuming the route is gone.
-      await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.release({ sessionId: this.sessionId }),
-        'closeOrgStreams.release'
-      );
+      await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId });
     }
     return closed;
   }
@@ -4861,15 +4858,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer !== null) {
       const standalone =
         this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
-      await withDORetry(
-        () => peer,
-        current =>
-          current.release(
-            standalone
-              ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
-              : { sessionId: this.sessionId }
-          ),
-        'release'
+      await peer.release(
+        standalone
+          ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
+          : { sessionId: this.sessionId }
       );
     }
     await this.settleWorkspaceAuthorityBeforeDelete();
@@ -5009,27 +5001,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const ownerId = metadata.identity.userId;
     const workspaceSessionId = metadata.identity.sessionId;
     if (metadata.workspace?.worktreeId === undefined) {
-      await withDORetry(
-        () => getWorkspaceStub(this.env, ownerId, workspaceSessionId),
-        stub => stub.markDeleted(),
-        'markDeleted'
-      );
+      await getWorkspaceStub(this.env, ownerId, workspaceSessionId).markDeleted();
       return;
     }
-    await withDORetry(
-      () => getWorkspaceStub(this.env, ownerId, workspaceSessionId),
-      stub => stub.describe(),
-      'describe'
-    );
+    await getWorkspaceStub(this.env, ownerId, workspaceSessionId).describe();
   }
 
   private async pruneChildRegistryEntry(ownerId: string, parentSessionId: string): Promise<void> {
     try {
-      await withDORetry(
-        () => getWorkspaceStub(this.env, ownerId, parentSessionId),
-        stub => stub.forgetChild(this.sessionId),
-        'forgetChild'
-      );
+      await getWorkspaceStub(this.env, ownerId, parentSessionId).forgetChild(this.sessionId);
     } catch (error) {
       logger
         .withFields({
@@ -5161,10 +5141,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sandboxId === undefined) return null;
     const peer = this.sandboxPeerFor(sandboxId);
     if (peer === null) return null;
-    const context = await withDORetry(
-      () => this.sandboxPeerFor(sandboxId) ?? peer,
-      current => current.getAcceptedHandleIssuerLocator(this.sessionId),
-      'getAcceptedHandleIssuerLocator'
+    const context = await (this.sandboxPeerFor(sandboxId) ?? peer).getAcceptedHandleIssuerLocator(
+      this.sessionId
     );
     if (context === null) return null;
     return { version: 1, sandboxId, ...context };
@@ -5248,11 +5226,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
     const peer = this.sandboxPeerFor(sandboxId);
     if (peer === null) return { services: [], status: 'not_running' };
-    return withDORetry(
-      () => this.sandboxPeerFor(sandboxId) ?? peer,
-      stub => stub.previewServices(scope),
-      'previewServices'
-    );
+    return (this.sandboxPeerFor(sandboxId) ?? peer).previewServices(scope);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -5288,15 +5262,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (identity.orgId !== undefined) url.searchParams.set('orgId', identity.orgId);
       }
       try {
-        return await withDORetry(
-          () => {
-            const peer = this.sandboxPeerFor(sandboxId);
-            if (peer === null) throw new Error('Sandbox unavailable');
-            return peer;
-          },
-          peer => peer.fetch(new Request(url, { headers: { Upgrade: 'websocket' } })),
-          'sandboxStatusStream'
-        );
+        const sandboxPeer = this.sandboxPeerFor(sandboxId);
+        if (sandboxPeer === null) throw new Error('Sandbox unavailable');
+        return await sandboxPeer.fetch(new Request(url, { headers: { Upgrade: 'websocket' } }));
       } catch {
         return new Response('Sandbox unavailable', { status: 503 });
       }
@@ -5548,29 +5516,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         : null;
     let result: ControlPlaneDeliverResult;
     try {
-      result = await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        stub =>
-          stub.deliver({
-            sessionId: this.sessionId,
-            messages: queued.map(message => {
-              if (wakeup === null) return message.intent;
-              const firing = this.wakeups.isWakeupMessage(message.messageId);
-              return {
-                ...message.intent,
-                wakeup: {
-                  instruction:
-                    message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,
-                  ...(firing ? { firing: true as const } : {}),
-                },
-              };
-            }),
-            ...(routeContainer?.allocationId === undefined
-              ? {}
-              : { allocationId: routeContainer.allocationId }),
+      result = await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).deliver({
+          sessionId: this.sessionId,
+          messages: queued.map(message => {
+            if (wakeup === null) return message.intent;
+            const firing = this.wakeups.isWakeupMessage(message.messageId);
+            return {
+              ...message.intent,
+              wakeup: {
+                instruction:
+                  message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,
+                ...(firing ? { firing: true as const } : {}),
+              },
+            };
           }),
-        'session.deliver',
-        this.sandboxRpcConfig(pass)
+          ...(routeContainer?.allocationId === undefined
+            ? {}
+            : { allocationId: routeContainer.allocationId }),
+        })
       );
     } catch {
       await this.scheduleTransportRecovery(pass);
@@ -5688,21 +5652,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A Stop refuses work created before its wall clock; a later message is new intent.
     const intent = oldestOpenMessage(this.messages, 'queued');
     try {
-      const view = await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        async stub =>
-          stub.prepare({
-            spec: { ...registration.spec, worktreeRecovery: await this.worktreeChanges.recovery() },
-            credentials: registration.credentials,
-            ...(registration.sandboxSelection
-              ? { sandboxSelection: registration.sandboxSelection }
-              : {}),
-            ...(registration.environment ? { environment: registration.environment } : {}),
-            stopEpoch: this.workspaceStop.epoch,
-            ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
-          }),
-        'session.prepare',
-        this.sandboxRpcConfig(pass)
+      const view = await withCallScope({ deadlineAt: pass.deadlineAt }, async () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).prepare({
+          spec: { ...registration.spec, worktreeRecovery: await this.worktreeChanges.recovery() },
+          credentials: registration.credentials,
+          ...(registration.sandboxSelection
+            ? { sandboxSelection: registration.sandboxSelection }
+            : {}),
+          ...(registration.environment ? { environment: registration.environment } : {}),
+          stopEpoch: this.workspaceStop.epoch,
+          ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
+        })
       );
       markAnswered(pass);
       return view;
@@ -5793,11 +5753,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return null;
     }
     try {
-      const status = await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.status({ sessionId: this.sessionId }),
-        'session.status',
-        this.sandboxRpcConfig(pass)
+      const status = await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).status({ sessionId: this.sessionId })
       );
       markAnswered(pass);
       if (status.workspaceStopEpoch > this.workspaceStop.epoch) {
@@ -5900,21 +5857,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.transportRecovery = null;
   }
 
-  private sandboxRpcConfig(pass: TransportPass) {
-    return {
-      ...DEFAULT_DO_RETRY_CONFIG,
-      scope: { deadlineAt: pass.deadlineAt },
-    };
-  }
-
-  private sandboxPeer(): ControlPlaneSandboxPeer | null {
+  private sandboxPeer(deadlineAt?: number): ControlPlaneSandboxPeer | null {
     const sandboxId = this.registration?.sandboxId;
-    return sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (sandboxId === undefined) return null;
+    const options =
+      deadlineAt === undefined ? undefined : { retry: stubRetryForDeadline(deadlineAt) };
+    return this.sandboxPeerFor(sandboxId, options);
   }
 
-  private resolveSandboxPeer(sandboxId: string): ControlPlaneSandboxPeer | null {
+  private resolveSandboxPeer(
+    sandboxId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ): ControlPlaneSandboxPeer | null {
     const namespace = sandboxControlPeerNamespace<ControlPlaneSandboxPeer>(this.env);
-    return namespace === undefined ? null : namespace.getByName(sandboxId);
+    return namespace === undefined ? null : namespace.getByName(sandboxId, options);
   }
 
   /**

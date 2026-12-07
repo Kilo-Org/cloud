@@ -22,7 +22,6 @@ import {
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   workspaceSpawnContextSchema,
@@ -267,13 +266,13 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       let token = authToken;
       if (authority !== undefined) {
         try {
-          token = workspaceSpawnContextSchema.pick({ token: true }).parse(
-            await withDORetry(
-              () => getWorkspaceStub(c.env, userId, authority.parentSessionId),
-              stub => stub.getSpawnContext(authority),
-              'getSpawnContext'
-            )
-          ).token;
+          token = workspaceSpawnContextSchema
+            .pick({ token: true })
+            .parse(
+              await getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(
+                authority
+              )
+            ).token;
         } catch (error) {
           const denied =
             error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);

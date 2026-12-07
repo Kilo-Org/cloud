@@ -8,6 +8,7 @@ import { billingFailureFromAdmission } from '../billing-failure.js';
 import { getBillingContext } from '@kilocode/container-usage';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { containerCapacityEnforced } from '../container-concurrency.js';
 import type { SandboxBillingAdmissionResult } from '../container-usage-context.js';
 import { billingHeartbeatSeconds } from '../container-usage.js';
@@ -15,7 +16,6 @@ import { resolveControlPlaneTimers } from '../shared/control-plane-timers.js';
 import { logger } from '../logger.js';
 import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
 import { DEADLINE_MS } from '../sandbox-control/deadlines.js';
@@ -273,6 +273,12 @@ function stopPath(
 }
 
 export class SandboxContainers extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getEgressAudit, this.prototype.currentImage);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private queue: Promise<unknown> = Promise.resolve();
   private readonly pendingStarts = new Set<{
     allocationRef: string;
@@ -1783,13 +1789,7 @@ export class SandboxContainers extends DurableObject<Env> {
     };
     this.ctx.waitUntil(
       Promise.resolve()
-        .then(() =>
-          withDORetry(
-            () => getSandboxControlStub(this.env, context.instanceId),
-            stub => stub.requestBillingStop(request),
-            'requestNativeBillingStop'
-          )
-        )
+        .then(() => getSandboxControlStub(this.env, context.instanceId).requestBillingStop(request))
         .then(async owned => {
           if (!owned && (await this.stop(request.allocationRef)) === 'retryable') {
             throw new Error('Native billing stop remained retryable');

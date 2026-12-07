@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 
 /**
@@ -48,7 +47,7 @@ export async function interruptControlSession(
   const retry =
     dependencies.retry ??
     (<T>(operation: (session: ControlCancelSession) => Promise<T>, operationName: string) =>
-      withDORetry(stub, operation, operationName));
+      operation(stub()));
   const result = await retry(session => session.stop(), 'stop');
   if ('state' in result) return result;
   if (!result.interrupted) return undefined;

@@ -2,7 +2,6 @@ import { withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { SessionId } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { protectedProcedure } from '../auth.js';
 import {
   GetWorktreeChangesOutput,
@@ -44,8 +43,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
-            getStub =>
-              withDORetry(getStub, session => session.getWorktreeChanges(), 'getWorktreeChanges')
+            getStub => getStub().getWorktreeChanges()
           );
         })
       ),
@@ -66,16 +64,11 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
             getStub =>
-              withDORetry(
-                getStub,
-                async session =>
-                  await session.getWorktreeFile({
-                    path: input.path,
-                    ...(input.scope === undefined ? {} : { scope: input.scope }),
-                    expectedRevision: input.expectedRevision,
-                  }),
-                'getWorktreeFile'
-              )
+              getStub().getWorktreeFile({
+                path: input.path,
+                ...(input.scope === undefined ? {} : { scope: input.scope }),
+                expectedRevision: input.expectedRevision,
+              })
           );
         })
       ),
@@ -95,12 +88,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
-            getStub =>
-              withDORetry(
-                getStub,
-                async session => await session.refreshWorktreeChanges(),
-                'refreshWorktreeChanges'
-              )
+            getStub => getStub().refreshWorktreeChanges()
           );
         })
       ),

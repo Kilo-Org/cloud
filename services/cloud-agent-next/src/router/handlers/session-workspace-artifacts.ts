@@ -21,7 +21,6 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../../secrets.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
@@ -84,11 +83,7 @@ async function resolveWorkspaceArtifactSandbox(
         async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
         budget
       )
-    : await withDORetry(
-        () => getSandboxSessionStub(env, userId, cloudAgentSessionId),
-        (session): Promise<SessionMetadata | null> => session.getMetadata(),
-        'getMetadata'
-      );
+    : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
@@ -132,7 +127,7 @@ function workspaceArtifactsFor<T>(
   sandboxId: string,
   operation: (stub: SandboxControlStub) => Promise<T>
 ): Promise<T> {
-  return withDORetry(() => getSandboxControlStub(env, sandboxId), operation, 'workspaceArtifacts');
+  return operation(getSandboxControlStub(env, sandboxId));
 }
 
 function requireDownloadConfig(

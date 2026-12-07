@@ -12,7 +12,6 @@ import type {
   ControlPlaneRequestError,
 } from '../../shared/control-plane-protocol.js';
 import type { TRPCContext } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 
 const operations = {
   getAgentBoard: 'session.board',
@@ -44,11 +43,9 @@ export async function readPassiveSession<T>(
   messages: { unavailable: string; temporarilyUnavailable: string }
 ): Promise<T | null> {
   const request = () =>
-    withDORetry<SessionStub, ControlPlaneControlResult>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      stub => stub.kiloRequest({ name: operations[procedure] }),
-      procedure
-    );
+    getSandboxSessionStub(ctx.env, ctx.userId, sessionId).kiloRequest({
+      name: operations[procedure],
+    });
   let lossClass: ReturnType<typeof classifyWrapperSocketLoss>;
   function logRetry(
     outcome: 'recovered' | 'offline' | 'unsupported' | 'socket_loss' | 'failed' | 'rpc_error'

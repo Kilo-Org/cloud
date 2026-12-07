@@ -2,7 +2,6 @@ import type { QueueAckResponse } from '../router/schemas.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionId } from '../types/ids.js';
-import { withDORetry } from '../utils/do-retry.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
@@ -110,11 +109,7 @@ export async function admitPreparedInitialMessage(
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'No prompt provided',
     });
   }
-  const sendResult = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneSendResult>(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.send(payload),
-    'send'
-  );
+  const sendResult = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send(payload);
   if (sendResult.type === 'session-not-found') {
     throwAdmissionError({ success: false, code: 'NOT_FOUND', error: 'Session not found' });
   }

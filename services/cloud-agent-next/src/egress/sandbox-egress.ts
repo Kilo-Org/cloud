@@ -5,7 +5,7 @@ import type { SandboxContainers } from '../sandbox-containers/SandboxContainers.
 import { isAllowedEgressUrl } from '../sandbox-control/egress-policy.js';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { withCallScope } from '@kilocode/worker-utils';
 
 const SESSION_SYNC_HOSTNAME = new URL(CLOUD_AGENT_SESSION_SYNC_ORIGIN).hostname;
 
@@ -65,25 +65,17 @@ export async function proxySandboxEgress(
         decision: allowed && networkSecret?.type !== 'denied' ? 'allowed' : 'denied',
         credentials,
       });
-      await withDORetry(
-        audit.store,
-        async stub => {
-          try {
-            await stub.recordEgressRequest(input);
-          } catch (error) {
-            throw Object.assign(new Error('Egress audit persistence failed'), {
-              retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
-            });
-          }
-        },
-        'recordEgressRequest',
-        {
-          maxAttempts: 3,
-          baseBackoffMs: 100,
-          maxBackoffMs: 500,
-          scope: { deadlineAt: Date.now() + 5_000 },
+      const deadlineAt = Date.now() + 5_000;
+      await withCallScope({ deadlineAt }, async () => {
+        try {
+          await audit.store().recordEgressRequest(input);
+        } catch (error) {
+          throw Object.assign(new Error('Egress audit persistence failed'), {
+            retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+            overloaded: error instanceof Error && Reflect.get(error, 'overloaded') === true,
+          });
         }
-      );
+      });
     } catch {
       return new Response('Egress audit unavailable', { status: 502 });
     }

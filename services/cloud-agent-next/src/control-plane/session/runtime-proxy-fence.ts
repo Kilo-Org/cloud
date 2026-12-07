@@ -3,7 +3,6 @@ import {
   runtimeProxyAuthorizationDenial,
   type RuntimeProxyAuthorizationDenial,
 } from '../../runtime-credential-proxy-rpc.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { logger } from '../../logger.js';
 import type {
   ControlRuntimeCredentialProxyFence,
@@ -141,11 +140,7 @@ export async function readRuntimeProxyFence(input: {
   if (peer === null) return null;
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
   try {
-    resolution = await withDORetry(
-      () => input.getPeer() ?? peer,
-      current => current.getRuntimeCredentialProxyFence(input.request),
-      'getRuntimeCredentialProxyFence'
-    );
+    resolution = (await input.getPeer()) ?? peer.getRuntimeCredentialProxyFence(input.request);
   } catch (error) {
     logRuntimeProxyFenceFailure({ ...input.correlation, stage: 'sandbox_rpc_failed' });
     throw new RuntimeProxyFenceTransportError(error);

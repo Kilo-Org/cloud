@@ -165,10 +165,13 @@ function egressOriginOf(value: string): string {
   return url.origin;
 }
 
-/** Releases an error response body; a cancel failure never replaces the typed error. */
-async function discardBody(response: Response): Promise<void> {
+/**
+ * Releases an error response body without waiting for it. Some runtimes stall a cancel on a
+ * streamed body, and the typed refusal must not wait for that cleanup: the refusal is the result.
+ */
+function discardBody(response: Response): void {
   try {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
   } catch {
     // The refusal is the result.
   }
@@ -365,7 +368,7 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
     const refusal = response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER);
     if (refusal !== null) {
       releaseCallerSignal();
-      await discardBody(response);
+      discardBody(response);
       throw deny(
         isGitHubEgressReason(refusal) ? refusal : 'egress_unavailable',
         response.status,
@@ -382,7 +385,7 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       (response.status === 502 || response.status === 503 || response.status === 504)
     ) {
       releaseCallerSignal();
-      await discardBody(response);
+      discardBody(response);
       throw deny(
         response.status === 504 ? 'egress_timeout' : 'egress_unavailable',
         response.status,

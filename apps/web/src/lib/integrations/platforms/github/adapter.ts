@@ -1,6 +1,7 @@
 import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { z } from 'zod';
+import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import crypto from 'crypto';
@@ -24,8 +25,25 @@ import {
   GitHubRuntimeAuthorizationError,
 } from '../../github/runtime-authorization';
 import { assertGitHubInstallationDeletable } from './protected-installation';
+import { gitHubEgressFetchForInstallation } from './egress';
+import { createGitHubOctokit } from './octokit';
+import { fetchGitHubBranchRefSha } from './branch-ref';
+import { encodeGitHubPath } from './safe-paths';
 
 export type { GitHubAppType } from './app-selector';
+
+/**
+ * The installation's Octokit client. An installation-token call for an organization enrolled in
+ * `GITHUB_EGRESS_ORG_IDS` goes through the shared egress; every other installation keeps the
+ * direct path. An enrolled installation with no usable egress configuration throws here, before
+ * any GitHub request, and never falls back to the direct transport.
+ */
+async function installationOctokit(installationId: string, token: string): Promise<Octokit> {
+  return createGitHubOctokit({
+    auth: token,
+    egress: await gitHubEgressFetchForInstallation(installationId),
+  });
+}
 
 export type GitHubInstallationRequest = {
   id: string;
@@ -209,11 +227,16 @@ export async function generateGitHubInstallationTokenForMaintenance(
     throw new Error(`GitHub ${appType} App credentials not configured`);
   }
 
+  const egress = await gitHubEgressFetchForInstallation(installationId);
+  const request =
+    egress === null && signal === undefined
+      ? undefined
+      : createGitHubOctokit({ egress, signal }).request;
   const auth = createAppAuth({
     appId: credentials.appId,
     privateKey: credentials.privateKey,
     installationId,
-    ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
+    ...(request === undefined ? {} : { request }),
   });
 
   const authResult = await auth({
@@ -251,7 +274,8 @@ export async function verifyGitHubInstallationRepository(params: {
       signal,
       [repositoryId]
     );
-    const { data } = await new Octokit({ auth: token }).repos.get({
+    const octokit = await installationOctokit(installationId, token);
+    const { data } = await octokit.repos.get({
       owner,
       repo,
       request: { signal },
@@ -416,7 +440,7 @@ export async function fetchGitHubRepositories(
     expectedIntegrationId,
     purpose
   );
-  return listInstallationRepositories(new Octokit({ auth: tokenData.token }));
+  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
 }
 
 export async function fetchGitHubRepositoriesForMaintenance(
@@ -424,7 +448,13 @@ export async function fetchGitHubRepositoriesForMaintenance(
   appType: GitHubAppType
 ): Promise<GitHubRepository[]> {
   const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
-  return listInstallationRepositories(new Octokit({ auth: tokenData.token }));
+  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
+}
+
+function repositoryMovedOrRenamedError(repositoryFullName: string): Error {
+  return new Error(
+    `GitHub repository ${repositoryFullName} moved or was renamed. The shared egress does not follow redirects; use the current repository name.`
+  );
 }
 
 export async function fetchGitHubBranches(
@@ -440,15 +470,23 @@ export async function fetchGitHubBranches(
     expectedIntegrationId,
     purpose
   );
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const [owner, repo] = repositoryFullName.split('/');
 
-  const { data: repoData } = await octokit.repos.get({
-    owner,
-    repo,
+  const repoResponse = await octokit.repos.get({ owner, repo }).catch((error: unknown) => {
+    if (isHttpError(error) && error.status >= 300 && error.status < 400) {
+      throw repositoryMovedOrRenamedError(repositoryFullName);
+    }
+    throw error;
   });
-  const defaultBranch = repoData.default_branch;
+  if (repoResponse.status >= 300 && repoResponse.status < 400) {
+    throw repositoryMovedOrRenamedError(repositoryFullName);
+  }
+  const defaultBranch = repoResponse.data?.default_branch;
+  if (!defaultBranch) {
+    throw repositoryMovedOrRenamedError(repositoryFullName);
+  }
 
   const branches: GitHubBranch[] = [];
   const perPage = 100;
@@ -549,7 +587,7 @@ export async function addReactionToPR(
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   await octokit.reactions.createForIssue({
     owner,
@@ -571,7 +609,7 @@ export async function createPRComment(
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   await octokit.issues.createComment({
     owner,
@@ -597,7 +635,7 @@ export async function hasPRCommentWithMarker(
   appType: GitHubAppType = 'standard'
 ): Promise<boolean> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
   const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
@@ -685,7 +723,7 @@ export async function getCollaboratorPermissionLevel(
     });
     throw error;
   }
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data } = await octokit.repos.getCollaboratorPermissionLevel({
@@ -744,7 +782,7 @@ export async function replyToReviewComment(
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   await octokit.pulls.createReplyForReviewComment({
     owner,
@@ -963,7 +1001,7 @@ export async function findKiloReviewComment(
   appType: GitHubAppType = 'standard'
 ): Promise<{ commentId: number; body: string } | null> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
   const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
@@ -1017,7 +1055,7 @@ export async function updateKiloReviewComment(
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   await octokit.issues.updateComment({
     owner,
@@ -1066,7 +1104,7 @@ export async function fetchPRInlineComments(
   }>
 > {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
   const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const comments: Array<{
@@ -1152,7 +1190,7 @@ export async function getPRHeadCommit(
   appType: GitHubAppType = 'standard'
 ): Promise<string> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const { data: pr } = await octokit.pulls.get({
     owner,
@@ -1191,15 +1229,17 @@ export async function fetchGitHubRootTextFileAtRef(params: {
   repo: string;
   path: string;
   ref: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string | null> {
   const { token, owner, repo, path, ref } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
 
   try {
-    const { data } = await octokit.repos.getContent({
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
       owner,
       repo,
-      path,
       ref,
       request: { signal: AbortSignal.timeout(10_000) },
     });
@@ -1224,9 +1264,11 @@ export async function fetchGitHubRepositoryDefaultBranch(params: {
   token: string;
   owner: string;
   repo: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string> {
   const { token, owner, repo } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const { data } = await octokit.repos.get({
     owner,
     repo,
@@ -1239,25 +1281,29 @@ export async function fetchGitHubRepositoryDefaultBranchSha(params: {
   token: string;
   owner: string;
   repo: string;
+  /** Sends the reads through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string> {
   const branch = await fetchGitHubRepositoryDefaultBranch(params);
-  const octokit = new Octokit({ auth: params.token });
-  const { data } = await octokit.git.getRef({
+  const octokit = createGitHubOctokit({ auth: params.token, egress: params.egress });
+  return fetchGitHubBranchRefSha({
+    octokit,
     owner: params.owner,
     repo: params.repo,
-    ref: `heads/${branch}`,
-    request: { signal: AbortSignal.timeout(10_000) },
+    branch,
+    signal: AbortSignal.timeout(10_000),
   });
-  return data.object.sha;
 }
 
 export async function fetchGitHubRepositorySize(params: {
   token: string;
   owner: string;
   repo: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<string | null> {
   const { token, owner, repo } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const { data } = await octokit.repos.get({ owner, repo });
 
   if (typeof data.size !== 'number') {
@@ -1273,14 +1319,17 @@ export async function createGitHubBranch(params: {
   repo: string;
   branchName: string;
   baseBranch: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<void> {
   const { token, owner, repo, branchName, baseBranch } = params;
-  const octokit = new Octokit({ auth: token });
-  const { data: baseRef } = await octokit.git.getRef({
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const baseSha = await fetchGitHubBranchRefSha({
+    octokit,
     owner,
     repo,
-    ref: `heads/${baseBranch}`,
-    request: { signal: AbortSignal.timeout(10_000) },
+    branch: baseBranch,
+    signal: AbortSignal.timeout(10_000),
   });
 
   try {
@@ -1288,7 +1337,7 @@ export async function createGitHubBranch(params: {
       owner,
       repo,
       ref: `refs/heads/${branchName}`,
-      sha: baseRef.object.sha,
+      sha: baseSha,
       request: { signal: AbortSignal.timeout(10_000) },
     });
   } catch (error) {
@@ -1311,16 +1360,18 @@ export async function createOrUpdateGitHubRootTextFile(params: {
   branch: string;
   message: string;
   content: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<void> {
   const { token, owner, repo, path, branch, message, content } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
+  const encodedPath = encodeGitHubPath(path, 'content');
   let sha: string | undefined;
 
   try {
-    const { data } = await octokit.repos.getContent({
+    const { data } = await octokit.request(`GET /repos/{owner}/{repo}/contents/${encodedPath}`, {
       owner,
       repo,
-      path,
       ref: branch,
       request: { signal: AbortSignal.timeout(10_000) },
     });
@@ -1343,10 +1394,9 @@ export async function createOrUpdateGitHubRootTextFile(params: {
     }
   }
 
-  await octokit.repos.createOrUpdateFileContents({
+  await octokit.request(`PUT /repos/{owner}/{repo}/contents/${encodedPath}`, {
     owner,
     repo,
-    path,
     branch,
     message,
     content: Buffer.from(content, 'utf8').toString('base64'),
@@ -1363,9 +1413,11 @@ export async function createGitHubPullRequest(params: {
   body: string;
   headBranch: string;
   baseBranch: string;
+  /** Sends the calls through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<{ number: number; url: string }> {
   const { token, owner, repo, title, body, headBranch, baseBranch } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const { data } = await octokit.pulls.create({
     owner,
     repo,
@@ -1390,9 +1442,11 @@ export async function fetchGitHubPullRequestForHeadBranch(params: {
   owner: string;
   repo: string;
   headBranch: string;
+  /** Sends the read through the shared egress; absent keeps the direct path. */
+  egress?: GitHubEgressFetch | null;
 }): Promise<GitHubHeadPullRequest | null> {
   const { token, owner, repo, headBranch } = params;
-  const octokit = new Octokit({ auth: token });
+  const octokit = createGitHubOctokit({ auth: token, egress: params.egress });
   const { data } = await octokit.pulls.list({
     owner,
     repo,
@@ -1424,7 +1478,7 @@ export async function getGitHubReviewComment(
   inReplyToId: number | null;
 } | null> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data } = await octokit.pulls.getReviewComment({
@@ -1448,8 +1502,14 @@ export async function getGitHubReviewComment(
   }
 }
 
+/**
+ * Whether the error is a GitHub HTTP answer. An egress refusal or transport failure is not: it
+ * carries a status of its own, but it says nothing about the repository's existence or the
+ * caller's permission, so callers must not read it as a definitive GitHub answer.
+ */
 function isHttpError(error: unknown): error is { status: number; message: string } {
   return (
+    !(error instanceof GitHubEgressError) &&
     typeof error === 'object' &&
     error !== null &&
     'status' in error &&
@@ -1743,7 +1803,7 @@ export async function fetchPullRequestByNumber(params: {
   ).catch((error: unknown) => {
     throw toGitHubRateLimitError(error) ?? error;
   });
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(String(installationId), tokenData.token);
 
   try {
     const { data: pr } = await octokit.pulls.get({
@@ -1882,7 +1942,7 @@ export async function fetchOpenPullRequests(params: {
   ).catch((error: unknown) => {
     throw toGitHubRateLimitError(error) ?? error;
   });
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data } = await octokit.pulls.list({
@@ -2021,7 +2081,7 @@ export async function fetchBatchedReviewDecisions(args: {
   if (entries.length === 0) return result;
 
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const variableDeclarations = entries
     .map((_, index) => `$owner${index}: String!, $name${index}: String!, $number${index}: Int!`)
@@ -2131,7 +2191,7 @@ export async function getRepositoryDetails(
   isPrivate: boolean;
 } | null> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   const [owner, repo] = repoFullName.split('/');
   if (!owner || !repo) {
@@ -2225,7 +2285,7 @@ export async function checkExistingFork(
   appType: GitHubAppType = 'standard'
 ): Promise<{ exists: boolean; fullName: string | null }> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   try {
     const { data: repo } = await octokit.repos.get({
@@ -2280,7 +2340,7 @@ export async function resolveMergeHeadContent(args: {
 }): Promise<MergeHeadContent> {
   try {
     const tokenData = await generateGitHubInstallationToken(args.installationId, args.appType);
-    const octokit = new Octokit({ auth: tokenData.token });
+    const octokit = await installationOctokit(args.installationId, tokenData.token);
     const shas: string[] = [];
     let current = args.headSha;
 
@@ -2392,7 +2452,7 @@ export async function createCheckRun(
   appType: GitHubAppType = 'standard'
 ): Promise<number> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
   const completed = options.conclusion !== undefined;
 
   const { data } = await octokit.checks.create({
@@ -2437,7 +2497,7 @@ export async function findLatestCheckRunId(
 ): Promise<number | undefined> {
   try {
     const tokenData = await generateGitHubInstallationToken(installationId, appType);
-    const octokit = new Octokit({ auth: tokenData.token });
+    const octokit = await installationOctokit(installationId, tokenData.token);
     const { data } = await octokit.checks.listForRef({
       owner,
       repo,
@@ -2468,7 +2528,7 @@ export async function getCheckRunConclusion(
 ): Promise<CheckRunConclusion | undefined> {
   try {
     const tokenData = await generateGitHubInstallationToken(installationId, appType);
-    const octokit = new Octokit({ auth: tokenData.token });
+    const octokit = await installationOctokit(installationId, tokenData.token);
     const { data } = await octokit.checks.get({
       owner,
       repo,
@@ -2503,7 +2563,7 @@ export async function updateCheckRun(
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
   const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = new Octokit({ auth: tokenData.token });
+  const octokit = await installationOctokit(installationId, tokenData.token);
 
   await octokit.checks.update({
     owner,

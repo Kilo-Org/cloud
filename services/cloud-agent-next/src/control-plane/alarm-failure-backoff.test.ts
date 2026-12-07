@@ -1,16 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import {
-  ALARM_FAILURE_BACKOFF_MS,
-  nextAlarmAfterFailure,
-} from './alarm-failure-backoff.js';
+import { ALARM_FAILURE_BACKOFF_MS, nextAlarmAfterFailure } from './alarm-failure-backoff.js';
 
 describe('nextAlarmAfterFailure', () => {
   const now = 1_700_000_000_000;
 
   it('backs off a due instant after an obligation fails', () => {
-    expect(nextAlarmAfterFailure(now - 1_000, true, now)).toBe(
-      now + ALARM_FAILURE_BACKOFF_MS
-    );
+    expect(nextAlarmAfterFailure(now - 1_000, true, now)).toBe(now + ALARM_FAILURE_BACKOFF_MS);
     expect(nextAlarmAfterFailure(now, true, now)).toBe(now + ALARM_FAILURE_BACKOFF_MS);
   });
 

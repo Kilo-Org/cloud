@@ -9540,10 +9540,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return candidates.length === 0 ? null : Math.min(...candidates);
   }
 
-  private async armAlarm(
-    state: AllocationState,
-    failedObligation = false
-  ): Promise<void> {
+  private async armAlarm(state: AllocationState, failedObligation = false): Promise<void> {
     const at = nextAlarmAfterFailure(await this.alarmInstant(state), failedObligation);
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Write only when the instant

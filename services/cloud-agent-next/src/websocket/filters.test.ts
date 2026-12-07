@@ -59,9 +59,7 @@ describe('WebSocket Filters', () => {
     });
 
     it('should parse executionIds as comma-separated list', () => {
-      const url = new URL(
-        'https://example.com/stream?executionIds=exc_1,msg_abc123,exc_2'
-      );
+      const url = new URL('https://example.com/stream?executionIds=exc_1,msg_abc123,exc_2');
       const filters = parseStreamFilters(url, sessionId);
 
       expect(filters.executionIds).toEqual(['exc_1', 'msg_abc123', 'exc_2']);

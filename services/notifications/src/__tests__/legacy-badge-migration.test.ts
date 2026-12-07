@@ -1,8 +1,31 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as dbClient from '@kilocode/db/client';
 
 import { NotificationChannelDO, type NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
+function installEmptyDbMock() {
+  const emptyResult = () => {
+    const rows = Promise.resolve([]);
+    return Object.assign(rows, { limit: () => rows });
+  };
+  const query = {
+    where: emptyResult,
+    innerJoin: () => query,
+    leftJoin: () => query,
+  };
+  const fakeDb = {
+    select: () => ({ from: () => query }),
+    insert: () => ({
+      values: () => ({
+        onConflictDoUpdate: async () => undefined,
+        onConflictDoNothing: async () => undefined,
+      }),
+    }),
+    delete: () => ({ where: async () => undefined }),
+  };
+  vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(fakeDb as unknown as dbClient.WorkerDb);
+}
 const MIGRATION_KEY = 'meta:migrated_v1';
 const FROZEN_KEY = 'meta:frozen_for_v2';
 const MIGRATED_ERROR = 'Legacy notification channel migrated to v2';
@@ -72,6 +95,14 @@ async function copiedChannel(stub: DurableObjectStub<NotificationChannelSqlDO>) 
     alarm: await state.storage.getAlarm(),
   }));
 }
+
+beforeEach(() => {
+  installEmptyDbMock();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('legacy state migration', () => {
   it('copies the whole legacy storage and its alarm, then clears it', async () => {

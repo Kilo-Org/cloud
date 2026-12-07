@@ -565,9 +565,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
     expect(failure).toBeInstanceOf(Error);
     const message = failure instanceof Error ? failure.message : '';
-    expect(message).toBe(
-      'NotificationDiagnosticError: notifications_push_token_lookup_failed (DrizzleQueryError)'
-    );
+    expect(message).toBe('notifications_push_token_lookup_failed (DrizzleQueryError)');
     expect(message).not.toContain('lookup-secret-param');
     expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
       'notifications_push_token_lookup_failed (DrizzleQueryError)'

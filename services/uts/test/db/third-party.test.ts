@@ -341,16 +341,35 @@ describe('third-party device approval and redemption', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued', orgId: orgA, orgRole: 'member', scopes: [SCOPE] });
+    const refreshedTokenHash = sha256(token());
     expect(
       await grants.refreshThirdParty({
         environment,
         clientId,
         tokenHash: refreshTokenHash,
-        newTokenHash: sha256(token()),
+        newTokenHash: refreshedTokenHash,
         scopes: null,
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued', familyId: pending.deviceCodeId });
+    // Re-enabling the connection rotates its activation while keeping its ids, so the device
+    // refresh must stop minting without a new SSO approval.
+    for (const status of ['inactive', 'active']) {
+      await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
+        orgA,
+        status,
+      ]);
+    }
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash: refreshedTokenHash,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
   });
 });
 

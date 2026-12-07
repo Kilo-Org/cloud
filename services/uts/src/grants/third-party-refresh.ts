@@ -12,7 +12,11 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -165,6 +169,24 @@ export async function refreshThirdParty(
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
+  if (grant.orgId !== null && grant.amr.includes('device_grant')) {
+    // A device family carries no activation of its own, so bind it to the approving browser
+    // session: rotating the organization's current activation then invalidates the refresh.
+    const requirement = await selectedOrgSsoRequirement(tx, grant.accountId, grant.orgId);
+    if (
+      requirement === 'not_member' ||
+      (requirement === 'required' &&
+        (grant.browserSessionId === null ||
+          !(await browserSessionSatisfiesOrgSso(
+            tx,
+            grant.browserSessionId,
+            grant.accountId,
+            grant.orgId
+          ))))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+  }
   const chosen = selectTokenScopes(grant.scopes, input, null);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 

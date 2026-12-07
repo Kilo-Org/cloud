@@ -12,6 +12,7 @@ describe('control-plane idle timers', () => {
     expect(CONTROL_PLANE_TIMERS.sandbox.idleMs).toBe(600_000);
     expect(CONTROL_PLANE_TIMERS.sandbox.providerLeaseMs).toBe(660_000);
     expect(CONTROL_PLANE_TIMERS.sandbox.reconnectMs).toBe(90_000);
+    expect(CONTROL_PLANE_TIMERS.wrapper.cloneMs).toBe(360_000);
   });
 
   it('has a separate unattended idle window without shortening recovery or provider leases', () => {

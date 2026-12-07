@@ -15,6 +15,7 @@ import {
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
@@ -804,13 +805,18 @@ function logGitHubIpAllowListBlocked(
 export async function onRouteReady(
   ctx: RouteContext,
   sessionId: string,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
-  logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
+  logControlDiagnostic('route_ready', {
+    sessionId,
+    attemptId: route.attemptId,
+    ...(reviewCheckout ?? {}),
+  });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
   if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
@@ -820,7 +826,8 @@ export async function onRouteFailed(
   sessionId: string,
   reason: ControlPlaneFailureReason,
   subtype: ControlPlaneWorkspaceFailureSubtype | undefined,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
@@ -832,6 +839,7 @@ export async function onRouteFailed(
     reason,
     stage: 'wrapper_reported',
     subtype,
+    ...(reviewCheckout ?? {}),
   });
   if (subtype === 'git_ip_allow_list_blocked') {
     logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');

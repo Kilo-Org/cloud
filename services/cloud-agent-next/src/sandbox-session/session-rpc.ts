@@ -27,7 +27,7 @@ export async function readSessionMetadata(stub: SessionStub): Promise<SessionMet
 export async function readPendingInteractions(
   stub: SessionStub
 ): Promise<{ questions: unknown[]; permissions: unknown[] }> {
-  return await stub.getPendingInteractions();
+  return await Promise.resolve(stub.getPendingInteractions());
 }
 
 export async function readKiloRequest(

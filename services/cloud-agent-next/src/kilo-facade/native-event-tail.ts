@@ -97,7 +97,9 @@ function defaultReadPage(
 ): (continuation?: NativeSnapshotCursor) => Promise<NativeTailPage> {
   const stub = getSandboxSessionStub(env, userId, cloudAgentSessionId);
   const read = async (continuation?: NativeSnapshotCursor): Promise<NativeTailPage> => {
-    const snapshot: NativeSnapshot = await stub.nativeSnapshot({ kiloSessionId, continuation });
+    const snapshot: NativeSnapshot = await Promise.resolve(
+      stub.nativeSnapshot({ kiloSessionId, continuation })
+    );
     if (snapshot.stopped === true) return { kind: 'stopped' };
     if (snapshot.oversized) return { kind: 'resnapshot', reason: 'snapshot_too_large' };
     return {

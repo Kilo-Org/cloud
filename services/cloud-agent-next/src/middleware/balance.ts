@@ -269,8 +269,10 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
           token = workspaceSpawnContextSchema
             .pick({ token: true })
             .parse(
-              await getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(
-                authority
+              await Promise.resolve(
+                getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(
+                  authority
+                )
               )
             ).token;
         } catch (error) {

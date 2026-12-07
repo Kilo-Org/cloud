@@ -682,8 +682,10 @@ export async function preflightSessionCreation(
       // The workspace records the policy it was created with; the environment's
       // current settings do not apply to an existing workspace.
       const workspace = workspaceSpawnContextSchema.parse(
-        await getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).getSpawnContext(
-          authority
+        await Promise.resolve(
+          getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).getSpawnContext(
+            authority
+          )
         )
       );
       token = workspace.token;

@@ -246,7 +246,7 @@ export function instrumentCloudAgentDurableObject<
           }
           return value;
         },
-      }) as T;
+      });
     },
   });
 }

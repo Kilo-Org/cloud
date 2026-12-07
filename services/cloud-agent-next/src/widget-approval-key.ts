@@ -89,11 +89,13 @@ export async function readWidgetApprovalKey(
     expectedKiloSessionId: request.kiloSessionId,
   });
   const pending = pendingPermissionsSchema.parse(
-    await getSandboxSessionStub(
-      env,
-      request.userId,
-      request.cloudAgentSessionId
-    ).getPendingInteractions()
+    await Promise.resolve(
+      getSandboxSessionStub(
+        env,
+        request.userId,
+        request.cloudAgentSessionId
+      ).getPendingInteractions()
+    )
   );
   const permission = oldestPermission(pending.permissions);
   if (permission === null) return { approvalKey: null, command: null };

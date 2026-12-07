@@ -477,30 +477,6 @@ async function insertAuthAuditRow(
   });
 }
 
-/**
- * The subject a failed insert's log line may name. The insert did not report
- * the account's state, so this rereads it without a lock: a deleted account
- * keeps only its anonymized subject, and a read that fails names no subject at
- * all rather than risk the original id.
- */
-async function auditSubjectAfterFailedInsert(
-  requestedUserId: string | null
-): Promise<string | null> {
-  if (requestedUserId === null) return null;
-  try {
-    const [subject] = await db
-      .select({ blockedReason: kilocode_users.blocked_reason })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, requestedUserId))
-      .limit(1);
-    return subject && isSoftDeletedBlockedReason(subject.blockedReason)
-      ? DELETED_SUBJECT
-      : requestedUserId;
-  } catch {
-    return null;
-  }
-}
-
 async function writeAuthEvent(
   request: AuthAuditRequest,
   entry: AuthAuditEntry,
@@ -537,7 +513,11 @@ async function writeAuthEvent(
           tags: { operation: 'auth_audit_insert' },
           extra: { action: entry.action },
         });
-        userId = await auditSubjectAfterFailedInsert(requestedUserId);
+        // The insert never established the account's post-deletion state (a
+        // deletion may hold the subject row past the audit deadline), and an
+        // unlocked reread can still see the old committed row. The log line
+        // names no subject rather than risk a deleting account's id.
+        userId = null;
       }
     }
 

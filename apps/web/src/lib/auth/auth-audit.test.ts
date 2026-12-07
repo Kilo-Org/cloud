@@ -244,11 +244,13 @@ describe('recordAuthEvent', () => {
       transaction.mockRestore();
     }
 
+    // The failed insert never established the account's state, so the log line
+    // names no subject.
     expect(events).toEqual([
       expect.objectContaining({
         action: 'auth.sign_out',
         outcome: 'success',
-        userId: 'user-1',
+        userId: null,
         auditLogId: null,
         stored: true,
         persisted: false,
@@ -493,4 +495,46 @@ describe('account deletion serialization', () => {
     ]);
     expect(JSON.stringify({ rows, events })).not.toContain(user.id);
   });
+});
+
+test('a deletion lock held past the audit deadline logs no original id', async () => {
+  const user = await insertTestUser();
+  const locked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  // Account deletion holds the subject row for its whole anonymization.
+  const holder = db.transaction(async tx => {
+    await tx.select().from(kilocode_users).where(eq(kilocode_users.id, user.id)).for('update');
+    locked.resolve();
+    await release.promise;
+  });
+  await locked.promise;
+
+  try {
+    // The insert waits on the subject row until its own statement deadline
+    // ends it, so it never reads the account's post-deletion state.
+    await expect(
+      recordAuthEvent(request, {
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        userId: user.id,
+        email: user.google_user_email,
+      })
+    ).resolves.toBeUndefined();
+  } finally {
+    release.resolve();
+    await holder;
+  }
+
+  expect(events).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'success',
+      userId: null,
+      stored: true,
+      persisted: false,
+    }),
+  ]);
+  expect(await db.select().from(auth_audit_logs)).toEqual([]);
+  expect(JSON.stringify(events)).not.toContain(user.id);
 });

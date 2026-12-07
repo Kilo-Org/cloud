@@ -52,19 +52,12 @@ function load(source: string) {
 }
 
 describe('Kilo-Org/cloud deploy policies', () => {
-  it('ship for deploy-workers.yml in production and staging, the runtime publisher and the catalog index', () => {
+  it('ship for deploy-workers.yml in production, the runtime publisher and the catalog index', () => {
     for (const [environment, workload, githubEnvironment, workflow, events] of [
       [
         'production',
         'ci-deploy-cloud',
         'production',
-        DEPLOY_WORKERS,
-        ['workflow_run', 'schedule', 'workflow_dispatch'],
-      ],
-      [
-        'staging',
-        'ci-deploy-cloud-staging',
-        'staging',
         DEPLOY_WORKERS,
         ['workflow_run', 'schedule', 'workflow_dispatch'],
       ],
@@ -157,26 +150,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 40,
       ttlSeconds: 3600,
     });
-    const staging = policyIndex.get('staging', 'ci-deploy-cloud-staging')?.dynamic[0];
-    expect(staging).toMatchObject({
-      maxActive: 2,
-      maxPerHour: 12,
-      maxPerRun: 16,
-      ttlSeconds: 3600,
-    });
-    expect(staging).toMatchObject({
-      zones: ['9f7103cbcadbe93a052c120f231e8507'],
-      intendedRoutes: [],
-    });
-    expect(
-      staging?.grant === 'cloudflare-deploy' &&
-        staging.permissionGroups.map(group => [group.id, group.name, group.scope])
-    ).toEqual([
-      ['e086da7e2179491d91ee5f35b3ca210a', 'Workers Scripts Write', 'account'],
-      ['366f57075ffc42689627bcf8242a1b6d', 'Queues Write', 'account'],
-      ['2072033d694d415a936eaeb94e6405b8', 'Workers Routes Read', 'zone'],
-      ['c8fed203ed3043cba015a93ad1616f1f', 'Zone Read', 'zone'],
-    ]);
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {
@@ -283,7 +256,6 @@ describe('deploy-workers.yml caller pins', () => {
       'production',
       ['deploy-production', 'worker-version-deploy', 'deploy-workers'],
     ],
-    ['ci-deploy-cloud-staging', 'staging', 'staging', ['deploy-staging', 'deploy-workers']],
   ] as const)(
     'admits only the pinned callers of %s, and refuses any other workflow',
     async (workload, stsEnvironment, githubEnvironment, callers) => {

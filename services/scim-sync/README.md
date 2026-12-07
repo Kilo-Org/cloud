@@ -787,9 +787,8 @@ access after a deploy.
 Deployed by `deploy-workers.yml`, whose `detect-changes` job builds the Worker
 matrix by auto-discovering any `services/*` folder containing a
 `wrangler.jsonc`. The automatic `deploy-production.yml` run starts
-when a main `CI` run completes, and `deploy-staging.yml` does the same ahead of
-it; an hourly poll covers a missed completion. Both deploy the base config and
-`--env staging` from the newest CI-green merge commit.
+when a main `CI` run completes; an hourly poll covers a missed completion. It
+deploys the base config from the newest CI-green merge commit.
 
 A merge therefore starts the 5-minute cron and the self-rescheduling alarm in
-both environments; there is no separate enablement switch.
+the Worker; there is no separate enablement switch.

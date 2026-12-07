@@ -14,7 +14,6 @@ export const POLICY_FILES = [
   'web.yaml',
   'ci-deploy-bouncer.yaml',
   'ci-deploy-cloud.yaml',
-  'ci-deploy-cloud-staging.yaml',
   'ci-deploy-cloud-runtime.yaml',
   'ci-deploy-cloud-mcp-catalog.yaml',
   'ci-deploy-community-dashboard.yaml',
@@ -75,14 +74,10 @@ export const POLICY_FILES = [
   'ci-vercel-stage-production-app.yaml',
   'ci-vercel-stage-production-ai-gateway.yaml',
   'ci-vercel-stage-production-ai-gateway-secure-proxy.yaml',
-  'ci-vercel-stage-staging-app.yaml',
-  'ci-vercel-stage-staging-ai-gateway.yaml',
   'ci-vercel-promote.yaml',
   'ci-vercel-decision.yaml',
   'ci-vercel-promote-secure-proxy.yaml',
-  'ci-cloud-agent-e2e.yaml',
   'ci-cloud-agent-sentry.yaml',
-  'ci-cloud-agent-sentry-staging.yaml',
   'ci-cloud-extension-release.yaml',
   'ci-community-dashboard-cron.yaml',
   'ci-kilo-app-release.yaml',
@@ -93,9 +88,7 @@ export const POLICY_FILES = [
   'ci-kilo-app-changelog-pr.yaml',
   'ci-meta-janitor-approve.yaml',
   'ci-uts-migrate.yaml',
-  'ci-uts-migrate-staging.yaml',
   'ci-db-migrate-app.yaml',
-  'ci-db-migrate-app-staging.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

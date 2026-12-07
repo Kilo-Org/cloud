@@ -43,15 +43,15 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
 const MAIN = 'refs/heads/main';
 const PROD_APP_WF = `${WORKFLOWS}/deploy-production.yml@refs/heads/main`;
-const STAGING_APP_WF = `${WORKFLOWS}/deploy-staging.yml@refs/heads/main`;
+const TEST_APP_WF = `${WORKFLOWS}/deploy-workers.yml@refs/heads/main`;
 const UTS_WF = `${WORKFLOWS}/uts-production-migrations.yml@refs/heads/main`;
 const OTHER_WF = `${WORKFLOWS}/ci.yml@refs/heads/main`;
 
 const authority: MintAuthority = {
   scopes: {},
   policies: loadPolicies({
-    'ci-db-migrate-app-staging.yaml': `
-workload: ci-db-migrate-app-staging
+    'ci-db-migrate-app-test.yaml': `
+workload: ci-db-migrate-app-test
 environments: [staging]
 identity:
   kind: github-oidc
@@ -60,8 +60,8 @@ identity:
   repositoryOwnerId: '201822503'
   environment: staging
   refs: [refs/heads/main]
-  jobWorkflowRefs: [${STAGING_APP_WF}]
-  events: [workflow_run, schedule, workflow_dispatch]
+  jobWorkflowRefs: [${TEST_APP_WF}]
+  events: [workflow_dispatch]
 secrets: []
 dynamic:
   - grant: db-migration-lease
@@ -116,8 +116,8 @@ function makeClaims(overrides: Record<string, string> = {}): Record<string, stri
     repository_owner_id: '201822503',
     environment,
     ref: 'refs/heads/main',
-    job_workflow_ref: STAGING_APP_WF,
-    workflow_ref: STAGING_APP_WF,
+    job_workflow_ref: TEST_APP_WF,
+    workflow_ref: TEST_APP_WF,
     event_name: 'workflow_dispatch',
     run_id: '123456789',
     run_attempt: '1',
@@ -273,31 +273,21 @@ async function postJson<T>(
 }
 
 describe('db-migration-lease policy validation', () => {
-  it('loads the shipped app, app-staging, uts and uts-staging migration lease policies', () => {
+  it('loads the shipped app and uts migration lease policies', () => {
     const prodApp = policyIndex.get('production', 'ci-db-migrate-app');
-    const stagingApp = policyIndex.get('staging', 'ci-db-migrate-app-staging');
     const prodUts = policyIndex.get('production', 'ci-uts-migrate');
-    const stagingUts = policyIndex.get('staging', 'ci-uts-migrate-staging');
     expect(prodApp?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
-    ]);
-    expect(stagingApp?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
     expect(prodUts?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
-    expect(stagingUts?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
-    ]);
-    // The staging deployment calls this workflow on its own triggers, so the grant rides the
-    // pinned Q71 carve-out (loadPolicies refuses workflow_run otherwise).
-    expect(stagingUts).toMatchObject({
-      environments: ['staging'],
+    expect(prodApp).toMatchObject({
+      environments: ['production'],
       identity: {
-        environment: 'staging',
+        environment: 'production',
         refs: [MAIN],
-        jobWorkflowRefs: [`${WORKFLOWS}/uts-staging-migrations.yml@${MAIN}`],
+        jobWorkflowRefs: [PROD_APP_WF],
         events: ['workflow_run', 'schedule', 'workflow_dispatch'],
       },
     });
@@ -316,7 +306,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: staging
   refs: [refs/heads/feature]
-  jobWorkflowRefs: [${WORKFLOWS}/deploy-staging.yml@refs/heads/feature]
+  jobWorkflowRefs: [${WORKFLOWS}/deploy-workers.yml@refs/heads/feature]
   events: [workflow_dispatch]
 secrets: []
 dynamic:
@@ -996,11 +986,11 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         return await hdObject.issue({
           environment: config.environment,
           caller: {
-            workload: 'ci-db-migrate-app-staging',
+            workload: 'ci-db-migrate-app-test',
             identity: 'github',
             channel: 'http',
             run: {
-              jobWorkflowRef: STAGING_APP_WF,
+              jobWorkflowRef: TEST_APP_WF,
               runId: '999001',
               runAttempt: '1',
             },
@@ -1163,10 +1153,10 @@ const pendingDropKeys = () =>
 
 describe('db migration lease drop and create races', () => {
   const directCaller = (runId: string) => ({
-    workload: 'ci-db-migrate-app-staging',
+    workload: 'ci-db-migrate-app-test',
     identity: 'github' as const,
     channel: 'http' as const,
-    run: { jobWorkflowRef: STAGING_APP_WF, runId, runAttempt: '1' },
+    run: { jobWorkflowRef: TEST_APP_WF, runId, runAttempt: '1' },
   });
   const grant = {
     grant: 'db-migration-lease' as const,

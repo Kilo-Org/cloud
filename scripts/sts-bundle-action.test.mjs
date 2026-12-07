@@ -51,12 +51,12 @@ function bundle(overrides = {}) {
     fetchedAt: '2026-01-01T00:00:00Z',
     missing: [],
     secrets: {
-      E2E_ACCESS_CLIENT_ID: { value: CLIENT_ID, version: 1 },
-      E2E_ACCESS_CLIENT_SECRET: { value: CLIENT_SECRET, version: 1 },
+      VERCEL_TOKEN: { value: CLIENT_ID, version: 1 },
+      AXIOM_ANNOTATION_TOKEN: { value: CLIENT_SECRET, version: 1 },
     },
     stale: false,
     status: 'ok',
-    workload: 'ci-cloud-agent-e2e',
+    workload: 'ci-vercel-promote',
     ...overrides,
   };
 }
@@ -90,8 +90,8 @@ function run({ sts = [{ status: 200, body: bundle() }], inputs = {} } = {}) {
         GITHUB_ACTION_PATH: actionPath,
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example.test/token?api-version=2.0',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token-value',
-        INPUT_WORKLOAD: 'ci-cloud-agent-e2e',
-        INPUT_SECRETS: 'E2E_ACCESS_CLIENT_ID\nE2E_ACCESS_CLIENT_SECRET\n',
+        INPUT_WORKLOAD: 'ci-vercel-promote',
+        INPUT_SECRETS: 'VERCEL_TOKEN\nAXIOM_ANNOTATION_TOKEN\n',
         INPUT_STS_URL: 'https://sts.kiloapps.io',
         ...inputs,
       },
@@ -115,11 +115,11 @@ test('sets the requested keys as outputs and masks the token and every value', (
   assert.equal(result.status, 0, result.stdout);
   assert.match(
     result.output,
-    new RegExp(`E2E_ACCESS_CLIENT_ID<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_ID}\\n`)
+    new RegExp(`VERCEL_TOKEN<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_ID}\\n`)
   );
   assert.match(
     result.output,
-    new RegExp(`E2E_ACCESS_CLIENT_SECRET<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`)
+    new RegExp(`AXIOM_ANNOTATION_TOKEN<<ghadelimiter_[0-9a-f]{32}\\n${CLIENT_SECRET}\\n`)
   );
   for (const value of [OIDC_TOKEN, CLIENT_ID, CLIENT_SECRET]) {
     assert.ok(result.stdout.includes(`::add-mask::${value}`), `masks ${value}`);
@@ -131,11 +131,11 @@ test('sets the requested keys as outputs and masks the token and every value', (
 
 test('refuses a bundle of another workload, a stale bundle and a missing key', () => {
   for (const [body, message] of [
-    [bundle({ workload: 'ci-other' }), /bundle of workload ci-other, not ci-cloud-agent-e2e/],
+    [bundle({ workload: 'ci-other' }), /bundle of workload ci-other, not ci-vercel-promote/],
     [bundle({ stale: true }), /stale copy/],
     [
-      bundle({ secrets: { E2E_ACCESS_CLIENT_ID: { value: CLIENT_ID, version: 1 } } }),
-      /lacks requested keys: E2E_ACCESS_CLIENT_SECRET/,
+      bundle({ secrets: { VERCEL_TOKEN: { value: CLIENT_ID, version: 1 } } }),
+      /lacks requested keys: AXIOM_ANNOTATION_TOKEN/,
     ],
     [{ status: 'ok' }, /does not have the expected shape/],
   ]) {
@@ -182,7 +182,7 @@ test('retries a pre-operation 408 and succeeds on the next attempt', () => {
   });
   assert.equal(result.status, 0, result.stdout);
   assert.deepEqual(result.sleeps, ['5']);
-  assert.match(result.output, /E2E_ACCESS_CLIENT_ID<<ghadelimiter_/);
+  assert.match(result.output, /VERCEL_TOKEN<<ghadelimiter_/);
 });
 
 test('fails after three pre-operation 408s without writing outputs or masking a value', () => {
@@ -203,6 +203,10 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],
     [{ INPUT_SECRETS: 'KILOCODE_MAINTAINER_APP_KEY' }, /not an output of action.yml/],
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
+    [
+      { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
+      /input sts-url must be https:\/\/sts\.kiloapps\.io/,
+    ],
     [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, /id-token: write/],
   ]) {
     const result = run({ inputs });

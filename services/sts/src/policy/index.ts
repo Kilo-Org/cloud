@@ -4,19 +4,15 @@ import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
 import autoRoutingPolicy from '../../policy/auto-routing.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
-import ciCloudAgentE2ePolicy from '../../policy/ci-cloud-agent-e2e.yaml';
-import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
 import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
 import ciCommunityDashboardCronPolicy from '../../policy/ci-community-dashboard-cron.yaml';
-import ciDbMigrateAppStagingPolicy from '../../policy/ci-db-migrate-app-staging.yaml';
 import ciDbMigrateAppPolicy from '../../policy/ci-db-migrate-app.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
 import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-dashboard.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
-import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
 import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
@@ -51,15 +47,12 @@ import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-j
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
 import ciUtsMigratePolicy from '../../policy/ci-uts-migrate.yaml';
-import ciUtsMigrateStagingPolicy from '../../policy/ci-uts-migrate-staging.yaml';
 import ciVercelDecisionPolicy from '../../policy/ci-vercel-decision.yaml';
 import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
 import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
 import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
 import ciVercelStageProductionAppPolicy from '../../policy/ci-vercel-stage-production-app.yaml';
-import ciVercelStageStagingAiGatewayPolicy from '../../policy/ci-vercel-stage-staging-ai-gateway.yaml';
-import ciVercelStageStagingAppPolicy from '../../policy/ci-vercel-stage-staging-app.yaml';
 import cloudAgentNextPolicy from '../../policy/cloud-agent-next.yaml';
 import cloudflareGmailPushPolicy from '../../policy/cloudflare-gmail-push.yaml';
 import cloudflareScimSyncPolicy from '../../policy/cloudflare-scim-sync.yaml';
@@ -104,14 +97,10 @@ const sources: Record<PolicyFile, string> = {
   'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,
   'ci-vercel-stage-production-ai-gateway-secure-proxy.yaml':
     ciVercelStageProductionAiGatewaySecureProxyPolicy,
-  'ci-vercel-stage-staging-app.yaml': ciVercelStageStagingAppPolicy,
-  'ci-vercel-stage-staging-ai-gateway.yaml': ciVercelStageStagingAiGatewayPolicy,
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
   'ci-vercel-decision.yaml': ciVercelDecisionPolicy,
   'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
-  'ci-cloud-agent-e2e.yaml': ciCloudAgentE2ePolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
-  'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
   'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
   'ci-community-dashboard-cron.yaml': ciCommunityDashboardCronPolicy,
@@ -129,7 +118,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-desktop-sentry-production.yaml': ciKiloDesktopSentryProductionPolicy,
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,
   'ci-deploy-cloud.yaml': ciDeployCloudPolicy,
-  'ci-deploy-cloud-staging.yaml': ciDeployCloudStagingPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-deploy-community-dashboard.yaml': ciDeployCommunityDashboardPolicy,
@@ -154,7 +142,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,
   'ci-uts-migrate.yaml': ciUtsMigratePolicy,
-  'ci-uts-migrate-staging.yaml': ciUtsMigrateStagingPolicy,
   'cloud-agent-next.yaml': cloudAgentNextPolicy,
   'cloudflare-gmail-push.yaml': cloudflareGmailPushPolicy,
   'cloudflare-scim-sync.yaml': cloudflareScimSyncPolicy,
@@ -173,7 +160,6 @@ const sources: Record<PolicyFile, string> = {
   'kilocode-landing.yaml': kilocodeLandingPolicy,
   'latency-ingest.yaml': latencyIngestPolicy,
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
-  'ci-db-migrate-app-staging.yaml': ciDbMigrateAppStagingPolicy,
   'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,

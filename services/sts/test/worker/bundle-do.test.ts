@@ -829,11 +829,7 @@ describe('empty bundle objects', () => {
       expect(attempts[1]?.request).toEqual(attempts[0]?.request);
       expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
       expect(manager.loginBodies).toHaveLength(1);
-      expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
-        '/ci',
-        '/shared',
-        '/workloads',
-      ]);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
 
       expect(generations).toHaveLength(failure === 'after commit' ? 2 : 1);
       expect(generations[0]).toBeTypeOf('number');
@@ -934,11 +930,7 @@ describe('empty bundle objects', () => {
       expect(attempts).toHaveLength(3);
       expect(attempts[2]?.fillId).toBeGreaterThan(attempts[0]?.fillId ?? 0);
       expect(manager.loginBodies).toHaveLength(1);
-      expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
-        '/ci',
-        '/shared',
-        '/workloads',
-      ]);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
     }
   );
 
@@ -1019,11 +1011,7 @@ describe('empty bundle objects', () => {
 
     expect(results.map(result => result.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
-      '/ci',
-      '/shared',
-      '/workloads',
-    ]);
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
   });
 
   it('refuses a read with no copy when the manager is unreachable', async () => {

@@ -184,7 +184,7 @@ describe('manager login', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(6);
+    expect(manager.reads).toHaveLength(4);
   });
 
   it('logs in again when the token has less than a minute left', async () => {
@@ -197,12 +197,12 @@ describe('manager login', () => {
 });
 
 describe('manager reads', () => {
-  it('reads /workloads, /shared and /ci recursively with references and imports off', async () => {
+  it('reads /workloads and /shared recursively with references and imports off', async () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();
 
-    // Staging serves GitHub policies, so the refresher reads /ci as well.
-    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/ci', '/shared', '/workloads']);
+    // Staging serves no GitHub policy, so the refresher does not read /ci.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
     for (const read of manager.reads) {
       expect(read.url.searchParams.get('projectId')).toBe('test-project-id');
       expect(read.url.searchParams.get('environment')).toBe('staging');
@@ -286,9 +286,8 @@ describe('manager reads', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
 
-    const revalidations = manager.reads.slice(3);
+    const revalidations = manager.reads.slice(2);
     expect(revalidations.map(read => read.ifNoneMatch).sort()).toEqual([
-      '"ci-1"',
       '"shared-1"',
       '"workloads-1"',
     ]);
@@ -326,13 +325,13 @@ describe('manager reads', () => {
     const restarted = getRefresherStub(env, config);
     expect(await restarted.buildBundleV2(request)).toEqual({ status: 'retry_soon' });
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(3);
+    expect(manager.reads).toHaveLength(2);
 
     expect(await restarted.buildBundleV2({ ...request, fillId: 2 })).toMatchObject({
       status: 'built',
       bundle: { generation: expect.any(Number) },
     });
-    expect(manager.reads).toHaveLength(6);
+    expect(manager.reads).toHaveLength(4);
   });
 
   it('keeps the captured generation when a refresh commits during snapshot decryption', async () => {
@@ -573,12 +572,10 @@ describe('manager reads', () => {
     await restarted.refreshAll();
     const committed = await snapshot();
     expect(committed.generation).toBeGreaterThan(before.generation ?? 0);
-    expect(committed.schedule).toMatchObject({ failures: 0, ci_failed_at: null });
+    expect(committed.schedule).toMatchObject({ failures: 0 });
     expect(committed.folders.map(({ folder, etag }) => ({ folder, etag }))).toEqual([
-      { folder: '/ci', etag: '"ci-2"' },
       { folder: '/shared', etag: '"shared-2"' },
       { folder: '/workloads', etag: '"workloads-2"' },
-      { folder: 'ci-shared', etag: null },
     ]);
     expect(committed.refusals).toEqual([
       { path: '/shared', secret: 'O11Y_SLACK_WEBHOOK_TICKET' },
@@ -763,7 +760,7 @@ describe('manager reads', () => {
       expect(reply.missing).toContain(name);
 
       await base.refreshAll();
-      expect(manager.reads.slice(priorReads)).toHaveLength(3);
+      expect(manager.reads.slice(priorReads)).toHaveLength(2);
       expect(
         manager.reads
           .slice(priorReads)

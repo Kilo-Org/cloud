@@ -1025,19 +1025,11 @@ children killed by a signal or the watchdog. The retry starts after 60 s in a
 fresh child and fake-LLM scope and appears on a `retried:` line. If the second
 attempt fails, the matrix reports a failure.
 
-The `Cloud Agent E2E` GitHub workflow (`.github/workflows/cloud-agent-e2e.yml`)
-runs on manual dispatch from `main` only; its schedule returns with the deployed
-profile (see above). Its `deploy` job (input `deploy`, default on) deploys the
-stack; its `build` job installs the driver with `--ignore-scripts` and hands the
-installed `node_modules` trees over; its `preflight` job checks the variables,
-a non-production `CLOUD_AGENT_E2E_BACKEND_URL` and the Worker's Access secret
-names; its `tests` job reads the Access service token from STS
-(`ci-cloud-agent-e2e`), proves the closed path, runs `matrix.ts --profile
-deployed` with the package's own `tsx` and uploads `e2e.log`. Its `parallel`
-input defaults to `4` and sets `E2E_PARALLEL`; `only` selects scenarios. Job
-failure is the runner's exit code.
-The workflow keeps its workflow-level `concurrency` only. Use `run.ts <name> _`
-for a focused single scenario.
+The deployed stack is driven from an operator machine with `run.ts` and
+`matrix.ts`; the repository deploys and tests it through the scripts in
+`test/e2e/deploy/`. The `parallel` input of `matrix.ts` defaults to `4` and sets
+`E2E_PARALLEL`; `only` selects scenarios. The process exit code is the failure.
+Use `run.ts <name> _` for a focused single scenario.
 
 The gate's session release is bounded: `interruptSession` (15 s) then
 `deleteSession` (45 s), newest first. The 45 s delete bound is a CLIENT budget,

@@ -50,8 +50,6 @@ const VERCEL_STAGE = (
       'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
       'deploy-ai-gateway-secure-proxy.yml',
     ],
-    ['staging', 'app', 'VERCEL_TOKEN_APP', 'deploy-staging.yml'],
-    ['staging', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY', 'deploy-staging.yml'],
   ] as const
 ).map(([target, project, token, caller]) => ({
   environment: `${target}-vercel-${project}`,
@@ -96,7 +94,7 @@ const EXPECTED: Expected[] = [
     workflow: 'decide-vercel-apps.yml',
     events: CARVE_OUT_EVENTS,
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
-    callers: ['deploy-production.yml', 'deploy-staging.yml'],
+    callers: ['deploy-production.yml'],
     carveOut: false,
   },
   {
@@ -117,24 +115,6 @@ const EXPECTED: Expected[] = [
     events: CARVE_OUT_EVENTS,
     secrets: ['SENTRY_AUTH_TOKEN'],
     carveOut: true,
-  },
-  {
-    workload: 'ci-cloud-agent-sentry-staging',
-    stsEnvironment: 'production',
-    environment: 'staging',
-    workflow: 'cloud-agent-sentry-sourcemaps.yml',
-    events: CARVE_OUT_EVENTS,
-    secrets: ['SENTRY_AUTH_TOKEN'],
-    carveOut: true,
-  },
-  {
-    workload: 'ci-cloud-agent-e2e',
-    stsEnvironment: 'production',
-    environment: 'cloud-agent-e2e',
-    workflow: 'cloud-agent-e2e.yml',
-    events: ['workflow_dispatch'],
-    secrets: ['E2E_ACCESS_CLIENT_ID', 'E2E_ACCESS_CLIENT_SECRET'],
-    carveOut: false,
   },
   {
     workload: 'ci-kilo-mcp-release',
@@ -292,30 +272,11 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
-  {
-    workload: 'ci-uts-migrate-staging',
-    stsEnvironment: 'staging',
-    environment: 'staging',
-    workflow: 'uts-staging-migrations.yml',
-    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
-    secrets: [],
-    dynamic: [
-      {
-        grant: 'db-migration-lease',
-        target: 'uts',
-        ttlSeconds: 900,
-        maxPerRun: 2,
-        maxPerHour: 60,
-      },
-    ],
-    carveOut: false,
-  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
 const GITHUB_ENVIRONMENTS = [
   'production',
-  'staging',
   'production-vercel-decision',
   'production-vercel-promote-secure-proxy',
   'production-catalog-merge',
@@ -327,7 +288,6 @@ const GITHUB_ENVIRONMENTS = [
   'kilo-app-changelog-pr',
   'meta-janitor-approve',
   'kilo-mcp-release',
-  'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
   'uts-production-migrations',
   'copilot',
@@ -462,28 +422,6 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
       workload,
       provider: 'github',
       run: { jobWorkflowRef: pinned(file), runId: '4242' },
-    });
-  });
-
-  it('accepts the direct cloud-agent-e2e job by its workflow file, not job_workflow_ref', async () => {
-    expect(policyIndex.get('production', 'ci-cloud-agent-e2e')?.identity).toMatchObject({
-      directWorkflow: true,
-    });
-    const { verify } = await fixture('production');
-    const { job_workflow_ref: _jobWorkflowRef, ...withoutJobWorkflow } = claims(
-      'cloud-agent-e2e',
-      'cloud-agent-e2e.yml',
-      'workflow_dispatch'
-    );
-    expect(await verify(withoutJobWorkflow)).toMatchObject({
-      status: 'verified',
-      workload: 'ci-cloud-agent-e2e',
-    });
-
-    const { workflow_ref: _workflowRef, ...withoutWorkflow } = withoutJobWorkflow;
-    expect(await verify(withoutWorkflow)).toMatchObject({ status: 'denied' });
-    expect(await verify({ ...withoutJobWorkflow, workflow_ref: pinned('ci.yml') })).toMatchObject({
-      status: 'denied',
     });
   });
 
@@ -630,7 +568,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     });
 
     it('opens at most the project token of the GitHub environment a stage or promote job runs in', async () => {
-      for (const stsEnvironment of ['production', 'staging'] as const) {
+      for (const stsEnvironment of ['production'] as const) {
         const { verify } = await fixture(stsEnvironment);
         for (const file of ['stage-vercel-deployment.yml', 'promote-vercel-deployment.yml']) {
           for (const environment of GITHUB_ENVIRONMENTS) {
@@ -956,7 +894,6 @@ ${overrides.extra ?? ''}`;
 
     it.each([
       ['no caller workflow refs', { callers: null }],
-      ['one caller workflow ref', { callers: `[${pinned('deploy-production.yml')}]` }],
       [
         'another caller workflow',
         {
@@ -966,7 +903,7 @@ ${overrides.extra ?? ''}`;
       [
         'a widened caller list',
         {
-          callers: `[${pinned('deploy-production.yml')}, ${pinned('deploy-staging.yml')}, ${pinned('ci.yml')}]`,
+          callers: `[${pinned('deploy-production.yml')}, ${pinned('ci.yml')}, ${pinned('deploy-workers.yml')}]`,
         },
       ],
     ])('refuses %s', (_name: string, overrides: DecisionOverrides) => {

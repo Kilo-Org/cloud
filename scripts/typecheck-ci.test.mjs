@@ -283,18 +283,12 @@ test('pnpm reset keeps every deletion inside the checkout', t => {
 // on another runner use setup-node's pnpm cache instead. Listed jobs install
 // cold on purpose.
 const UNCACHED_INSTALL_JOBS = new Set([
-  // Its node_modules trees run in a job that holds an STS bundle, so no shared
-  // cache another workflow can write feeds them.
-  'cloud-agent-e2e.yml:build',
   // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
   // without trusting dependency caches another workflow can write.
   'deploy-workers.yml:deploy-pinned-version',
   // The UTS migration launcher runs these trees with the identity store's admin
   // login, so no shared cache another workflow can write feeds them.
   'uts-production-migrations.yml:build',
-  // The staging UTS migration launcher runs these trees with the staging identity store's
-  // migration login, so no shared cache another workflow can write feeds them.
-  'uts-staging-migrations.yml:build',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

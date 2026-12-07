@@ -562,8 +562,10 @@ environmentGrants:
 ```
 
 An alias is a grant of the shared value and must be reviewed before any matching reference is
-written. Removing approval blocks delivery immediately, including from older bundles and retained
-manager copies.
+written. An aliased name resolves only from its own folder: a plain own row is accepted unless the
+name is also local-only, a reference must name the approved target, and a same-name `/shared` row
+never serves it. Removing approval blocks delivery immediately, including from older bundles and
+retained manager copies.
 
 The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
 the existing workload, secret, token and dynamic changes. The last audited alias approvals are
@@ -1158,9 +1160,10 @@ Rules the loader enforces:
   unless it equals an entry of `GITHUB_PRODUCTION_REF_EXCEPTIONS` in every field (today only
   `ci-kilocode-app-key-v2`); a policy with token grants binds an `environment`.
 - The workload is named `ci-<job>`, and its secrets live in `/ci/<workload>` (then `/shared`,
-  except for local-only names). A local-only name with an approved alias requires its exact local
-  reference. No other kind of policy may use a `ci-` name, so a workload's name alone fixes its
-  folder and a stored bundle never moves between `/workloads` and `/ci`.
+  except for local-only and aliased names). A local-only name with an approved alias requires its
+  exact local reference; any aliased name never falls back to a same-name `/shared` row. No other
+  kind of policy may use a `ci-` name, so a workload's name alone fixes its folder and a stored
+  bundle never moves between `/workloads` and `/ci`.
 
 Preconditions on the GitHub side, which STS cannot check:
 

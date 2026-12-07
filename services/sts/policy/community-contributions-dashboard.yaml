@@ -26,9 +26,9 @@ secrets:
 # Transitional, Wave 2 -> 3 only: SUPABASE_SECRET_KEY is left out of localOnlySecrets because a
 # local-only grant with an alias requires its exact local reference (src/bundle/resolve.ts), and the
 # existing Infisical row is still a plain value until Wave 3 rewrites it to
-# ${production.shared.COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY}. /shared has no
-# SUPABASE_SECRET_KEY row, so no same-named fallback is possible. The Wave 4 cleanup re-adds it to
-# localOnlySecrets once the row is that reference.
+# ${production.shared.COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY}. The alias alone already blocks
+# any same-name /shared fallback, so the plain own row is the only source either way. The Wave 4
+# cleanup re-adds it to localOnlySecrets once the row is that reference.
 localOnlySecrets: [TRIAGE_PASSWORD, AGENT_API_TOKEN, SYNC_SECRET]
 environmentGrants:
   production:

@@ -238,6 +238,45 @@ environmentGrants:
     });
   });
 
+  it('drops a cached shared row for a name the policy resolves only from its own folder', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [staging]
+identity: { kind: worker-binding }
+secrets: [PLAIN, SHARED, EXACT]
+environmentGrants:
+  staging:
+    aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, EXACT: CANONICAL }
+`,
+    });
+    class AliasFallbackBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new AliasFallbackBundleDO(state, env);
+      const bundle = await workloadBundle({});
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        PLAIN: { ...fixture, source: 'own' },
+        SHARED: { ...fixture, source: 'shared' },
+        EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
+      };
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      // Without localOnlySecrets a plain own row still serves; a cached /shared row for an
+      // aliased name never does, even though the policy approves the same-name canonical target.
+      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+        status: 'ok',
+        secrets: {
+          PLAIN: { value: 'fixture', version: 1 },
+          EXACT: { value: 'fixture', version: 1, sharedTarget: 'CANONICAL' },
+        },
+        missing: ['SHARED'],
+      });
+    });
+  });
+
   it('reseals a row written before alias secrets joined the sealed payload', async () => {
     const index = loadPolicies({
       'o11y.yaml': `

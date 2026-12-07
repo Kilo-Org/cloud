@@ -249,6 +249,35 @@ describe('shipped community dashboard policies', () => {
     expect(sharedOnly.missing).toEqual(['SUPABASE_SECRET_KEY', ...LOCAL_ONLY]);
   });
 
+  it('refuses a same-name /shared row for an aliased name even without localOnlySecrets', () => {
+    const policy = policyIndex.get('production', DASHBOARD_WORKLOAD);
+    if (policy === null) throw new Error('Expected a production policy');
+    expect(policy.localOnlySecrets).not.toContain('SUPABASE_SECRET_KEY');
+    const path = bundleFolder(policy).path;
+    const shared: FolderCopy = {
+      entries: [
+        {
+          path: '/shared',
+          name: 'SUPABASE_SECRET_KEY',
+          value: 'same-name-collision',
+          id: '/shared/SUPABASE_SECRET_KEY',
+          version: 1,
+        },
+      ],
+      refused: [],
+    };
+    const result = resolveWorkloadSecrets(
+      path,
+      ['SUPABASE_SECRET_KEY'],
+      { entries: [], refused: [] },
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(result.secrets).not.toHaveProperty('SUPABASE_SECRET_KEY');
+    expect(result.missing).toEqual(['SUPABASE_SECRET_KEY']);
+  });
+
   it('keeps only the App key on its own /ci row and resolves the Supabase and cron secrets from /shared', () => {
     const policy = policyIndex.get('production', CI_WORKLOAD);
     if (policy === null) throw new Error('Expected a production policy');

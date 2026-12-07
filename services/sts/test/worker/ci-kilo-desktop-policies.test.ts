@@ -194,22 +194,26 @@ describe.each(CASES)('$workload', entry => {
         ),
       });
       expect(Object.keys(bundle.secrets)).toEqual(entry.names);
-      // Without a /ci copy every name falls through to its canonical /shared row. The aliases on
-      // build and release-preview stay until Wave 3 deletes the local reference rows; an alias
-      // constrains a reference row, not the same-named /shared fallback, so it stays inert here.
-      expect(
-        resolveWorkloadSecrets(
-          path,
-          policy.secrets,
-          { entries: [], refused: [] },
-          shared,
-          policy.aliases,
-          policy.localOnlySecrets
-        )
-      ).toMatchObject({
-        missing: [],
+      // Without a /ci copy a name without an alias falls through to its canonical /shared row,
+      // while an aliased name resolves only from its own folder: build and release-preview keep
+      // the five aliases until Wave 4, so those names stay missing here.
+      const aliased = entry.names.filter(name => aliases[name] !== undefined);
+      const unaliased = entry.names.filter(name => aliases[name] === undefined);
+      const fallback = resolveWorkloadSecrets(
+        path,
+        policy.secrets,
+        { entries: [], refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+      for (const name of aliased) {
+        expect(fallback.secrets).not.toHaveProperty(name);
+      }
+      expect(fallback).toMatchObject({
+        missing: aliased,
         secrets: Object.fromEntries(
-          entry.names.map(name => [name, { value: `shared-fixture-for-${name}`, source: 'shared' }])
+          unaliased.map(name => [name, { value: `shared-fixture-for-${name}`, source: 'shared' }])
         ),
       });
       // A plain /ci row is what the Wave 2 rollout still holds before Wave 3 converts it to a

@@ -7,11 +7,18 @@ import {
   organizations,
   organization_memberships,
   user_auth_provider,
+  user_deletion_requests,
   uts_account_import_outbox,
+  uts_auth_import_handoffs,
+  uts_mailbox_proof_corrections,
   uts_web_authority_outbox,
   uts_web_authority_versions,
   type User,
 } from '@kilocode/db/schema';
+import {
+  UserDeletionCloudSubjectResolution,
+  UserDeletionRequestStatus,
+} from '@kilocode/db/schema-types';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -20,7 +27,9 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
-import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
+import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { verifyServiceToken } from '@/lib/internal-api-auth';
@@ -35,6 +44,18 @@ jest.mock('@/lib/internal-api-auth', () => ({
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
 jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
+// The settlement re-reads the SSO policy on the locked row; one test queues a policy change.
+const mockSsoAuthority = jest.fn<Promise<unknown>, [string, unknown?]>();
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) =>
+      mockSsoAuthority(domain, executor),
+  };
+});
 // The route reads the copy snapshot through this one call; the outage cases need it to answer
 // without a live provider-registration lookup.
 const mockMirror = jest.fn<Promise<unknown>, [string]>();
@@ -79,6 +100,12 @@ beforeEach(() => {
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
   mockMirror.mockReset().mockImplementation(subject => actual.loadWebAccountMirror(subject));
+  const policy = jest.requireActual<{
+    resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) => Promise<unknown>;
+  }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+  mockSsoAuthority
+    .mockReset()
+    .mockImplementation((domain, executor) => policy.resolveSsoAuthorityForDomain(domain, executor));
   mockEmailReserved.mockReset().mockResolvedValue(false);
   jest.mocked(lookupSso).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
@@ -105,6 +132,7 @@ afterEach(async () => {
   }
   if (users.length === 0) return;
   await deleteTransactionalEmailLogForUsers(users);
+  await db.delete(user_deletion_requests).where(inArray(user_deletion_requests.user_id, users));
   await clearUtsCopyFixtures(users);
   await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
@@ -403,31 +431,34 @@ const methodsOf = (id: string) =>
     .where(eq(user_auth_provider.kilo_user_id, id))
     .orderBy(user_auth_provider.provider);
 
-/** Runs the cron's drain until the copy has no committed authority effect left to wait on. */
-async function drainCommittedEffects(subject: string) {
-  for (let pass = 0; pass < 10; pass++) {
-    const pending = await db.query.uts_web_authority_outbox.findFirst({
-      where: and(
+/** Asserts a refused attempt left the account, its methods, its proof and its membership alone. */
+async function expectUntouched(
+  input: { appOrganizationId: string; subject: string },
+  id: string
+) {
+  expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
+  expect(await workosProofOf(id)).toBeNull();
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(mockSend).not.toHaveBeenCalled();
+}
+
+/** Publishes exactly the committed authority effects this fixture queued, as the cron would. */
+async function publishCommittedEffects(subject: string) {
+  const effects = await db
+    .select({ operation_id: uts_web_authority_outbox.operation_id })
+    .from(uts_web_authority_outbox)
+    .where(
+      and(
         eq(uts_web_authority_outbox.stream, 'user'),
         eq(uts_web_authority_outbox.subject, subject),
         // A membership effect waits for the import it describes; the copy ignores it the same way.
         ne(uts_web_authority_outbox.kind, 'membership')
-      ),
-      columns: {
-        operation_id: true,
-        kind: true,
-        due_at: true,
-        attempts: true,
-        dead_reason: true,
-        lease_id: true,
-      },
-    });
-    if (!pending) return;
-    // A pass claims one operation per subject, so a replaced method and its session end take two.
-    await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
-    if (pass === 9)
-      throw new Error(`The authority outbox did not drain: ${JSON.stringify(pending)}`);
-  }
+      )
+    );
+  await pushCommittedWebAuthority(
+    effects.map(effect => effect.operation_id),
+    { sender: async () => ({ state: 'done' }) }
+  );
 }
 
 it('copies an SSO member with no recorded WorkOS proof from the identity UTS authenticated', async () => {
@@ -539,6 +570,123 @@ it('does not join a WorkOS member whose primary address left the proven domain',
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['deleted', { deleted: true }],
+  ['mailbox-unconfirmed', { mailbox_unconfirmed: true }],
+] satisfies [string, Partial<typeof uts_web_authority_versions.$inferInsert>][])(
+  'refuses an existing WorkOS member whose authority version is %s',
+  async (_state, authority) => {
+    const input = await seedWorkosSignup();
+    const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+    await db
+      .insert(uts_web_authority_versions)
+      .values({ stream: 'user', subject: id, source_version: 1, ...authority });
+    expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+    await expectUntouched(input, id);
+  }
+);
+
+it('refuses an account with an open mailbox proof correction and keeps the correction', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const correctionId = randomUUID();
+  await db.insert(uts_mailbox_proof_corrections).values({
+    id: correctionId,
+    user_id: id,
+    provider: 'workos',
+    provider_account_id: input.subject,
+    expected_verified_email: input.email,
+    observed_at: new Date().toISOString(),
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  await expectUntouched(input, id);
+  expect(
+    await db.query.uts_mailbox_proof_corrections.findFirst({
+      where: eq(uts_mailbox_proof_corrections.id, correctionId),
+      columns: { id: true },
+    })
+  ).toEqual({ id: correctionId });
+});
+
+it('retries an account with an active import handoff and keeps the handoff', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const handoffId = randomUUID();
+  await db.insert(uts_auth_import_handoffs).values({
+    id: handoffId,
+    user_id: id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'workos',
+    receipt_method: input.subject,
+    receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  await expectUntouched(input, id);
+  expect(
+    await db.query.uts_auth_import_handoffs.findFirst({
+      where: eq(uts_auth_import_handoffs.id, handoffId),
+      columns: { id: true },
+    })
+  ).toEqual({ id: handoffId });
+});
+
+it('refuses a mailbox UTS already reserves for another sign-up', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  mockEmailReserved.mockResolvedValue(true);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  expect(mockEmailReserved).toHaveBeenCalledWith(id, input.email);
+  await expectUntouched(input, id);
+});
+
+it('retries while the reserved-mailbox lookup is unavailable', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  mockEmailReserved.mockResolvedValue(null);
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  await expectUntouched(input, id);
+});
+
+it('refuses an account with an active deletion request before any write', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const deletionId = randomUUID();
+  await db.insert(user_deletion_requests).values({
+    id: deletionId,
+    user_id: id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: input.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(input.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  await expectUntouched(input, id);
+  expect(
+    await db.query.user_deletion_requests.findFirst({
+      where: eq(user_deletion_requests.id, deletionId),
+      columns: { id: true },
+    })
+  ).toEqual({ id: deletionId });
+});
+
+it('refuses when the domain stops requiring SSO before the settlement writes', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const policy = jest.requireActual<{
+    resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) => Promise<unknown>;
+  }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+  // The live proof reads the policy first; the settlement's locked re-read sees it cleared.
+  mockSsoAuthority
+    .mockImplementationOnce((domain, executor) =>
+      policy.resolveSsoAuthorityForDomain(domain, executor)
+    )
+    .mockResolvedValueOnce({ status: 'not_required', domain: input.domain });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+  await expectUntouched(input, id);
+});
+
 it('links the live WorkOS identity onto the pre-SSO account that holds the proven mailbox', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: randomUUID() }]);
@@ -548,7 +696,7 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
-  await drainCommittedEffects(id);
+  await publishCommittedEffects(id);
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -573,7 +721,7 @@ it('reconciles a pre-SSO account whose stored address differs only in case', asy
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
   expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'member' });
-  await drainCommittedEffects(id);
+  await publishCommittedEffects(id);
   expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
 });
 

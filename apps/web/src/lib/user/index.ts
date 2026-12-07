@@ -35,6 +35,7 @@ import type {
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { authPassesDeletionFence } from './deletion-queue/deletion-identity-fence';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getWorkOsClient } from '@/lib/workos';
@@ -651,6 +652,113 @@ export async function accountHasVerifiedPrimaryAddress(userId: string): Promise<
   return providers.length === 0 || hasVerifiedPrimaryAddress(user.google_user_email, providers);
 }
 
+/** The settled state of a verified WorkOS identity on an existing account. */
+export type WorkosSettlement = {
+  outcome: 'settled';
+  user: User;
+  linkedAt: string;
+  replacedProviders: string[];
+};
+
+/**
+ * Settles a verified WorkOS identity onto an existing account inside the caller's transaction.
+ * The link replaces the account's sign-in methods with the verified one, rotates its browser
+ * sessions, retires the methods it removed, and stores the import proof when one is supplied.
+ */
+export async function settleWorkosMethod(
+  tx: DrizzleTransaction,
+  user: User,
+  args: CreateOrUpdateUserArgs,
+  proof?: UtsAuthMethodProof
+): Promise<WorkosSettlement> {
+  const removed = await tx
+    .delete(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, user.id))
+    .returning({
+      provider: user_auth_provider.provider,
+      provider_account_id: user_auth_provider.provider_account_id,
+    });
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+  const backfilledName = backfillSearchableDisplayName(
+    user.google_user_name,
+    args.google_user_name,
+    user.google_user_email
+  );
+  const [linked] = await tx
+    .insert(user_auth_provider)
+    .values({
+      kilo_user_id: user.id,
+      provider: args.provider,
+      provider_account_id: args.provider_account_id,
+      email: args.google_user_email,
+      avatar_url: validatedImageUrl ?? '',
+      display_name: args.display_name ?? null,
+      hosted_domain: args.hosted_domain,
+      ...(proof ? { uts_import_proof: proof } : {}),
+    })
+    .returning({ created_at: user_auth_provider.created_at });
+  const hostedDomainChanged = user.hosted_domain !== args.hosted_domain;
+  const [updatedUser] = await tx
+    .update(kilocode_users)
+    .set({
+      web_session_pepper: randomUUID(),
+      ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
+      ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
+      ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+    })
+    .where(eq(kilocode_users.id, user.id))
+    .returning();
+  if (!updatedUser || !linked) {
+    throw new Error('Failed to rotate web sessions for WorkOS user');
+  }
+  if (webAuthorityEnabled()) {
+    const actor = 'system:workos-relink';
+    await enqueueUserAuthority(
+      tx,
+      updatedUser.id,
+      { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
+      ...removed
+        .filter(
+          row =>
+            row.provider !== args.provider ||
+            row.provider_account_id !== args.provider_account_id
+        )
+        .map(row => providerRemovalEvent(row, actor))
+    );
+  }
+  return {
+    outcome: 'settled',
+    user: updatedUser,
+    linkedAt: linked.created_at,
+    // The other sign-in methods the link removed, each named once in a stable order. A stale
+    // WorkOS row it replaces is the same method.
+    replacedProviders: [
+      ...new Set(removed.map(row => row.provider).filter(provider => provider !== 'workos')),
+    ].sort(),
+  };
+}
+
+/** Tells the account owner that an SSO sign-in replaced their previous sign-in methods. */
+export async function announceWorkosSettlement(
+  args: Pick<CreateOrUpdateUserArgs, 'google_user_email' | 'display_name'>,
+  settled: WorkosSettlement
+): Promise<void> {
+  await scheduleSecurityNotice(
+    settled.user,
+    {
+      type: 'sign_in_method_linked',
+      provider: 'workos',
+      linkedIdentity: {
+        email: args.google_user_email,
+        displayName: args.display_name ?? null,
+      },
+      linkedAt: new Date(settled.linkedAt),
+      change: { kind: 'sso_settled', replacedProviders: settled.replacedProviders },
+    },
+    await currentSecurityNoticeRequest()
+  );
+}
+
 export async function createOrUpdateUser(
   args: CreateOrUpdateUserArgs,
   turnstile_guid: UUID | undefined,
@@ -759,90 +867,19 @@ export async function createOrUpdateUser(
         const isNewWorkosLink = !existingProviders.some(
           p => p.provider === 'workos' && p.provider_account_id === args.provider_account_id
         );
-        const settled = await withWebAuthorityWriter(async tx => {
-          const removed = await tx
-            .delete(user_auth_provider)
-            .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
-            .returning({
-              provider: user_auth_provider.provider,
-              provider_account_id: user_auth_provider.provider_account_id,
-            });
-          const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
-          const backfilledName = backfillSearchableDisplayName(
-            userByEmail.google_user_name,
-            args.google_user_name,
-            userByEmail.google_user_email
-          );
-          const [linked] = await tx
-            .insert(user_auth_provider)
-            .values({
-              kilo_user_id: userByEmail.id,
-              provider: args.provider,
-              provider_account_id: args.provider_account_id,
-              email: args.google_user_email,
-              avatar_url: validatedImageUrl ?? '',
-              display_name: args.display_name ?? null,
-              hosted_domain: args.hosted_domain,
-            })
-            .returning({ created_at: user_auth_provider.created_at });
-          const hostedDomainChanged = userByEmail.hosted_domain !== args.hosted_domain;
-          const [updatedUser] = await tx
-            .update(kilocode_users)
-            .set({
-              web_session_pepper: randomUUID(),
-              ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
-              ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
-              ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
-            })
-            .where(eq(kilocode_users.id, userByEmail.id))
-            .returning();
-          if (!updatedUser || !linked) {
-            throw new Error('Failed to rotate web sessions for WorkOS user');
-          }
-          if (webAuthorityEnabled()) {
-            const actor = 'system:workos-relink';
-            await enqueueUserAuthority(
-              tx,
-              updatedUser.id,
-              { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
-              ...removed
-                .filter(
-                  row =>
-                    row.provider !== args.provider ||
-                    row.provider_account_id !== args.provider_account_id
-                )
-                .map(row => providerRemovalEvent(row, actor))
-            );
-          }
-          return {
-            user: updatedUser,
-            linkedAt: linked.created_at,
-            // The other sign-in methods the link removed, each named once in a
-            // stable order. A stale WorkOS row it replaces is the same method.
-            replacedProviders: [
-              ...new Set(
-                removed.map(row => row.provider).filter(provider => provider !== 'workos')
-              ),
-            ].sort(),
-          };
-        });
+        // The deletion fence covers the window before a completed deletion writes its block.
+        const settled = await withWebAuthorityWriter(async tx =>
+          (await authPassesDeletionFence({
+            email: userByEmail.google_user_email,
+            userId: userByEmail.id,
+            executor: tx,
+          }))
+            ? settleWorkosMethod(tx, userByEmail, args)
+            : ({ outcome: 'refused' } as const)
+        );
+        if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
-        if (isNewWorkosLink) {
-          await scheduleSecurityNotice(
-            settled.user,
-            {
-              type: 'sign_in_method_linked',
-              provider: 'workos',
-              linkedIdentity: {
-                email: args.google_user_email,
-                displayName: args.display_name ?? null,
-              },
-              linkedAt: new Date(settled.linkedAt),
-              change: { kind: 'sso_settled', replacedProviders: settled.replacedProviders },
-            },
-            await currentSecurityNoticeRequest()
-          );
-        }
+        if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
         const linkResult = await linkAccountToExistingUser(userByEmail.id, args);
         if (!linkResult.success) {

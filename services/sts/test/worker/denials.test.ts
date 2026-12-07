@@ -2,6 +2,7 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { utcMinute, type Denial } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
+import { DENIAL_FLUSH_PER_ALARM } from '../../src/constants';
 import { MAX_DISTINCT_PER_MINUTE } from '../../src/dos/DenialDO';
 import { getDenialStub } from '../../src/dos/stubs';
 import { stubOfflineNetwork } from './manager';
@@ -43,6 +44,16 @@ function events(): Promise<
       .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
       .toArray()
       .map(row => JSON.parse(row.event))
+  );
+}
+
+function remainingWindows(): Promise<number> {
+  return runInDurableObject(
+    getDenialStub(env, config),
+    (_instance, state) =>
+      state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM denial_window')
+        .one().count
   );
 }
 
@@ -139,6 +150,29 @@ describe('denial stream', () => {
     const overflow = written.filter(event => event.data.attributes.overflow === true);
     expect(overflow).toHaveLength(1);
     expect(overflow[0].data.attributes).toMatchObject({ count: 5, claims: [] });
+  });
+
+  it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {
+    const stub = getDenialStub(env, config);
+    const total = DENIAL_FLUSH_PER_ALARM + 2;
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (let index = 0; index < total; index += 1) {
+        state.storage.sql.exec(
+          'INSERT INTO denial_window (minute, key, count, denial) VALUES (?, ?, 1, ?)',
+          '2020-01-01T00:00',
+          `key-${index}`,
+          JSON.stringify(githubDenial(`refs/heads/branch-${index}`))
+        );
+      }
+      await state.storage.setAlarm(Date.now());
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await events()).toHaveLength(DENIAL_FLUSH_PER_ALARM);
+    expect(await remainingWindows()).toBe(2);
+
+    await runDurableObjectAlarm(stub);
+    expect(await events()).toHaveLength(total);
+    expect(await remainingWindows()).toBe(0);
   });
 
   it('files each count under the minute the isolate saw it in', async () => {

@@ -259,13 +259,21 @@ describe('createHttpSecrets', () => {
     const error = await read;
     expect(error).toBeInstanceOf(SecretUnavailableError);
     // The source may still drop the token: transient, never the 60 s identity denial.
-    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
 
     // Nothing is cached as denied: the read fails on the exhausted window, not on a denial.
     await advance(1);
     const again = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(again).toBeInstanceOf(SecretUnavailableError);
-    expect(again).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(again).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
   });
 
   it('recovers a cold read after an invalidation timeout, unlike a confirmed denial', async () => {
@@ -290,12 +298,20 @@ describe('createHttpSecrets', () => {
     await advance(FIRST_LOAD_DEADLINE_MS / 1000);
     const error = await read;
     expect(error).toBeInstanceOf(SecretUnavailableError);
-    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
 
     // Inside the provisional-denial backoff the bundle stays unservable.
     const during = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(during).toBeInstanceOf(SecretUnavailableError);
-    expect(during).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(during).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
 
     // After the backoff a read asks again with a fresh identity and gets the bundle.
     serve = true;
@@ -340,7 +356,11 @@ describe('createHttpSecrets', () => {
     // denial would outlive the identities it names. The read fails retryably instead.
     const error = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(SecretUnavailableError);
-    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
     expect(invalidate.mock.calls).toEqual([['identity-1'], ['identity-2']]);
 
     // Inside the backoff the bundle stays dropped; after it a third identity gets the bundle.

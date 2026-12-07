@@ -549,7 +549,12 @@ async function requestBundle(
     if (cause instanceof PendingIdentityDenialError) {
       return {
         kind: 'pending_denial',
-        error: new SecretUnavailableError('unavailable', { code: 'denied', cause }),
+        // STS refused an identity its source has not settled: the client asks again after a
+        // backoff, so this is transient and never the terminal `denied` code.
+        error: new SecretUnavailableError('unavailable', {
+          code: 'upstream_unavailable',
+          cause,
+        }),
       };
     }
     return { kind: 'transport_error', cause };

@@ -1,7 +1,9 @@
 /**
  * Why a failed bundle read has no usable answer. `timeout` and `upstream_unavailable` may clear
- * on a retry; `malformed_response` is an answer that breaks the contract, `denied` is a policy
- * refusal, and `configuration` is a local setup or policy fact a retry cannot change.
+ * on a retry: a deadline, an upstream 5xx or retry delay, or a provisional identity refusal.
+ * `malformed_response` is an answer that breaks the contract, `denied` is a policy refusal that
+ * a retry cannot change, and `configuration` is a local setup or policy fact a retry cannot
+ * change.
  */
 export type SecretUnavailableCode =
   | 'timeout'

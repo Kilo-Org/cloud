@@ -10,6 +10,7 @@ import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-erro
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   SESSION_MESSAGES_PAGE_PROCEDURE,
   isSessionMessagesPageTimeout,
@@ -33,6 +34,17 @@ type DrizzleQueryError = Error & {
 };
 
 const GENERIC_ERROR_TYPE_NAMES = new Set(['Error', 'error']);
+
+/**
+ * The web tRPC procedures that dispatch a Cloud Agent message. A credential mint that fails
+ * transiently here never reaches the Worker, so its retryable answer is not a defect: the sender
+ * already logs the closed reason. A refused sender configuration does not match and keeps its
+ * report.
+ */
+const CLOUD_AGENT_SEND_PROCEDURES: ReadonlySet<string> = new Set([
+  'cloudAgentNext.sendMessage',
+  'organizations.cloudAgentNext.sendMessage',
+]);
 
 function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
   return (
@@ -209,6 +221,19 @@ export function initServerSentry(): void {
       // Capturing it here turns one slow read into an unhandled issue per
       // request during a burst. Every other failure keeps its own report.
       if (isAnswerBudgetError(hint.originalException)) {
+        return null;
+      }
+
+      // A send whose service credential could not be minted never reached the
+      // Worker: the sender logged the closed reason and the app answers with a
+      // retryable error. During an STS stall every retry otherwise becomes an
+      // unhandled issue even though the request is expected to succeed later.
+      const sendProcedure = event.contexts?.trpc?.procedure_path;
+      if (
+        typeof sendProcedure === 'string' &&
+        CLOUD_AGENT_SEND_PROCEDURES.has(sendProcedure) &&
+        retryableServiceCredentialFailure(hint.originalException) !== undefined
+      ) {
         return null;
       }
 

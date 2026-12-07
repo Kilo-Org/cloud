@@ -3102,6 +3102,13 @@
       "when": 1796662129765,
       "tag": "0442_organizations_directory_adopted_at",
       "breakpoints": true
+    },
+    {
+      "idx": 443,
+      "version": "7",
+      "when": 1796663133344,
+      "tag": "0443_organization_sso_domains",
+      "breakpoints": true
     }
   ]
 }

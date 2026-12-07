@@ -106,7 +106,6 @@ it('preserves the initial absence across import and exact replay until account e
       operationId: emailId,
       primaryEmail,
       sourceVersion: 4,
-      revokeEmailAccess: true,
     })
   ).toMatchObject({ outcome: 'already_applied' });
   expect(await subjects.authorityHold({ ...caller, action: 'commit', request: ref })).toMatchObject(

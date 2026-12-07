@@ -435,7 +435,7 @@ export function createUtsUserGate<Route extends string>(
     async checkSession(record, env, ctx) {
       const configured = utsConfig(env);
       if ('error' in configured) {
-        return { ok: false, status: 401, reason: 'invalid_session_record' };
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
       return verifierFor(configured).checkBrowserSession(record, ctx);
     },

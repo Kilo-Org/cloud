@@ -646,6 +646,36 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).not.toHaveBeenCalled();
   });
 
+  it('regression: stops before a versioned delete when the auth epoch moves during the lookup', async () => {
+    cleanupMock.readState.records = [
+      makeRecord({
+        activityRegistrations: [
+          { id: 'activity-row', sessionId: null, token: 'activity-1', updatedAt: '5' },
+        ],
+        activityTokens: ['activity-1'],
+        needsActivityUnregister: true,
+        pushLookupPending: false,
+        pushTokens: ['push-1'],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(() => {
+      // A sign-out (or sign-in) advanced the epoch after the lookup was dispatched.
+      bumpAuthEpoch();
+      return Promise.resolve({
+        activity: [{ id: 'activity-row', sessionId: null, token: 'activity-1', updatedAt: '5' }],
+        expo: { id: 'push-row', updatedAt: '5' },
+      });
+    });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    // Neither versioned delete may run under the next owner's auth, and the record stays untouched.
+    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
+    expect(cleanupMock.writeLogoutCleanupRecords).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+  });
+
   it('regression: a record write rejection is retained and does not reject the attempt', async () => {
     cleanupMock.readState.records = [makeRecord()];
     trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });

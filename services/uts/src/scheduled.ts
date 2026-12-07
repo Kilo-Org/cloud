@@ -95,7 +95,6 @@ export async function scheduled(
   await step('connect', () =>
     withIdentityStore(binding.connectionString, context, store =>
       runMaintenance(store, {
-        runtimeDelegations: true,
         botRuntimeDelegations: config.environment !== 'staging',
       })
     )

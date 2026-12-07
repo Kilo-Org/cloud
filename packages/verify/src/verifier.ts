@@ -127,8 +127,11 @@ export type VerifierConfig = {
    * UTS-only verifier of a local deployment names `development`.
    */
   environment: AcceptedEnvironment;
-  /** RFC 9728 protected-resource metadata URL, sent in every 401 challenge. */
-  resourceMetadataUrl: string;
+  /**
+   * RFC 9728 protected-resource metadata URL, sent in every 401 challenge. Omit it when this
+   * service publishes no such document; its challenges then name none.
+   */
+  resourceMetadataUrl?: string;
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
@@ -322,7 +325,10 @@ const IssuerUrlSchema = z.url().refine(value => {
 const ConfigSchema = z.object({
   audience: AudienceSchema,
   environment: AcceptedEnvironmentSchema,
-  resourceMetadataUrl: z.url().refine(url => !/["\\]/.test(url), 'must not contain quotes'),
+  resourceMetadataUrl: z
+    .url()
+    .refine(url => !/["\\]/.test(url), 'must not contain quotes')
+    .optional(),
   sts: z.object({ issuer: IssuerUrlSchema }).optional(),
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
 });

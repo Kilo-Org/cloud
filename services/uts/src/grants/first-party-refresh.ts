@@ -1,6 +1,7 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_CLI_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
 import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
@@ -9,7 +10,7 @@ import { deviceSessions, refreshGrants } from '../db/schema';
 import {
   CLI_ORG_PERMISSION_POLICY_SCOPE,
   cliOrgGrantAuthorityIsCurrent,
-  orgSsoRequired,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -26,6 +27,7 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
+import { selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
 const pendingInteractions = and(
   isNotNull(refreshGrants.orgId),
@@ -57,12 +59,8 @@ async function grantProofIsCurrent(
   }
 ) {
   if (source.orgId === null) return false;
-  /* An extension grant for a non-SSO organization is membership-verified at every step. */
-  if (
-    source.clientId === 'kilo-extension' &&
-    !(await orgSsoRequired(tx, source.accountId, source.orgId))
-  ) {
-    return true;
+  if (source.clientId === 'kilo-extension') {
+    return selectedOrgAuthorityIsCurrent(tx, source.accountId, source.orgId, source);
   }
   const check =
     source.clientId === KILO_CLI_CLIENT_ID
@@ -194,6 +192,19 @@ export async function introspectRefresh(
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
     if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
+    if (
+      grant.orgId !== null &&
+      grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+      !(await selectedOrgMcpGrantIsCurrent(
+        tx,
+        grant.accountId,
+        grant.id,
+        grant.clientId,
+        grant.orgId
+      ))
+    ) {
+      return { outcome: 'inactive' };
+    }
     return {
       outcome: 'active',
       kind: 'third_party',
@@ -216,7 +227,8 @@ export async function introspectRefresh(
         or(
           isNotNull(refreshGrants.selectedSsoActivation),
           pendingInteractions,
-          cliOrgPermissionPolicy
+          cliOrgPermissionPolicy,
+          and(eq(refreshGrants.clientId, 'kilo-extension'), isNotNull(refreshGrants.orgId))
         )
       )
     )

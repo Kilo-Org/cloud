@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one cohesive grant-ownership suite: restore, refusal, retirement and revocation share the same store mocks */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
@@ -205,6 +206,52 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toBe('replacement');
   });
 
+  it('durably retires a refused grant and its identity hint before reporting the session ended', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.store.set('active-user-id', subject.userId);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    expect(deps.store.has('active-user-id')).toBe(false);
+
+    // A later offline launch reads the retired record, never the removed hint, and stays signed out.
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
+  it('retries a durable revoking record on a signed-out launch and keeps it until both parts settle', async () => {
+    const nativeKey = 'native:development:00000000-0000-4000-8000-000000000002';
+    deps.store.set(grantKey, JSON.stringify({ kind: 'revoking', key: nativeKey, refreshToken }));
+    widgetKeyMock.deleteUtsWidgetKey.mockRejectedValueOnce(new Error('keychain locked'));
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    // The local key is still held, so the record waits for the next signed-out launch.
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey).toHaveBeenCalled();
+    });
+    expect(deps.store.get(grantKey)).toContain('"kind":"revoking"');
+
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toBeNull();
+    await vi.waitFor(() => {
+      expect(widgetKeyMock.deleteUtsWidgetKey.mock.calls).toEqual([[nativeKey], [nativeKey]]);
+    });
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {
     const session = newSession();
     await persistMobileGrant(session, new AbortController().signal);
@@ -213,7 +260,9 @@ describe('mobile UTS grant ownership', () => {
     await retireMobileGrant();
     expect(await restoreMobileGrant(currentAuthEpoch(), () => true)).toBeNull();
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
-    expect(deps.store.get(grantKey)).not.toContain(key);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
     await persistMobileGrant(
       { ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` },
       new AbortController().signal

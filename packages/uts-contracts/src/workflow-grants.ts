@@ -123,14 +123,12 @@ export const WorkflowGrantRequestSchema = z.strictObject({
 export type WorkflowGrantRequest = z.infer<typeof WorkflowGrantRequestSchema>;
 
 export const WorkflowGrantResponseSchema = z.strictObject({ grant_id: z.uuid() });
-export type WorkflowGrantResponse = z.infer<typeof WorkflowGrantResponseSchema>;
 
 /** The mint request: one live grant and one scope the grant holds. */
 export const WorkflowTokenRequestSchema = z.strictObject({
   grant_id: z.uuid(),
   scope: UtsScopeSchema,
 });
-export type WorkflowTokenRequest = z.infer<typeof WorkflowTokenRequestSchema>;
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */
 export const WorkflowTokenResponseSchema = z.strictObject({
@@ -140,38 +138,3 @@ export const WorkflowTokenResponseSchema = z.strictObject({
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
 });
-export type WorkflowTokenResponse = z.infer<typeof WorkflowTokenResponseSchema>;
-
-/**
- * The mint refusals with a JSON body `{ error, error_description? }`:
- *
- * * 400 `invalid_request`: the body is not a `WorkflowTokenRequest`.
- * * 400 `invalid_scope`: the caller's policy for the grant's purpose does not grant the scope, or
- *   the grant does not hold it.
- * * 401 `invalid_token`: no STS token, or not a valid one for audience `uts`.
- * * 403 `insufficient_scope`: a valid STS token for another scope (with `WWW-Authenticate`), or a
- *   workload whose policies name no purpose (without it).
- * * 403 `access_denied`: the grant is missing, revoked or ended by a subject-wide revocation
- *   (`grant_inactive`), its `requesting_workload` is another workload (`wrong_workload`), the
- *   account is blocked (`account_inactive`), or its organization membership no longer allows the
- *   scope (`membership_denied`).
- * * 404 `not_found`: the environment configures no policy, so the mint is off.
- * * 503 `temporarily_unavailable` with `Retry-After`: the STS key set, the identity store or the
- *   signer did not answer; the only refusal worth a retry.
- * * 500 `server_error`.
- */
-export const WORKFLOW_TOKEN_DENIALS = [
-  'grant_inactive',
-  'wrong_workload',
-  'account_inactive',
-  'membership_denied',
-] as const;
-export type WorkflowTokenDenial = (typeof WORKFLOW_TOKEN_DENIALS)[number];
-
-/** The create refusals: `{ error, error_description? }` with the browser-session API's statuses. */
-export const WORKFLOW_GRANT_CREATE_DENIALS = [
-  'invalid_session',
-  'org_denied',
-  'assertion_replay',
-] as const;
-export type WorkflowGrantCreateDenial = (typeof WORKFLOW_GRANT_CREATE_DENIALS)[number];

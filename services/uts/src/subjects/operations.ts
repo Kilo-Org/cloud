@@ -26,10 +26,10 @@ import type { FeedPublish } from '../revocation/publish';
 import type { SubjectAccess, SyncRow } from './store';
 
 /**
- * The subject operations, the identity import and the authority syncs, shared by the HTTPS routes
- * (src/subjects/routes.ts) and the `SubjectRevocation` entrypoint (src/subjects/entrypoint.ts).
- * Each validates its body, runs one statement, and hands the feed entries the statement wrote to
- * the feed objects; it answers success only once a vouching feed object took them (design 5.6).
+ * The subject operations, the identity import and the authority syncs behind the HTTPS routes
+ * (src/subjects/routes.ts). Each validates its body, runs one statement, and hands the feed entries
+ * the statement wrote to the feed objects; it answers success only once a vouching feed object took
+ * them (design 5.6).
  */
 export type SubjectDeps = {
   environment: UtsEnvironment;
@@ -249,8 +249,7 @@ async function syncOf(
   deps: SubjectDeps,
   kind: AuthoritySyncKind,
   body: unknown,
-  workload: string,
-  revokeEmailAccess: boolean
+  workload: string
 ): Promise<{ operationId: string; row: SyncRow } | null> {
   const caller = { environment: deps.environment, workload };
   switch (kind) {
@@ -276,7 +275,6 @@ async function syncOf(
           subject: request.subject,
           primaryEmail: request.primary_email,
           move: request.move?.kind,
-          revokeEmailAccess,
         })
       );
       return { operationId: request.operation_id, row };
@@ -326,12 +324,11 @@ export async function runAuthoritySync(
   deps: SubjectDeps,
   kind: AuthoritySyncKind,
   body: unknown,
-  workload: string,
-  revokeEmailAccess = false
+  workload: string
 ): Promise<AuthorityResult> {
   let synced;
   try {
-    synced = await syncOf(deps, kind, body, workload, revokeEmailAccess);
+    synced = await syncOf(deps, kind, body, workload);
   } catch (error) {
     const failure = storeFailure(error, `authority.${kind}`);
     return failure.kind === 'invalid_request'

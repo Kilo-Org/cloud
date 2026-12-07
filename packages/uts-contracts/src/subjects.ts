@@ -11,8 +11,7 @@ import { UTS_OAUTH_PROVIDERS } from './signin-methods';
  * session set, a primary email, an organization's SSO setup and a membership. UTS also hands the
  * app one event of its own, `user.created`, for each account a UTS sign-in creates.
  *
- * Workers call the mint Worker's named entrypoint `SubjectRevocation` with the bodies below. The
- * web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
+ * The web app calls `POST <issuer>/internal/...` with `Authorization: Bearer <STS token>`, audience
  * `uts` and the scope of the route; each STS token carries one scope.
  */
 
@@ -25,9 +24,6 @@ export const UTS_INTERNAL_AUDIENCE = 'uts';
  */
 export const UTS_INTERNAL_WORKLOADS = ['web'] as const;
 
-/** The mint Worker's named entrypoint for Worker callers, bound with `props.caller`. */
-export const UTS_SUBJECT_REVOCATION_ENTRYPOINT = 'SubjectRevocation';
-
 export const UTS_SUBJECT_OPERATIONS_PATH_PREFIX = '/internal/subjects/';
 export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
 export const UTS_IMPORT_REPLAY_HEADER = 'UTS-Import-Replay';
@@ -37,12 +33,6 @@ export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
 export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
 export const UTS_APP_EVENTS_ACK_PATH = '/internal/app-events/ack';
-
-/** `operation_id` is kept this long; a repeat within it answers `already_applied`. */
-export const UTS_OPERATION_ID_RETENTION_DAYS = 7;
-
-/** `unblock` is refused while the block is younger than this. */
-export const UTS_UNBLOCK_MIN_BLOCK_AGE_SECONDS = 60;
 
 /** The app's authoritative per-subject (or per-organization) authority version: 0 to 2^53 - 1. */
 export const SourceVersionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -71,20 +61,17 @@ export const SubjectOperationSchema = z.enum([
 ]);
 export type SubjectOperation = z.infer<typeof SubjectOperationSchema>;
 
-/** Each subject operation's RPC method, its STS scope and the reasons it accepts. */
+/** Each subject operation's STS scope and the reasons it accepts. */
 export const UTS_SUBJECT_OPERATIONS = {
   revoke: {
-    method: 'revokeSubject',
     scope: 'uts:subjects.revoke',
     reasons: ['access_block', 'account_recovery', 'account_reset', 'account_deleted'],
   },
   unblock: {
-    method: 'unblockSubject',
     scope: 'uts:subjects.revoke',
     reasons: ['access_unblock'],
   },
   'end-browser-sessions': {
-    method: 'endBrowserSessions',
     scope: 'uts:browser-sessions.end',
     // `sign_out`: the user's own sign out everywhere from a browser with no UTS session handle.
     reasons: [
@@ -96,18 +83,16 @@ export const UTS_SUBJECT_OPERATIONS = {
     ],
   },
   'end-device-sessions': {
-    method: 'endDeviceSessions',
     scope: 'uts:device-sessions.end',
     reasons: ['apple_consent_revoked'],
   },
   'revoke-api-credentials': {
-    method: 'revokeApiCredentials',
     scope: 'uts:api-credentials.revoke',
     reasons: ['staff_api_reset'],
   },
 } as const satisfies Record<
   SubjectOperation,
-  { method: string; scope: string; reasons: readonly [string, ...string[]] }
+  { scope: string; reasons: readonly [string, ...string[]] }
 >;
 
 /** Whether `reason` is one the operation accepts; any other is `reason_not_allowed`. */
@@ -117,8 +102,8 @@ export function reasonAllowed(operation: SubjectOperation, reason: string): bool
 }
 
 /**
- * The body of every subject operation, over HTTPS and RPC alike. `reason` is checked against the
- * operation after this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
+ * The body of every subject operation over HTTPS. `reason` is checked against the operation after
+ * this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
  */
 export const SubjectOperationRequestSchema = z.strictObject({
   operation_id: z.uuid(),
@@ -127,7 +112,6 @@ export const SubjectOperationRequestSchema = z.strictObject({
   actor: OperationActorSchema,
   source_version: SourceVersionSchema,
 });
-export type SubjectOperationRequest = z.infer<typeof SubjectOperationRequestSchema>;
 
 /**
  * The typed outcomes. Over HTTPS: `applied`, `already_applied` and `no_subject` are 200;
@@ -167,13 +151,6 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
-
-/** The Worker RPC surface of `SubjectRevocation`; each method takes the request body above. */
-export type SubjectRevocationRpc = {
-  [Operation in SubjectOperation as (typeof UTS_SUBJECT_OPERATIONS)[Operation]['method']]: (
-    request: unknown
-  ) => Promise<SubjectOperationResult>;
-};
 
 const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
 const ProviderSubjectSchema = z.string().min(1).max(512);
@@ -376,7 +353,6 @@ export const UTS_ACCOUNT_EMAIL_RESERVED_PATH = '/internal/accounts/email-reserve
 export const UTS_ACCOUNT_CHECK_SCOPE = 'uts:accounts.read';
 
 export const AccountCheckRequestSchema = z.strictObject({ app_user_id: SubjectSchema });
-export type AccountCheckRequest = z.infer<typeof AccountCheckRequestSchema>;
 export const AccountEmailExistsRequestSchema = z.strictObject({ email: EmailSchema });
 export const AccountEmailReservedRequestSchema = AccountEmailExistsRequestSchema.extend({
   app_user_id: SubjectSchema,
@@ -404,13 +380,11 @@ export type GrantPair = z.infer<typeof GrantPairSchema>;
 export const GrantsLiveRequestSchema = z.strictObject({
   pairs: z.array(GrantPairSchema).min(1).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
-export type GrantsLiveRequest = z.infer<typeof GrantsLiveRequestSchema>;
 
 /** The live subset of the asked pairs, each exactly as asked. */
 export const GrantsLiveAnswerSchema = z.strictObject({
   live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
-export type GrantsLiveAnswer = z.infer<typeof GrantsLiveAnswerSchema>;
 
 const AuthorityCommon = {
   operation_id: z.uuid(),
@@ -591,14 +565,8 @@ export type AppUserCreatedEvent = z.infer<typeof AppUserCreatedEventSchema>;
 export const AppEventsReadRequestSchema = z.strictObject({
   limit: z.number().int().min(1).max(100),
 });
-export const AppEventsReadAnswerSchema = z.strictObject({
-  events: z.array(AppUserCreatedEventSchema).max(100),
-});
 
 /** `POST /internal/app-events/ack`: acknowledged events leave the outbox; unknown ids count 0. */
 export const AppEventsAckRequestSchema = z.strictObject({
   event_ids: z.array(z.uuid()).min(1).max(100),
-});
-export const AppEventsAckAnswerSchema = z.strictObject({
-  acknowledged: z.number().int().min(0).max(100),
 });

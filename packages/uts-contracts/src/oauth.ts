@@ -207,7 +207,6 @@ export const OAuthErrorSchema = z.strictObject({
   error: z.enum(OAUTH_ERROR_CODES),
   error_description: z.string().optional(),
 });
-export type OAuthError = z.infer<typeof OAuthErrorSchema>;
 
 /** One access token of a token response: one audience and one scope. */
 export const IssuedTokenSchema = z.strictObject({

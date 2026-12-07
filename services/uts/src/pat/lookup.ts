@@ -143,8 +143,10 @@ async function lookupHash<Row>(
   const deadline = Promise.withResolvers<typeof TIMED_OUT>();
   const timer = setTimeout(() => deadline.resolve(TIMED_OUT), PAT_LOOKUP_DEADLINE_MS);
   try {
-    const answer = await Promise.race([store(hashOfHex(hash)), deadline.promise]);
+    const pending = store(hashOfHex(hash));
+    const answer = await Promise.race([pending, deadline.promise]);
     if (answer === TIMED_OUT) {
+      void pending.catch(() => undefined);
       console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }

@@ -35,12 +35,6 @@ export const UTS_NATIVE_CODE_LIFETIME_SECONDS = 60;
  */
 export const UTS_NATIVE_CHALLENGE_METHODS = ['apple', 'google', 'passkey'] as const;
 export const UtsNativeChallengeMethodSchema = z.enum(UTS_NATIVE_CHALLENGE_METHODS);
-export type UtsNativeChallengeMethod = z.infer<typeof UtsNativeChallengeMethodSchema>;
-
-/** Every method `POST /signin/native/token` settles. */
-export const UTS_NATIVE_SIGNIN_METHODS = ['apple', 'google', 'email_otp', 'passkey'] as const;
-export const UtsNativeSignInMethodSchema = z.enum(UTS_NATIVE_SIGNIN_METHODS);
-export type UtsNativeSignInMethod = z.infer<typeof UtsNativeSignInMethodSchema>;
 
 /** A challenge id, a nonce or the challenge itself: 32 random bytes in base64url. */
 const RandomCredentialSchema = z.string().regex(/^[A-Za-z0-9_-]{16,128}$/);
@@ -50,7 +44,6 @@ export const UtsNativeChallengeRequestSchema = z.strictObject({
   client_id: z.literal(KILO_MOBILE_CLIENT_ID),
   method: UtsNativeChallengeMethodSchema,
 });
-export type UtsNativeChallengeRequest = z.infer<typeof UtsNativeChallengeRequestSchema>;
 
 /**
  * An OpenID Connect challenge: the app sends `nonce` to the platform SDK, the platform puts it (or
@@ -83,7 +76,6 @@ export const UtsNativeEmailStartRequestSchema = z.strictObject({
   client_id: z.literal(KILO_MOBILE_CLIENT_ID),
   email: z.string().min(3).max(320),
 });
-export type UtsNativeEmailStartRequest = z.infer<typeof UtsNativeEmailStartRequestSchema>;
 
 export const UtsNativeEmailStartResponseSchema = z.strictObject({
   sent: z.literal(true),
@@ -91,7 +83,6 @@ export const UtsNativeEmailStartResponseSchema = z.strictObject({
   with_code: z.boolean(),
   expires_in: z.number().int().positive(),
 });
-export type UtsNativeEmailStartResponse = z.infer<typeof UtsNativeEmailStartResponseSchema>;
 
 /**
  * The authorization the settled sign-in issues, exactly as `GET /authorize` names it: the code is
@@ -154,7 +145,6 @@ export const UtsNativeTokenResponseSchema = z.strictObject({
   expires_in: z.number().int().positive(),
   state: z.string().max(1024).optional(),
 });
-export type UtsNativeTokenResponse = z.infer<typeof UtsNativeTokenResponseSchema>;
 
 /**
  * The refusals the native endpoints answer, with the app's next step:
@@ -195,7 +185,6 @@ export const UtsNativeSignInErrorBodySchema = z.strictObject({
   /** The number of tries a wrong email code has left, for `invalid_code`. */
   entries_left: z.number().int().nonnegative().optional(),
 });
-export type UtsNativeSignInErrorBody = z.infer<typeof UtsNativeSignInErrorBodySchema>;
 
 /**
  * The label whose SHA-256, in base64url, is the `nonce` of an OpenID Connect challenge: the

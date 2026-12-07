@@ -36,10 +36,9 @@ The issuer, key set URL and local ports of each environment live in
   request where it arrived. Placement does not apply to RPC methods or named entrypoints, so token
   minting stays a fetch handler.
 - The account API for PATs and org bot keys runs in the fetch handler, with RFC 9728 metadata
-  at `/.well-known/oauth-protected-resource`. The Gateway uses the scoped HTTPS PAT lookup;
-  local Worker verifiers use the named entrypoint `PatLookup`. The org bot key lookup has the
-  same pair: `/internal/bot-keys/lookup` under `uts:bot-keys.lookup`, and the `BotKeyLookup`
-  entrypoint.
+  at `/.well-known/oauth-protected-resource`. Verifiers use the scoped HTTPS lookups
+  `/internal/pats/lookup` under `uts:pats.lookup` and `/internal/bot-keys/lookup` under
+  `uts:bot-keys.lookup`.
 - Traces stay off in every block: a trace records Durable Object storage calls, and the signer
   objects hold private keys. Logs stay on.
 
@@ -968,14 +967,14 @@ organization a request names against the subject itself.
   an in-session method link consume a pass of their own browser session, which
   `uts.open_tier_a_gate_pass` (a grant's device session) cannot open. No route opens a pass or
   sends a tier A code yet: both wait for the account pages and the mail sender.
-- `PatLookup` (`src/pat/entrypoint.ts`) is the lookup port of `@kilocode/verify` for Worker
-  verifiers: the lowercase-hex SHA-256 in, `found`, `not_found`, `rate_limited` or `unavailable`
-  out (`UtsPatLookupResultSchema`). It answers only callers its environment lists
-  (`PAT_LOOKUP_CALLERS`), runs at most min(100, 3 × `PAT_LOOKUP_CONNECTIONS`) lookups at once per
-  isolate (see "Deploys"), and sends one statement through the PAT config. A lookup that has not
-  answered in 5 seconds, connecting included, answers `unavailable` (`pg`'s connect timeout cannot
-  end a hung connect on a Workers socket), and a lookup's slot lapses after 10 seconds even if its
-  promise never settles, as when Workers cancels a request whose client went away.
+- `/internal/pats/lookup` is the lookup port of `@kilocode/verify` for verifiers: the
+  lowercase-hex SHA-256 in, `found`, `not_found`, `rate_limited` or `unavailable` out
+  (`UtsPatLookupResultSchema`). It answers only callers its environment lists, runs at most
+  min(100, 3 × `PAT_LOOKUP_CONNECTIONS`) lookups at once per isolate (see "Deploys"), and sends
+  one statement through the PAT config. A lookup that has not answered in 5 seconds, connecting
+  included, answers `unavailable` (`pg`'s connect timeout cannot end a hung connect on a Workers
+  socket), and a lookup's slot lapses after 10 seconds even if its promise never settles, as when
+  Workers cancels a request whose client went away.
 - The scope registry is `UTS_SCOPE_REGISTRY` in `@kilocode/uts-contracts`; `test/repo` checks every
   entry against the rules of design 5.3 (no PAT carries a privileged, step-up, staff,
   credential-changing or session-bound scope; a privileged scope needs a step-up and lives at most
@@ -1519,9 +1518,7 @@ Each call is one statement with its audit row (actor: the calling workload; the 
 string in `requestedBy`). It answers 200 only once a vouching feed object took the entries the
 statement wrote.
 
-**Callers.** Workers bind the mint Worker's named entrypoint `SubjectRevocation` with
-`props.caller` (`SUBJECT_REVOCATION_CALLERS`, empty in staging and production until a caller
-proof names one). The web app calls `POST <issuer>/internal/...` with an STS token for audience
+**Callers.** The web app calls `POST <issuer>/internal/...` with an STS token for audience
 `uts`, workload `web` (`UTS_INTERNAL_WORKLOADS`), and the route's one scope:
 
 - `/internal/subjects/revoke` and `/unblock`: `uts:subjects.revoke`;

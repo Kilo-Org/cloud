@@ -11,11 +11,11 @@ import type { UtsAuthFailure } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_ORG_AGENT_SCOPES } from './uts-scopes';
 import {
-  clearOrgSessions,
   deleteOrgRecord,
   listOrgSessions,
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
+  orgRecordKey,
   readOrgSession,
   retiringRecordKey,
   utsOrgSessionStore,
@@ -61,12 +61,10 @@ async function clearOrgGrant(
  * scopes the grant carries and proves the token still names this account and organization.
  * A record whose exchange failed is revoked here, so it cannot block the next authorization.
  */
-// eslint-disable-next-line max-params -- target, account, organization and abort signal are separate inputs
 async function checkOrgGrant(
   target: UtsTarget,
   accountId: string,
-  organizationId: string,
-  signal: AbortSignal
+  organizationId: string
 ): Promise<UtsOrgSessionStatus> {
   const current = await readOrgSession(target.environment, accountId, organizationId);
   if (current === undefined) {
@@ -100,20 +98,6 @@ async function checkOrgGrant(
         token: token.token,
       });
     }
-    if (minted.refreshToken !== undefined) {
-      await writeOrgSession(
-        target.environment,
-        { accountId, organizationId },
-        {
-          account: current.account,
-          keys: current.keys,
-          kind: 'active',
-          organizationId,
-          refreshToken: minted.refreshToken,
-        },
-        signal
-      );
-    }
     return {
       grantId: current.account.grantId,
       kind: 'signedIn',
@@ -138,7 +122,7 @@ export function checkUtsOrgSession(
   signal: AbortSignal
 ): Promise<UtsOrgSessionStatus> {
   return navigator.locks.request(utsOrgSessionStore(target.environment), { signal }, () =>
-    checkOrgGrant(target, accountId, organizationId, signal)
+    checkOrgGrant(target, accountId, organizationId)
   );
 }
 
@@ -355,14 +339,6 @@ export function utsOrgAccessToken(
       if (token === undefined) {
         throw new UtsAuthError('issuer');
       }
-      if (minted.refreshToken !== undefined && minted.refreshToken !== current.refreshToken) {
-        await writeOrgSession(
-          target.environment,
-          { accountId, organizationId },
-          { ...current, refreshToken: minted.refreshToken },
-          signal
-        );
-      }
       orgTokens.set(cacheKey(target, accountId, organizationId, scope), {
         expiresAt: token.expiresAt,
         grantId: expected.grantId,
@@ -378,8 +354,12 @@ export function utsOrgAccessToken(
   });
 }
 
-/** Retires every organization grant of an account at sign-out or an account switch. */
-export async function clearUtsOrgSessions(
+/**
+ * Moves every live organization grant of an account out of its active slot, in one transaction
+ * per grant and with no network call. A caller that then signs out can never leave a mintable
+ * organization grant behind, even when the issuer cannot be reached.
+ */
+export async function retireUtsOrgSessions(
   target: UtsTarget,
   accountId: string | null
 ): Promise<void> {
@@ -388,35 +368,73 @@ export async function clearUtsOrgSessions(
   }
   await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
     const records = await listOrgSessions(target.environment, accountId);
-    const pending: string[] = [];
     await Promise.all(
-      records.map(async record => {
+      records.map(async ({ key, record }) => {
+        // An unreadable-key record is presented as revoking but still occupies its live slot.
+        // Treat it like an active grant and move it out of that key.
+        if (record.kind !== 'active' && key !== orgRecordKey(accountId, record.organizationId)) {
+          return;
+        }
+        await moveOrgSessionToRetiring(
+          target.environment,
+          { accountId, organizationId: record.organizationId },
+          record.kind === 'active'
+            ? {
+                accountId,
+                grantId: record.account.grantId,
+                kind: 'revoking',
+                organizationId: record.organizationId,
+                refreshToken: record.refreshToken,
+              }
+            : record
+        );
+      })
+    );
+  });
+}
+
+/**
+ * Best-effort remote retirement of every stored organization record. A failed revocation keeps the
+ * durable revoking record for the next organization sign-in or sign-out, and each failure is
+ * swallowed per record; callers await it without letting a rejection block local sign-out.
+ */
+export async function revokeRetiredUtsOrgSessions(
+  target: UtsTarget,
+  accountId: string | null
+): Promise<void> {
+  if (accountId === null) {
+    return;
+  }
+  await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
+    const records = await listOrgSessions(target.environment, accountId);
+    await Promise.all(
+      records.map(async ({ key, record }) => {
         const identity = { accountId, organizationId: record.organizationId };
-        const grantId =
-          record.kind === 'active' ? record.account.grantId : (record.grantId ?? null);
-        const retiring = {
-          accountId,
-          grantId,
-          kind: 'revoking' as const,
-          organizationId: record.organizationId,
-          refreshToken: record.refreshToken,
-        };
         try {
           if (record.kind === 'active') {
-            /* Move the primary slot before any remote call so no panel mints from it. */
-            await moveOrgSessionToRetiring(target.environment, identity, retiring);
+            /* The live slot is still occupied: move it before any remote call. */
+            await moveOrgSessionToRetiring(target.environment, identity, {
+              accountId,
+              grantId: record.account.grantId,
+              kind: 'revoking',
+              organizationId: record.organizationId,
+              refreshToken: record.refreshToken,
+            });
+            await revokeGrant(target, record.refreshToken);
+            /* The move stored the record at its retiring key; delete exactly that row. */
+            await deleteOrgRecord(
+              target.environment,
+              retiringRecordKey(identity, record.account.grantId)
+            );
+          } else {
+            await revokeGrant(target, record.refreshToken);
+            /* A revoking row can sit at the live key or any retiring key: delete its own key. */
+            await deleteOrgRecord(target.environment, key);
           }
-          await revokeGrant(target, record.refreshToken);
-          await deleteOrgRecord(target.environment, retiringRecordKey(identity, grantId));
         } catch {
-          /* The barrier resumes this sign-out once every task has settled. */
-          pending.push(record.organizationId);
+          /* The durable record stays for the next attempt. */
         }
       })
     );
-    if (pending.length > 0) {
-      throw new Error('organization revocation pending');
-    }
-    await clearOrgSessions(target.environment, accountId);
   });
 }

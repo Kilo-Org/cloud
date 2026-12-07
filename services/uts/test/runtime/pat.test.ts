@@ -1,17 +1,8 @@
 import { createExecutionContext } from 'cloudflare:test';
-import {
-  KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_INFERENCE_SCOPE,
-  UtsPatLookupResultSchema,
-  type PatLookupBinding,
-  type UtsPatLookupResult,
-} from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
-import { PatLookup } from '../../src/pat/entrypoint';
-import * as deployed from '../../src/index';
-import * as development from '../../src/dev-index';
 import { createSecret, hexOfHash, secretHash } from '../../src/pat/format';
 import {
   PAT_LOOKUP_DEADLINE_MS,
@@ -184,43 +175,6 @@ describe('the PAT lookup', () => {
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
     expect(readConfig(development).environment).toBe('development');
     expect(patLookupsInFlight(development)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
-  });
-});
-
-/** One `lookup()` call through `binding`, validated and then disposed as a verifier does. */
-async function lookupThrough(binding: PatLookupBinding, hash: string): Promise<UtsPatLookupResult> {
-  const result = await binding.lookup(hash);
-  const parsed = UtsPatLookupResultSchema.parse(result);
-  if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-    const dispose = result[Symbol.dispose];
-    if (typeof dispose === 'function') dispose.call(result);
-  }
-  return parsed;
-}
-
-describe('the PatLookup entrypoint', () => {
-  it('is a named WorkerEntrypoint export of the deployed and the development entry', () => {
-    expect(deployed.PatLookup).toBe(PatLookup);
-    expect(development.PatLookup).toBe(PatLookup);
-  });
-
-  it('runs the lookup for a listed caller; an unreachable store answers unavailable', async () => {
-    // The test config's PAT config points at a port nothing listens on.
-    expect(await lookupThrough(env.VERIFIER_PAT_LOOKUP, await hashOf(createSecret('pat')))).toEqual(
-      {
-        status: 'unavailable',
-        retryAfterSeconds: 2,
-      }
-    );
-  });
-
-  it('refuses a caller that is not listed, or a binding without props, before any lookup', async () => {
-    for (const binding of [env.OTHER_PAT_LOOKUP, env.PROPLESS_PAT_LOOKUP]) {
-      expect(await lookupThrough(binding, await hashOf(createSecret('pat')))).toEqual({
-        status: 'unavailable',
-        retryAfterSeconds: 60,
-      });
-    }
   });
 });
 

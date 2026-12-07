@@ -247,10 +247,6 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'user.registerPushToken': 'kilo-api:delivery.manage',
   'user.unregisterActivityToken': 'kilo-api:delivery.manage',
   'user.unregisterPushToken': 'kilo-api:delivery.manage',
-  // kilo-api:home-widget.use
-  'activeSessions.widgetCredential': 'kilo-api:home-widget.use',
-  // kilo-api:kilo-chat.use
-  'kiloChat.getToken': 'kilo-api:kilo-chat.use',
   // kilo-api:model-preferences.write
   'modelPreferences.addFavorite': 'kilo-api:model-preferences.write',
   'modelPreferences.clearLastSelected': 'kilo-api:model-preferences.write',

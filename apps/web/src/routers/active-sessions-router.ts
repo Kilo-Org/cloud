@@ -12,8 +12,10 @@ import {
   untilAborted,
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  KILO_MOBILE_CLIENT_ID,
   KILO_WEB_CLIENT_ID,
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
@@ -587,17 +589,31 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
-      // A native UTS bearer reads only the caller's personal roster. An
-      // explicit organization is refused; an omitted one stays personal.
+      // A native UTS bearer reads only a roster it is entitled to: its personal
+      // one by default, or an explicitly requested organization's after a live
+      // membership check. An interactive UTS browser reads the scoped roster.
       if (ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true) {
-        if (requestedOrganizationId !== undefined && requestedOrganizationId !== null) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+        if (typeof requestedOrganizationId === 'string') {
+          // Only the mobile app's personal token may widen its read to a member
+          // organization's roster: the extension and CLI read personal only.
+          if (ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
+          await ensureMemberOrganizationAccess(ctx.user, requestedOrganizationId);
+          // A personal token never reads an organization roster that requires
+          // SSO, or whose SSO policy cannot be resolved.
+          const sso = await resolveEffectiveOrganizationSsoPolicy(requestedOrganizationId);
+          if (sso.status === 'required' || sso.status === 'misconfigured') {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
         }
+        return listActiveSessions({
+          userId: ctx.user.id,
+          organizationId: requestedOrganizationId ?? null,
+          includeCloudAgentSessions,
+        });
       }
-      const organizationId =
-        ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true
-          ? null
-          : requestedOrganizationId;
+      const organizationId = requestedOrganizationId;
       if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
         if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
         const { sessions } = await listScopedRoster(
@@ -843,17 +859,27 @@ export const activeSessionsRouter = createTRPCRouter({
       );
       const root = `${sessionIngestWorkerUrl()}/api/sessions/active/scoped`;
       async function post(path: string, input: unknown, status: number) {
-        const response = await fetchWithinBudget(
-          `${root}/${path}`,
-          {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify(input),
-            signal,
-            redirect: 'error',
-          },
-          { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
-        );
+        let response: Response;
+        try {
+          response = await fetchWithinBudget(
+            `${root}/${path}`,
+            {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify(input),
+              signal,
+              redirect: 'error',
+            },
+            { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
+          );
+        } catch (error) {
+          if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Could not reach the live CLI session',
+            cause: error,
+          });
+        }
         if (response.status === status) return response;
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 409) {
@@ -874,15 +900,18 @@ export const activeSessionsRouter = createTRPCRouter({
         });
       }
       const minted = await post('interrupt-ticket', { ...input, command: 'interrupt' }, 201);
-      const ticket = z
-        .object({ ticket: z.string().min(1).max(128) })
-        .safeParse(
-          await readJsonWithinBudget(
-            minted,
-            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-            CONTROL_PLANE_UPSTREAM_BUDGET_MS
-          )
+      let rawTicket: unknown;
+      try {
+        rawTicket = await readJsonWithinBudget(
+          minted,
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS
         );
+      } catch (error) {
+        if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+        throw bodyReadFailureError(error, 'Invalid interrupt ticket');
+      }
+      const ticket = z.object({ ticket: z.string().min(1).max(128) }).safeParse(rawTicket);
       if (!ticket.success)
         throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
       await post('interrupt', ticket.data, 204);

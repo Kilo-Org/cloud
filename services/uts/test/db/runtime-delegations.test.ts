@@ -1610,7 +1610,7 @@ describe('Cloud Agent runtime delegation', () => {
     }
   );
 
-  it('refuses an organization-bound grant without selected-organization SSO', async () => {
+  it('refuses an organization-bound grant without an active membership', async () => {
     const orgId = randomUUID();
     const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {
       provenance: false,
@@ -1621,6 +1621,18 @@ describe('Cloud Agent runtime delegation', () => {
       orgId,
     ]);
     expect(row.rowCount).toBe(0);
+  });
+
+  it('ends a non-SSO delegation when its membership is removed', async () => {
+    const orgId = randomUUID();
+    const { id } = await issue(orgId);
+    expect((await act(id)).status).toBe(200);
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
+       WHERE org_id = $1`,
+      [orgId]
+    );
+    await invalidGrant(await act(id));
   });
 
   it('refuses a read-scope subject and stores no delegation', async () => {
@@ -1733,10 +1745,16 @@ describe('Cloud Agent runtime delegation', () => {
     }
   });
 
-  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+  it('ends an SSO-required delegation whose selected-organization SSO changed on either isolate', async () => {
     const orgId = randomUUID();
     const { id } = await issue(orgId);
     expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+    await owner.query(
+      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
+       VALUES ($1, 'required', 1)`,
+      [orgId]
+    );
+    expect((await act(id)).status).toBe(200);
     for (const status of ['inactive', 'active']) {
       await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
         orgId,
@@ -1778,31 +1796,23 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
-  it.each([
-    ['absent', false],
-    ['on', true],
-  ] as const)(
-    'maintains expired delegations only when the selector is %s',
-    async (_selector, runtimeDelegations) => {
-      const { id } = await issue();
-      await owner.query(
-        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
-        [id]
-      );
-      const proof = randomHash();
-      await owner.query(
-        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
-        [proof, id]
-      );
-      await withIdentityStore(db.url('uts_app_a'), context, store =>
-        runMaintenance(store, { runtimeDelegations })
-      );
-      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
-      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
-      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
-      expect(proofs.rowCount).toBe(0);
-    }
-  );
+  it('maintains expired delegations', async () => {
+    const { id } = await issue();
+    await owner.query(
+      "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+      [id]
+    );
+    const proof = randomHash();
+    await owner.query(
+      "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+      [proof, id]
+    );
+    await withIdentityStore(db.url('uts_app_a'), context, store => runMaintenance(store));
+    const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(left.rowCount).toBe(0);
+    const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+    expect(proofs.rowCount).toBe(0);
+  });
 
   it('deletes the eligible expired lease and skips one that is locked', async () => {
     await owner.query('DELETE FROM uts.runtime_delegations WHERE deadline <= now()');

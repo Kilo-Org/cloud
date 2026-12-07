@@ -101,7 +101,7 @@ import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { ensureInternalBotAccount, handleInternalBotAccount } from './bot-token/ci-account';
-import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
+import { handleSandboxRequest, type SandboxRouteDeps } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
 import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
 import { runtimeTokenStore } from './session-ingest-runtime/store';
@@ -209,9 +209,9 @@ function sandboxRouteDeps(
   ctx: ExecutionContext,
   config: UtsConfig,
   mint: MintOptions
-): SandboxRoutes {
+): SandboxRouteDeps {
   const binding = identityStoreBinding(env);
-  const deps: SandboxRouteDeps = {
+  return {
     config,
     callers: mint.serviceTokens,
     sign: mint.signer ?? signerAccess(env, config),
@@ -219,7 +219,6 @@ function sandboxRouteDeps(
     publish: feedPublisher(env, config, ctx),
     now: () => Date.now(),
   };
-  return { status: 'on', deps };
 }
 
 /**
@@ -237,10 +236,7 @@ function runtimeTokenDeps(
     config,
     callers: mint.botTokenCallers,
     sign: mint.signer ?? signerAccess(env, config),
-    mint: {
-      status: 'on',
-      store: binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
-    },
+    mint: binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -334,9 +330,8 @@ function accountDeps(
  * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
  * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
  * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
- * account API once its identity-store config is bound. The Gateway uses the scoped HTTPS PAT
- * lookup; local Worker verifiers use the `PatLookup` entrypoint.
- * `SignerKeys` and `SubjectRevocation` are available only as Worker entrypoints.
+ * account API once its identity-store config is bound. PAT and org bot key lookups are served
+ * only over the scoped HTTPS routes.
  */
 export async function handleRequest(
   request: Request,
@@ -446,9 +441,7 @@ export async function handleRequest(
         : null;
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
-    const botEnabled = config.environment !== 'staging';
-    const automationEnabled = config.environment !== 'staging';
-    const workspaceRuntimeEnabled = botEnabled || automationEnabled;
+    const workspaceRuntimeEnabled = config.environment !== 'staging';
     if (botIssue && !workspaceRuntimeEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
     const needsBotStore = config.environment !== 'staging' || delegationOperation === 'revoke';
@@ -457,11 +450,11 @@ export async function handleRequest(
       binding?.kind === 'ready'
         ? {
             config,
-            store: botRuntimeDelegations(binding.connectionString, ctx, automationEnabled),
-            validateLink: botEnabled
+            store: botRuntimeDelegations(binding.connectionString, ctx, workspaceRuntimeEnabled),
+            validateLink: workspaceRuntimeEnabled
               ? botRuntimeLinkValidator(env.STS, config, ctx)
               : async () => 'invalid' as const,
-            ...(automationEnabled
+            ...(workspaceRuntimeEnabled
               ? {
                   validateAutomation: automationRuntimeLinkValidator(
                     env.STS,
@@ -484,7 +477,7 @@ export async function handleRequest(
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,
-        allowBot: botEnabled,
+        allowBot: workspaceRuntimeEnabled,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
@@ -682,7 +675,6 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
-      securityEnabled: true,
     });
   }
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {

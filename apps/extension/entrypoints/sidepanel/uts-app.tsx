@@ -27,8 +27,14 @@ import {
   quarantineAccountStorage,
 } from '@/src/shared/account-storage';
 import { resetAnalyticsUser } from '@/src/shared/analytics';
-import { clearUtsOrgSessions } from '@/src/shared/uts-org-session';
-import { readSession, sessionChanges } from '@/src/shared/uts-session-store';
+import { retireUtsOrgSessions, revokeRetiredUtsOrgSessions } from '@/src/shared/uts-org-session';
+import {
+  isStoredSessionCorrupt,
+  readSession,
+  sessionChanges,
+  utsSessionStore,
+  writeSession,
+} from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
@@ -104,7 +110,13 @@ const endedState = (status: UtsSessionStatus): AccountState => {
       return signedInState(status);
     }
     case 'unavailable': {
-      return { action: 'check', canSignOut: status.canSignOut, grant: null, kind: 'unavailable' };
+      return {
+        action: 'check',
+        canSignOut: status.canSignOut,
+        grant: null,
+        kind: 'unavailable',
+        ...(status.storage === undefined ? {} : { reset: true }),
+      };
     }
   }
 };
@@ -166,14 +178,16 @@ interface Content {
 }
 
 function phaseContent({
-  state,
+  reset,
   resume,
   retryCleanup,
   retrySignOut,
   run,
   signOut,
+  state,
 }: {
   state: ViewState;
+  reset: () => void;
   resume: () => void;
   retryCleanup: () => void;
   retrySignOut: (grantId: string | null) => void;
@@ -254,9 +268,13 @@ function phaseContent({
                 Sign out
               </ActionButton>
             )}
+            {state.reset === true && <ActionButton onClick={reset}>Reset</ActionButton>}
           </div>
         ),
-        detail: 'Kilo could not confirm your session.',
+        detail:
+          state.reset === true
+            ? 'Kilo could not read the saved sign-in. Retry, or reset the saved sign-in data.'
+            : 'Kilo could not confirm your session.',
         heading: 'Session check failed',
       };
     }
@@ -331,12 +349,14 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           return true;
         }
         await clearAccountScopedState(queryClient, active.subject ?? null);
-        await clearUtsOrgSessions(target, active.subject ?? null);
+        /* Move every organization grant out of its active slot before any remote revocation. */
+        await retireUtsOrgSessions(target, active.subject ?? null);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
         /* The cleaning state stays; Retry resumes the same intent and nothing may mount. */
         return false;
       }
+      /* Remote organization retirement is best effort: a failed revoke never blocks local sign-out. */
       if (active.reason === 'signout') {
         const revoked = await signOutUts(target, active.grant).catch(() => null);
         if (revoked === null) {
@@ -349,6 +369,8 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         } catch {
           return false;
         }
+        /* A held lock or refused store never blocks the local sign-out this already completed. */
+        await revokeRetiredUtsOrgSessions(target, active.subject ?? null).catch(() => null);
         update(
           revoked.kind === 'signedOut'
             ? revoked
@@ -364,6 +386,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       } catch {
         return false;
       }
+      await revokeRetiredUtsOrgSessions(target, active.subject ?? null).catch(() => null);
       if (next?.kind === 'signedIn') {
         setAccountScope(next.grant.subject);
       }
@@ -542,8 +565,19 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       }
 
       if (status.kind === 'unavailable') {
-        if (previous.kind === 'signedIn') {
+        if (previous.kind === 'signedIn' && status.storage === undefined) {
           /* A transient failure keeps the working panel. */
+          return;
+        }
+        if (status.storage !== undefined) {
+          /* A rejected or malformed credential store: Retry re-reads it, Reset clears it. */
+          update({
+            action: 'check',
+            canSignOut: false,
+            grant: null,
+            kind: 'unavailable',
+            reset: true,
+          });
           return;
         }
         await withStoresLock(async () => {
@@ -618,10 +652,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           if (operation.current !== capture || capture.signal.aborted) {
             return;
           }
-          operation.current = null;
           await commit(status);
         } catch {
-          /* A failed transition releases the latch in `finally`; the panel keeps its state. */
+          /* A failed transition releases the latch in `finally`; the panel offers Retry. */
+          if (operation.current === capture && !capture.signal.aborted) {
+            update({ action: 'check', canSignOut: false, grant: null, kind: 'unavailable' });
+          }
         } finally {
           if (operation.current === capture) {
             operation.current = null;
@@ -664,6 +700,9 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           }
           proceed = true;
         });
+      } catch {
+        /* The cleanup marker or the stores lock failed: Retry re-runs the same resume. */
+        update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
       } finally {
         if (operation.current === capture) {
           operation.current = null;
@@ -707,6 +746,37 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     [runBarrier, update, withStoresLock]
   );
 
+  /* A credential store this build cannot read is cleared here, then checked again. */
+  const reset = useCallback((): void => {
+    if (!mounted.current || operation.current !== null) {
+      return;
+    }
+    const capture = new AbortController();
+    operation.current = capture;
+    update({ kind: 'checking' });
+    void (async () => {
+      try {
+        await navigator.locks.request(utsSessionStore(target.environment), async () => {
+          /*
+           * The failed check may have raced a sign-in that stored a healthy record since, so the
+           * record is re-read inside the lock: only corrupt data is deleted, and a failed read
+           * deletes nothing at all.
+           */
+          if (await isStoredSessionCorrupt(target.environment)) {
+            await writeSession(target.environment);
+          }
+        });
+      } catch {
+        /* A store that refuses the reset stays recoverable: the check reports it again. */
+      } finally {
+        if (operation.current === capture) {
+          operation.current = null;
+        }
+      }
+      run('checking');
+    })();
+  }, [run, target.environment, update]);
+
   /* A background recheck never unmounts a working panel; its result decides the next attempt. */
   const revalidateRef = useRef<() => void>(() => {});
   const revalidate = useCallback(() => {
@@ -729,7 +799,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       if (!mounted.current || capture.signal.aborted) {
         return;
       }
-      await commit(status);
+      try {
+        await commit(status);
+      } catch {
+        /* A failed transition keeps the working panel; the next check retries. */
+        return;
+      }
       if (status.kind === 'unavailable' && retryTimer.current === null) {
         /* Scheduled from the result, so a failure at the expiry timer still rechecks. */
         retryTimer.current = setTimeout(() => {
@@ -796,6 +871,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   }
 
   const { action, detail, heading } = phaseContent({
+    reset,
     resume,
     retryCleanup,
     retrySignOut,

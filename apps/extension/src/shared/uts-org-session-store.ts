@@ -253,13 +253,6 @@ async function writeAt(
   }
 }
 
-export async function deleteOrgSession(
-  environment: UtsEnvironment,
-  identity: OrgRecordIdentity
-): Promise<void> {
-  await deleteOrgRecord(environment, orgRecordKey(identity.accountId, identity.organizationId));
-}
-
 /** Moves one live grant to its revoking key in one transaction, then tells the store listeners. */
 export async function moveOrgSessionToRetiring(
   environment: UtsEnvironment,
@@ -355,59 +348,23 @@ export async function deleteOrgRecord(environment: UtsEnvironment, key: string):
   await writeAt(environment, key);
 }
 
-/** Every organization grant of one account, for a remote retirement before deletion. */
+export interface KeyedOrgSession {
+  readonly key: string;
+  readonly record: OrgSessionRecord;
+}
+
+/** Every organization grant of one account, with the key it is stored at, for remote retirement. */
 export async function listOrgSessions(
   environment: UtsEnvironment,
   accountId: string
-): Promise<readonly OrgSessionRecord[]> {
-  const database = await openStore(environment);
-  try {
-    const { promise, resolve, reject } = Promise.withResolvers<unknown[]>();
-    const transaction = database.transaction(objectStore);
-    const request = transaction.objectStore(objectStore).getAll();
-    transaction.addEventListener(
-      'complete',
-      () => {
-        resolve(request.result);
-      },
-      { once: true }
-    );
-    transaction.addEventListener(
-      'error',
-      () => {
-        reject(transaction.error);
-      },
-      { once: true }
-    );
-    const records = await promise;
-    return records.flatMap(value => {
-      const parsed = parsedRecord(value);
-      if (parsed === undefined) {
-        return [];
-      }
-      const subject = parsed.kind === 'active' ? parsed.account.subject : parsed.accountId;
-      return subject === accountId ? [parsed] : [];
-    });
-  } finally {
-    database.close();
-  }
-}
-
-/** Removes every organization grant of one account, for sign-out or an account switch. */
-export async function clearOrgSessions(
-  environment: UtsEnvironment,
-  accountId: string | null
-): Promise<void> {
-  if (accountId === null) {
-    return;
-  }
+): Promise<readonly KeyedOrgSession[]> {
   const database = await openStore(environment);
   try {
     const { promise, resolve, reject } = Promise.withResolvers<{
       keys: IDBValidKey[];
       values: unknown[];
     }>();
-    const transaction = database.transaction(objectStore, 'readwrite');
+    const transaction = database.transaction(objectStore);
     const store = transaction.objectStore(objectStore);
     const keysRequest = store.getAllKeys();
     const valuesRequest = store.getAll();
@@ -426,50 +383,38 @@ export async function clearOrgSessions(
       { once: true }
     );
     const { keys, values } = await promise;
-    const removing: IDBValidKey[] = [];
-    const removed: OrgSessionChange[] = [];
-    for (const [index, key] of keys.entries()) {
-      const record = recordSchema.safeParse(values[index]);
-      if (record.success) {
-        const owned =
-          record.data.kind === 'active'
-            ? record.data.account.subject === accountId
-            : record.data.accountId === accountId;
-        if (owned) {
-          removing.push(key);
-          removed.push({
-            accountId,
-            organizationId: record.data.organizationId,
-          });
-        }
+    const entryAt = (key: IDBValidKey, index: number): KeyedOrgSession | undefined => {
+      const parsed = recordSchema.safeParse(values[index]);
+      if (!parsed.success) {
+        return undefined;
       }
-    }
-    if (removing.length === 0) {
-      return;
-    }
-    const deletion = Promise.withResolvers<void>();
-    const deleteTransaction = database.transaction(objectStore, 'readwrite');
-    deleteTransaction.addEventListener(
-      'complete',
-      () => {
-        deletion.resolve();
-      },
-      { once: true }
-    );
-    deleteTransaction.addEventListener(
-      'abort',
-      () => {
-        deletion.reject(deleteTransaction.error);
-      },
-      { once: true }
-    );
-    for (const key of removing) {
-      deleteTransaction.objectStore(objectStore).delete(key);
-    }
-    await deletion.promise;
-    for (const change of removed) {
-      notify(environment, change);
-    }
+      const stored = parsed.data;
+      const record: OrgSessionRecord =
+        stored.kind === 'revoking'
+          ? stored
+          : (() => {
+              const pair = keysSchema.safeParse(stored.keys);
+              if (pair.success) {
+                return { ...stored, keys: pair.data };
+              }
+              // The keys are gone, but the credential still has to be revoked.
+              // Present the record as revoking so sign-out revokes and deletes it, not skips it.
+              return {
+                accountId: stored.account.subject,
+                grantId: stored.account.grantId,
+                kind: 'revoking',
+                organizationId: stored.organizationId,
+                refreshToken: stored.refreshToken,
+              };
+            })();
+      const subject = record.kind === 'active' ? record.account.subject : record.accountId;
+      return subject === accountId ? { key: recordKeySchema.parse(key), record } : undefined;
+    };
+    const found = keys.flatMap((key, index) => {
+      const entry = entryAt(key, index);
+      return entry === undefined ? [] : [entry];
+    });
+    return found;
   } finally {
     database.close();
   }

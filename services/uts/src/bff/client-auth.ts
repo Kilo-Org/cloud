@@ -51,28 +51,23 @@ type ParsedKeys = { raw: string; keys: Promise<WebClientKeys> } | null;
 /** The keys of the last value of each var this isolate parsed: one value per Worker version. */
 let parsedClient: ParsedKeys = null;
 
-async function parseKeys(
-  raw: string,
-  schema: typeof KiloWebClientJwksSchema,
-  kidPrefix: string,
-  logPrefix: string
-): Promise<WebClientKeys> {
+async function parseKeys(raw: string): Promise<WebClientKeys> {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
     value = null;
   }
-  const jwks = schema.safeParse(value);
+  const jwks = KiloWebClientJwksSchema.safeParse(value);
   if (!jwks.success) {
-    console.error(JSON.stringify({ event: `${logPrefix}.jwks_invalid` }));
+    console.error(JSON.stringify({ event: 'uts.kilo_web.jwks_invalid' }));
     return { status: 'misconfigured' };
   }
   const keys = new Map<string, ClientKey>();
   for (const jwk of jwks.data.keys) {
     const thumbprint = await calculateJwkThumbprint({ kty: jwk.kty, crv: jwk.crv, x: jwk.x });
-    if (jwk.kid !== `${kidPrefix}${thumbprint}`) {
-      console.error(JSON.stringify({ event: `${logPrefix}.kid_mismatch`, kid: jwk.kid }));
+    if (jwk.kid !== `${KILO_WEB_KID_PREFIX}${thumbprint}`) {
+      console.error(JSON.stringify({ event: 'uts.kilo_web.kid_mismatch', kid: jwk.kid }));
       return { status: 'misconfigured' };
     }
     const key = await importJWK(jwk, 'EdDSA');
@@ -91,7 +86,7 @@ export async function webClientKeys(
   if (parsedClient === null || parsedClient.raw !== raw) {
     parsedClient = {
       raw,
-      keys: parseKeys(raw, KiloWebClientJwksSchema, KILO_WEB_KID_PREFIX, 'uts.kilo_web'),
+      keys: parseKeys(raw),
     };
   }
   return await parsedClient.keys;

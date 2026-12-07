@@ -209,9 +209,13 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
     return { outcome: 'org_denied' };
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
+  if (orgId !== null) await lockOrganizationAuthorityShared(tx, orgId);
   await lockAccount(tx, accountId, 'no key update');
-  if (orgId !== null && !(await lockMember(tx, accountId, orgId, false)))
-    return { outcome: 'org_denied' };
+  if (orgId !== null) {
+    if (!(await lockMember(tx, accountId, orgId, false, holder))) return { outcome: 'org_denied' };
+    await lockAccountSession(tx, input);
+    if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
+  }
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'pat_create');
     return { outcome: 'gate_required' };
@@ -247,8 +251,11 @@ export async function createBotKey(
   if (!(await hasOrgRole(tx, accountId, orgId, holder, true))) return { outcome: 'not_org_admin' };
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
+  await lockOrganizationAuthorityShared(tx, orgId);
   await lockAccount(tx, accountId, 'key share');
-  if (!(await lockMember(tx, accountId, orgId, true))) return { outcome: 'not_org_admin' };
+  if (!(await lockMember(tx, accountId, orgId, true, holder))) return { outcome: 'not_org_admin' };
+  await lockAccountSession(tx, input);
+  if (!(await accountSession(tx, input).limit(1))[0]) return { outcome: 'invalid_session' };
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'bot_key_create');
     return { outcome: 'gate_required' };

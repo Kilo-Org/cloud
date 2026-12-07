@@ -1,4 +1,5 @@
 import type { ConsentStep } from '../third-party/consent';
+import type { SelectedOrganizationSession } from '../bff/issuer-session';
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
@@ -36,15 +37,15 @@ import type { BrowserSession } from './store';
 export async function requestSession(
   request: Request,
   deps: SignInDeps,
-  selectedOrganizationId?: string
+  selectedOrganization?: SelectedOrganizationSession
 ): Promise<BrowserSession | null> {
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
   return await deps.signIn(store =>
-    selectedOrganizationId === undefined
+    selectedOrganization === undefined
       ? store.readSession(tokenHash)
-      : store.readSession(tokenHash, selectedOrganizationId)
+      : store.readSession(tokenHash, selectedOrganization)
   );
 }
 
@@ -324,14 +325,23 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     }
     if (pending.client.kind === 'third_party' && consent === null) return { status: 'denied' };
     let session: BrowserSession | null;
-    const selectedOrganization =
-      pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
-      pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
-      pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
-        ? pending.orgHint
-        : null;
+    // Only the extension and the mobile/MCP pending-interaction scopes name an organization here.
+    // The extension accepts a non-SSO organization's membership; the others always prove SSO.
+    const selectedOrganization: SelectedOrganizationSession | undefined =
+      pending.orgHint !== null &&
+      (pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
+        pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
+        pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE))
+        ? {
+            organizationId: pending.orgHint,
+            requireSso:
+              pending.client.clientId !== KILO_EXTENSION_CLIENT_ID ||
+              pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
+              pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+          }
+        : undefined;
     try {
-      session = await requestSession(request, deps, selectedOrganization ?? undefined);
+      session = await requestSession(request, deps, selectedOrganization);
     } catch (error) {
       return {
         status: 'interaction',
@@ -440,11 +450,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     } as const;
     // The web BFF's exact HTTPS callback identifies it; it never shows the confirm page.
     if (pending.client.kind === 'confidential_web') return { status: 'approved', approval };
+    const selectedOrganizationId = selectedOrganization?.organizationId;
     const selected =
-      selectedOrganization === null
+      selectedOrganizationId === undefined
         ? undefined
         : {
-            organizationId: selectedOrganization,
+            organizationId: selectedOrganizationId,
             binding: await authorizationFormBinding(session.sessionId, request),
           };
     if (!isSameOriginPost(request)) {

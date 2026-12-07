@@ -362,6 +362,17 @@ describe('extension account session commitment', () => {
     expect(store.writeSession).not.toHaveBeenCalled();
   });
 
+  it('returns a recoverable storage outcome when the credential store cannot be read', async context => {
+    setup(context);
+    store.readSession.mockRejectedValueOnce(new Error('indexedDB unavailable'));
+
+    await expect(checkUtsSession(dev, new AbortController().signal)).resolves.toStrictEqual({
+      canSignOut: false,
+      kind: 'unavailable',
+      storage: 'unreadable',
+    });
+  });
+
   it('cannot see or refresh the other environment’s grant', async context => {
     setup(context);
     const keys = await generateDeviceKey();

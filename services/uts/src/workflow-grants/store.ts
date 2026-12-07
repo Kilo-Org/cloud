@@ -88,19 +88,6 @@ export type WorkflowGrantAccess = <Result>(
   work: (store: WorkflowGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-const MintDenials = [
-  'grant_inactive',
-  'wrong_workload',
-  'account_inactive',
-  'membership_denied',
-  'scope_not_granted',
-  'purpose_not_allowed',
-] as const;
-
-/** Denial outcomes shared with the workflow token route. */
-export const MINT_WORKFLOW_TOKEN_DENIALS = MintDenials;
-export type MintWorkflowTokenDenial = (typeof MintDenials)[number];
-
 const workloadName = /^[a-z][a-z0-9-]{0,62}$/;
 const scopeName = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 

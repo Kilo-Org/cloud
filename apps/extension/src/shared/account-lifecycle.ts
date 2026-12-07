@@ -33,6 +33,8 @@ export type AccountState =
       action: 'check' | 'resume';
       canSignOut: boolean;
       grant: AccountGrant | null;
+      /** The credential store could not be read; Reset clears it before checking again. */
+      reset?: boolean;
     };
 
 /** Extension-storage markers survive failures and restarts, so unkeyed stores stay hidden. */

@@ -68,7 +68,7 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 |---|---|
 | `config.audience` | This service; the one `aud` it accepts |
 | `config.environment` | The one `env` claim it accepts, from either issuer: `staging` or `production`, and `development` in a UTS-only verifier of a local UTS deployment |
-| `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge |
+| `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
 | `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat? }` (ports below) |
 | `input` | A `Request`, its `Authorization` value, or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (8,192) characters is refused with 401 `invalid_token` before it is parsed |
@@ -230,7 +230,8 @@ Fail-closed and caching rules:
 | No promise shared across requests: owner + pollers, `waitUntil` hand-off | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`) |
 | A request cancelled mid-call does not stall others: after 1 s without its heartbeat, a key-set, feed or bootstrap call counts as failed (with its retry wait); a PAT lookup lets the next request make its own | `flight.ts` `abandoned` | `runtime.test.ts` races; the cancellation tests in each test file |
 
-Error responses: no credential is 401 with `WWW-Authenticate: Bearer resource_metadata="…"`;
+Error responses: no credential is 401 with `WWW-Authenticate: Bearer resource_metadata="…"` (or a
+bare `Bearer` when the config names no document);
 malformed, over-long, expired, revoked, wrong-environment or wrong-issuer credentials, a missing
 `sid` on a session-bound route, and a PAT on a session-bound route are 401 `invalid_token`; wrong
 audience or unknown scope is 403 `insufficient_scope` with the required scope in the body and the

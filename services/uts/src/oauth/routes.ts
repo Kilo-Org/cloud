@@ -294,7 +294,6 @@ export function oauthService(
               get work() {
                 return {
                   store: workSources(binding.connectionString, ctx),
-                  securityEnabled: true,
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };

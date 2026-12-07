@@ -818,7 +818,6 @@ describe('credential removal authority', () => {
       subject,
       primaryEmail: `new-${request.primary_email}`,
       sourceVersion: 2,
-      revokeEmailAccess: true,
     } as const;
     const applied = await subjects.syncPrimaryEmail(move);
     expect(applied).toMatchObject({
@@ -827,7 +826,7 @@ describe('credential removal authority', () => {
         expect.objectContaining({ kind: 'third_party_family', id: family.rows[0].id }),
       ]),
     });
-    expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toEqual({
+    expect(await subjects.syncPrimaryEmail({ ...move })).toEqual({
       ...applied,
       outcome: 'already_applied',
     });
@@ -893,7 +892,6 @@ describe('credential removal authority', () => {
         subject,
         primaryEmail: `new-${request.primary_email}`,
         sourceVersion: 2,
-        revokeEmailAccess: true,
       } as const;
       const answer = await subjects.syncPrimaryEmail(sync);
       expect(answer).toMatchObject(
@@ -942,37 +940,6 @@ describe('credential removal authority', () => {
       expect(await accountRow(subject)).toMatchObject({ status: retains ? 'active' : 'blocked' });
     }
   );
-
-  it('leaves mailbox behavior unchanged when removal sync is off', async () => {
-    const request = importRequest();
-    const subject = request.app_user_id;
-    request.verified_identities = [imported(identity('email', request.primary_email))];
-    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
-    await owner.query(
-      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-       VALUES ($1, $2, now(), '{email_code}', now() + interval '1 day', now() + interval '2 days')`,
-      [subject, randomBytes(32)]
-    );
-    const moved = await subjects.syncPrimaryEmail({
-      environment,
-      workload,
-      actor,
-      operationId: randomUUID(),
-      subject,
-      primaryEmail: `new-${request.primary_email}`,
-      sourceVersion: 2,
-      revokeEmailAccess: false,
-    });
-    expect(moved).toEqual({ outcome: 'applied', feedEntries: [] });
-    expect(await accountRow(subject)).toMatchObject({ status: 'active', revoked_before: null });
-    expect(
-      (
-        await owner.query('SELECT status::text FROM uts.browser_sessions WHERE account_id = $1', [
-          subject,
-        ])
-      ).rows
-    ).toEqual([{ status: 'active' }]);
-  });
 
   it('contains the last-method case even after an access unblock, and deletion stays terminal', async () => {
     const method = identity('google');

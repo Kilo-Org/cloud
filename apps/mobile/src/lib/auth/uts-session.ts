@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { chainSave } from '@/lib/hooks/save-chain';
 
+import { deleteAccountMetadata } from './account-metadata-write';
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
@@ -109,7 +110,8 @@ async function readRecord() {
   throw new MobileUtsError('stored_grant_invalid');
 }
 
-async function clearRevokedRecord(refreshToken: string, key?: string): Promise<void> {
+/** Revokes the retired credential and deletes its widget key; a failure keeps the durable record. */
+async function revokeRetiredCredential(refreshToken: string, key?: string): Promise<void> {
   const nativeKey = nativeWidgetKeySchema.safeParse(key);
   const retireWidgetKey = async (): Promise<void> => {
     if (!nativeKey.success) {
@@ -131,7 +133,25 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<v
       throw result.reason;
     }
   }
+}
+
+/**
+ * Clears the stored record; `false` when a replacement session owns the store now. Callers must
+ * serialize it with sign-in writes: a sign-in that lands while a revocation runs keeps its record.
+ */
+async function deleteRetiredRecord(refreshToken: string): Promise<boolean> {
+  const current = await readRecord().catch(() => null);
+  if (current === null || current.refreshToken !== refreshToken) {
+    return false;
+  }
   await deleteStoredValue(storeKey(), storageOptions());
+  return true;
+}
+
+/** Revokes the retired credential, then removes its record; `false` when a replacement owns it. */
+async function clearRevokedRecord(refreshToken: string, key?: string): Promise<boolean> {
+  await revokeRetiredCredential(refreshToken, key);
+  return deleteRetiredRecord(refreshToken);
 }
 
 async function refresh(input: { key: string; refreshToken: string; scope: string }) {
@@ -167,7 +187,11 @@ function isOfflineRestoreCandidate(error: unknown): boolean {
   if (!(error instanceof MobileUtsError)) {
     return true;
   }
-  return error.code === 'server_error' || error.code === 'request_failed';
+  return (
+    error.code === 'server_error' ||
+    error.code === 'request_failed' ||
+    error.code === 'temporarily_unavailable'
+  );
 }
 
 /** The account hint written after an authoritative identity read, or undefined when unavailable. */
@@ -179,6 +203,33 @@ async function readIdentityHint(): Promise<string | undefined> {
   }
 }
 
+/** Removes the hint that would otherwise restore a refused account's identity offline. */
+async function clearIdentityHint(): Promise<void> {
+  await deleteAccountMetadata(ACTIVE_USER_ID_KEY).catch(() => undefined);
+}
+
+/**
+ * Retires a grant the issuer definitively refused. Every caller holds the auth-transition queue,
+ * so nothing can write the store between the restore's read and this write. The durable
+ * `revoking` record makes a later offline launch read the device as signed out instead of
+ * restoring the identity hint; that launch retries the remote revocation.
+ */
+async function retireRefusedGrant(record: {
+  readonly key: string;
+  readonly refreshToken: string;
+}): Promise<void> {
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken: record.refreshToken,
+      key: nativeWidgetKeySchema.safeParse(record.key).data,
+    }),
+    storageOptions()
+  );
+  await clearIdentityHint();
+}
+
 /** Restores the stored grant. Every caller holds the auth-transition queue. */
 export async function restoreMobileGrant(
   epoch: number,
@@ -186,7 +237,27 @@ export async function restoreMobileGrant(
 ): Promise<MobileUtsSession | null> {
   const owner = active;
   const record = await readRecord();
-  if (record === null || record.kind === 'revoking') {
+  if (record === null) {
+    return null;
+  }
+  if (record.kind === 'revoking') {
+    // A signed-out launch never waits on the issuer: a slow or offline network must not stall the
+    // launch loader. The durable record and hint settle behind it; a failure keeps them for the
+    // next launch or sign-in, and the device stays signed out either way.
+    void (async () => {
+      try {
+        await revokeRetiredCredential(record.refreshToken, record.key);
+        // The delete joins the auth-transition queue, so a sign-in that lands meanwhile keeps its
+        // own record and hint.
+        await chainSave('auth-transition', async () => {
+          if (await deleteRetiredRecord(record.refreshToken)) {
+            await clearIdentityHint();
+          }
+        });
+      } catch {
+        /* The durable record stays for the next attempt. */
+      }
+    })();
     return null;
   }
   const { key, refreshToken } = record;
@@ -199,15 +270,19 @@ export async function restoreMobileGrant(
     await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
-    if (
-      isScopeRefusal(error) &&
-      owner?.epoch === epoch &&
-      owner.session.refreshToken === refreshToken &&
-      active === owner &&
-      isCurrentAuthEpoch(epoch) &&
-      isRestoreCurrent()
-    ) {
-      active = undefined;
+    if (isScopeRefusal(error) && isCurrentAuthEpoch(epoch) && isRestoreCurrent()) {
+      // A superseded restore must not overwrite a newer record: only the current auth transition
+      // retires the grant. A storage failure must not mask the refusal this restore reports.
+      if (
+        owner?.epoch === epoch &&
+        owner.session.refreshToken === refreshToken &&
+        active === owner
+      ) {
+        active = undefined;
+      }
+      // The refusal is terminal: retire the record and hint before the provider reports the
+      // session ended, so a later offline launch cannot restore signed-in UI.
+      await retireRefusedGrant(record).catch(() => undefined);
     }
     if (!isScopeRefusal(error) && isOfflineRestoreCandidate(error) && isRestoreCurrent()) {
       // Offline launch: the grant cannot mint a token, but the stored report and the

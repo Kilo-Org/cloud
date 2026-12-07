@@ -83,12 +83,6 @@ export async function lockAccount(tx: UtsDb, accountId: string) {
   return account !== undefined;
 }
 
-export async function lockMailbox(tx: UtsDb, email: string) {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${'uts.primary_email:' + email}, 0))`
-  );
-}
-
 export async function accountSignInDenied(
   tx: UtsDb,
   environment: UtsEnvironment,

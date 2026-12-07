@@ -12,6 +12,7 @@ import type { AccessToken, UtsAuthFailure } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { readSession, utsSessionStore, writeSession } from './uts-session-store';
+import type { StoredUtsSession } from './uts-session-store';
 
 /*
  * The product scopes an admitted grant must reach. Sign-in and the stored-grant check mint only
@@ -28,7 +29,7 @@ export const UTS_CHECK_IN_SCOPES = [
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
   | { email: string; grantId: string; kind: 'signedIn'; recheckAt: number; subject: string }
-  | { kind: 'unavailable'; canSignOut: boolean }
+  | { kind: 'unavailable'; canSignOut: boolean; storage?: 'unreadable' }
   | { grantId: string | null; kind: 'revocationPending' };
 
 /** The confirmed account a credential belongs to; a caller from another grant is stale. */
@@ -58,8 +59,26 @@ function clearAccessTokens(environment: UtsTarget['environment']): void {
   }
 }
 
+/**
+ * The stored session, or `unreadable` when the credential store itself rejects the read. A
+ * rejected or malformed store is recoverable: the panel retries, or resets it.
+ */
+async function readStoredSession(
+  target: UtsTarget
+): Promise<{ ok: true; record: StoredUtsSession | undefined } | { ok: false }> {
+  try {
+    return { ok: true, record: await readSession(target.environment) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> {
-  const current = await readSession(target.environment);
+  const read = await readStoredSession(target);
+  if (!read.ok) {
+    return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
+  }
+  const current = read.record;
   if (current === undefined) {
     return { kind: 'signedOut' };
   }
@@ -123,7 +142,15 @@ export function signInUts(
   const store = utsSessionStore(target.environment);
   return navigator.locks.request(store, { signal }, async () => {
     clearAccessTokens(target.environment);
-    if ((await readSession(target.environment)) !== undefined) {
+    const read = await readStoredSession(target);
+    if (!read.ok) {
+      return {
+        canSignOut: false,
+        kind: 'unavailable',
+        storage: 'unreadable',
+      } satisfies UtsSessionStatus;
+    }
+    if (read.record !== undefined) {
       return checkStoredSession(target);
     }
     signal.throwIfAborted();
@@ -190,8 +217,8 @@ export function signInUts(
 
 /**
  * A live access token for one scope: the cached one while it has more than a minute left,
- * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, and
- * a rotated refresh credential is written back before the token is returned.
+ * otherwise a fresh mint from the stored grant. Concurrent callers share the session lock, so at
+ * most one mint runs per account.
  */
 export function utsAccessToken(
   target: UtsTarget,

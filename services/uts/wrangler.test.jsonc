@@ -51,8 +51,7 @@
   ],
   // The mint Worker's SignerKeys and FeedReads entrypoints as the development feed Worker binds
   // them, and as callers they refuse; the default entrypoint with the feed Worker's props, which
-  // serves no signer keys; and the PatLookup entrypoint as the development verifier, another
-  // caller and a binding without props.
+  // serves no signer keys.
   "services": [
     {
       "binding": "FEED_MINT",
@@ -75,23 +74,6 @@
       "binding": "DEFAULT_MINT",
       "service": "uts-test",
       "props": { "caller": "uts-feed-local" },
-    },
-    {
-      "binding": "VERIFIER_PAT_LOOKUP",
-      "service": "uts-test",
-      "entrypoint": "PatLookup",
-      "props": { "caller": "uts-verifier-local" },
-    },
-    {
-      "binding": "OTHER_PAT_LOOKUP",
-      "service": "uts-test",
-      "entrypoint": "PatLookup",
-      "props": { "caller": "o11y" },
-    },
-    {
-      "binding": "PROPLESS_PAT_LOOKUP",
-      "service": "uts-test",
-      "entrypoint": "PatLookup",
     },
     {
       "binding": "FEED_READS",
@@ -118,25 +100,6 @@
       "service": "uts-test",
       "entrypoint": "TicketRedeemer",
       "props": { "caller": "o11y" },
-    },
-    // The SubjectRevocation entrypoint as the development caller binds it, as a caller it refuses
-    // and as a binding without props.
-    {
-      "binding": "SUBJECT_REVOCATION",
-      "service": "uts-test",
-      "entrypoint": "SubjectRevocation",
-      "props": { "caller": "uts-subjects-test" },
-    },
-    {
-      "binding": "OTHER_SUBJECT_REVOCATION",
-      "service": "uts-test",
-      "entrypoint": "SubjectRevocation",
-      "props": { "caller": "o11y" },
-    },
-    {
-      "binding": "PROPLESS_SUBJECT_REVOCATION",
-      "service": "uts-test",
-      "entrypoint": "SubjectRevocation",
     },
   ],
 }

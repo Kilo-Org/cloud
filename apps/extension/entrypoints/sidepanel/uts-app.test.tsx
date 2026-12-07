@@ -22,14 +22,18 @@ const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
   clearAccountScopedState:
     vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
+  corrupt: false,
   failingRemovals: new Set<string>(),
   lockNames: [] as string[],
   migrate: vi.fn<() => Promise<void>>(),
   nextChecks: [] as unknown[],
+  retireOrgSessions: vi.fn<() => Promise<void>>(),
+  revokeOrgSessions: vi.fn<() => Promise<void>>(),
   session: undefined as unknown,
   signOutUts: vi.fn<(grant: string | null) => Promise<unknown>>(),
   storageValues: new Map<string, unknown>(),
   stored: undefined as unknown,
+  writeSession: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock('#imports', () => ({
@@ -75,15 +79,19 @@ vi.mock('@/src/shared/account-storage', () => ({
 }));
 
 vi.mock('@/src/shared/uts-org-session', () => ({
-  clearUtsOrgSessions: () => Promise.resolve(),
+  retireUtsOrgSessions: () => state.retireOrgSessions(),
+  revokeRetiredUtsOrgSessions: () => state.revokeOrgSessions(),
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
+  isStoredSessionCorrupt: async () => state.corrupt,
   readSession: async () => state.stored,
   sessionChanges: () => {
     state.channel ??= new EventTarget();
     return state.channel;
   },
+  utsSessionStore: (environment: string) => `kilo-uts-account-${environment}`,
+  writeSession: () => state.writeSession(),
 }));
 
 vi.mock('@/src/shared/uts-session', () => ({
@@ -139,6 +147,7 @@ const renderApp = () => {
 
 beforeEach(() => {
   state.channel = undefined;
+  state.corrupt = false;
   state.failingRemovals = new Set();
   state.lockNames = [];
   state.clearAccountScopedState.mockReset();
@@ -146,11 +155,17 @@ beforeEach(() => {
   state.migrate.mockReset();
   state.migrate.mockResolvedValue();
   state.nextChecks = [];
+  state.retireOrgSessions.mockReset();
+  state.retireOrgSessions.mockResolvedValue();
+  state.revokeOrgSessions.mockReset();
+  state.revokeOrgSessions.mockResolvedValue();
   state.session = signedIn(GRANT_1);
   state.signOutUts.mockReset();
   state.signOutUts.mockResolvedValue({ kind: 'signedOut' });
   state.storageValues.clear();
   state.stored = activeRecord(GRANT_1);
+  state.writeSession.mockReset();
+  state.writeSession.mockResolvedValue();
 });
 
 describe('UTS panel account lifecycle', () => {
@@ -396,6 +411,52 @@ describe('UTS panel account lifecycle', () => {
 
     expect(state.lockNames).toContain('kilo-account-stores');
     expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('offers Retry and Reset on an unreadable credential store instead of a stuck check', async () => {
+    state.nextChecks = [
+      { canSignOut: false, kind: 'unavailable', storage: 'unreadable' },
+      { kind: 'signedOut' },
+    ];
+    state.corrupt = true;
+    state.stored = undefined;
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+
+    await vi.waitFor(() => {
+      expect(state.writeSession).toHaveBeenCalled();
+    });
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+  });
+
+  it('does not clear a session Reset re-reads as intact', async () => {
+    state.nextChecks = [
+      { canSignOut: false, kind: 'unavailable', storage: 'unreadable' },
+      { kind: 'signedOut' },
+    ];
+    state.stored = undefined;
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.writeSession).not.toHaveBeenCalled();
+  });
+
+  it('completes local sign-out when the organization revocation fails', async () => {
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.revokeOrgSessions.mockRejectedValueOnce(new Error('issuer unavailable'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
+    expect(state.revokeOrgSessions).toHaveBeenCalled();
   });
 
   it('offers sign-out on a failed check only for the grant it can name', async () => {

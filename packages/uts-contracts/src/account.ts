@@ -37,7 +37,6 @@ export const CreatePatRequestSchema = z.strictObject({
   /** The organization the PAT is bound to, when it acts inside one. */
   org: z.uuid().optional(),
 });
-export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
 
 const PatFieldsSchema = z.strictObject({
   id: z.uuid(),
@@ -67,7 +66,6 @@ export const CreateBotKeyRequestSchema = z.strictObject({
   scope: UtsScopeSchema,
   expires_in_days: LifetimeDaysSchema.optional(),
 });
-export type CreateBotKeyRequest = z.infer<typeof CreateBotKeyRequestSchema>;
 
 const BotKeyFieldsSchema = z.strictObject({
   id: z.uuid(),
@@ -114,15 +112,10 @@ export const BotKeyListSchema = z.strictObject({ bot_keys: z.array(BotKeySummary
 export type BotKeyList = z.infer<typeof BotKeyListSchema>;
 
 /**
- * The PAT lookup (design 7). A Worker verifier calls the mint Worker's named entrypoint
- * `UTS_PAT_LOOKUP_ENTRYPOINT` through a service binding whose `props.caller` names it; the mint
- * Worker answers only the callers it lists. The argument is the lowercase-hex SHA-256 of the whole
+ * HTTPS lookup for verifiers (design 7). The verifier sends the lowercase-hex SHA-256 of the whole
  * PAT; the answer is the same union as `PatLookupResult` of `@kilocode/verify`, and `not_found`
  * covers unknown, revoked and expired PATs and PATs of blocked accounts alike.
  */
-export const UTS_PAT_LOOKUP_ENTRYPOINT = 'PatLookup';
-
-/** HTTPS lookup for verifiers that cannot use the Worker binding. */
 export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
 
 export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -138,7 +131,6 @@ export const UtsPatRecordSchema = z.strictObject({
   org: z.string().min(1).nullable(),
   expiresAt: z.number().int().nonnegative(),
 });
-export type UtsPatRecord = z.infer<typeof UtsPatRecordSchema>;
 
 export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsPatRecordSchema }),
@@ -155,23 +147,17 @@ export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
 export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
 
 /**
- * The `PatLookup` entrypoint as a verifier's binding exposes it. The result crosses a deploy
- * boundary, so the caller validates it with `UtsPatLookupResultSchema` and then disposes it.
- * `signal` is the verifier's own lookup deadline: a binding that talks over HTTPS passes it into
- * its fetch, its body read and its credential wait, and a Worker entrypoint ignores it and answers
- * over its hash-only RPC.
+ * A verifier's PAT lookup: the lowercase-hex SHA-256 of the whole PAT in, an answer the caller
+ * validates with `UtsPatLookupResultSchema`. `signal` is the verifier's own lookup deadline, which
+ * the HTTPS client passes into its fetch, its body read and its credential wait.
  */
 export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
 
 /**
- * The org bot key lookup (design 5.3, 7): the same hash-only shape as the PAT lookup, for a
- * credential that belongs to an organization instead of a person. A Worker verifier calls the mint
- * Worker's named entrypoint `UTS_BOT_KEY_LOOKUP_ENTRYPOINT`; the Gateway uses the HTTPS route.
- * `not_found` covers unknown, revoked, expired and flagged keys past their seven-day cutoff.
+ * HTTPS lookup for org bot keys (design 5.3, 7): the same hash-only shape as the PAT lookup, for a
+ * credential that belongs to an organization instead of a person. `not_found` covers unknown,
+ * revoked, expired and flagged keys past their seven-day cutoff.
  */
-export const UTS_BOT_KEY_LOOKUP_ENTRYPOINT = 'BotKeyLookup';
-
-/** HTTPS lookup for verifiers that cannot use the Worker binding. */
 export const UTS_BOT_KEY_LOOKUP_PATH = '/internal/bot-keys/lookup';
 
 export const BotKeyLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
@@ -184,7 +170,6 @@ export const UtsBotKeyRecordSchema = z.strictObject({
   scope: UtsScopeSchema,
   validUntil: z.number().int().nonnegative(),
 });
-export type UtsBotKeyRecord = z.infer<typeof UtsBotKeyRecordSchema>;
 
 export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsBotKeyRecordSchema }),
@@ -200,5 +185,5 @@ export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
 ]);
 export type UtsBotKeyLookupResult = z.infer<typeof UtsBotKeyLookupResultSchema>;
 
-/** The `BotKeyLookup` entrypoint as a verifier's binding exposes it. */
+/** A verifier's bot-key lookup, validated by the caller with `UtsBotKeyLookupResultSchema`. */
 export type BotKeyLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };

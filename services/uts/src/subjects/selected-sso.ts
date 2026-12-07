@@ -116,6 +116,94 @@ export async function selectedCliOrgAuthority(tx: UtsDb, subject: string, orgId:
   } as const;
 }
 
+/**
+ * Whether the selected organization still permits the account, under one lock. An organization
+ * that requires SSO needs the proof to match its current connection; any other organization needs
+ * an active membership.
+ */
+export async function selectedOrgAuthorityIsCurrent(
+  tx: UtsDb,
+  subject: string,
+  orgId: string,
+  proof: { connection: string | null; organization: string | null; activation: string | null }
+): Promise<boolean> {
+  await lockSelectedOrgAuthority(tx, subject, orgId);
+  const [policy] = await tx
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(orgSsoPolicies)
+    .where(eq(orgSsoPolicies.orgId, orgId));
+  if (policy?.enforcement !== 'required') {
+    const [member] = await tx
+      .select({ accountId: orgMemberships.accountId })
+      .from(orgMemberships)
+      .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
+      .where(
+        and(
+          eq(orgMemberships.orgId, orgId),
+          eq(orgMemberships.accountId, subject),
+          eq(orgMemberships.status, 'active'),
+          eq(accounts.status, 'active')
+        )
+      )
+      .for('share', { noWait: true });
+    return member !== undefined;
+  }
+  if (proof.connection === null || proof.organization === null || proof.activation === null) {
+    return false;
+  }
+  const [current] = await tx
+    .select({ id: ssoConnections.id })
+    .from(ssoConnections)
+    .innerJoin(orgMemberships, eq(orgMemberships.orgId, ssoConnections.orgId))
+    .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
+    .where(
+      and(
+        eq(ssoConnections.orgId, orgId),
+        eq(ssoConnections.workosConnectionId, proof.connection),
+        eq(ssoConnections.workosOrganizationId, proof.organization),
+        eq(ssoConnections.selectedSsoActivation, proof.activation),
+        eq(ssoConnections.status, 'active'),
+        eq(orgMemberships.accountId, subject),
+        eq(orgMemberships.status, 'active'),
+        eq(accounts.status, 'active')
+      )
+    )
+    .for('share', { noWait: true });
+  return current !== undefined;
+}
+
+/**
+ * The selected organization's SSO requirement for an active member, under one lock. A missing or
+ * inactive membership is `not_member`; any other organization is `open` unless its policy requires
+ * SSO. Callers that enforce SSO then verify the session's proof against the current connection.
+ */
+export async function selectedOrgSsoRequirement(
+  tx: UtsDb,
+  subject: string,
+  orgId: string
+): Promise<'not_member' | 'open' | 'required'> {
+  await lockSelectedOrgAuthority(tx, subject, orgId);
+  const [member] = await tx
+    .select({ accountId: orgMemberships.accountId })
+    .from(orgMemberships)
+    .innerJoin(accounts, eq(accounts.id, orgMemberships.accountId))
+    .where(
+      and(
+        eq(orgMemberships.orgId, orgId),
+        eq(orgMemberships.accountId, subject),
+        eq(orgMemberships.status, 'active'),
+        eq(accounts.status, 'active')
+      )
+    )
+    .for('share', { noWait: true });
+  if (member === undefined) return 'not_member';
+  const [policy] = await tx
+    .select({ enforcement: orgSsoPolicies.enforcement })
+    .from(orgSsoPolicies)
+    .where(eq(orgSsoPolicies.orgId, orgId));
+  return policy?.enforcement === 'required' ? 'required' : 'open';
+}
+
 export async function cliOrgGrantAuthorityIsCurrent(
   tx: UtsDb,
   subject: string,

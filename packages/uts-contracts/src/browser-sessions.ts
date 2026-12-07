@@ -111,7 +111,6 @@ export const KiloWebPublicJwkSchema = z.strictObject({
   kid: z.string().regex(/^kilo-web-[A-Za-z0-9_-]{43}$/),
   x: Base64urlKey,
 });
-export type KiloWebPublicJwk = z.infer<typeof KiloWebPublicJwkSchema>;
 
 /** The value of the UTS var `KILO_WEB_CLIENT_JWKS`: one or two public keys, distinct kids. */
 export const KiloWebClientJwksSchema = z
@@ -120,7 +119,6 @@ export const KiloWebClientJwksSchema = z
     jwks => new Set(jwks.keys.map(key => key.kid)).size === jwks.keys.length,
     'each kid appears once'
   );
-export type KiloWebClientJwks = z.infer<typeof KiloWebClientJwksSchema>;
 
 /** The opaque browser-session handle: 32 bytes in base64url. */
 export const SessionHandleSchema = Base64urlKey;
@@ -174,7 +172,6 @@ export const BrowserSessionGrantSchema = z
     ...SessionShape,
   })
   .refine(ssoOnlyWithSso, SSO_RULE);
-export type BrowserSessionGrant = z.infer<typeof BrowserSessionGrantSchema>;
 
 /** `read` (200): only a live session; any other handle answers 401 `invalid_session`. */
 export const BrowserSessionReadSchema = z
@@ -190,7 +187,6 @@ export const BrowserSessionTokenSchema = z.strictObject({
   session_deadline: EpochSeconds,
   scope: UtsScopeSchema,
 });
-export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;
 
 /**
  * `end` (200): `session_id` only on the call that ended the session; a repeat, or the stored handle
@@ -202,15 +198,12 @@ export const BrowserSessionEndSchema = z.strictObject({
   status: z.literal('ended'),
   session_id: LowercaseUuid.optional(),
 });
-export type BrowserSessionEnd = z.infer<typeof BrowserSessionEndSchema>;
 
 /** `end-all` (200): how many browser sessions this call ended; 0 for a repeat or a dead handle. */
 export const BrowserSessionEndAllSchema = z.strictObject({
   status: z.literal('ended'),
   ended: z.number().int().nonnegative(),
 });
-export type BrowserSessionEndAll = z.infer<typeof BrowserSessionEndAllSchema>;
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */
 export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') });
-export type DeviceRevoke = z.infer<typeof DeviceRevokeSchema>;

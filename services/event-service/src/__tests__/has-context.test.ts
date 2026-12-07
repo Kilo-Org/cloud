@@ -54,4 +54,54 @@ describe('UserSessionDO.hasContext', () => {
       expect(await instance.hasContext('/presence/app')).toBe(true);
     });
   });
+
+  it('returns the same answer on repeated calls with no sockets, changing no state', async () => {
+    const stub = getStub('has-context-user-repeat-empty');
+    const observed = await runInDurableObject(stub, async (instance: UserSessionDO, state) => {
+      const storageBefore = await state.storage.list();
+      const results = await Promise.all([
+        instance.hasContext('/presence/web'),
+        instance.hasContext('/presence/web'),
+        instance.hasContext('/presence/app'),
+      ]);
+      return {
+        results,
+        sockets: state.getWebSockets().length,
+        storageBefore,
+        storageAfter: await state.storage.list(),
+      };
+    });
+
+    expect(observed.results).toEqual([false, false, false]);
+    expect(observed.sockets).toBe(0);
+    expect(observed.storageAfter).toEqual(observed.storageBefore);
+  });
+
+  it('returns the same answer on repeated calls with a subscription, changing no state', async () => {
+    const stub = getStub('has-context-user-repeat-sub');
+    await attachContexts(stub, ['/presence/web']);
+    const observed = await runInDurableObject(stub, async (instance: UserSessionDO, state) => {
+      const storageBefore = await state.storage.list();
+      const attachmentsBefore = state.getWebSockets().map(ws => ws.deserializeAttachment());
+      const results = await Promise.all([
+        instance.hasContext('/presence/web'),
+        instance.hasContext('/presence/web'),
+        instance.hasContext('/presence/app'),
+      ]);
+      return {
+        results,
+        storageBefore,
+        storageAfter: await state.storage.list(),
+        attachmentsBefore,
+        attachmentsAfter: state.getWebSockets().map(ws => ws.deserializeAttachment()),
+      };
+    });
+
+    expect(observed.results).toEqual([true, true, false]);
+    expect(observed.attachmentsBefore).toEqual([
+      { contexts: ['/presence/web'], seq: 0, acked: 0, ackReceived: false },
+    ]);
+    expect(observed.attachmentsAfter).toEqual(observed.attachmentsBefore);
+    expect(observed.storageAfter).toEqual(observed.storageBefore);
+  });
 });

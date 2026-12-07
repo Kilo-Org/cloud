@@ -343,6 +343,19 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     } as unknown as Env;
   }
 
+  async function captureLogs(run: () => Promise<unknown>) {
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await run().catch(() => undefined);
+    } finally {
+      spy.mockRestore();
+    }
+    return logs;
+  }
+
   beforeEach(() => {
     recoverExpiredRuntimeAuthorization.mockReset().mockResolvedValue({ status: 'recovered' });
   });
@@ -379,6 +392,47 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
         authToken: currentAuthToken,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+  });
+
+  it('keeps the session ID in the legacy revoked diagnostic', async () => {
+    const logs = await captureLogs(() =>
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: authEnv({ state: 'revoked' }),
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    );
+    const diagnostic = logs.find(
+      entry => entry.sessionId === 'workspace_a' && entry.reason === 'stored_authorization_revoked'
+    );
+    expect(diagnostic).toBeDefined();
+  });
+
+  it('rejects a revoked hosted send with FORBIDDEN and no session ID in emitted records', async () => {
+    let error: unknown;
+    const logs = await captureLogs(async () => {
+      error = await preflightAndQueuePromptMessage(
+        promptInput,
+        {
+          env: authEnv({ state: 'revoked' }),
+          userId: 'user_abc',
+          authToken: currentAuthToken,
+          runtimeAuthorizationDiagnostics: 'identifier-free',
+        },
+        'send'
+      ).catch(reason => reason);
+    });
+    expect(error).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Runtime authorization denied',
+    });
+    const refused = logs.find(
+      entry =>
+        entry.event === 'cloud_agent_next_hosted_cli_send_refused' &&
+        entry.reason === 'stored_authorization_revoked'
+    );
+    expect(refused).toBeDefined();
+    expect(JSON.stringify(logs)).not.toContain('workspace_existing');
   });
 
   it('mints and commits a fresh authorization when the delegation expired', async () => {

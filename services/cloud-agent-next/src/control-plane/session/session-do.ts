@@ -4309,14 +4309,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private projectStoredMessage(
     message: SessionMessage,
-    onProjectionFailure: (step: 'assistant' | 'preparation') => void
+    onProjectionFailure: (step: 'assistant' | 'preparation') => void,
+    flushAssistantText: () => void
   ): SafeMessageResultResponse {
     return projectMessageResult({
       cloudAgentSessionId: this.sessionId,
       message,
       readAssistantText: assistantMessageId => {
         try {
-          this.partText.flush();
+          flushAssistantText();
           return this.eventQueries.getAssistantAnswerByMessageId(this.sessionId, assistantMessageId)
             ?.text;
         } catch {
@@ -4340,15 +4341,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return { type: 'session-not-found' };
     const message = this.messages.find(item => item.messageId === messageId);
     if (message === undefined) return { type: 'message-not-found' };
-    const result = this.projectStoredMessage(message, step => {
-      logger
-        .withFields({ sessionId: this.sessionId, messageId })
-        .warn(
-          step === 'assistant'
-            ? 'Unable to read the assistant answer for the message result'
-            : 'Unable to read preparation for the message result'
-        );
-    });
+    const result = this.projectStoredMessage(
+      message,
+      step => {
+        logger
+          .withFields({ sessionId: this.sessionId, messageId })
+          .warn(
+            step === 'assistant'
+              ? 'Unable to read the assistant answer for the message result'
+              : 'Unable to read preparation for the message result'
+          );
+      },
+      () => this.partText.flush()
+    );
     return { type: 'found', result };
   }
 
@@ -4362,14 +4367,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return { type: 'session-not-found' };
     const selection = selectTurnMessage(this.messages, messageId);
     if (selection.type !== 'selected') return selection;
-    const result = this.projectStoredMessage(selection.message, step => {
+    const onProjectionFailure = (step: 'assistant' | 'preparation') => {
       logger
         .withFields({
           event: 'cloud_agent_next_hosted_turn_result_projection_failed',
           reason: step === 'assistant' ? 'assistant_unavailable' : 'preparation_unavailable',
         })
         .warn('Hosted turn result projection failed');
-    });
+    };
+    const result = this.projectStoredMessage(selection.message, onProjectionFailure, () =>
+      this.partText.flush(() => onProjectionFailure('assistant'))
+    );
     return { type: 'found', result };
   }
 

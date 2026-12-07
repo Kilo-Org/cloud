@@ -442,4 +442,31 @@ describe('hosted turn result', () => {
     });
     expect(JSON.stringify(failed)).not.toContain(personalSessionId);
   });
+
+  it('counts a blocked hosted account without changing the status', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    const token = await mint('read');
+    const { result: response, logs } = await captureLogs(() =>
+      getTurn(token, { sessionId: personalSessionId })
+    );
+    expect(response.status).toBe(401);
+    const failed = logs.find(entry => entry.event === 'cloud_agent_next_hosted_cli_auth_failed');
+    expect(failed).toMatchObject({ reason: 'account_unavailable' });
+  });
+
+  it('counts an empty signing secret without changing the status', async () => {
+    const token = await mint('read');
+    const { result: response, logs } = await captureLogs(async () =>
+      (await app()).request(
+        turnUrl({ sessionId: personalSessionId }),
+        { headers: { authorization: `Bearer ${token}` } },
+        await env({
+          NEXTAUTH_SECRET: { get: async () => undefined },
+        } as unknown as Partial<Env>)
+      )
+    );
+    expect(response.status).toBe(503);
+    const failed = logs.find(entry => entry.event === 'cloud_agent_next_hosted_cli_auth_failed');
+    expect(failed).toMatchObject({ reason: 'signing_secret_unavailable' });
+  });
 });

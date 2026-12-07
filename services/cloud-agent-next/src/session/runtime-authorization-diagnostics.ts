@@ -30,6 +30,9 @@ type DiagnosticReason =
   | 'workspace_deleted'
   | 'workspace_mismatch';
 
+/** A hosted CLI send names no session; every other caller keeps the session ID. */
+export type RuntimeAuthorizationDiagnosticPolicy = 'session' | 'identifier-free';
+
 export function logRuntimeAuthorizationDiagnostic(
   sessionId: string | undefined,
   stage:
@@ -41,11 +44,22 @@ export function logRuntimeAuthorizationDiagnostic(
     | 'admission'
     | 'mcp_grant'
     | 'workspace_authority',
-  reason: DiagnosticReason
+  reason: DiagnosticReason,
+  policy: RuntimeAuthorizationDiagnosticPolicy = 'session'
 ): void {
   try {
-    const diagnostic = logger.withFields({ ...(sessionId ? { sessionId } : {}), stage, reason });
-    if (stage === 'recovery' && reason === 'missing_secret') {
+    const failed = stage === 'recovery' && reason === 'missing_secret';
+    const diagnostic =
+      policy === 'identifier-free'
+        ? logger.withFields({
+            event: failed
+              ? 'cloud_agent_next_hosted_cli_send_failed'
+              : 'cloud_agent_next_hosted_cli_send_refused',
+            stage,
+            reason,
+          })
+        : logger.withFields({ ...(sessionId ? { sessionId } : {}), stage, reason });
+    if (failed) {
       diagnostic.error('Runtime authorization recovery denied');
     } else {
       diagnostic.warn('Runtime authorization diagnostic');

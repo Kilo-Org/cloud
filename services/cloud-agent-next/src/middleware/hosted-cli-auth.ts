@@ -184,6 +184,17 @@ function logRefusal(label: string, reason: string) {
     .warn('Hosted CLI operation refused');
 }
 
+/** A fixed authentication failure: the route label replaces the caller path. */
+function logAuthFailure(label: string, reason: string) {
+  logger
+    .withTags({ path: label })
+    .withFields({
+      event: 'cloud_agent_next_hosted_cli_auth_failed',
+      reason,
+    })
+    .warn('Hosted CLI authentication failed');
+}
+
 /** A routing hint only. The gate verifies all claims before the caller can reach a handler. */
 function isHostedCliToken(token: string): boolean {
   if (userBearerFamily(token) !== 'uts') return false;
@@ -236,7 +247,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     }
     const { userId, org } = decision.caller;
     const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-    if (!account || account.blocked) return refusal(401, 'Invalid or expired token');
+    if (!account || account.blocked) {
+      logAuthFailure(route.label, 'account_unavailable');
+      return refusal(401, 'Invalid or expired token');
+    }
 
     // This compatibility credential stays behind the Worker boundary. Its audience is also the
     // audience of the Web balance receiver used by the existing session/runtime handlers.
@@ -244,8 +258,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const expiresInSeconds = decision.claims.exp - Math.floor(now.getTime() / 1000);
     if (expiresInSeconds <= 0) return refusal(401, 'Invalid or expired token');
     const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx);
-    if (!secret)
+    if (!secret) {
+      logAuthFailure(route.label, 'signing_secret_unavailable');
       return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
+    }
     const control = await signModernKiloToken({
       userId,
       pepper: account.pepper,
@@ -291,13 +307,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         ),
     };
   } catch {
-    logger
-      .withTags({ path: route.label })
-      .withFields({
-        event: 'cloud_agent_next_hosted_cli_auth_failed',
-        reason: 'credential_exchange_failed',
-      })
-      .warn('Hosted CLI authentication failed');
+    logAuthFailure(route.label, 'credential_exchange_failed');
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
 }

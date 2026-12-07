@@ -69,6 +69,9 @@ const sendMessageHandler = protectedProcedure
   .mutation(async ({ input, ctx, signal }) => {
     return withLogTags({ source: 'send' }, async () => {
       const sessionId = input.cloudAgentSessionId as SessionId;
+      // Hosted admission events must not inherit identifiers; legacy logging keeps them.
+      if (ctx.hostedTenant === undefined) logger.setTags({ userId: ctx.userId, sessionId });
+      logger.info('Sending message via unified send endpoint');
       try {
         const session = await requireCurrentSessionAccess({
           env: ctx.env,
@@ -83,9 +86,6 @@ const sendMessageHandler = protectedProcedure
         if (ctx.hostedTenant !== undefined) logHostedSendNotAdmitted(error);
         throw error;
       }
-      // A hosted admission event must not inherit identifiers; legacy logging keeps them.
-      if (ctx.hostedTenant === undefined) logger.setTags({ userId: ctx.userId, sessionId });
-      logger.info('Sending message via unified send endpoint');
       const queuedMessage = {
         cloudAgentSessionId: input.cloudAgentSessionId,
         turn: {
@@ -103,6 +103,9 @@ const sendMessageHandler = protectedProcedure
         userId: ctx.userId,
         botId: ctx.botId,
         authToken: ctx.authToken,
+        ...(ctx.hostedTenant === undefined
+          ? {}
+          : { runtimeAuthorizationDiagnostics: 'identifier-free' as const }),
       };
       try {
         return await preflightAndQueuePromptMessage(queuedMessage, admissionContext, 'send');

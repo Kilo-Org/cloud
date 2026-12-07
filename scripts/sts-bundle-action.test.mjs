@@ -203,7 +203,10 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
     [{ INPUT_SECRETS: 'GITHUB_TOKEN' }, /not an output of action.yml/],
     [{ INPUT_SECRETS: 'KILOCODE_MAINTAINER_APP_KEY' }, /not an output of action.yml/],
     [{ INPUT_STS_URL: 'https://sts.example.test' }, /input sts-url must be/],
-    [{ INPUT_STS_URL: 'https://sts-staging.kiloapps.io' }, /input sts-url must be https:\/\/sts\.kiloapps\.io/],
+    [
+      { INPUT_STS_URL: 'https://sts-staging.kiloapps.io' },
+      /input sts-url must be https:\/\/sts\.kiloapps\.io/,
+    ],
     [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, /id-token: write/],
   ]) {
     const result = run({ inputs });

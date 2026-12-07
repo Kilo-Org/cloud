@@ -246,6 +246,8 @@ import type * as PostHogModule from '@kilocode/web-shared/lib/posthog';
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import type * as WebhookEventObjectsModule from '@/lib/r2/webhook-events';
+import { webhookEventObjectKey } from '@/lib/r2/webhook-events';
 
 const mockUtsEmailExists = jest.fn<Promise<boolean | null>, [string]>();
 /** The mirror delivery the account operator would send; a test that steers the copy overrides it. */
@@ -338,6 +340,12 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
+}));
+
+const mockDeleteWebhookEventObjects = jest.fn(async (_keys: readonly string[]) => {});
+jest.mock('@/lib/r2/webhook-events', () => ({
+  ...jest.requireActual<typeof WebhookEventObjectsModule>('@/lib/r2/webhook-events'),
+  deleteWebhookEventObjects: (keys: readonly string[]) => mockDeleteWebhookEventObjects(keys),
 }));
 
 const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
@@ -6310,18 +6318,25 @@ describe('User', () => {
     it("deletes the user's partitioned webhook events, which no foreign key cascades into", async () => {
       const user1 = await insertTestUser();
       const user2 = await insertTestUser();
-      await db.insert(webhook_events_v2).values(
-        [user1.id, user2.id].map(userId => ({
-          owned_by_user_id: userId,
-          platform: 'github',
-          event_type: 'pull_request',
-          payload: { sender: { login: `login-${userId}` } },
-          headers: {},
-          event_signature: `delivery-${crypto.randomUUID()}`,
-        }))
-      );
+      const [deletedEvent, otherEvent] = await db
+        .insert(webhook_events_v2)
+        .values(
+          [user1.id, user2.id].map(userId => ({
+            owned_by_user_id: userId,
+            platform: 'github',
+            event_type: 'pull_request',
+            event_signature: `delivery-${crypto.randomUUID()}`,
+          }))
+        )
+        .returning({ id: webhook_events_v2.id, createdAt: webhook_events_v2.created_at });
+      mockDeleteWebhookEventObjects.mockClear();
 
       await softDeleteUser(user1.id);
+
+      // The R2 objects holding the payloads and headers are deleted with the rows.
+      const deletedKeys = mockDeleteWebhookEventObjects.mock.calls.flatMap(([keys]) => keys);
+      expect(deletedKeys).toEqual([webhookEventObjectKey(deletedEvent)]);
+      expect(deletedKeys).not.toContain(webhookEventObjectKey(otherEvent));
 
       const remainingForDeletedUser = await db
         .select({ id: webhook_events_v2.id })

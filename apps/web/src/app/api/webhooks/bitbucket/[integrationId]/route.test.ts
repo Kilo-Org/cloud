@@ -432,6 +432,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
             draft: false,
             headSha: DEFAULT_HEAD_SHA,
           },
+          headers: null,
         })
       );
       expect(mockFetchBitbucketPullRequest).toHaveBeenCalledWith(
@@ -649,6 +650,40 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     if (!event) throw new Error('legacy webhook event insert returned no row');
     return event;
   }
+
+  it('rejects a redelivery whose stored event has no payload as an identity conflict', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const hookUuid = randomUUID();
+    const requestUuid = randomUUID();
+    const eventSignature = `bitbucket:${hookUuid}:${requestUuid}`;
+    const eventId = randomUUID();
+    const createdAt = new Date().toISOString();
+    await db.insert(webhook_events_v2).values({
+      id: eventId,
+      created_at: createdAt,
+      owned_by_organization_id: organization.id,
+      platform: 'bitbucket',
+      event_type: 'pullrequest',
+      event_action: 'created',
+      payload: null,
+      headers: null,
+      event_signature: eventSignature,
+    });
+    await db.insert(webhook_event_signatures).values({
+      event_signature: eventSignature,
+      webhook_event_id: eventId,
+      webhook_event_created_at: createdAt,
+    });
+
+    const response = await callWebhook(
+      integration,
+      webhookRequest(integration, { hookUuid, requestUuid })
+    );
+
+    expect(response.status).toBe(409);
+    expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    await expect(organizationReviews()).resolves.toHaveLength(0);
+  });
 
   it('completes a redelivery whose event is only in the pre-partitioning table', async () => {
     const integration = await insertIntegrationAndConfig();

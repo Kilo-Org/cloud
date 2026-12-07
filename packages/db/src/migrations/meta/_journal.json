@@ -3186,6 +3186,13 @@
       "when": 1796812182305,
       "tag": "0454_workspace_read_model",
       "breakpoints": true
+    },
+    {
+      "idx": 455,
+      "version": "7",
+      "when": 1796815568473,
+      "tag": "0455_webhook_events_v2_nullable_bodies",
+      "breakpoints": true
     }
   ]
 }

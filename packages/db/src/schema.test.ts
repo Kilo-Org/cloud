@@ -311,6 +311,122 @@ it('migration 0370 keeps one busy-table lock per transaction', () => {
   expect(createTables).not.toContain('ALTER TABLE');
 });
 
+describe('migration 0455 makes the webhook event bodies nullable', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0455_webhook_events_v2_nullable_bodies.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+  const doBlock = chunks.find(chunk => chunk.includes('DO $$'));
+
+  it('retries the lock in its own short transaction', () => {
+    // Replay the transaction boundaries the migrator executes, as in the 0370 test.
+    const transactions: string[][] = [[]];
+    let open = true;
+    for (const chunk of chunks) {
+      if (chunk === 'COMMIT;') {
+        open = false;
+        continue;
+      }
+      if (chunk === 'BEGIN;') {
+        transactions.push([]);
+        open = true;
+        continue;
+      }
+      if (open) transactions.at(-1)!.push(chunk);
+      else transactions.push([chunk]);
+    }
+
+    // The migrator inserts the recording row inside the transaction this last BEGIN opens.
+    expect(chunks.at(-1)).toBe('BEGIN;');
+    expect(chunks.slice(0, 2)).toEqual(['COMMIT;', 'BEGIN;']);
+
+    const altering = transactions.filter(statements =>
+      statements.some(statement => statement.includes('ALTER TABLE "webhook_events_v2"'))
+    );
+    expect(altering).toHaveLength(1);
+    const statements = altering[0]!;
+    const lockTimeout = statements.findIndex(statement =>
+      statement.startsWith('SET LOCAL lock_timeout')
+    );
+    const alter = statements.findIndex(statement => statement.includes('ALTER TABLE'));
+    expect(lockTimeout).toBeGreaterThan(-1);
+    expect(lockTimeout).toBeLessThan(alter);
+
+    expect(doBlock).toBeDefined();
+    expect(statements.filter(statement => statement.includes('ALTER TABLE'))).toEqual([doBlock]);
+    expect(doBlock).toContain(
+      'ALTER TABLE "webhook_events_v2" ALTER COLUMN "payload" DROP NOT NULL;'
+    );
+    expect(doBlock).toContain(
+      'ALTER TABLE "webhook_events_v2" ALTER COLUMN "headers" DROP NOT NULL;'
+    );
+    // A guard on the catalog skips a retry without taking a lock on the table.
+    expect(doBlock).toContain('pg_attribute');
+    expect(doBlock).toContain('attnotnull');
+    expect(doBlock).toContain('lock_not_available');
+    expect(doBlock).toMatch(/END \$\$;$/);
+  });
+
+  it('leaves payload and headers nullable on the table and every partition', async () => {
+    const columns = await schemaTestDb.db.execute<{
+      relation: string;
+      name: string;
+      not_null: boolean;
+    }>(sql`
+      SELECT attrelid::regclass::text AS relation, attname AS name, attnotnull AS not_null
+      FROM pg_attribute
+      WHERE attrelid IN (
+          SELECT 'public.webhook_events_v2'::regclass
+          UNION ALL
+          SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.webhook_events_v2'::regclass
+        )
+        AND attname IN ('payload', 'headers')
+        AND NOT attisdropped
+    `);
+    const parent = columns.rows.filter(column => column.relation === 'webhook_events_v2');
+    expect(parent.map(column => column.name).sort()).toEqual(['headers', 'payload']);
+    expect(columns.rows.filter(column => column.not_null)).toEqual([]);
+  });
+
+  it('takes no lock on a retry and stores NULL bodies', async () => {
+    const rollback = new Error('rollback webhook_events_v2 migration retry');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql.raw(doBlock!));
+
+        const locks = await tx.execute<{ mode: string }>(sql`
+          SELECT mode FROM pg_locks
+          WHERE pid = pg_backend_pid()
+            AND locktype = 'relation'
+            AND relation = 'public.webhook_events_v2'::regclass
+            AND mode = 'AccessExclusiveLock'
+        `);
+        expect(locks.rows).toEqual([]);
+
+        // A partition far from the live ones, so the insert does not depend on provisioning.
+        await tx.execute(sql`
+          CREATE TABLE webhook_events_v2_migration_test PARTITION OF webhook_events_v2
+          FOR VALUES FROM ('2099-01-01 00:00:00+00') TO ('2099-01-02 00:00:00+00')
+        `);
+        const inserted = await tx.execute<{ payload: unknown; headers: unknown }>(sql`
+          INSERT INTO webhook_events_v2
+            (platform, event_type, event_signature, owned_by_organization_id, created_at)
+          VALUES
+            ('github', 'push', ${`sig-${crypto.randomUUID()}`}, ${crypto.randomUUID()}::uuid,
+             '2099-01-01 12:00:00+00')
+          RETURNING payload, headers
+        `);
+        expect(inserted.rows).toEqual([{ payload: null, headers: null }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
 it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
   const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
     SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.microdollar_usage')

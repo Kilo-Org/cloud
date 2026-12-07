@@ -1,9 +1,17 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webhook_event_signatures, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
-import { captureMessage } from '@sentry/nextjs';
+import { after } from 'next/server';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
+import {
+  deleteWebhookEventObjects,
+  putWebhookEventObject,
+  webhookEventObjectKey,
+  webhookEventsBucketName,
+} from '@/lib/r2/webhook-events';
 
 /**
  * Identifies a row of the partitioned `webhook_events_v2`. `createdAt` lets
@@ -11,29 +19,6 @@ import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-
  * passed back exactly as it was written or read.
  */
 export type WebhookEventRef = { id: string; createdAt: string };
-
-/**
- * Unicode NUL (\u0000) is not representable in PostgreSQL text, so a payload or
- * header value that contains one makes the jsonb insert fail with 22P05. Webhook
- * bodies are external JSON, so strip NULs recursively before insert rather than
- * rejecting the whole event. NULs are replaced with the empty string so the rest
- * of the field is preserved.
- */
-function stripNulBytes(value: unknown): unknown {
-  if (typeof value === 'string') return value.replaceAll('\u0000', '');
-  if (Array.isArray(value)) return value.map(stripNulBytes);
-  if (value !== null && typeof value === 'object') {
-    // Object.fromEntries defines own properties, so a '__proto__' key survives
-    // instead of being routed through the inherited setter and dropped.
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [
-        key.replaceAll('\u0000', ''),
-        stripNulBytes(entry),
-      ])
-    );
-  }
-  return value;
-}
 
 /**
  * Whether the pre-partitioning `webhook_events` table already holds this
@@ -80,8 +65,65 @@ export function newWebhookEventRef(): WebhookEventRef {
   return { id: crypto.randomUUID(), createdAt: new Date().toISOString() };
 }
 
+function reportWebhookEventObjectFailure(
+  stage: 'schedule' | 'upload' | 'delete',
+  event: WebhookEventRef,
+  error: unknown
+) {
+  errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, error);
+  captureException(error, {
+    tags: { source: 'webhook_event_object', stage },
+    extra: { eventId: event.id, createdAt: event.createdAt },
+  });
+}
+
+async function webhookEventExists(event: WebhookEventRef): Promise<boolean> {
+  // FOR SHARE waits for a release or user deletion that has deleted the row
+  // but not yet committed, and then skips the row.
+  const [row] = await db
+    .select({ id: webhook_events_v2.id })
+    .from(webhook_events_v2)
+    .where(
+      and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
+    )
+    .for('share');
+  return row !== undefined;
+}
+
 /**
- * Logs a webhook event
+ * Uploads the payload and headers to R2 after the response, so the upload
+ * adds no latency or failure to the webhook. Failures are reported, never
+ * thrown.
+ */
+function scheduleWebhookEventObjectUpload(
+  event: WebhookEventRef,
+  body: { payload: unknown; headers: unknown }
+) {
+  if (!webhookEventsBucketName()) return;
+  try {
+    // Serialized now, so handlers that run before the upload cannot change it.
+    const serialized = JSON.stringify(body);
+    after(async () => {
+      const key = webhookEventObjectKey(event);
+      try {
+        await putWebhookEventObject(key, serialized);
+        // A release or user deletion that removed the row before this upload
+        // finished could not delete the object, so it is deleted here.
+        if (!(await webhookEventExists(event))) {
+          await deleteWebhookEventObjects([key]);
+        }
+      } catch (error) {
+        reportWebhookEventObjectFailure('upload', event, error);
+      }
+    });
+  } catch (error) {
+    reportWebhookEventObjectFailure('schedule', event, error);
+  }
+}
+
+/**
+ * Logs a webhook event. The row holds NULL payload and headers; both are
+ * stored in R2 once the row is committed.
  * Returns isDuplicate=true if the delivery signature was already accepted
  */
 export async function logWebhookEvent(data: {
@@ -95,7 +137,7 @@ export async function logWebhookEvent(data: {
 }): Promise<{ event?: WebhookEventRef; isDuplicate: boolean }> {
   const event = newWebhookEventRef();
 
-  return withWebhookEventPartitions(db, () =>
+  const result = await withWebhookEventPartitions(db, () =>
     db.transaction(async tx => {
       if (await legacyWebhookEventIdForSignature(tx, data.event_signature)) {
         console.log('Duplicate webhook event detected:', data.event_signature);
@@ -114,14 +156,22 @@ export async function logWebhookEvent(data: {
         platform: data.platform,
         event_type: data.event_type,
         event_action: data.event_action,
-        payload: stripNulBytes(data.payload),
-        headers: stripNulBytes(data.headers),
+        payload: null,
+        headers: null,
         event_signature: data.event_signature,
       });
 
       return { event, isDuplicate: false };
     })
   );
+
+  if (result.event) {
+    scheduleWebhookEventObjectUpload(result.event, {
+      payload: data.payload,
+      headers: data.headers,
+    });
+  }
+  return result;
 }
 
 export async function releaseWebhookEvent(
@@ -144,6 +194,22 @@ export async function releaseWebhookEvent(
         and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
       );
   });
+
+  // The upload deletes its object when it finds the row gone, which covers a
+  // release that commits before the upload checks. This covers one that
+  // commits after.
+  if (!webhookEventsBucketName()) return;
+  try {
+    after(async () => {
+      try {
+        await deleteWebhookEventObjects([webhookEventObjectKey(event)]);
+      } catch (error) {
+        reportWebhookEventObjectFailure('delete', event, error);
+      }
+    });
+  } catch (error) {
+    reportWebhookEventObjectFailure('schedule', event, error);
+  }
 }
 
 /**

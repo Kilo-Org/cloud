@@ -6096,8 +6096,11 @@ export const webhook_events_v2 = pgTable(
     platform: text().notNull(),
     event_type: text().notNull(),
     event_action: text(),
-    payload: jsonb().notNull(),
-    headers: jsonb().notNull(),
+    // NULL for GitHub and GitLab, whose payload and headers are stored in R2
+    // (apps/web/src/lib/r2/webhook-events.ts). Bitbucket stores its identity
+    // and observation here, and readers filter on it.
+    payload: jsonb(),
+    headers: jsonb(),
     processed: boolean().notNull().default(false),
     processed_at: timestamp({ withTimezone: true, mode: 'string' }),
     handlers_triggered: text().array().default([]).notNull(),

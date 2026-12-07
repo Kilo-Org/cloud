@@ -51,9 +51,8 @@ function remainingWindows(): Promise<number> {
   return runInDurableObject(
     getDenialStub(env, config),
     (_instance, state) =>
-      state.storage.sql
-        .exec<{ count: number }>('SELECT count(*) AS count FROM denial_window')
-        .one().count
+      state.storage.sql.exec<{ count: number }>('SELECT count(*) AS count FROM denial_window').one()
+        .count
   );
 }
 

@@ -207,12 +207,13 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
   expect(recordAuthEvent).toHaveBeenCalledWith(
     { route: '/api/auth/uts/callback', ip: null },
     kind === 'signed_in'
-      ? { action: 'auth.sign_in', method: 'uts', outcome: 'success' }
+      ? { action: 'auth.sign_in', method: 'uts', outcome: 'success', userId }
       : {
           action: 'auth.sign_in',
           method: 'uts',
           outcome: 'failure',
           failureReason: 'account_blocked',
+          userId,
         }
   );
 });

@@ -68,6 +68,7 @@ export async function publishLegacyBrowserSignIn(
       action: 'auth.sign_in',
       outcome: 'success',
       method,
+      userId: user.id,
     }
   ).catch(() => warnExceptInTest('Could not schedule the Web bridge sign-in audit'));
   if (method !== 'fake-login') {

@@ -201,6 +201,33 @@ describe('recordAuthEvent', () => {
     ]);
   });
 
+  test('persists a successful UTS sign-in that names its user', async () => {
+    await recordAuthEvent(request, {
+      action: 'auth.sign_in',
+      outcome: 'success',
+      method: 'uts',
+      userId: 'user-1',
+    });
+
+    expect(await db.select().from(auth_audit_logs)).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        user_id: 'user-1',
+        method: 'uts',
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        method: 'uts',
+        userId: 'user-1',
+        stored: true,
+        persisted: true,
+      }),
+    ]);
+  });
+
   test('still emits the log line, flagged unpersisted, when the insert fails', async () => {
     // The insert runs in its own transaction, which bounds its statement time.
     const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async () => {

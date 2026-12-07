@@ -186,6 +186,7 @@ export async function POST(request: Request): Promise<Response> {
         action: 'auth.sign_out',
         outcome: 'success',
         method: 'web',
+        userId: auth.user.id,
       }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
       return ended(setCookies);
     }
@@ -303,6 +304,7 @@ export async function POST(request: Request): Promise<Response> {
             outcome: 'failure',
             method: 'uts',
             failureReason: outcome.reason,
+            userId: authority.user_id,
           });
           return settled;
         }
@@ -327,6 +329,7 @@ export async function POST(request: Request): Promise<Response> {
       action: 'auth.sign_out',
       outcome: 'success',
       method: 'uts',
+      userId: authority.user_id,
     }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
     return ended(setCookies);
   } catch {

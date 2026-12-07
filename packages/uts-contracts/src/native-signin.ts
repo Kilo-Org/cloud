@@ -197,7 +197,8 @@ export const UtsNativeTokenResponseSchema = z.strictObject({
  * `email_unverified` (the identity's address is not proved), `account_blocked`,
  * `attestation_required` (the device proof is missing or names a key UTS does not hold: attest a
  * new key over a fresh challenge and retry), `invalid_code` (retry the code, or request a new
- * email), `codes_stopped`,
+ * email), `code_locked` (the code's entries are exhausted: request a new email), `codes_stopped`
+ * (codes are stopped for the address: use the emailed link or the browser sign-in),
  * `invalid_scope`/`invalid_target`/`invalid_request`/`invalid_client`/`invalid_grant` (the request
  * cannot succeed as sent), `method_unavailable` (the method is off in this environment), and
  * `temporarily_unavailable` (retry with `Retry-After`).
@@ -214,6 +215,7 @@ export const UTS_NATIVE_SIGNIN_ERRORS = [
   'account_blocked',
   'method_in_use',
   'invalid_code',
+  'code_locked',
   'codes_stopped',
   'recipient_not_allowed',
   'delivery_failed',

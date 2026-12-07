@@ -525,11 +525,31 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(grants.calls).toEqual([]);
   });
 
-  it('hands any printable base64url-and-dots token to Google, which decides', async () => {
+  it('hands a well-shaped compact JWE to Google, which decides', async () => {
     const decoded: string[] = [];
     const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }), 'refused');
     const { attestation } = await service(store.access, async token => {
       decoded.push(token);
+      return { status: 'invalid_token' };
+    });
+    const token = playIntegrityToken();
+    const response = await call(
+      await exchangeRequest(randomCredential(), {
+        attestation_type: 'play_integrity',
+        attestation: token,
+      }),
+      oauthDeps(fakeGrants().access, { attestation })
+    );
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(decoded).toEqual([token]);
+    expect(store.settles[0].result).toEqual({ kind: 'refused', reason: 'token_invalid' });
+  });
+
+  it('refuses a Play token that is not a compact JWE before any Google call', async () => {
+    const store = recordingStore(() => ({ outcome: 'claimed', storedKey: null }));
+    let decodes = 0;
+    const { attestation } = await service(store.access, async () => {
+      decodes += 1;
       return { status: 'invalid_token' };
     });
     const response = await call(
@@ -539,9 +559,9 @@ describe('token endpoint: kilo-mobile code exchange', () => {
       }),
       oauthDeps(fakeGrants().access, { attestation })
     );
-    expect(await errorOf(response)).toBe('invalid_grant');
-    expect(decoded).toEqual(['abc.def']);
-    expect(store.settles[0].result).toEqual({ kind: 'refused', reason: 'token_invalid' });
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(decodes).toBe(0);
+    expect(store.claims).toEqual([]);
   });
 
   it('answers the original error when verification throws, also when the release fails', async () => {

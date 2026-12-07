@@ -1396,6 +1396,42 @@ describe('email sign-in', () => {
     ).toEqual([{ starts: 1 }]);
   });
 
+  it('answers a capped network before it touches the address, so no limit row or code stop is written', async () => {
+    const cappedEmail = address();
+    const accountId = await accountWithEmail(cappedEmail);
+    // The address's own hour is spent: a start that ran past the cap would stop its codes and
+    // write the notice. The network's cap must answer first and leave every one of these as is.
+    await owner.query(
+      `INSERT INTO uts.email_code_limits (purpose, email_hash, hour_started_at, day_started_at, sent_in_hour)
+       VALUES ('sign_in', $1, now(), now(), 5)`,
+      [keyed('kilo-uts-email', cappedEmail)]
+    );
+    for (let round = 0; round < 30; round += 1) {
+      expect((await sendEmailFrom('192.0.2.10', address())).result.outcome).toBe('stored');
+    }
+    expect((await sendEmailFrom('192.0.2.200', cappedEmail)).result).toEqual({
+      outcome: 'rate_limited',
+    });
+    const limits = await owner.query<{
+      sent_in_hour: number;
+      status: string;
+      stopped: boolean;
+    }>(
+      `SELECT sent_in_hour, status, stopped_until IS NOT NULL AS stopped
+       FROM uts.email_code_limits WHERE purpose = 'sign_in' AND email_hash = $1`,
+      [keyed('kilo-uts-email', cappedEmail)]
+    );
+    expect(limits.rows).toEqual([{ sent_in_hour: 5, status: 'open', stopped: false }]);
+    const notices = await owner.query('SELECT 1 FROM uts.notices WHERE account_id = $1', [
+      accountId,
+    ]);
+    expect(notices.rowCount).toBe(0);
+    const codes = await owner.query('SELECT 1 FROM uts.email_codes WHERE email = $1', [
+      cappedEmail,
+    ]);
+    expect(codes.rowCount).toBe(0);
+  });
+
   it('stops codes after 20 wrong entries in a day', async () => {
     const email = address();
     for (let round = 0; round < 4; round += 1) {

@@ -35,7 +35,7 @@ import type {
 import type { SignInMailer } from '../../src/signin/email/mailer';
 import type { SignInMethods } from '../../src/signin/flows';
 import { sha256 } from '../../src/token/credentials';
-import { exemptOnlyStore, fakeGrants, testScopes } from '../runtime/oauth-support';
+import { exemptOnlyStore, fakeGrants, storeFailure, testScopes } from '../runtime/oauth-support';
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
@@ -197,7 +197,10 @@ type KeyCall =
   | { method: 'advanceAppAttestKey'; keyId: Uint8Array; signCount: number };
 
 /** An attestation store that records the key statements and reads the key it is given. */
-function keyStore(stored: AppAttestKey | null = null): {
+function keyStore(
+  stored: AppAttestKey | null = null,
+  failure?: Error
+): {
   access: AttestationAccess;
   calls: KeyCall[];
 } {
@@ -218,10 +221,12 @@ function keyStore(stored: AppAttestKey | null = null): {
     },
     registerAppAttestKey: async input => {
       calls.push({ method: 'registerAppAttestKey', ...input });
+      if (failure !== undefined) throw failure;
       return 'registered';
     },
     advanceAppAttestKey: async input => {
       calls.push({ method: 'advanceAppAttestKey', ...input });
+      if (failure !== undefined) throw failure;
       return true;
     },
   };
@@ -251,9 +256,14 @@ function emailStartDeps(options: {
   attestation: AttestationService;
   startEmail?: (input: StartEmailInput) => Promise<StartEmailResult>;
   mailer?: SignInMailer;
+  /** The network's start count; true unless the test caps the network or fails the statement. */
+  countNetworkStart?: () => Promise<boolean>;
 }) {
   const challenges = emailChallengeStore();
-  const signIn = fakeSignIn(challenges);
+  const signIn = fakeSignIn({
+    ...challenges,
+    countEmailNetworkStart: options.countNetworkStart ?? (async () => true),
+  });
   const provider = fakeProviderStore({
     startEmail:
       options.startEmail ??
@@ -491,10 +501,15 @@ describe('native email sign-in', () => {
     expect(message.code).toMatch(/^\d{6}$/);
   });
 
-  it('answers a capped network as 429 with the hour to wait', async () => {
-    const { deps } = emailStartDeps({
+  it('answers a capped network as 429 before the proof or any mail', async () => {
+    const sent: unknown[] = [];
+    const { deps, signIn, provider } = emailStartDeps({
       attestation: { kind: 'unattested_development', store: exemptOnlyStore },
-      startEmail: async () => ({ outcome: 'rate_limited' }),
+      countNetworkStart: async () => false,
+      mailer: async message => {
+        sent.push(message);
+        return 'sent';
+      },
     });
     const challenge = await issueEmailChallenge(deps);
     const response = await handleNativeSignInRequest(
@@ -505,6 +520,27 @@ describe('native email sign-in', () => {
     if (response === null) throw new Error('no native email start handler');
     expect(response.status).toBe(429);
     expect(response.headers.get('Retry-After')).toBe('3600');
+    expect(signIn.calls.map(call => call.method)).toContain('countEmailNetworkStart');
+    expect(sent).toHaveLength(0);
+    expect(provider.calls).toHaveLength(0);
+  });
+
+  it('answers a retryable 503 when the network count cannot be stored', async () => {
+    const { deps } = emailStartDeps({
+      attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+      countNetworkStart: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const challenge = await issueEmailChallenge(deps);
+    const response = await handleNativeSignInRequest(
+      jsonRequest(UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge)),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    if (response === null) throw new Error('no native email start handler');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).not.toBeNull();
   });
 });
 
@@ -680,6 +716,49 @@ describe('native email start attestation', () => {
       emailStartBody(live, { type: 'play_integrity', proof: token })
     );
     expect(result.status).toBe(200);
+  });
+
+  it('refuses a Play token that is not a compact JWE before any decode', async () => {
+    let decodes = 0;
+    const store = keyStore();
+    const service = await verifiedAttestation(store.access, async () => {
+      decodes += 1;
+      throw new Error('unexpected decode');
+    });
+    const { deps, provider } = emailStartDeps({ attestation: service.attestation });
+    const challenge = await issueEmailChallenge(deps);
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, { type: 'play_integrity', proof: 'not-a-jwe' })
+    );
+    expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(decodes).toBe(0);
+    expect(provider.calls).toHaveLength(0);
+  });
+
+  it('answers a retryable 503 when the key statement cannot be stored', async () => {
+    const store = keyStore(null, storeFailure('retryable'));
+    const service = await verifiedAttestation(store.access, unexpectedDecode);
+    const { deps, provider } = emailStartDeps({ attestation: service.attestation });
+    const challenge = await issueEmailChallenge(deps);
+    const device = await standInAppAttestDevice(service.ca, APP_ID);
+    const response = await handleNativeSignInRequest(
+      jsonRequest(
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(challenge, {
+          type: 'app_attest_key',
+          proof: await device.attest((await emailProofTarget(challenge.challenge)).clientDataHash),
+          key_id: device.keyId,
+        })
+      ),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    if (response === null) throw new Error('no native email start handler');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).not.toBeNull();
+    expect(provider.calls).toHaveLength(0);
   });
 
   it('refuses a proof bound to another domain, so a code proof can never start an email', async () => {
@@ -898,6 +977,27 @@ describe('native sign-in token', () => {
       body: { error: 'invalid_code', entries_left: 3 },
     });
     expect(grants.calls).toHaveLength(0);
+  });
+
+  it('names an exhausted code and stopped codes apart', async () => {
+    const cases = [
+      { stored: { outcome: 'code_locked', returnTo: '/signin/done' }, error: 'code_locked' },
+      { stored: { outcome: 'codes_stopped' }, error: 'codes_stopped' },
+    ] as const;
+    for (const { stored, error } of cases) {
+      const provider = fakeProviderStore({ verifyEmailCode: async () => stored });
+      const result = await call(
+        nativeDeps({
+          grants: fakeGrants(),
+          providerStore: provider.store,
+          email: EMAIL_METHOD,
+          config: EMAIL_CONFIG,
+        }),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
+      );
+      expect(result).toMatchObject({ status: 403, body: { error, entries_left: 0 } });
+    }
   });
 
   it('asks for the web sign-up when no account holds the identity', async () => {

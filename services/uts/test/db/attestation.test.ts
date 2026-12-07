@@ -498,6 +498,38 @@ describe('an attested code', () => {
   });
 });
 
+describe('the App Attest key statements of a native email start', () => {
+  it('registers a key, advances its counter under the app login and lets the trigger stamp the use', async () => {
+    const { keyId, point } = appAttestKey();
+    expect(await attestations.registerAppAttestKey({ keyId, publicKey: point })).toBe('registered');
+    const enrolled = await attestations.appAttestKey(keyId);
+    expect(enrolled?.signCount).toBe(0);
+    expect(Buffer.from(enrolled?.publicKey ?? new Uint8Array())).toEqual(point);
+    // The counter advance is the only write the app login makes: migration 0030 revoked
+    // `last_used_at` and stamps it from the counter's own trigger.
+    await owner.query(
+      `UPDATE uts.app_attest_keys SET last_used_at = now() - interval '2 days' WHERE key_id = $1`,
+      [keyId]
+    );
+    expect(await attestations.advanceAppAttestKey({ keyId, signCount: 1 })).toBe(true);
+    expect((await attestations.appAttestKey(keyId))?.signCount).toBe(1);
+    const stamped = await owner.query<{ fresh: boolean }>(
+      `SELECT last_used_at > now() - interval '1 minute' AS fresh
+       FROM uts.app_attest_keys WHERE key_id = $1`,
+      [keyId]
+    );
+    expect(stamped.rows).toEqual([{ fresh: true }]);
+    // A counter that did not increase changes nothing, and the app login cannot write the time.
+    expect(await attestations.advanceAppAttestKey({ keyId, signCount: 1 })).toBe(false);
+    expect(await attestations.advanceAppAttestKey({ keyId, signCount: 0 })).toBe(false);
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.app_attest_keys SET last_used_at = now() WHERE key_id = $1', [keyId])
+      )
+    ).toBe('42501');
+  });
+});
+
 describe('maintain_attestation_rows', () => {
   it('deletes App Attest keys 400 days past their last use and keeps the others', async () => {
     const stale = appAttestKey();

@@ -12,6 +12,7 @@ import { IdleAuth } from '@/components/login/idle-auth';
 import {
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  ssoSignInHint,
 } from '@/components/login-screen-state';
 import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
@@ -21,7 +22,6 @@ import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
-import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
 import {
@@ -42,17 +42,6 @@ import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
 type SignInPhase = 'idle' | 'starting' | 'failed';
-
-/**
- * The SSO hint for a recovery address: its lower-cased domain, when the address has one. The
- * issuer only pre-fills the company form; it still verifies the domain's connection.
- */
-function ssoSignInHint(email: string | undefined): MobileBrowserSignInHint {
-  const address = email?.trim().toLowerCase() ?? '';
-  const at = address.lastIndexOf('@');
-  const domain = at > 0 ? address.slice(at + 1) : '';
-  return domain === '' ? { kind: 'sso' } : { kind: 'sso', domain };
-}
 
 export function LoginScreen() {
   const { isLoading, sessionEnded, signInWithUts, utsUserId } = useAuth();

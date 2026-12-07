@@ -102,6 +102,7 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   account_blocked: 403,
   method_in_use: 409,
   invalid_code: 400,
+  code_locked: 403,
   codes_stopped: 403,
   recipient_not_allowed: 403,
   delivery_failed: 502,
@@ -633,22 +634,36 @@ export async function handleNativeEmailStart(
     if (!consumed) {
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     }
-    if (attestation.kind === 'verified' && proof !== undefined) {
-      const verdict = await attestEmailStart({
-        attestation: proof,
-        challenge: read.challenge,
-        deps: attestation.gate,
-      });
-      if (verdict === 'retryable') return retryLater();
-      if (verdict === 'attestation_required') {
-        return refusal(
-          'attestation_required',
-          'attest a new App Attest key over a fresh challenge and retry'
-        );
+    // The network's durable 30 starts an hour are counted before the device proof and before mail:
+    // a capped network spends no Play Integrity decode and no message, and the start below passes
+    // `networkAlreadyCounted` so a request that passes counts once. A store failure here is
+    // retryable and left the proof unverified.
+    try {
+      const counted = await deps.signIn(store => store.countEmailNetworkStart(network.clientIp));
+      if (!counted) {
+        return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '3600' });
       }
-      if (verdict === 'refused') {
-        return refusal('invalid_grant', 'the device attestation was refused');
+      if (attestation.kind === 'verified' && proof !== undefined) {
+        const verdict = await attestEmailStart({
+          attestation: proof,
+          challenge: read.challenge,
+          deps: attestation.gate,
+        });
+        if (verdict === 'retryable') return retryLater();
+        if (verdict === 'attestation_required') {
+          return refusal(
+            'attestation_required',
+            'attest a new App Attest key over a fresh challenge and retry'
+          );
+        }
+        if (verdict === 'refused') {
+          return refusal('invalid_grant', 'the device attestation was refused');
+        }
       }
+    } catch (error) {
+      return classifyFailure(error, 'native_email_attestation') === 'retryable'
+        ? retryLater()
+        : refusal('temporarily_unavailable', 'the device attestation could not be verified');
     }
     const linkToken = randomCredential();
     const linkHash = await sha256(linkToken);
@@ -667,6 +682,7 @@ export async function handleNativeEmailStart(
           binderHash: await sha256(binder),
           returnTo: UTS_SIGNED_IN_PATH,
           clientIp: network.clientIp,
+          networkAlreadyCounted: true,
         })
       );
     } catch (error) {
@@ -825,10 +841,17 @@ async function settleIdentity(
           entries_left: verified.entriesLeft,
         });
       }
-      if (verified.outcome === 'code_locked' || verified.outcome === 'codes_stopped') {
-        return refusal('codes_stopped', 'the code is exhausted; request a new email', {
+      if (verified.outcome === 'code_locked') {
+        return refusal('code_locked', 'the code is exhausted; request a new email', {
           entries_left: 0,
         });
+      }
+      if (verified.outcome === 'codes_stopped') {
+        return refusal(
+          'codes_stopped',
+          'codes are stopped for this address; use the emailed link or the browser sign-in',
+          { entries_left: 0 }
+        );
       }
       if (verified.outcome === 'network_limited') {
         return refusal('rate_limited', 'too many wrong codes', {}, { 'Retry-After': '3600' });

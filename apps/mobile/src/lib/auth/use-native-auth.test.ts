@@ -697,7 +697,7 @@ describe('useNativeAuth email code', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('refuses a rejected code with the code copy', async () => {
+  it('refuses a rejected code with the code copy and its options control', async () => {
     mockCompleteSignIn.mockRejectedValue(new MobileUtsError('invalid_code'));
     const resultRef = await mountNativeAuth();
     let result: EmailCodeVerifyResult | undefined = undefined;
@@ -705,12 +705,16 @@ describe('useNativeAuth email code', () => {
       result = await mounted(resultRef).verifyEmailCode('person@example.com', '000000');
     });
 
-    expect(result).toEqual({ ok: false, message: i18n.t('authErrors.invalidCode') });
+    expect(result).toEqual({
+      ok: false,
+      message: i18n.t('authErrors.invalidCode'),
+      recovery: 'options',
+    });
     expect(authMock.signInWithUtsSession).not.toHaveBeenCalled();
   });
 
   it('names a fresh code when the code is exhausted', async () => {
-    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('codes_stopped'));
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('code_locked'));
     const resultRef = await mountNativeAuth();
     let result: EmailCodeVerifyResult | undefined = undefined;
     await act(async () => {
@@ -718,6 +722,22 @@ describe('useNativeAuth email code', () => {
     });
 
     expect(result).toEqual({ ok: false, message: i18n.t('authErrors.tooManyAttempts') });
+  });
+
+  it('offers the browser sign-in when codes are stopped for the address', async () => {
+    mockCompleteSignIn.mockRejectedValue(new MobileUtsError('codes_stopped'));
+    const resultRef = await mountNativeAuth();
+    let result: EmailCodeVerifyResult | undefined = undefined;
+    await act(async () => {
+      result = await mounted(resultRef).verifyEmailCode('person@example.com', '000000');
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      message: i18n.t('authErrors.signupStepUp'),
+      recovery: 'options',
+      deadEnd: true,
+    });
   });
 
   it('asks the person to wait when the code route rate-limits', async () => {

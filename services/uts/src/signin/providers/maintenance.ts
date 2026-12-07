@@ -67,9 +67,11 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
       )
     );
   const t = networkEmailSignInStarts;
-  const starts = await tx
-    .delete(t)
-    .where(
+  const starts = await tx.delete(t).where(
+    and(
+      // Rechecked on the row itself: a concurrent sign-in may roll the window over between the
+      // subquery and the lock, and a live window must survive.
+      lte(t.windowStartedAt, hourAgo),
       inArray(
         t.clientNetwork,
         tx
@@ -78,7 +80,8 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
           .where(lte(t.windowStartedAt, hourAgo))
           .limit(batch)
       )
-    );
+    )
+  );
   const s = signInPendingSignups;
   const pending = await tx
     .delete(s)

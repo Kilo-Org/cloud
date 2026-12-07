@@ -83,12 +83,14 @@ export function mapError(errorCode: string | undefined): string {
 
 /**
  * The native sign-in endpoints' refusal codes to catalog keys. They are lowercase OAuth-style
- * codes, unlike the page routes' uppercase ones; the code step reads them so a wrong or exhausted
- * code, a rate limit and a blocked account name their next step instead of the generic refusal.
+ * codes, unlike the page routes' uppercase ones; the code step reads them so a wrong code, an
+ * exhausted code (`code_locked`, a new code arrives), a rate limit and a blocked account name
+ * their next step instead of the generic refusal. `codes_stopped` (codes stopped for the whole
+ * address, so no new code arrives) reads as the browser sign-in in `use-native-auth`.
  */
 const NATIVE_REFUSAL_KEYS = {
   invalid_code: 'authErrors.invalidCode',
-  codes_stopped: 'authErrors.tooManyAttempts',
+  code_locked: 'authErrors.tooManyAttempts',
   rate_limited: 'authErrors.tooManySignInAttempts',
   account_blocked: 'authErrors.blocked',
 } satisfies Record<string, AuthErrorMessageKey>;

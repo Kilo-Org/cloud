@@ -338,12 +338,15 @@ describe('IdleAuth email sign-in', () => {
     });
 
     expect(codeStep(renderer.root).props.error).toBe(i18n.t('authErrors.invalidCode'));
-    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
+    // The copy names the resend and the other sign-in methods, so both controls render.
+    expect(codeStep(renderer.root).props.recovery).toBe('options');
 
     act(() => {
       (codeStep(renderer.root).props.onCodeChange as () => void)();
     });
+    // A wrong code is not a dead end: editing it retires the refusal and its control.
     expect(codeStep(renderer.root).props.error).toBeUndefined();
+    expect(codeStep(renderer.root).props.recovery).toBeUndefined();
     act(() => {
       renderer.unmount();
     });

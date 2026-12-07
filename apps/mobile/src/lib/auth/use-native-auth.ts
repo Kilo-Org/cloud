@@ -41,14 +41,19 @@ export function abortPendingNativeSignIn(): void {
 export type BusyAction = 'apple' | 'google' | 'passkey' | 'otp-send' | 'otp-verify' | undefined;
 
 /**
- * An inline refusal on the code step. `recovery: 'options'` marks a refusal no further code can
- * clear, so the step offers the other sign-in methods its message names.
+ * An inline refusal on the code step. `recovery: 'options'` marks a refusal whose copy names the
+ * other sign-in methods, so the step offers that control beside the message.
  */
 export type EmailCodeRefusal = {
   ok: false;
   message: string;
-  /** A refusal no further code can clear, so the step offers the other sign-in methods. */
+  /** The copy names the other sign-in methods, so the step offers that control. */
   recovery?: 'options';
+  /**
+   * Nothing a new code can do clears this refusal (an address the OTP route silently refused, or
+   * codes stopped for it), so it outlives an edit and a resend. A wrong code clears on an edit.
+   */
+  deadEnd?: true;
 };
 
 /** Outcome of an email-code verification attempt: a token, or an inline refusal. */
@@ -372,9 +377,25 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
             ok: false,
             message: signupStepUpMessage(undefined, { apple: false, google: false }, 'code'),
             recovery: 'options',
+            deadEnd: true,
           };
         }
-        return { ok: false, message: refusalMessage(error) };
+        if (error instanceof MobileUtsError && error.code === 'codes_stopped') {
+          // Codes are stopped for the address: no new code arrives, so the emailed link or the
+          // browser sign-in is the way on, exactly as the start reports the same stop.
+          return {
+            ok: false,
+            message: i18n.t('authErrors.signupStepUp'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
+        const refusal = { ok: false as const, message: refusalMessage(error) };
+        // `authErrors.invalidCode` names the resend and the other sign-in methods, so the step
+        // offers the methods control that copy promises.
+        return error instanceof MobileUtsError && error.code === 'invalid_code'
+          ? { ...refusal, recovery: 'options' }
+          : refusal;
       } finally {
         if (activeNativeController === controller) {
           activeNativeController = undefined;

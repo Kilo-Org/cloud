@@ -149,6 +149,11 @@ export type StartEmailInput = {
   returnTo: string;
   /** The connecting address; its network may start at most 30 emails an hour. */
   clientIp: string | null;
+  /**
+   * The caller already counted this start's network (the native endpoint counts it before the
+   * device proof), so the start counts nothing again.
+   */
+  networkAlreadyCounted?: boolean;
 };
 
 /**

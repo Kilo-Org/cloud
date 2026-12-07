@@ -40,6 +40,14 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     input.binderHash,
     input.returnTo
   );
+  // The native start sends mail with no Turnstile, so its network's durable 30 starts an hour are
+  // counted before anything else (migration `network_email_sign_in_starts`): a capped network
+  // writes no limit row, stops no codes and mails nothing. The native endpoint counts the start
+  // before the device proof and answers a capped network itself, so it passes
+  // `networkAlreadyCounted` and this start counts nothing a second time.
+  if (input.networkAlreadyCounted !== true && !(await countEmailNetworkStart(tx, input.clientIp))) {
+    return { outcome: 'rate_limited' };
+  }
   if (await ssoRequired(tx, input.email)) return { outcome: 'sso_required' };
 
   const hash = bytes(input.emailHash);
@@ -87,10 +95,6 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     if (holder) await writeCodeStopNotice(tx, input.environment, holder.id, 'code_cap');
   }
   if (capped) return { outcome: 'send_limited' };
-  // The native start sends mail with no Turnstile, so its network's durable 30 starts an hour are
-  // counted before the email row and never reset by a retry (migration
-  // `network_email_sign_in_starts`).
-  if (!(await countEmailNetworkStart(tx, input.clientIp))) return { outcome: 'rate_limited' };
 
   await exhaustSignInCodes(tx, hash);
   const c = emailCodes;

@@ -442,7 +442,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         }),
       };
     }
-    if (session === null || !sessionIsFresh || !reuse) {
+    // A mobile app that named the company SSO form shows it first, even over a live session: the
+    // app's own sheet asked for that identity, so reusing the session would sign in another. The
+    // form's return target drops the hint, so a completed SSO reaches the confirm page once.
+    const ssoFormHint =
+      request.method === 'GET' && !explicitChoice && hint?.kind === 'sso' ? hint : null;
+    if (
+      session === null ||
+      !sessionIsFresh ||
+      !reuse ||
+      (ssoFormHint !== null && pending.client.kind === 'first_party')
+    ) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
         // A provider, SSO or email sign-in returns to this authorization request.
         const requested = `${url.pathname}${url.search}`;
@@ -451,10 +461,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
         if (response !== null) return { status: 'interaction', response };
       }
-      // The ordinary page's own return target is this request without the connection hint or the
-      // explicit choice, so completing a sign-in lands on a request that can be approved.
+      // The ordinary page's own return target is this request without the connection hint, the
+      // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
+      // that can be approved.
       url.searchParams.delete('connection_id');
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
+      url.searchParams.delete('sso');
+      url.searchParams.delete('domain');
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested) return tooLongSignInRequest();

@@ -29,7 +29,7 @@ export type UtsDeviceAttestation = {
  * the app: the code exchange's attestation and the native email start's. Null in the unattested
  * loopback build, where the issuer accepts the request without one.
  */
-export async function buildUtsAttestation(
+async function buildUtsAttestation(
   challengeInput: string,
   replaceAppleKey = false
 ): Promise<UtsDeviceAttestation | null> {

@@ -189,7 +189,11 @@ export async function registerAppAttestKey(
   return inserted.rowCount === 0 ? 'key_known' : 'registered';
 }
 
-/** Advances one key's sign counter; false when the presented counter did not increase. */
+/**
+ * Advances one key's sign counter; false when the presented counter did not increase. The
+ * `app_attest_key_counter_stamp` trigger stamps `last_used_at` (migration 0030 revoked its write
+ * from the app login).
+ */
 export async function advanceAppAttestKey(
   tx: UtsDb,
   input: { keyId: Uint8Array; signCount: number }
@@ -198,7 +202,7 @@ export async function advanceAppAttestKey(
   const count = String(input.signCount);
   const advanced = await tx
     .update(key)
-    .set({ signCount: count, lastUsedAt: now })
+    .set({ signCount: count })
     .where(and(eq(key.keyId, bytes(input.keyId)), lt(key.signCount, count)))
     .returning({ keyId: key.keyId });
   return advanced.length !== 0;

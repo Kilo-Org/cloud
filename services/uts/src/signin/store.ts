@@ -17,6 +17,7 @@ import {
   recordPasskeyFailure,
   registerPasskey,
 } from './passkey/store';
+import { countEmailNetworkStart } from './rate-store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
@@ -260,6 +261,13 @@ export type SignInStore = {
   }): Promise<void>;
   /** Consumes that challenge once; false when it is unknown, used or expired. */
   consumeEmailChallenge(input: { stateHash: Uint8Array; binderHash: Uint8Array }): Promise<boolean>;
+  /**
+   * Counts one native email start of `clientIp`'s network; false when the network used its 30
+   * starts of the hour already (migration `network_email_sign_in_starts`). The native endpoint
+   * counts before the device proof, so a capped network spends no Play Integrity decode and no
+   * message.
+   */
+  countEmailNetworkStart(clientIp: string | null): Promise<boolean>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
   completeStepUp(input: StepUpInput): Promise<StepUpResult>;
@@ -320,6 +328,7 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
     createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
     createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
     consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
+    countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
     completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),

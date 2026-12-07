@@ -1704,6 +1704,29 @@ describe('mobile browser hand-off hints', () => {
     expect(await result.response.text()).toContain('id="confirm-app"');
   });
 
+  it('shows the company SSO form over a live session, returning without the hint', async () => {
+    const live = session(0);
+    const handoff = signInHandoff(
+      { ...fakeSignIn({ readSession: async () => live }).deps, methods: methodsWith(false, true) },
+      null
+    );
+    const result = await handoff(
+      withCookie(mobileUrl({ sso: 'true', domain: 'acme.com' })),
+      mobilePending({ kind: 'sso', domain: 'acme.com' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    // The app asked for the company account, so the form comes before the session's confirm page.
+    expect(html).toContain('Continue with your company account at acme.com.');
+    expect(html).not.toContain('id="confirm-app"');
+    const returnTo = /<input type="hidden" name="return_to" value="([^"]+)"/.exec(html)?.[1];
+    if (returnTo === undefined) throw new Error('no return target');
+    const returned = new URL(returnTo.replaceAll('&amp;', '&'), ORIGIN);
+    expect(returned.searchParams.has('sso')).toBe(false);
+    expect(returned.searchParams.has('domain')).toBe(false);
+  });
+
   it('keeps the ordinary page when the named provider is not served', async () => {
     const handoff = signInHandoff(
       { ...fakeSignIn().deps, methods: methodsWith(false, false) },

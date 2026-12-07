@@ -12,6 +12,7 @@ import type { UtsConfig } from '../env';
 import type { UtsSecrets } from '../secrets';
 import { oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
+import { emailStartPlayDecodeAllowed } from '../signin/limits';
 import { verifyAssertion, verifyKeyAttestation } from './app-attest';
 import {
   ATTEST_VAR_NAMES,
@@ -137,10 +138,13 @@ type Proof =
 
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 /**
- * A Play Integrity token is opaque to UTS: printable base64url characters, dots and padding,
- * within the size limit; `decodeIntegrityToken` decides whether it is one.
+ * A Play Integrity token is a compact JWE: five base64url segments (`header.key.iv.ciphertext.tag`).
+ * Google's `decodeIntegrityToken` decides whether the ciphertext is genuine, but the shape is
+ * checked here so an arbitrary string never spends a decode of the shared Play Integrity quota.
  */
-const INTEGRITY_TOKEN = /^[A-Za-z0-9_.=-]+$/;
+const INTEGRITY_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){4}$/;
+/** The shortest token the shape check admits: five segments, each with at least one character. */
+const INTEGRITY_TOKEN_MIN_CHARS = 40;
 const KEY_ID_BYTES = 32;
 
 function malformed(): Response {
@@ -152,7 +156,13 @@ function proofOf(type: unknown, value: string, keyId: string | null): Proof | nu
   const kind = UtsAttestationTypeSchema.safeParse(type);
   if (!kind.success || value.length === 0 || value.length > UTS_MAX_ATTESTATION_CHARS) return null;
   if (kind.data === 'play_integrity') {
-    if (keyId !== null || !INTEGRITY_TOKEN.test(value)) return null;
+    if (
+      keyId !== null ||
+      value.length < INTEGRITY_TOKEN_MIN_CHARS ||
+      !INTEGRITY_TOKEN.test(value)
+    ) {
+      return null;
+    }
     return { type: 'play_integrity', token: value };
   }
   if (keyId === null || !BASE64.test(keyId) || !BASE64.test(value)) return null;
@@ -440,6 +450,12 @@ export async function attestEmailStart(input: {
   }
   const target = await challengeOf(emailStartAttestationChallengeInput(input.challenge));
   if (proof.type === 'play_integrity') {
+    // The unauthenticated start's decodes are budgeted per isolate, so its traffic cannot spend
+    // the Google quota the code exchange's own decodes need.
+    if (!emailStartPlayDecodeAllowed(deps.now())) {
+      logEmailStartRefusal(proof.type, 'decode_budget');
+      return 'retryable';
+    }
     const verdict = await verifyProof(proof, null, target, deps);
     if (verdict.kind === 'released') return 'retryable';
     if (verdict.kind !== 'play_integrity') {

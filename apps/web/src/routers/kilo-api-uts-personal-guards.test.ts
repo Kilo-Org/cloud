@@ -171,6 +171,7 @@ describe('UTS personal-only Agent history guards', () => {
 
     const uts = await createUtsBearerCallerForUser(user.id, {
       headers: await personalBearer(user.id, KILO_MOBILE_CLIENT_ID),
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
     });
     const memberList = await uts.activeSessions.list({ organizationId: organization.id });
     expect(memberList.sessions.map(session => session.id)).toEqual([ORG_ID]);
@@ -193,7 +194,10 @@ describe('UTS personal-only Agent history guards', () => {
 
   it('refuses an organization roster to an extension personal token', async () => {
     const extensionToken = await personalBearer(user.id, KILO_EXTENSION_CLIENT_ID);
-    const uts = await createUtsBearerCallerForUser(user.id, { headers: extensionToken });
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      headers: extensionToken,
+      userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+    });
     fetchSpy = jest.spyOn(global, 'fetch');
 
     await expect(
@@ -211,6 +215,7 @@ describe('UTS personal-only Agent history guards', () => {
 
     const uts = await createUtsBearerCallerForUser(user.id, {
       headers: await personalBearer(user.id, KILO_MOBILE_CLIENT_ID),
+      userBearerClientId: KILO_MOBILE_CLIENT_ID,
     });
     fetchSpy = jest.spyOn(global, 'fetch');
 

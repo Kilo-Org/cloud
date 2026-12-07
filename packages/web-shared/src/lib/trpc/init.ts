@@ -162,6 +162,11 @@ export type TRPCContext = {
    */
   userBearerSid?: string;
   /**
+   * The verified UTS user bearer's OAuth `client_id`: the same token the gate verified. Set only
+   * with `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerClientId?: string;
+  /**
    * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
    * route's own organization. Absent for a personal UTS token and every legacy credential.
    */
@@ -412,6 +417,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     orgPendingInteractionsGrant,
     organizationId,
     userBearerSid,
+    userBearerClientId,
     utsGrant,
     authFailedResponse,
     utsRefusal,
@@ -471,6 +477,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(userBearerSid !== undefined && { userBearerSid }),
+    ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&
       opts?.uts &&

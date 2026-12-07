@@ -12,7 +12,6 @@ import {
   untilAborted,
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -340,16 +339,6 @@ function accessTokenClaims(token: string) {
   }
 }
 
-/**
- * The `client_id` of the UTS bearer that authenticated this request. Only a native UTS
- * bearer sets `userBearerFamily`, and it was verified from this same `Authorization` header,
- * so re-reading that token's claims here reads verified values rather than trusting them.
- */
-function personalBearerClientId(ctx: { headersList?: Headers }): string | undefined {
-  const token = extractBearerToken(ctx.headersList?.get('authorization'));
-  return token === null ? undefined : accessTokenClaims(token)?.client_id;
-}
-
 type SessionIngestBrowserContext = {
   user: { id: string };
   headersList?: Headers;
@@ -607,7 +596,7 @@ export const activeSessionsRouter = createTRPCRouter({
         if (typeof requestedOrganizationId === 'string') {
           // Only the mobile app's personal token may widen its read to a member
           // organization's roster: the extension and CLI read personal only.
-          if (personalBearerClientId(ctx) !== KILO_MOBILE_CLIENT_ID) {
+          if (ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
           await ensureMemberOrganizationAccess(ctx.user, requestedOrganizationId);

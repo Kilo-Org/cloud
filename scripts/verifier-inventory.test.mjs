@@ -552,6 +552,14 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['audience: UTS_ACCOUNT_AUDIENCE', 'issuer: config.endpoints.issuer'],
   },
+  'services/uts/src/pat/format.ts': {
+    reason:
+      'UTS, the issuer (design section 5.3): creates and parses the PATs and organization bot keys UTS itself mints, through the shared @kilocode/verify format helpers; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "import { createBotKeyString, createPatString, parseBotKey, parsePat } from '@kilocode/verify';",
+    ],
+  },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',

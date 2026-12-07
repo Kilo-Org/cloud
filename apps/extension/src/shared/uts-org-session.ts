@@ -15,6 +15,7 @@ import {
   listOrgSessions,
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
+  orgRecordKey,
   readOrgSession,
   retiringRecordKey,
   utsOrgSessionStore,
@@ -368,20 +369,24 @@ export async function retireUtsOrgSessions(
   await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
     const records = await listOrgSessions(target.environment, accountId);
     await Promise.all(
-      records.map(async ({ record }) => {
-        if (record.kind !== 'active') {
+      records.map(async ({ key, record }) => {
+        // An unreadable-key record is presented as revoking, but while it still sits at its
+        // primary key it occupies the live slot and must move out of it like an active grant.
+        if (record.kind !== 'active' && key !== orgRecordKey(accountId, record.organizationId)) {
           return;
         }
         await moveOrgSessionToRetiring(
           target.environment,
           { accountId, organizationId: record.organizationId },
-          {
-            accountId,
-            grantId: record.account.grantId,
-            kind: 'revoking',
-            organizationId: record.organizationId,
-            refreshToken: record.refreshToken,
-          }
+          record.kind === 'active'
+            ? {
+                accountId,
+                grantId: record.account.grantId,
+                kind: 'revoking',
+                organizationId: record.organizationId,
+                refreshToken: record.refreshToken,
+              }
+            : record
         );
       })
     );

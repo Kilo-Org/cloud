@@ -905,6 +905,7 @@ type GetAuthResponse =
       userBearerFamily?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
+      userBearerClientId?: undefined;
       utsGrant?: undefined;
     }
   | {
@@ -960,6 +961,8 @@ type GetAuthResponse =
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
+      /** That bearer's verified OAuth `client_id`, when it carries one. */
+      userBearerClientId?: string;
       /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
       utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
     };
@@ -1780,6 +1783,7 @@ async function resolveKiloApiBearer(
     userBearerFamily: 'uts',
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
+    ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
     ...(typeof claims.sid === 'string' && {
       utsGrant: {
         sid: claims.sid,

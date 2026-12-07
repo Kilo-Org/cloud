@@ -1,7 +1,8 @@
 // Runs .github/actions/vercel-oidc-token/vercel-oidc-token.sh with a stand-in `curl` command. The
-// stand-in answers the GitHub OIDC request and the Vercel exchange from files, records its argv and
-// its stdin config, and copies the content of any `name@file` request field to a separate log so a
-// test can prove the subject token never reaches argv.
+// stand-in answers the GitHub OIDC request and the Vercel exchange from files, records its argv,
+// the header file and the content of any `name@file` request field, so a test can prove neither
+// token reaches argv. `raw` writes bytes verbatim, which lets a test answer with a body no JSON
+// parser accepts.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,8 +13,10 @@ import test from 'node:test';
 const actionPath = new URL('../.github/actions/vercel-oidc-token/', import.meta.url).pathname;
 // A JWT-shaped stand-in: three base64url segments.
 const OIDC_TOKEN = ['stand-in-header', 'stand-in-payload', 'stand-in-signature'].join('.');
-const ACCESS_TOKEN = 'vercel-access-token-0123456789';
+const ACCESS_TOKEN = 'vca_vercel-access-token-0123456789';
 const POLICY_ID = 'pol_3fbd6516-2427-4c5e-ba46-e43664562c71';
+// A value that must never be printed, whatever the response shape.
+const MARKER = 'response-body-marker-0123456789';
 
 const STUB_CURL = `#!/usr/bin/env bash
 dir="$STUB_DIR"
@@ -23,6 +26,12 @@ args=("$@")
 for ((i = 0; i < \${#args[@]}; i++)); do
   case \${args[i]} in
     --output) output=\${args[i + 1]} ;;
+    -H)
+      header=\${args[i + 1]}
+      case $header in
+        @*) cat "\${header#@}" >"$dir/headers.log" ;;
+      esac
+      ;;
     --data-urlencode)
       value=\${args[i + 1]}
       case $value in
@@ -31,18 +40,16 @@ for ((i = 0; i < \${#args[@]}; i++)); do
       ;;
   esac
 done
-if [[ " $* " == *' --config - '* ]]; then
-  cat >"$dir/config.log"
-  prefix="$dir/oidc"
-else
-  prefix="$dir/exchange"
-fi
+case "$*" in
+  *api.vercel.com/login/oauth/token*) prefix="$dir/exchange" ;;
+  *) prefix="$dir/oidc" ;;
+esac
 if [[ -f $prefix.exit ]]; then exit "$(cat "$prefix.exit")"; fi
 [[ -z $output ]] || cp "$prefix.body" "$output"
 printf '%s' "$(cat "$prefix.status")"
 `;
 
-function run({ oidc, exchange, inputs = {} } = {}) {
+function run({ oidc, exchange, inputs = {}, trace = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'vercel-oidc-token-test-'));
   try {
     const stubs = join(dir, 'bin');
@@ -51,16 +58,20 @@ function run({ oidc, exchange, inputs = {} } = {}) {
     chmodSync(join(stubs, 'curl'), 0o755);
     const answer = (prefix, value = {}) => {
       writeFileSync(`${prefix}.status`, String(value.status ?? 200));
-      writeFileSync(`${prefix}.body`, JSON.stringify(value.body ?? {}));
+      writeFileSync(`${prefix}.body`, value.raw ?? JSON.stringify(value.body ?? {}));
       if (value.exit !== undefined) writeFileSync(`${prefix}.exit`, String(value.exit));
     };
     answer(join(dir, 'oidc'), { body: { value: OIDC_TOKEN }, ...oidc });
-    answer(join(dir, 'exchange'), { body: { access_token: ACCESS_TOKEN }, ...exchange });
+    answer(join(dir, 'exchange'), {
+      body: { access_token: ACCESS_TOKEN, token_type: 'Bearer' },
+      ...exchange,
+    });
     const output = join(dir, 'github-output');
     writeFileSync(output, '');
     const condition = join(dir, 'github-env');
     writeFileSync(condition, '');
-    const result = spawnSync('bash', [join(actionPath, 'vercel-oidc-token.sh')], {
+    const script = join(actionPath, 'vercel-oidc-token.sh');
+    const result = spawnSync('bash', trace ? ['-x', script] : [script], {
       encoding: 'utf8',
       env: {
         PATH: `${stubs}:${process.env.PATH}`,
@@ -85,10 +96,18 @@ function run({ oidc, exchange, inputs = {} } = {}) {
       githubEnv: read('github-env'),
       argv: read('argv.log'),
       subject: read('subject.log'),
-      config: read('config.log'),
+      headers: read('headers.log'),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function assertNoLeak(result, secrets = [OIDC_TOKEN, ACCESS_TOKEN, MARKER]) {
+  for (const stream of [result.stdout, result.stderr]) {
+    for (const secret of secrets) {
+      assert.equal(stream.includes(secret), false, `a response secret reached the log`);
+    }
   }
 }
 
@@ -104,13 +123,28 @@ test('masks the exchanged token and sets it as the only output', () => {
   assert.equal(result.githubEnv, '', 'nothing is written to GITHUB_ENV');
 });
 
+test('masks before it writes the output', () => {
+  // The trace names the commands in execution order: the mask command runs, then the output
+  // write. A write that came first would publish a value no mask covers yet.
+  const result = run({ trace: true });
+  assert.equal(result.status, 0, result.stderr);
+  const mask = result.stderr.indexOf('::add-mask::');
+  const write = result.stderr.indexOf('token<<');
+  assert.ok(mask >= 0, 'the trace shows the mask command');
+  assert.ok(write >= 0, 'the trace shows the output write');
+  assert.ok(mask < write, 'the mask command runs before the output write');
+});
+
 test('requests the policy audience and performs the RFC 8693 exchange', () => {
   const result = run();
   assert.equal(result.status, 0, result.stdout);
-  assert.match(
-    result.config,
-    /^header = "Authorization: Bearer request-token-value"\nurl = "https:\/\/token\.actions\.example\.test\/token\?api-version=2\.0&audience=https%3A%2F%2Fgithub\.com%2FKilo-Org"\n$/
-  );
+  // The request token rides in a header file, never in argv.
+  assert.equal(result.headers, 'Authorization: Bearer request-token-value\n');
+  assert.doesNotMatch(result.argv, /request-token-value/);
+  // curl encodes the whole audience; a hand-encoded value would not match a custom audience.
+  assert.match(result.argv, /-G\b/);
+  assert.match(result.argv, /--data-urlencode audience=https:\/\/github\.com\/Kilo-Org\b/);
+  assert.doesNotMatch(result.argv, /audience=https%3A/);
   for (const field of [
     'grant_type=urn:ietf:params:oauth:grant-type:token-exchange',
     'client_id=cl_HYyOPBNtFMfHhaUn9L4QPfTZz6TP47bp',
@@ -122,8 +156,7 @@ test('requests the policy audience and performs the RFC 8693 exchange', () => {
     assert.ok(result.argv.includes(field), `the exchange sends ${field}`);
   }
   assert.match(result.argv, /--url https:\/\/api\.vercel\.com\/login\/oauth\/token/);
-  // The exchange is a form POST to the token endpoint with no Authorization
-  // header; the only bearer header is the one GitHub issues the OIDC token for.
+  // The exchange is a form POST to the token endpoint with no Authorization header.
   const exchangeLine = result.argv
     .split('\n')
     .find(line => line.includes('https://api.vercel.com/login/oauth/token'));
@@ -133,6 +166,63 @@ test('requests the policy audience and performs the RFC 8693 exchange', () => {
   assert.match(result.argv, /--data-urlencode subject_token@\S+/);
   assert.doesNotMatch(result.argv, new RegExp(OIDC_TOKEN.replace(/\./g, '\\.')));
   assert.equal(result.subject, OIDC_TOKEN, 'the full subject token is the request field');
+});
+
+test('accepts a lowercase bearer token type', () => {
+  const result = run({
+    exchange: { body: { access_token: ACCESS_TOKEN, token_type: 'bearer' } },
+  });
+  assert.equal(result.status, 0, result.stdout);
+  assert.equal(result.stdout, `::add-mask::${ACCESS_TOKEN}\n`);
+});
+
+test('requires a Bearer token_type', () => {
+  for (const body of [
+    { access_token: ACCESS_TOKEN },
+    { access_token: ACCESS_TOKEN, token_type: 'mac' },
+    { access_token: ACCESS_TOKEN, token_type: 42 },
+  ]) {
+    const result = run({ exchange: { body } });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.output, '');
+    assert.match(result.stdout, /returned no Bearer token_type/);
+    assertNoLeak(result);
+  }
+});
+
+test('rejects a token that masking cannot preserve', () => {
+  for (const token of ['vca_good%0Abad', 'vca_good\nbad', 'vca good']) {
+    const result = run({ exchange: { body: { access_token: token, token_type: 'Bearer' } } });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.output, '');
+    assert.match(result.stdout, /returned no usable access token/);
+    assertNoLeak(result, [OIDC_TOKEN, MARKER]);
+  }
+});
+
+test('refuses a response that is not exactly one JSON object', () => {
+  for (const raw of [
+    `{"access_token":"${MARKER}"`,
+    `{"access_token":"${MARKER}","token_type":"Bearer"}{"access_token":"${MARKER}"}`,
+    `[]`,
+    '',
+  ]) {
+    const result = run({ exchange: { raw } });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.output, '');
+    assert.match(result.stdout, /did not return one JSON object/);
+    assertNoLeak(result);
+  }
+});
+
+test('refuses a malformed GitHub OIDC body without printing it', () => {
+  for (const raw of [`<html>${MARKER}</html>`, `{"value":`, `{"value":[]}`]) {
+    const result = run({ oidc: { raw } });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.output, '');
+    assert.match(result.stdout, /GitHub OIDC response holds no token/);
+    assertNoLeak(result, [OIDC_TOKEN, MARKER]);
+  }
 });
 
 test('refuses to exchange without the GitHub OIDC token source', () => {
@@ -157,34 +247,19 @@ test('refuses a malformed policy id before any request', () => {
 
 test('reports the exchange status only, never the response or the subject token', () => {
   const result = run({
-    exchange: { status: 401, body: { error: 'invalid_grant', echo: OIDC_TOKEN } },
+    exchange: { status: 401, body: { error: 'invalid_grant', echo: MARKER } },
   });
   assert.notEqual(result.status, 0);
   assert.equal(result.output, '');
   assert.match(result.stdout, /Vercel token exchange returned HTTP 401/);
-  assert.doesNotMatch(result.stdout, new RegExp(OIDC_TOKEN.replace(/\./g, '\\.')));
   assert.doesNotMatch(result.stdout, /invalid_grant|echo/);
+  assertNoLeak(result);
 });
 
-test('fails closed when the exchange returns no access token', () => {
-  const result = run({ exchange: { body: { token_type: 'Bearer' } } });
-  assert.notEqual(result.status, 0);
-  assert.equal(result.output, '');
-  assert.match(result.stdout, /Vercel token exchange returned no access token/);
-  assert.doesNotMatch(result.stdout, new RegExp(OIDC_TOKEN.replace(/\./g, '\\.')));
-});
-
-test('fails closed when the GitHub OIDC response holds no token', () => {
-  const result = run({ oidc: { body: { value: 'not-a-jwt' } } });
-  assert.notEqual(result.status, 0);
-  assert.equal(result.output, '');
-  assert.match(result.stdout, /GitHub OIDC response holds no token/);
-  assert.equal(result.argv.includes('api.vercel.com'), false, 'no exchange without a token');
-});
-
-test('fails closed when the OIDC request cannot reach GitHub', () => {
+test('fails closed when the GitHub OIDC request cannot reach GitHub', () => {
   const result = run({ oidc: { exit: 7 } });
   assert.notEqual(result.status, 0);
   assert.match(result.stdout, /GitHub OIDC token request failed \(curl exit 7\)/);
   assert.equal(result.output, '');
+  assertNoLeak(result);
 });

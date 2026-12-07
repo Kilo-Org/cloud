@@ -5,9 +5,9 @@
 # action.yml next to this file for the caller contract.
 #
 # Neither the GitHub OIDC token nor the Vercel access token appears in argv or in the log: the
-# subject token goes to curl as `name@file` (only the file path is in argv), the response lives in a
-# mode 0700 temporary directory that is deleted on exit, and a failure reports the HTTP status
-# only, never a response body. Nothing is written to GITHUB_ENV.
+# request token reaches curl through a header file, the subject token through `name@file`, the
+# responses live in a mode 0700 temporary directory that is deleted on exit, and a failure reports
+# the HTTP status only, never a response body. Nothing is written to GITHUB_ENV.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -50,18 +50,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 # -q must come first: it stops curl from reading a .curlrc that could add tracing.
 curl_options=(--silent --proto '=https' --max-filesize "$MAX_BODY_BYTES" --write-out '%{http_code}')
 
-# 1. A GitHub OIDC token for the policy audience. The audience is the default `aud` claim of a
-# `Kilo-Org` workflow, so the policy's `aud` matches; only ':' and '/' need encoding here.
-audience_query=${audience//:/%3A}
-audience_query=${audience_query//\//%2F}
-separator='?'
-[[ $ACTIONS_ID_TOKEN_REQUEST_URL == *\?* ]] && separator='&'
-oidc_url="$ACTIONS_ID_TOKEN_REQUEST_URL${separator}audience=$audience_query"
+# 1. A GitHub OIDC token for the policy audience. curl encodes the audience itself, and the request
+# token rides in a header file so no argv element carries it.
+printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >"$tmp/headers"
 
 curl_exit=0
 status=$(
-  printf 'header = "Authorization: Bearer %s"\nurl = "%s"\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$oidc_url" |
-    curl -q --config - "${curl_options[@]}" --max-time 30 --output "$tmp/oidc.json" 2>/dev/null
+  curl -q -G -H @"$tmp/headers" "${curl_options[@]}" --max-time 30 \
+    --data-urlencode "audience=$audience" --url "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+    --output "$tmp/oidc.json" 2>/dev/null
 ) || curl_exit=$?
 ((curl_exit == 0)) || fail "GitHub OIDC token request failed (curl exit $curl_exit)"
 [[ $status == 200 ]] || fail "GitHub OIDC token request returned HTTP ${status:0:3}"
@@ -89,20 +86,26 @@ status=$(
 ((curl_exit == 0)) || fail "Vercel token exchange failed (curl exit $curl_exit)"
 [[ $status == 200 ]] || fail "Vercel token exchange returned HTTP ${status:0:3}"
 
-# 3. Mask the token before anything else reads it, then set it as the only output. A policy that
-# grants nothing, or an answer without a usable token, fails closed.
-jq -s -r '
-  if length == 1 and (.[0] | type == "object"
-    and (.access_token | type == "string" and length > 0 and test("^[^\\r\\n]+$")))
-  then "::add-mask::" + .[0].access_token
-  else error
-  end
-' "$tmp/exchange.json" 2>/dev/null || fail "Vercel token exchange returned no access token"
+# 3. The answer must be exactly one object, with a Bearer token type and a token in a charset that
+# survives masking unchanged. Anything else fails closed before the value is read.
+jq -s -e 'length == 1 and (.[0] | type == "object")' "$tmp/exchange.json" >/dev/null 2>&1 ||
+  fail "Vercel token exchange did not return one JSON object"
+jq -s -e '.[0].token_type | type == "string" and ascii_downcase == "bearer"' "$tmp/exchange.json" >/dev/null 2>&1 ||
+  fail "Vercel token exchange returned no Bearer token_type"
+jq -s -e '
+  .[0].access_token | type == "string" and test("^[A-Za-z0-9._~+/-]+=*$")
+' "$tmp/exchange.json" >/dev/null 2>&1 ||
+  fail "Vercel token exchange returned no usable access token"
+
+# 4. Mask the token before anything else reads it, then set it as the only output, so no reader can
+# observe the value without the mask in place.
+jq -s -r '.[0].access_token | "::add-mask::" + .' "$tmp/exchange.json" 2>/dev/null ||
+  fail "could not mask the access token"
 
 hex=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || fail "could not read random bytes"
 [[ $hex =~ ^[0-9a-f]{32}$ ]] || fail "could not read random bytes"
-jq -j --arg delimiters "ghadelimiter_$hex" '
-  .access_token as $token
+jq -j -s --arg delimiters "ghadelimiter_$hex" '
+  .[0].access_token as $token
   | if ($token | contains($delimiters)) then error
     else "token<<\($delimiters)\n\($token)\n\($delimiters)\n"
     end

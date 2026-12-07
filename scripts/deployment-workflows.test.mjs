@@ -2853,6 +2853,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     // exercises the no-fallback path.
     const contextFor = ({
       target = 'production',
+      vercelProject = 'app',
       vercelToken,
       stsAxiom,
       deploymentUrl = probeUrl,
@@ -2862,6 +2863,8 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       vars: {
         VERCEL_ORG_ID: 'team_test',
         VERCEL_PROJECT_ID_APP_STS: 'prj_sts',
+        VERCEL_PROJECT_ID_AI_GATEWAY_STS: 'prj_ai_gateway_sts',
+        VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY_STS: 'prj_proxy_sts',
       },
       steps: {
         vercel_oidc: {
@@ -2870,7 +2873,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         project: {
           outputs: {
             policy_id: 'pol_be65556d-990a-4727-9d29-f5c4b29bb9c0',
-            project_id_var: 'VERCEL_PROJECT_ID_APP_STS',
+            project_id_var: `VERCEL_PROJECT_ID_${vercelProject.toUpperCase().replaceAll('-', '_')}_STS`,
           },
         },
         sts_axiom: {
@@ -2881,7 +2884,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       },
       inputs: {
         target_environment: target,
-        vercel_project: 'app',
+        vercel_project: vercelProject,
         source_sha: sourceSha,
         deployment_url: deploymentUrl,
         axiom_annotation_dataset: annotationDataset,
@@ -3013,7 +3016,8 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       'prj_sts',
       'the project id comes from the resolved project'
     );
-    // Each (environment, project) pair resolves to exactly one policy, and an
+    // Each (environment, project) pair resolves to exactly one policy and
+    // project variable, and the job's environment names that project. An
     // unknown pair stops the job instead of deploying with another policy.
     const resolveStep = findStep(stage, 'Resolve the Vercel project');
     const resolve = (target, project) => {
@@ -3030,18 +3034,40 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       });
       return { status: result.status, output: readFileSync(output, 'utf8') };
     };
-    assert.match(
-      resolve('production', 'app').output,
-      /policy_id=pol_be65556d-990a-4727-9d29-f5c4b29bb9c0\n/
-    );
-    assert.match(
-      resolve('production', 'ai-gateway').output,
-      /policy_id=pol_d24dfd11-4a37-4c51-9279-65823be1897d\n/
-    );
-    assert.match(
-      resolve('production', 'ai-gateway-secure-proxy').output,
-      /policy_id=pol_65d1bd78-be61-4e15-880d-be04b60aa017\n/
-    );
+    const stageDef = stage.jobs.stage;
+    for (const [project, suffix, policy, projectId] of [
+      ['app', 'APP', 'pol_be65556d-990a-4727-9d29-f5c4b29bb9c0', 'prj_sts'],
+      [
+        'ai-gateway',
+        'AI_GATEWAY',
+        'pol_d24dfd11-4a37-4c51-9279-65823be1897d',
+        'prj_ai_gateway_sts',
+      ],
+      [
+        'ai-gateway-secure-proxy',
+        'AI_GATEWAY_SECURE_PROXY',
+        'pol_65d1bd78-be61-4e15-880d-be04b60aa017',
+        'prj_proxy_sts',
+      ],
+    ]) {
+      const resolved = resolve('production', project);
+      assert.equal(resolved.status, 0, `${project} resolves`);
+      assert.equal(
+        resolved.output,
+        `policy_id=${policy}\nproject_id_var=VERCEL_PROJECT_ID_${suffix}\n`
+      );
+      const context = contextFor({ vercelProject: project });
+      assert.equal(
+        envValue(stageDef.environment, context),
+        `production-vercel-${project}`,
+        `${project}: the job environment names the project`
+      );
+      assert.equal(
+        envValue(stageStep.stepEnv.VERCEL_PROJECT_ID, context),
+        projectId,
+        `${project}: the deploy uses the project's id`
+      );
+    }
     assert.equal(resolve('production', 'other').status, 1);
     // The stage job exchanges its token from the trusted action before the
     // deployed commit reaches the runner.
@@ -3071,7 +3097,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       document: stage,
       name: 'Stage Vercel deployment',
       context: contextFor({ vercelToken: 'sts-token' }),
-      deployOutput: 'Vercel CLI 59.5.0\nhttps://probe-deployment.vercel.app',
+      deployOutput: 'Vercel CLI 68.7.0\nhttps://probe-deployment.vercel.app',
     });
     assert.equal(staged.status, 0, staged.stderr);
     assert.equal(staged.output, 'deployment_url=https://probe-deployment.vercel.app\n');
@@ -3160,6 +3186,35 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
   } finally {
     rmSync(markerDirectory, { recursive: true, force: true });
   }
+});
+
+// 59.x resolves `--scope` through GET /v2/user unless APP_PRINCIPAL_ENABLED is set, and an app
+// token has no user. 68.7.0 reads the principal from token introspection and matches `--scope`
+// against the token's team, so the policy's token authenticates deploy, promote, inspect and api
+// without a user lookup.
+test('the pinned Vercel CLI resolves Vercel CLI OIDC app tokens', () => {
+  const install = workflow('install-vercel-cli').jobs.install;
+  const version = install.env.VERCEL_VERSION;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  const [major, minor] = version.split('.').map(Number);
+  assert.ok(
+    major > 68 || (major === 68 && minor >= 7),
+    `vercel@${version} predates app-principal scope resolution`
+  );
+  const installStep = install.steps.find(step => step.name === 'Install Vercel CLI');
+  assert.match(
+    installStep.run,
+    /npm install --global --prefix "\$VERCEL_CLI_PREFIX" "vercel@\$VERCEL_VERSION"/
+  );
+  assert.match(
+    installStep.run,
+    /Resolved vercel@\$installed but the pinned version is \$VERCEL_VERSION/
+  );
+  assert.equal(
+    production.env.VERCEL_VERSION,
+    undefined,
+    'a second pin would let the deployed CLI drift from the installer'
+  );
 });
 
 // Every Worker deploy mints its own STS deploy token (services/sts/README.md, "Cloudflare deploy

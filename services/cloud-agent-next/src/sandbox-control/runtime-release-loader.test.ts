@@ -123,4 +123,44 @@ describe('private descriptor references', () => {
     ).resolves.toEqual(f.packaged.descriptor);
     expect(f.reads).toEqual([]);
   });
+
+  it('names the preflight step of a transient storage error and keeps its message', async () => {
+    const f = await fixture();
+    await expect(
+      loadRuntimeRelease(f.hash, {
+        ...f.reader,
+        async get() {
+          throw new Error('get: storage unavailable');
+        },
+      })
+    ).rejects.toMatchObject({
+      name: 'RuntimeReleaseStorageError',
+      step: 'runtime_release_read',
+      message: 'get: storage unavailable',
+    });
+    await expect(
+      loadRuntimeRelease(new TextDecoder().decode(f.bytes), {
+        ...f.reader,
+        async head() {
+          throw new Error('head: storage unavailable');
+        },
+      })
+    ).rejects.toMatchObject({
+      name: 'RuntimeReleaseStorageError',
+      step: 'runtime_release_artifact_head',
+      message: 'head: storage unavailable',
+    });
+  });
+
+  it('keeps a missing or substituted artifact a permanent configuration error', async () => {
+    const f = await fixture();
+    await expect(
+      loadRuntimeRelease(new TextDecoder().decode(f.bytes), {
+        ...f.reader,
+        async head() {
+          return null;
+        },
+      })
+    ).rejects.toMatchObject({ permanentReason: 'invalid_configuration' });
+  });
 });

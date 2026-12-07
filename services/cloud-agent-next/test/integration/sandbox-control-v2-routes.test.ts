@@ -37,6 +37,7 @@ import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import {
   createFakeCredentialBroker,
+  FAKE_DOWNLOADED_RUNTIME_ENV,
   installFakeSandboxEnv,
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
@@ -274,7 +275,8 @@ async function releaseGate(
 
 async function setup(
   provider: FakeProvider,
-  broker: FakeCredentialBroker = createFakeCredentialBroker()
+  broker: FakeCredentialBroker = createFakeCredentialBroker(),
+  extraEnv: Record<string, unknown> = {}
 ): Promise<{
   stub: DurableObjectStub<SandboxControlV2>;
   peer: FakeSessionPeer;
@@ -287,7 +289,7 @@ async function setup(
   const stub = sandboxNamespace.getByName(SANDBOX_ID);
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker);
+    installFakeSandboxEnv(instance, broker, extraEnv);
     Object.assign(instance, {
       createProviderAdapter: () => provider.adapter,
       provider: provider.adapter,
@@ -1425,6 +1427,79 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(await readAlarm(stub)).toBeNull();
     expect(provider.createCalls).toBe(2);
   });
+
+  it.each([
+    {
+      step: 'runtime_release_read',
+      descriptor: 'c'.repeat(64),
+      bucket: {
+        async get() {
+          throw new Error('get: storage unavailable');
+        },
+        async head() {
+          return { size: 1 };
+        },
+      },
+      cause: 'get:_storage_unavailable',
+    },
+    {
+      step: 'runtime_release_artifact_head',
+      descriptor: FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_DESCRIPTOR,
+      bucket: {
+        async head() {
+          throw new Error('head: storage unavailable');
+        },
+      },
+      cause: 'head:_storage_unavailable',
+    },
+  ])(
+    'names the runtime-release preflight step in create_failed ($step)',
+    async ({ step, descriptor, bucket, cause }) => {
+      const fields = vi.spyOn(logger, 'withFields');
+      try {
+        const provider = createFakeProvider();
+        const { stub, peer } = await setup(provider, createFakeCredentialBroker(), {
+          RUNTIME_RELEASE_DESCRIPTOR: descriptor,
+          RUNTIME_RELEASE_BUCKET: bucket,
+        });
+        await stub.prepare(prepareInput(SESSION));
+
+        const createFailures = () =>
+          fields.mock.calls
+            .map(([record]) => record as Record<string, unknown>)
+            .filter(record => record.diagnosticEvent === 'create_failed');
+        await waitFor(() => expect(createFailures()).toHaveLength(1));
+        await waitFor(async () => expect(await readAlarm(stub)).not.toBeNull());
+
+        // Spend the retry pause and the second attempt: the budget fails the route.
+        await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+        await waitFor(async () => {
+          await runAlarm(stub);
+          expect((await readState(stub)).kind).toBe('stopped');
+        });
+
+        expect(createFailures()).toHaveLength(2);
+        for (const failure of createFailures()) {
+          expect(failure).toMatchObject({
+            stage: 'create',
+            step,
+            cause,
+            errorName: 'RuntimeReleaseStorageError',
+            permanentReason: 'none',
+          });
+        }
+        // The preflight failed before provider work, and the route keeps its reason.
+        expect(provider.createCalls).toBe(0);
+        await waitFor(() =>
+          expect(peer.routeUpdatesFor(SESSION)).toContainEqual(
+            expect.objectContaining({ state: 'failed', reason: 'sandbox_create_failed' })
+          )
+        );
+      } finally {
+        fields.mockRestore();
+      }
+    }
+  );
 
   it('sends every attachment its own workspace configuration', async () => {
     const provider = createFakeProvider();

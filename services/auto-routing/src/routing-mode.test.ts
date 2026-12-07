@@ -25,8 +25,9 @@ function createModeDO(initial: Record<string, unknown>) {
       for (const key of typeof keyOrKeys === 'string' ? [keyOrKeys] : keyOrKeys)
         entries.delete(key);
     }),
-    list: vi.fn(async (options?: { limit?: number }) =>
-      new Map([...entries.entries()].slice(0, options?.limit ?? entries.size))
+    list: vi.fn(
+      async (options?: { limit?: number }) =>
+        new Map([...entries.entries()].slice(0, options?.limit ?? entries.size))
     ),
     deleteAll: vi.fn(async () => {
       entries.clear();

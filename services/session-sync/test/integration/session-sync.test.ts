@@ -710,8 +710,7 @@ describe('initialization', () => {
     const texts = await runInDurableObject(stub, () => recorded?.() ?? []);
     expect(
       texts.filter(
-        statement =>
-          /create table/i.test(statement) && statement.includes('__drizzle_migrations')
+        statement => /create table/i.test(statement) && statement.includes('__drizzle_migrations')
       )
     ).toHaveLength(1);
   });

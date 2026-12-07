@@ -71,10 +71,6 @@ it('shares one SignerDO read between concurrent cache misses', async () => {
   const pending = [signerRequest(), signerRequest(), signerRequest()];
   await started.promise;
   held.resolve();
-  expect(await Promise.all(pending)).toEqual([
-    { keys: [KEY] },
-    { keys: [KEY] },
-    { keys: [KEY] },
-  ]);
+  expect(await Promise.all(pending)).toEqual([{ keys: [KEY] }, { keys: [KEY] }, { keys: [KEY] }]);
   expect(calls.count).toBe(1);
 });

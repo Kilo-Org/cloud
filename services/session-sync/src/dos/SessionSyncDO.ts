@@ -176,8 +176,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     this.initialized ??= phase(this.env, 'syncInitialize', 'initialize', async () => {
       // A hibernation wake of an up-to-date object runs zero migrator work; a newly added
       // journal entry makes the next wake run it.
-      if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS))
-        await migrate(this.db, migrations);
+      if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) await migrate(this.db, migrations);
       this.schemaReady = true;
       this.purgeRetryAt = (await this.ctx.storage.get<number>('purgeRetryAt')) ?? 0;
       this.relayUsed = (await this.ctx.storage.get<boolean>('relayUsed')) ?? false;

@@ -1781,8 +1781,7 @@ it('runs the migrator when the presence schema is absent', async () => {
   });
   expect(
     statements.some(
-      statement =>
-        /create table/i.test(statement) && statement.includes('presence_advertisements')
+      statement => /create table/i.test(statement) && statement.includes('presence_advertisements')
     )
   ).toBe(true);
 });

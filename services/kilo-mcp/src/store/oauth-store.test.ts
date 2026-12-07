@@ -890,12 +890,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
     it('arms for the earliest stored row when the object is recreated', async () => {
       const recreateDb = new DatabaseSync(':memory:');
       const first = createStore(recreateDb);
-      await first.rememberRefreshToken(
-        'recreate-row',
-        { userId: 'u', grantId: 'g' },
-        LATER,
-        null
-      );
+      await first.rememberRefreshToken('recreate-row', { userId: 'u', grantId: 'g' }, LATER, null);
 
       const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
       const recreatedState = createFakeDoState(recreateDb, recorder);

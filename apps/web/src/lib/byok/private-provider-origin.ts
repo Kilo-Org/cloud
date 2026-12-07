@@ -65,18 +65,19 @@ function findConnectionChange(
 }
 
 /**
- * Why `definition` cannot keep the credentials saved with `stored`, or null when it can: the
- * provider type and credentials type must stay, and every API root of `definition` must be on a
- * host the credentials were saved for. Changing the base URL's host, the Bedrock region or the
- * Vertex AI location therefore needs the credentials entered again.
+ * Why `next`, a definition or the connection of a form that is not complete yet, cannot keep the
+ * credentials saved with `stored`, or null when it can: the provider type and credentials type
+ * must stay, and every API root of `next` must be on a host the credentials were saved for.
+ * Changing the base URL's host, the Bedrock region or the Vertex AI location therefore needs the
+ * credentials entered again.
  */
 export function findPrivateProviderCredentialsChange(
   stored: ByokPrivateProviderDefinition,
-  definition: ByokPrivateProviderDefinition
+  next: ByokPrivateProviderDefinition | ByokPrivateProviderConnection
 ): PrivateProviderCredentialsChange | null {
-  const change = findConnectionChange(stored, definition);
+  const change = findConnectionChange(stored, next);
   if (change) return change;
-  const changed = getByokPrivateProviderBaseUrls(definition).some(url =>
+  const changed = getByokPrivateProviderBaseUrls(next).some(url =>
     isOutsidePrivateProviderOrigins(stored, url)
   );
   return changed ? 'host' : null;

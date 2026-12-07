@@ -116,6 +116,18 @@ describe('findPrivateProviderCredentialsChange', () => {
       findPrivateProviderCredentialsChange(OPENAI, { ...OPENAI, credentials_type: 'x-api-key' })
     ).toBe('credentials_type');
   });
+
+  it('checks a connection without models, as the form builds it before it is complete', () => {
+    const connection: ByokPrivateProviderConnection = {
+      type: 'bedrock',
+      credentials_type: 'aws_bedrock',
+      region: 'us-east-1',
+    };
+    expect(findPrivateProviderCredentialsChange(BEDROCK, connection)).toBeNull();
+    expect(
+      findPrivateProviderCredentialsChange(BEDROCK, { ...connection, region: 'eu-west-1' })
+    ).toBe('host');
+  });
 });
 
 describe('findPrivateProviderModelsUrlChange', () => {

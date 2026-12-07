@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
-import { Info, TriangleAlert } from 'lucide-react';
+import { TriangleAlert } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -18,7 +18,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   applyModelsDevPlaceholders,
-  listModelsDevPlaceholders,
   prefillModelsDevPlaceholders,
 } from '@/lib/byok/private-provider-models-dev-placeholders';
 import {
@@ -29,9 +28,8 @@ import {
   removalLeavesNoModel,
   type PrivateProviderForm,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
-  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
-  privateProviderClientProviderLabel,
 } from '@/lib/byok/private-provider-form';
+import { PRIVATE_PROVIDER_TYPE_SPECS } from '@/lib/byok/private-provider-kind';
 import type {
   ByokPrivateProviderModelsDevProposal,
   ImportedByokPrivateModel,
@@ -142,25 +140,65 @@ function ProviderStep({
   );
 }
 
-function SettingsPreview({ definition }: { definition: ProposedByokPrivateProviderDefinition }) {
+/** A connection value as applied: the proposal's, else the form's, which applying keeps. */
+function ConnectionValue({ proposed, current }: { proposed: string; current: string }) {
+  const value = proposed.trim() || current.trim();
+  return value ? (
+    <dd className="font-mono text-xs break-all">{value}</dd>
+  ) : (
+    <dd className="text-muted-foreground">Not known; enter it in the form after applying</dd>
+  );
+}
+
+function SettingsPreview({
+  definition,
+  form,
+}: {
+  definition: ProposedByokPrivateProviderDefinition;
+  form: PrivateProviderForm;
+}) {
   return (
     <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[max-content_minmax(0,1fr)]">
-      <dt className="text-muted-foreground">Base URL</dt>
-      <dd className="font-mono text-xs break-all">
-        {definition.base_url || <span className="font-sans">Not known</span>}
-      </dd>
-      {definition.request_format && definition.request_format !== 'standard' ? (
+      <dt className="text-muted-foreground">Provider type</dt>
+      <dd>{PRIVATE_PROVIDER_TYPE_SPECS[definition.type].label}</dd>
+      {'base_url' in definition ? (
         <>
-          <dt className="text-muted-foreground">Request format</dt>
-          <dd>{PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS[definition.request_format]}</dd>
+          <dt className="text-muted-foreground">Base URL</dt>
+          <ConnectionValue proposed={definition.base_url} current={form.base_url} />
         </>
       ) : null}
-      <dt className="text-muted-foreground">Supported APIs</dt>
-      <dd>{definition.api_kinds.map(kind => API_KIND_LABELS[kind]).join(', ')}</dd>
-      <dt className="text-muted-foreground">Preferred client API</dt>
-      <dd>{privateProviderClientProviderLabel(definition.client_provider)}</dd>
-      <dt className="text-muted-foreground">Reasoning format</dt>
-      <dd>{PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[definition.reasoning_format]}</dd>
+      {'region' in definition ? (
+        <>
+          <dt className="text-muted-foreground">AWS region</dt>
+          <ConnectionValue proposed={definition.region} current={form.region} />
+        </>
+      ) : null}
+      {'project' in definition ? (
+        <>
+          <dt className="text-muted-foreground">Google Cloud project</dt>
+          <ConnectionValue proposed={definition.project} current={form.project} />
+          <dt className="text-muted-foreground">Location</dt>
+          <ConnectionValue proposed={definition.location} current={form.location} />
+        </>
+      ) : null}
+      {'api_kinds' in definition ? (
+        <>
+          <dt className="text-muted-foreground">Supported APIs</dt>
+          <dd>{definition.api_kinds.map(kind => API_KIND_LABELS[kind]).join(', ')}</dd>
+          {definition.api_kinds.length > 1 ? (
+            <>
+              <dt className="text-muted-foreground">Preferred client API</dt>
+              <dd>{API_KIND_LABELS[definition.client_api]}</dd>
+            </>
+          ) : null}
+          {definition.api_kinds.includes('chat_completions') ? (
+            <>
+              <dt className="text-muted-foreground">Reasoning format</dt>
+              <dd>{PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[definition.reasoning_format]}</dd>
+            </>
+          ) : null}
+        </>
+      ) : null}
     </dl>
   );
 }
@@ -189,8 +227,8 @@ function ProposalStep({
   const [values, setValues] = useState(() =>
     prefillModelsDevPlaceholders(
       proposal.placeholders,
-      [proposal.definition.base_url, ...proposal.definition.models.map(model => model.base_url)],
-      [form.base_url, ...form.models.map(row => row.base_url)]
+      ['base_url' in proposal.definition ? proposal.definition.base_url : undefined],
+      [form.base_url]
     )
   );
   const [selected, setSelected] = useState<ReadonlySet<string>>(() =>
@@ -218,18 +256,8 @@ function ProposalStep({
   const removed = removeUnlisted && !unavailableReason ? unlisted.length : 0;
 
   const definition = applyModelsDevPlaceholders(proposal, values);
-  // Only the base URLs that will be applied need their values.
-  const neededNames = new Set(
-    listModelsDevPlaceholders([
-      proposal.definition.base_url,
-      ...proposal.definition.models
-        .filter(model => selected.has(model.internal_id))
-        .map(model => model.base_url),
-    ]).map(placeholder => placeholder.name)
-  );
   const missing = proposal.placeholders.filter(
-    placeholder =>
-      neededNames.has(placeholder.name) && (values[placeholder.name] ?? '').trim() === ''
+    placeholder => (values[placeholder.name] ?? '').trim() === ''
   );
   const remaining = Math.max(0, capacity - newCount);
 
@@ -255,11 +283,7 @@ function ProposalStep({
                     onChange={e =>
                       setValues(current => ({ ...current, [placeholder.name]: e.target.value }))
                     }
-                    placeholder={
-                      neededNames.has(placeholder.name)
-                        ? (placeholder.default_value ?? 'Required')
-                        : 'Not used by the selected models'
-                    }
+                    placeholder="Required"
                     autoComplete="off"
                     spellCheck={false}
                     className="font-mono text-xs"
@@ -268,8 +292,7 @@ function ProposalStep({
               ))}
             </div>
             <p className="text-muted-foreground text-xs">
-              The base URLs of {provider.name} depend on these values. Enter each one the selected
-              models use to continue.
+              The base URL of {provider.name} depends on these values. Enter each one to continue.
             </p>
           </fieldset>
         ) : null}
@@ -278,16 +301,7 @@ function ProposalStep({
           <h3 id="models-dev-settings-heading" className="type-label">
             Settings to apply
           </h3>
-          <SettingsPreview definition={definition} />
-          {definition.base_url === '' ? (
-            <Alert>
-              <Info className="size-4" />
-              <AlertDescription>
-                models.dev does not list a base URL for {provider.name}. The form keeps its base
-                URL; enter the private provider&apos;s API root there before saving.
-              </AlertDescription>
-            </Alert>
-          ) : null}
+          <SettingsPreview definition={definition} form={form} />
         </section>
 
         <section className="space-y-3" aria-labelledby="models-dev-models-heading">
@@ -438,7 +452,7 @@ export function ByokPrivateProviderModelsDevDialog({
   onClose,
 }: {
   organizationId: string;
-  /** The form as it is: its models are updated, and its base URLs prefill the placeholders. */
+  /** The form as it is: its models are updated, and its base URL prefills the placeholders. */
   form: PrivateProviderForm;
   /** How many more new models the private provider can take. */
   capacity: number;

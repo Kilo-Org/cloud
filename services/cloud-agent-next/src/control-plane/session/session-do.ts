@@ -28,7 +28,14 @@ import {
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
 import { createCloudWakeups } from './wakeups.js';
-import { nextAlarmAfterFailure, type AlarmCandidate } from '../alarm-failure-backoff.js';
+import {
+  ALARM_FAILURE_BACKOFF_MS,
+  SESSION_ALARM_OBLIGATIONS,
+  nextAlarmAfterFailure,
+  pruneExpiredBackoff,
+  type AlarmCandidate,
+  type SessionAlarmObligation,
+} from '../alarm-failure-backoff.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
@@ -933,8 +940,8 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 }
 
 export class SandboxSessionV2 extends DurableObject<Env> {
-  /** Obligations that failed in the current alarm pass, for deadline backoff. */
-  private readonly failedAlarmObligations = new Set<string>();
+  /** Retry instants for obligations that failed and have not succeeded since. */
+  private readonly alarmBackoffUntil = new Map<SessionAlarmObligation, number>();
   readonly sessionId: SessionId;
   private readonly db: DrizzleSqliteDODatabase;
   private readonly wakeups: ReturnType<typeof createCloudWakeups>;
@@ -3943,17 +3950,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    this.failedAlarmObligations.clear();
     await this.enqueue(async () => {
       try {
         // The alarm can wake an evicted instance; storage is authoritative.
-        await this.runAlarmObligation('load-messages', async () => {
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.loadMessages, async () => {
           this.messages = await this.loadMessages();
         });
         if (this.registration === null) return;
         // Retry any report/callback obligation a previous attempt could not send.
-        await this.runAlarmObligation('repair-outboxes', () => this.repairOutboxes());
-        await this.runAlarmObligation('retire-sandbox-grants', async () => {
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () => this.repairOutboxes());
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.retireSandboxGrants, async () => {
           if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
             await this.retireSandboxGrantsNow(false);
           }
@@ -3961,7 +3967,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const now = Date.now();
         let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
         let reconciled = false;
-        await this.runAlarmObligation('message-backstops', async () => {
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.messageBackstops, async () => {
           if (due.length > 0) {
             // Reconcile a dropped workspace_stopped before applying backstop failure.
             const epochBefore = this.workspaceStop.epoch;
@@ -3984,7 +3990,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             }
           }
         });
-        await this.runAlarmObligation('transport-recovery', async () => {
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.transportRecovery, async () => {
           const recovery = this.transportRecovery;
           if (recovery !== null && recovery.dueAt <= now) {
             // A reset during the Sandbox RPC must retry this obligation with the same window.
@@ -4002,7 +4008,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             await this.recoverQueued(this.transportPass(false));
           }
         });
-        await this.runAlarmObligation('cloud-wakeups', async () => {
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
           if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
             const pending = this.wakeups.latest();
             if (pending?.state === 'pending') {
@@ -4047,24 +4053,30 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (wakeup) this.publishWakeupEnd(wakeup.id);
         });
       } finally {
-        await this.armAlarm(this.failedAlarmObligations);
+        await this.armAlarm();
       }
     });
   }
 
   /** One obligation failing must not leave the remaining work unscheduled. */
   private async runAlarmObligation(
-    name: string,
+    obligation: SessionAlarmObligation,
     task: () => Promise<unknown> | void
   ): Promise<void> {
+    const retryAt = this.alarmBackoffUntil.get(obligation);
+    if (retryAt !== undefined && Date.now() < retryAt) return;
     try {
       await task();
+      this.alarmBackoffUntil.delete(obligation);
     } catch (error) {
-      this.failedAlarmObligations.add(name);
+      this.alarmBackoffUntil.set(
+        obligation,
+        Date.now() + ALARM_FAILURE_BACKOFF_MS
+      );
       logger
         .withFields({
           sessionId: this.sessionId,
-          obligation: name,
+          obligation,
           error: errorMessage(error),
         })
         .error('Session alarm obligation failed');
@@ -4076,7 +4088,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * deadline, transport recovery, the next report or callback obligation.
    * Outbox due times retry failed reporting even once no message is open.
    */
-  private async armAlarm(failedObligations: ReadonlySet<string> = new Set()): Promise<void> {
+  private async armAlarm(): Promise<void> {
     let statusDueAt: number | null = null;
     try {
       if (
@@ -4136,29 +4148,43 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, check);
       this.transportRecovery = check;
     }
+    const now = Date.now();
+    pruneExpiredBackoff(this.alarmBackoffUntil, now);
     const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
-    const candidates: AlarmCandidate[] = [
-      { obligation: 'transport-recovery', at: this.transportRecovery?.dueAt ?? null },
+    const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
       {
-        obligation: 'message-backstops',
+        obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
+        at: this.transportRecovery?.dueAt ?? null,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.messageBackstops],
         at: nextBackstopAt(this.messages, this.sessionTimers()),
       },
-      { obligation: 'repair-outboxes', at: this.reportOutbox.nextDueAt() ?? null },
-      { obligation: 'repair-outboxes', at: this.messageCallbacks.nextCallbackDueAt() ?? null },
-      { obligation: 'repair-outboxes', at: statusDueAt },
-      { obligation: 'repair-outboxes', at: harnessDueAt },
       {
-        obligation: 'retire-sandbox-grants',
+        obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes],
+        at: this.reportOutbox.nextDueAt() ?? null,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes],
+        at: this.messageCallbacks.nextCallbackDueAt() ?? null,
+      },
+      { obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes], at: statusDueAt },
+      { obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes], at: harnessDueAt },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.retireSandboxGrants],
         at: (await sandboxGrantRetryAt(this.ctx.storage)) ?? null,
       },
-      { obligation: 'cloud-wakeups', at: this.wakeups.nextAt() },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.cloudWakeups],
+        at: this.wakeups.nextAt(),
+      },
     ];
     // A write replaces the pending alarm, and the runtime cancels a delivery
     // whose alarm was replaced ("alarm handler canceled with
     // requestScheduledAlarm"). Write only when the instant changes; `getAlarm`
     // is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
-    const nextAt = nextAlarmAfterFailure(candidates, failedObligations);
+    const nextAt = nextAlarmAfterFailure(candidates, this.alarmBackoffUntil, now);
     if (nextAt === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;

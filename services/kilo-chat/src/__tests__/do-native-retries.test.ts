@@ -1,14 +1,10 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConversationDO } from '../do/conversation-do';
-import type { MembershipDO } from '../do/membership-do';
-import type { SandboxStatusDO } from '../do/sandbox-status-do';
 import { getConversationContext } from '../services/event-push';
 import { setTypingFor } from '../services/typing';
 
 type ConversationStub = DurableObjectStub<ConversationDO>;
-type MembershipStub = DurableObjectStub<MembershipDO>;
-type SandboxStatusStub = DurableObjectStub<SandboxStatusDO>;
 
 function uniqueSuffix(): string {
   return crypto.randomUUID().replaceAll('-', '');

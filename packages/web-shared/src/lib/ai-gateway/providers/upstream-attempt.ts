@@ -146,8 +146,13 @@ export async function sendUpstreamAttempt({
   ) {
     extraHeaders[ANTHROPIC_USER_PROFILE_HEADER] = anthropicUserProfileId;
   }
-  // This bound limits Kilo debits. The connected Claude organization pays its own bill.
-  if (costLimit && providerContext.provider.type !== CLAUDE_BILLING_PROVIDER_ID) {
+  // This bound limits Kilo debits. The connected Claude organization pays its own bill, and a
+  // free route debits nothing.
+  if (
+    costLimit &&
+    providerContext.provider.type !== CLAUDE_BILLING_PROVIDER_ID &&
+    !providerContext.isFree
+  ) {
     const decision = await enforceRequestCostLimit(
       costLimit.maximumMicrodollars,
       requestedModel,

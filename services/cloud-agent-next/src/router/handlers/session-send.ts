@@ -15,6 +15,7 @@ import { SendMessageInput, ExecutionResponse } from '../schemas.js';
 import { preflightAndQueuePromptMessage } from '../../session/queue-message.js';
 import type { SessionId } from '../../types/ids.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 
 type SessionSendHandlers = {
   send: typeof sendMessageHandler;
@@ -27,7 +28,7 @@ export function createSessionSendHandlers(): SessionSendHandlers {
 const sendMessageHandler = protectedProcedure
   .input(SendMessageInput)
   .output(ExecutionResponse)
-  .mutation(async ({ input, ctx }) => {
+  .mutation(async ({ input, ctx, signal }) => {
     return withLogTags({ source: 'send' }, async () => {
       const sessionId = input.cloudAgentSessionId as SessionId;
       logger.setTags({ userId: ctx.userId, sessionId });
@@ -51,6 +52,7 @@ const sendMessageHandler = protectedProcedure
       };
       const admissionContext = {
         env: ctx.env,
+        replayBudget: createDOReplayBudget(signal),
         userId: ctx.userId,
         botId: ctx.botId,
         authToken: ctx.authToken,

@@ -1,5 +1,6 @@
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resetInternalAuthObservation,
@@ -7,7 +8,11 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { internalApiProtectedProcedure, t } from './auth.js';
-import { INTERNAL_PROCEDURES } from '../internal-service-auth.js';
+import {
+  BALANCE_BYPASS,
+  INTERNAL_PROCEDURES,
+  decideBalanceBypass,
+} from '../internal-service-auth.js';
 import {
   serviceToken,
   stubKeySet,
@@ -119,11 +124,103 @@ describe('internalApiProtectedProcedure with STS', () => {
     ]);
   });
 
+  it('admits an sts webhook prepare beside a work grant', async () => {
+    const workload = 'cloudflare-webhook-agent-ingest';
+    const headers = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }),
+    };
+    await expect(caller(headers, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+      userId: 'usr_1',
+      workload,
+    });
+    await expect(caller(headers, 'legacy-and-sts').updateSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const bypass = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope: 'cloud-agent-next:balance.bypass',
+        workload,
+      }),
+    };
+    await expect(caller(bypass, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
   it('still requires the user token', async () => {
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
     await expect(
       caller(web, 'sts-only', { userId: '', authToken: '' }).prepareSession({})
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
+  });
+
+  it('admits Security Auto Analysis beside a work grant', async () => {
+    const service = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope: prepare,
+        workload: 'security-auto-analysis',
+      }),
+    };
+    await expect(caller(service, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+      userId: 'usr_1',
+      workload: 'security-auto-analysis',
+    });
+    await expect(
+      caller({ ...service, 'x-internal-api-key': SECRET }, 'legacy-and-sts').prepareSession({})
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it.each(['cloudflare-webhook-agent-ingest', 'security-auto-analysis'])(
+    'admits the legacy control bearer for %s',
+    async workload => {
+      const ctx = context(
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }) },
+        'legacy-and-sts'
+      );
+      await expect(router.createCaller(ctx).prepareSession({})).resolves.toEqual({
+        userId: 'usr_1',
+        workload,
+      });
+    }
+  );
+
+  it.each([
+    ['updateSession', update],
+    ['cleanupSession', cleanup],
+  ] as const)('does not let Security Auto Analysis call %s', async (path, scope) => {
+    const service = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope,
+        workload: 'security-auto-analysis',
+      }),
+    };
+    await expect(caller(service, 'legacy-and-sts')[path]({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('does not let Security Auto Analysis bypass the preparation balance check', async () => {
+    const ctx = context(
+      {
+        [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await token({
+          scope: BALANCE_BYPASS.scope,
+          workload: 'security-auto-analysis',
+        }),
+      },
+      'legacy-and-sts'
+    );
+    await expect(
+      decideBalanceBypass({
+        site: 'authority_preflight',
+        request: ctx.request,
+        env: ctx.env,
+        executionCtx: ctx.executionCtx,
+        userId: ctx.userId,
+        authToken: ctx.authToken,
+        delegatedAuthority: true,
+        actionWorkload: 'security-auto-analysis',
+      })
+    ).resolves.toEqual({ kind: 'refused', reason: 'workload_not_allowed' });
   });
 
   it('refuses another action scope and a workload the procedure does not admit', async () => {

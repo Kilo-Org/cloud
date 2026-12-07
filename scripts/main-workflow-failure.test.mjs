@@ -27,7 +27,11 @@ function shouldNotify(run) {
   return (
     workflow.on.workflow_run.workflows.includes(run.name) &&
     runInNewContext(job.if, {
-      github: { repository: 'Kilo-Org/cloud', event: { workflow_run: run } },
+      github: {
+        ref: 'refs/heads/main',
+        repository: 'Kilo-Org/cloud',
+        event: { workflow_run: run },
+      },
     })
   );
 }
@@ -74,15 +78,6 @@ for (const event of ['pull_request', 'workflow_dispatch', 'schedule', 'workflow_
 test('does not notify for another branch or repository', () => {
   assert.equal(shouldNotify({ ...failedRun, head_branch: 'feature/test' }), false);
   assert.equal(shouldNotify({ ...failedRun, head_repository: { full_name: 'fork/cloud' } }), false);
-});
-
-test('leaves the dispatch-only E2E workflow out', () => {
-  assert.equal(shouldNotify({ ...failedRun, name: 'Cloud Agent E2E' }), false);
-  const e2e = readWorkflow('cloud-agent-e2e');
-  assert.equal(e2e.name, 'Cloud Agent E2E');
-  // Runs only on a manual dispatch from main; its failure is in front of the person who started it.
-  assert.deepEqual(Object.keys(e2e.on), ['workflow_dispatch']);
-  assert.equal(e2e.jobs['notify-failure'], undefined);
 });
 
 test('Slack payload uses the failed run metadata and safely serializes special characters', async () => {

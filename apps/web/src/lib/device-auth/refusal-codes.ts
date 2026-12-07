@@ -28,6 +28,8 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   requestNotPending: 'REQUEST_NOT_PENDING',
   /** The request reached its deadline before the caller acted. */
   requestExpired: 'REQUEST_EXPIRED',
+  /** The approving account no longer exists or is blocked. */
+  approverUnavailable: 'APPROVER_UNAVAILABLE',
   /** The approval did not confirm the client the request names. */
   clientConfirmationMismatch: 'CLIENT_CONFIRMATION_MISMATCH',
   /** The approval for a request carrying a live pending link chose nothing. */
@@ -69,6 +71,7 @@ const REFUSAL_COPY: Readonly<Record<DeviceAuthRefusalCode, string>> = {
     'This sign-in request can no longer be used. Start the sign-in again.',
   [DEVICE_AUTH_REFUSAL_CODES.requestExpired]:
     'This sign-in request has expired. Start the sign-in again.',
+  [DEVICE_AUTH_REFUSAL_CODES.approverUnavailable]: 'This account cannot approve a sign-in.',
   [DEVICE_AUTH_REFUSAL_CODES.clientConfirmationMismatch]:
     'Confirm the app named in this request before approving it.',
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkChoiceRequired]:

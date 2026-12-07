@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { EMAIL_DARK_MODE_STYLES, escapeHtml } from '@kilocode/app-shared/email-theme';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { replaceQuoteMarks } from '@kilocode/notifications/schemas';
 import type { Organization } from '@kilocode/db/schema';
@@ -10,11 +11,7 @@ import {
   type MagicLinkTokenWithPlaintext,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
@@ -75,6 +72,8 @@ export const subjects = {
   clawScheduledRestartCancelled: 'KiloClaw: Scheduled Restart Cancelled',
   clawScheduledVersionChangeNotice: 'KiloClaw: Upgrade Scheduled',
   clawScheduledVersionChangeCancelled: 'KiloClaw: Scheduled Upgrade Cancelled',
+  maintenanceNotice: 'Kilo: Scheduled maintenance',
+  maintenanceCancelled: 'Kilo: Scheduled maintenance cancelled',
   clawCreditRenewalFailed: 'Action Required: KiloClaw Hosting Renewal Failed',
   clawComplementaryInferenceEnded: 'Your Free AI Inference Period Has Ended',
   accountDeletionRequest: 'Kilo: Account Deletion Request Received',
@@ -95,15 +94,6 @@ export const subjects = {
 
 export type TemplateName = keyof typeof subjects;
 
-export function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
 // Variables wrapped in RawHtml are interpolated without HTML escaping.
 // Use only for values that are already trusted HTML (e.g. credits_section).
 export class RawHtml {
@@ -120,27 +110,6 @@ export function renderNonAutolinkedText(str: string): RawHtml {
 // working directory, locally and on Vercel. Each app's next.config.mjs traces
 // these templates into its functions with outputFileTracingIncludes.
 const EMAIL_TEMPLATES_DIR = path.join(process.cwd(), '..', '..', 'packages', 'web-shared', 'src');
-
-// Transactional emails carry a light-mode design system with inline colors, so
-// clients that transform colors for dark mode would end up with unreadable
-// text. Declaring both schemes here plus a matching dark palette lets clients
-// that honor prefers-color-scheme render our own dark theme instead.
-const EMAIL_DARK_MODE_STYLES = `<meta name="color-scheme" content="light dark" />
-<meta name="supported-color-schemes" content="light dark" />
-<style>
-  :root { color-scheme: light dark; supported-color-schemes: light dark; }
-  @media (prefers-color-scheme: dark) {
-    .kc-page { background-color: #121212 !important; }
-    .kc-strong { color: #f2f2f2 !important; }
-    .kc-text { color: #e0e0e0 !important; }
-    .kc-muted { color: #b3b3b3 !important; }
-    .kc-faint { color: #7a7a7a !important; }
-    .kc-box { background-color: #1e1e1e !important; border-color: #333333 !important; }
-    .kc-divider { border-top-color: #333333 !important; }
-    .kc-btn { background-color: #f2f2f2 !important; color: #121212 !important; }
-  }
-</style>
-`;
 
 function injectDarkModeStyles(html: string, name: string): string {
   if (html.includes('</head>')) {
@@ -207,30 +176,16 @@ export function creditsVars(monthlyCreditsUsd: number): TemplateVars {
   };
 }
 
-export type SendResult =
-  | { sent: true }
-  | { sent: false; reason: 'neverbounce_rejected' | 'provider_not_configured' };
+export type SendResult = { sent: true } | { sent: false; reason: 'provider_not_configured' };
 
 type SendParams = {
   to: string;
   templateName: TemplateName;
   templateVars: TemplateVars;
   subjectOverride?: string;
-  /** Runs the address verifier without its diagnostics, which log the address and attach it to Sentry. */
-  suppressVerifierDiagnostics?: true;
 };
 
 export async function send(params: SendParams): Promise<SendResult> {
-  const verificationRecipient = getEmailVerificationRecipient(params.to);
-  if (verificationRecipient) {
-    const isSafeToSend = await verifyEmail(verificationRecipient, {
-      suppressDiagnostics: params.suppressVerifierDiagnostics === true,
-    });
-    if (!isSafeToSend) {
-      return { sent: false, reason: 'neverbounce_rejected' };
-    }
-  }
-
   const subject = params.subjectOverride ?? subjects[params.templateName];
   const html = renderTemplate(params.templateName, {
     ...params.templateVars,
@@ -244,6 +199,82 @@ export async function send(params: SendParams): Promise<SendResult> {
   });
   if (!result) return { sent: false, reason: 'provider_not_configured' };
   return { sent: true };
+}
+
+const maintenanceWindowInstantFormat: Intl.DateTimeFormatOptions = {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'UTC',
+};
+
+export function formatMaintenanceWindowInstant(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString('en-US', maintenanceWindowInstantFormat)} UTC`;
+}
+
+export function buildMaintenanceAffectedServicesSection(services: readonly string[]): RawHtml {
+  const items = services.map(service => `<li>${escapeHtml(service)}</li>`).join('');
+  return new RawHtml(
+    `<ul class="kc-box kc-text" style="margin: 0 0 16px; padding: 12px 16px 12px 32px; background-color: #f6f6f4; border: 1px solid #ebebea; border-radius: 10px; font-size: 14px; line-height: 22px; color: #333">${items}</ul>`
+  );
+}
+
+export function buildMaintenanceAdminMessageSection(body: string): RawHtml {
+  const trimmed = body.trim();
+  if (!trimmed) return new RawHtml('');
+  return new RawHtml(
+    `<p class="kc-box kc-text" style="margin: 0 0 16px; padding: 12px 16px; background-color: #f6f6f4; border: 1px solid #ebebea; border-radius: 10px; font-size: 14px; line-height: 22px; color: #333">${escapeHtml(trimmed).replace(/\n/g, '<br />')}</p>`
+  );
+}
+
+export type MaintenanceWindowEmailProps = {
+  firstName: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  affectedServices: readonly string[];
+  adminMessage: string;
+};
+
+function maintenanceWindowDisplayVars(
+  props: Pick<MaintenanceWindowEmailProps, 'title' | 'startsAt' | 'endsAt'>
+): TemplateVars {
+  return {
+    maintenance_title: props.title,
+    window_starts_at_display: formatMaintenanceWindowInstant(props.startsAt),
+    window_ends_at_display: formatMaintenanceWindowInstant(props.endsAt),
+  };
+}
+
+export async function sendMaintenanceNoticeEmail(
+  to: string,
+  props: MaintenanceWindowEmailProps
+): Promise<SendResult> {
+  return send({
+    to,
+    templateName: 'maintenanceNotice',
+    templateVars: {
+      user_first_name: props.firstName,
+      ...maintenanceWindowDisplayVars(props),
+      affected_services_section: buildMaintenanceAffectedServicesSection(props.affectedServices),
+      admin_message_section: buildMaintenanceAdminMessageSection(props.adminMessage),
+    },
+  });
+}
+
+export async function sendMaintenanceCancelledEmail(
+  to: string,
+  props: MaintenanceWindowEmailProps
+): Promise<SendResult> {
+  return send({
+    to,
+    templateName: 'maintenanceCancelled',
+    templateVars: {
+      user_first_name: props.firstName,
+      ...maintenanceWindowDisplayVars(props),
+    },
+  });
 }
 
 type OrganizationInviteEmailData = {
@@ -440,17 +471,6 @@ function actorNoticeVars(request: SecurityNoticeRequest): TemplateVars {
 }
 
 /**
- * Sends an account-security notice. Its recipient address never reaches a log
- * or Sentry from here: the verifier runs without diagnostics, and the caller
- * reports only the returned reason when the notice is not sent.
- */
-function sendSecurityNotice(
-  params: Pick<SendParams, 'to' | 'templateName' | 'templateVars'>
-): Promise<SendResult> {
-  return send({ ...params, suppressVerifierDiagnostics: true });
-}
-
-/**
  * How a new sign-in method came onto the account. `added`: the owner linked a
  * method they can remove themselves. `sso_settled`: an enterprise SSO sign-in
  * settled onto the account; it replaced the account's other sign-in methods
@@ -502,7 +522,7 @@ export async function sendNewSignInMethodEmail(
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
   const displayName = linkedIdentity.displayName?.trim();
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'newSignInMethod',
     templateVars: {
@@ -521,7 +541,7 @@ export async function sendSignInMethodRemovedEmail(
   providerName: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'signInMethodRemoved',
     templateVars: { ...securityNoticeVars(email, request), provider_name: providerName },
@@ -539,7 +559,7 @@ export async function sendPasskeyAddedEmail(
   passkeyName: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'passkeyAdded',
     templateVars: {
@@ -554,7 +574,7 @@ export async function sendPasskeyRemovedEmail(
   passkeyName: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'passkeyRemoved',
     templateVars: {
@@ -627,7 +647,7 @@ export async function sendDeviceSignInApprovedEmail(
   requester: { client: DeviceSignInRequester; ip: string | null },
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'deviceSignInApproved',
     templateVars: {
@@ -653,7 +673,7 @@ export async function sendApiKeyResetEmail(
   email: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'apiKeyReset',
     templateVars: {
@@ -668,7 +688,7 @@ export async function sendBrowserSessionsRevokedEmail(
   email: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'browserSessionsRevoked',
     templateVars: { ...securityNoticeVars(email, request), ...actorNoticeVars(request) },
@@ -681,7 +701,7 @@ export async function sendDeviceSessionRevokedEmail(
   revokedDevice: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'deviceSessionRevoked',
     templateVars: {
@@ -695,7 +715,7 @@ export async function sendSignInResetBySupportEmail(
   email: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'signInResetBySupport',
     templateVars: securityNoticeVars(email, request),
@@ -708,7 +728,7 @@ export async function sendNewSignInEmail(
   methodName: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'newSignIn',
     templateVars: {
@@ -863,17 +883,17 @@ type SendSpendAlertEmailProps = {
 
 /**
  * Per-recipient outcome of one alert send, classified so the delivery outbox
- * can tell a permanent rejection from a transient failure. A `neverbounce`
- * rejection or an unconfigured provider never succeeds on a retry, so the row
- * must reach a terminal outcome instead of resending the alert to everyone
- * forever; a thrown provider error is the only retryable case.
+ * can tell a permanent failure from a transient one. An unconfigured provider
+ * never succeeds on a retry, so the row must reach a terminal outcome instead
+ * of resending the alert to everyone forever; a thrown provider error is the
+ * only retryable case.
  */
 export type SpendAlertEmailOutcome = {
   /** Recipients the provider accepted. Never send these again. */
   delivered: string[];
   /** Recipients whose send failed transiently and should be retried. */
   retryable: string[];
-  /** Recipients that can never receive this mail (rejected address, no provider). */
+  /** Recipients that can never receive this mail while the provider is unconfigured. */
   undeliverable: string[];
 };
 

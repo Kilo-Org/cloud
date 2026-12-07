@@ -1,3 +1,4 @@
+import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import {
   findKiloUserPepper,
@@ -7,9 +8,10 @@ import {
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { logger } from './util/logger';
 import { readKiloChatSecret } from './secrets';
-import { requestContext } from './util/request-context';
 
 export type AuthContext = {
   callerId: string;
@@ -18,6 +20,9 @@ export type AuthContext = {
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
+
+/** Seconds a client waits before it retries while STS cannot serve the signer. */
+const SIGNER_RETRY_AFTER_SECONDS = 5;
 
 /**
  * The UTS contract of the public user routes (`/v1/*`). The chat client sends one token for every
@@ -30,10 +35,9 @@ export const kiloChatUserGate = createUtsUserGate({
 });
 
 /**
- * Public HTTP auth for kilo-chat — humans only. Which bearer families it takes is
- * `USER_BEARER_ACCEPT` (default `legacy-only`): a legacy Kilo JWT verified with NEXTAUTH_SECRET
- * against the account's current pepper, or a UTS access token for `kilo-chat:chat.use` from this
- * environment's issuer. A UTS caller must still name an existing, unblocked account; conversation
+ * Public HTTP auth for kilo-chat — humans only. It accepts both bearer families: a legacy Kilo
+ * JWT verified with NEXTAUTH_SECRET against the account's current pepper, or a UTS access token
+ * for `kilo-chat:chat.use` from this environment's issuer. A UTS caller must still name an existing, unblocked account; conversation
  * membership and sandbox ownership stay with the routes.
  *
  * Bots (kiloclaw sandboxes) reach the bot surface via this Worker's RPC
@@ -43,10 +47,10 @@ export const kiloChatUserGate = createUtsUserGate({
 export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGate) {
   return createMiddleware<{ Bindings: Env; Variables: AuthContext }>(async (c, next) => {
     const token = extractBearerToken(c.req.header('authorization'));
-    const ctx = requestContext(c);
+    const ctx = honoExecutionCtx(c);
     const decision = await gate.decide(
       token,
-      { mode: c.env.USER_BEARER_ACCEPT, environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED },
+      { environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED },
       'chat',
       promise => ctx?.waitUntil(promise)
     );
@@ -77,13 +81,37 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
       return c.json({ error: 'Unauthorized' }, 401);
     }
 
+    // The STS client holds the bundle for its short TTL, so a rotated or withdrawn signer
+    // reaches this check; a verifier-side per-isolate cache would pin the first value.
+    let secret: string;
+    try {
+      secret = await readKiloChatSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    } catch (error) {
+      // A bundle STS did not serve is an outage to retry, not an invalid bearer. Missing,
+      // ungranted and denied values stay 401: waiting cannot fix them.
+      if (error instanceof SecretUnavailableError && error.retryable) {
+        logger.warn('signer temporarily unavailable', { reason: error.reason });
+        return c.json({ error: 'Signer is temporarily unavailable' }, 503, {
+          'cache-control': 'no-store',
+          'retry-after': String(SIGNER_RETRY_AFTER_SECONDS),
+        });
+      }
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    if (secret === '') return c.json({ error: 'Unauthorized' }, 401);
     try {
       const auth = await verifyKiloBearerAgainstCurrentPepper({
         token,
-        nextAuthSecret: { get: () => readKiloChatSecret(c.env, 'NEXTAUTH_SECRET', ctx) },
+        nextAuthSecret: secret,
         workerEnv: c.env.WORKER_ENV,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: KILO_CHAT_AUDIENCE, mode: 'allow-legacy' },
+        onRefusal: reason => {
+          if (reason === 'device_session_revoked')
+            console.warn(
+              JSON.stringify({ event: reason, receiver: 'kilo-chat', stage: 'legacy_auth' })
+            );
+        },
       });
       if (!auth) {
         return c.json({ error: 'Unauthorized' }, 401);
@@ -93,7 +121,20 @@ export function createAuthMiddleware(gate: UtsUserGate<'chat'> = kiloChatUserGat
       c.set('callerKind', 'user');
       logger.setTags({ callerId: auth.userId, callerKind: 'user' });
       return next();
-    } catch {
+    } catch (error) {
+      if (error instanceof DeviceSessionLookupError) {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'kilo-chat',
+            stage: 'legacy_auth',
+          })
+        );
+        return c.json({ error: 'Authentication is temporarily unavailable' }, 503, {
+          'Retry-After': '5',
+          'Cache-Control': 'no-store',
+        });
+      }
       return c.json({ error: 'Unauthorized' }, 401);
     }
   });

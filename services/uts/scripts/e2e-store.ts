@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
@@ -8,10 +9,9 @@ import { applyMigrations, loadMigrations } from './migrator';
  * A fresh identity-store database for one local end-to-end run.
  *
  * `UTS_E2E_ADMIN_URL` names the local admin login (`scripts/local-db.sh up`), on a loopback host
- * and without query parameters, as for `scripts/migrate.ts`. The run drops and recreates the
- * database it asks for, applies every migration, and gives the logins the run binds a random
- * password, so no password from the repository reaches a Worker. Roles are cluster-wide, so two
- * runs against one cluster change the same logins: run the end-to-end scripts one at a time.
+ * and without query parameters. The run drops and recreates the database it asks for, applies
+ * every migration, and gives the logins random passwords so no password from the repository
+ * reaches a Worker. Roles are cluster-wide, so run the end-to-end scripts one at a time.
  */
 
 const DEFAULT_ADMIN_URL = 'postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts';
@@ -45,6 +45,15 @@ export function localDatabaseUrl(name: string, fallback?: string): URL {
     throw new Error(`${name} needs the login and its password`);
   }
   return url;
+}
+
+export async function lookupInferencePatId(admin: pg.Client, pat: string): Promise<string | null> {
+  const hash = createHash('sha256').update(pat).digest();
+  const { rows } = await admin.query<{ pat_id: string }>(
+    'SELECT pat_id FROM uts.lookup_pat($1) WHERE audience = $2 AND scope = $3',
+    [hash, KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE]
+  );
+  return rows[0]?.pat_id ?? null;
 }
 
 function loginUrl(base: URL, login: string, password: string): string {

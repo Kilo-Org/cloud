@@ -14,7 +14,6 @@ const config: UtsConfig = {
   endpoints: UTS_ENDPOINTS.production,
   jurisdiction: 'eu',
   relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -70,6 +69,39 @@ describe('access-token claims', () => {
     expect(claimSet.org).toBe(orgId);
     expect(claimSet).not.toHaveProperty('act');
     expect(claimSet).not.toHaveProperty('req');
+  });
+
+  it('carry the issuer grant deadline and revision only on the widget scope', () => {
+    const grantRevision = 7;
+    const grantExpiresAt = new Date('2026-12-05T00:00:00.000Z');
+    const [widget] = accessTokenClaims(
+      config,
+      'kilo-mobile',
+      grantId,
+      minted({
+        scopes: ['kilo-api:home-widget.use'],
+        tokenIds: [crypto.randomUUID()],
+        grantRevision,
+        grantExpiresAt,
+      }),
+      NOW
+    );
+    expect(widget).toMatchObject({
+      sid: grantId,
+      grant_exp: Math.floor(grantExpiresAt.getTime() / 1000),
+      grant_rev: grantRevision,
+    });
+    expect(SignableClaimsSchema.safeParse(widget).success).toBe(true);
+
+    const [other] = accessTokenClaims(
+      config,
+      'kilo-cli',
+      grantId,
+      minted({ grantRevision, grantExpiresAt }),
+      NOW
+    );
+    expect(other).not.toHaveProperty('grant_exp');
+    expect(other).not.toHaveProperty('grant_rev');
   });
 
   it("live each scope's registered maximum: 5 minutes for a one-shot capability, else 10", () => {

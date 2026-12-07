@@ -1,4 +1,6 @@
-import { getBot, getBotState, restoreBotThread } from '@/lib/bot';
+import { getBot, restoreBotThread } from '@/lib/bot';
+import { getBotState } from '@/lib/bot/state';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -133,21 +135,18 @@ async function verifyLinkRequest(token: string | null) {
  * platform installation. For org-owned integrations the user must be
  * an org member; for user-owned integrations only the owner may link.
  */
-async function verifyIntegrationAccess(
-  identity: PlatformIdentity,
-  kiloUserId: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+async function verifyIntegrationAccess(identity: PlatformIdentity, kiloUserId: string) {
   const integration = await getPlatformIntegration(identity);
 
   if (!integration) {
-    return { ok: false, error: 'No matching integration found for this platform.' };
+    return { ok: false as const, error: 'No matching integration found for this platform.' };
   }
 
   if (!(await canKiloUserAccessPlatformIntegration(integration, kiloUserId))) {
-    return { ok: false, error: 'This integration has invalid ownership data.' };
+    return { ok: false as const, error: 'This integration has invalid ownership data.' };
   }
 
-  return { ok: true };
+  return { ok: true as const, integration };
 }
 
 /**
@@ -191,6 +190,12 @@ export async function GET(request: Request) {
   if (!access.ok) {
     return errorPage('Access Denied', access.error, 403);
   }
+  if (
+    identity.platform === 'slack' &&
+    (linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id)
+  )
+    return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
 
   return page(
     'Link your Kilo account',
@@ -201,6 +206,7 @@ export async function GET(request: Request) {
     Kilo account: <strong>${escapeHtml(user.google_user_email)}</strong>
   </p>
   <p>Only continue if you asked Kilo for this link in your own ${escapeHtml(identity.platform)} conversation.</p>
+  ${identity.platform === 'slack' ? '<p>By linking, you allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this workspace, until you unlink or lose access.</p>' : ''}
   <form method="post" action="${LINK_ACCOUNT_PATH}">
     <input type="hidden" name="token" value="${escapeHtml(token)}">
     <button type="submit" style="font:inherit;padding:8px 16px">Link account</button>
@@ -276,6 +282,30 @@ export async function POST(request: Request) {
       'This link has already been used. Please go back to your chat and mention Kilo again to get a new link.',
       400
     );
+  }
+
+  if (identity.platform === 'slack') {
+    if (
+      linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id
+    ) {
+      return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
+    }
+    const enrolled = await enrollBotGrant(request, {
+      platform: 'slack',
+      integrationId: access.integration.id,
+      providerInstallationId: identity.teamId,
+      providerAccountId: identity.userId,
+      organizationId: access.integration.owned_by_organization_id,
+      subject: user.id,
+    });
+    if (enrolled !== 'linked') {
+      return errorPage(
+        'Link Failed',
+        'Kilo could not authorize this link. Return to the chat to request a new link.',
+        enrolled === 'denied' ? 403 : 503
+      );
+    }
   }
 
   await linkKiloUser(state, identity, user.id);

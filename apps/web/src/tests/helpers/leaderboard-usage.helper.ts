@@ -1,8 +1,8 @@
-import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
+import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 
 type LeaderboardUsageRow = {
-  hour_start?: string;
   usage_date?: string;
+  user_numeric_id?: number | null;
   provider?: string | null;
   requested_model?: string | null;
   model?: string | null;
@@ -17,6 +17,8 @@ type LeaderboardUsageRow = {
   error_count?: number;
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** A UTC date `daysAgo` days before today, as `YYYY-MM-DD`. */
 export function utcDaysAgo(daysAgo: number): string {
   const now = new Date();
@@ -25,30 +27,21 @@ export function utcDaysAgo(daysAgo: number): string {
     .slice(0, 10);
 }
 
-/** Records the first `count` hours of a UTC day as built. */
-export async function recordLeaderboardHours(usageDate: string, count = 24): Promise<void> {
-  const start = Date.parse(`${usageDate}T00:00:00.000Z`);
-  await recordUsageHours(
-    new Date(start).toISOString(),
-    new Date(start + count * 3_600_000).toISOString()
-  );
-}
-
 /**
- * Inserts `usage_hourly` rows, defaulting to noon yesterday with ordinary
- * public usage, and records the first `recordedHours` hours of each day they
- * fall in; all 24 by default, so the day is complete.
+ * Inserts `usage_daily` rows, defaulting to yesterday with ordinary public
+ * usage, and records each day they fall on as built in `usage_daily_days`,
+ * unless `recorded` is false.
  */
 export async function insertLeaderboardUsage(
   rows: LeaderboardUsageRow[],
-  { recordedHours = 24 }: { recordedHours?: number } = {}
+  { recorded = true }: { recorded?: boolean } = {}
 ): Promise<void> {
   const days = new Set<string>();
-  for (const { usage_date = utcDaysAgo(1), hour_start, ...row } of rows) {
-    const hour = hour_start ?? `${usage_date}T12:00:00.000Z`;
-    days.add(hour.slice(0, 10));
-    await insertUsageHourly({
-      hour,
+  for (const { usage_date = utcDaysAgo(1), ...row } of rows) {
+    days.add(usage_date);
+    await insertUsageDaily({
+      day: usage_date,
+      userNumericId: row.user_numeric_id ?? null,
       provider: row.provider === undefined ? 'openrouter' : row.provider,
       requestedModel: row.requested_model === undefined ? 'acme/model' : row.requested_model,
       model: row.model === undefined ? 'acme/model' : row.model,
@@ -63,5 +56,9 @@ export async function insertLeaderboardUsage(
       errorCount: row.error_count ?? 0,
     });
   }
-  for (const day of days) await recordLeaderboardHours(day, recordedHours);
+  if (!recorded) return;
+  for (const day of days) {
+    const nextDay = new Date(Date.parse(`${day}T00:00:00.000Z`) + DAY_MS).toISOString();
+    await recordUsageDays(day, nextDay.slice(0, 10));
+  }
 }

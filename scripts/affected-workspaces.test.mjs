@@ -102,13 +102,6 @@ test('a change reaches workspace dependents and relative-import readers', () => 
   ]);
 });
 
-test('ACL review metadata does not select the database or its readers', () => {
-  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
-  for (const paths of [[], ['services/leaf/src/index.ts'], ['packages/db/src/schema.ts']]) {
-    assert.deepEqual(select([inventory, ...paths]), select(paths));
-  }
-});
-
 test('a nested workspace change selects the workspace around it', () => {
   assert.deepEqual(select(['services/agent/wrapper/src/main.ts']).packages.slice(0, 2), [
     '@kilocode/trpc',
@@ -129,11 +122,6 @@ test('documentation and unchecked root paths select nothing', () => {
 
 test('a root path read by a workspace selects its reader', () => {
   assert.deepEqual(select(['tools/shared/setup.ts']).packages, ['leaf']);
-  assert.deepEqual(select(['scripts/web-env/plan.ts']).packages, [
-    '@kilocode/trpc',
-    'kilo-app',
-    'web',
-  ]);
 });
 
 test('the shared tool helpers are attributed to the app that runs them', () => {
@@ -148,8 +136,8 @@ test('the shared tool helpers are attributed to the app that runs them', () => {
 test('the dev scripts the web typecheck reads select the web workspace', () => {
   // `dev/tsconfig.json` is one of the programs the web typecheck group runs, so a
   // change to the program or to a file it includes selects that group. The shared
-  // fixture's readers widen `dirs`, as they do for the `scripts/web-env` entry, so
-  // the attribution itself is checked against the web workspace alone.
+  // fixture's readers widen `dirs`, so the attribution itself is checked
+  // against the web workspace alone.
   const attributed = file =>
     selectAffected({
       items: [workspace('web', 'apps/web')],

@@ -49,7 +49,6 @@ data-contract caveats, even when changed code is outside `packages/db`.
 | `pnpm validate` | Run the shared chain: typecheck, lint, test, and the dependency-cycle check |
 | `pnpm --filter web validate` | Run the same chain, plus the changed-file formatting check before `test` |
 | `pnpm web:dependency-cycle-check` | Run the dependency-cycle check over `apps/web` only |
-| `pnpm check:browser-acl-inventory --fix` | Renew browser ACL fingerprints only when the pinned statements are unchanged; report sources that need human review |
 
 The root `package.json` `scripts` block lists what each aggregate command runs;
 `typecheck` and `lint` hand off to `scripts/typecheck-all.sh` and

@@ -1,4 +1,5 @@
 import 'server-only';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   KILO_WEB_CLIENT_ID,
   KILO_WEB_RECOVERY_REQUEST_TYP,
@@ -23,7 +24,7 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
  * stages the next key until its public half reaches UTS; this module never reads it. Production and
  * staging read the bundle only. Local development reads the same name from its environment, unless
- * `SECRETS_SOURCE=sts`.
+ * `STS_URL` names the local STS.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';
 
@@ -176,7 +177,7 @@ export function kiloWebSigningKeyProvider(
     if (
       environment === 'development' &&
       runtime.VERCEL === undefined &&
-      runtime.SECRETS_SOURCE !== 'sts'
+      runtime.STS_URL !== LOCAL_STS_ISSUER
     ) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
       return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };

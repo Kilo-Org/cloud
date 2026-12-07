@@ -169,9 +169,12 @@ export function acceptFolderRead(
 }
 
 /**
- * Resolves each name a workload's policy grants: its own folder first (`/workloads/<workload>`, or
- * `/ci/<workload>` for a GitHub policy), then `/shared` unless the grant is local-only. Secrets in
- * deeper folders are never served. `own` is the copy of the root folder that holds `ownPath`.
+ * Resolves each granted name from its own folder, then `/shared` unless it is local-only or the
+ * policy approves an alias for it. An aliased name resolves only from its own folder: a plain own
+ * row is accepted (unless the name is also local-only), a reference must name the approved target,
+ * and a same-name `/shared` row never serves it. A local-only grant with an alias requires that
+ * exact local reference, not a plain value. `own` is the copy of the root folder that holds
+ * `ownPath`; deeper rows are never served.
  */
 export function resolveWorkloadSecrets(
   ownPath: string,
@@ -204,15 +207,17 @@ export function resolveWorkloadSecrets(
   for (const name of names) {
     const local = ownEntries.get(name);
     const localOnly = localOnlySecrets?.includes(name) === true;
-    const entry = local === undefined && !localOnly ? common.get(name) : local;
+    const approved = aliases?.[name];
+    const entry =
+      local === undefined && !localOnly && approved === undefined ? common.get(name) : local;
     const required = requiredTargets.get(name) ?? entry?.sharedTarget;
     if (
       entry === undefined ||
       entry === null ||
-      (localOnly && entry.sharedTarget !== undefined) ||
+      (localOnly && entry.sharedTarget !== approved) ||
       entry.value.includes(REFERENCE_PREFIX) ||
-      (required !== undefined && aliases?.[name] !== required) ||
-      (entry.sharedTarget !== undefined && aliases?.[name] !== entry.sharedTarget)
+      (required !== undefined && approved !== required) ||
+      (entry.sharedTarget !== undefined && approved !== entry.sharedTarget)
     ) {
       missing.push(name);
     } else {

@@ -7,9 +7,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { readBoundedText } from '../request-body';
 
-/** Maximum scopes a registered public first-party client can hold in one grant. */
-export const MAX_PUBLIC_CLIENT_GRANT_SCOPES = 32;
-
 /**
  * Request parameters of the OAuth endpoints (RFC 6749 section 3.1): a parameter sent without a
  * value counts as absent, and no parameter may repeat, except the RFC 8707 `resource`.

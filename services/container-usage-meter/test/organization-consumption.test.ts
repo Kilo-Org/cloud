@@ -694,9 +694,7 @@ describe('native organization compute accounting', () => {
     const pending: Promise<unknown>[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (!(url instanceof URL)) throw new Error('Expected a resolved alert URL');
-      expect(url.href).toBe(
-        'https://local-web.invalid/api/internal/organizations/compute-balance-alert'
-      );
+      expect(url.href).toBe('https://app.kilo.ai/api/internal/organizations/compute-balance-alert');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
       expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
       expect(JSON.parse(init?.body as string)).toEqual({ organizationId: f.orgId });
@@ -710,10 +708,21 @@ describe('native organization compute accounting', () => {
       } as unknown as ExecutionContext,
       {
         HYPERDRIVE: { connectionString },
-        KILOCODE_BACKEND_BASE_URL: 'https://local-web.invalid',
+        KILOCODE_BACKEND_BASE_URL: 'https://app.kilo.ai',
         INTERNAL_API_SECRET_PROD: { get: async () => 'fixture-secret' },
         WEB_INTERNAL_AUTH: 'sts',
+        WORKER_ENV: 'production',
         STS: {
+          getBundle: async () => ({
+            status: 'ok',
+            workload: 'container-usage-meter',
+            environment: 'production',
+            etag: '"container-meter-fixture"',
+            stale: false,
+            fetchedAt: new Date().toISOString(),
+            secrets: { CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: { value: '', version: 1 } },
+            missing: [],
+          }),
           mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
             status: 'ok',
             tokens: request.tokens.map(({ audience, scope }) => ({
@@ -727,7 +736,6 @@ describe('native organization compute accounting', () => {
           }),
         },
         CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: '',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: f.orgId,
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
       } as unknown as Cloudflare.Env

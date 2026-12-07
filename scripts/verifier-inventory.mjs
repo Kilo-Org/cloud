@@ -9,8 +9,8 @@
 //   misses;
 // - `primitive`: a signature, token or constant-time check (`jwtVerify`,
 //   `compactVerify`, `flattenedVerify`, `generalVerify`, `jwtDecrypt`,
-//   `compactDecrypt`, `jwt.verify`, `subtle.verify`, `timingSafeEqual`), whatever
-//   key set or secret it uses;
+//   `compactDecrypt`, `jwt.verify`, `subtle.verify`, `timingSafeEqual`,
+//   `receiver.admitSts`), whatever key set or secret it uses;
 // - `oauth-provider`: an own OAuth server (`new OAuthProvider`);
 // - `helper-call`: a call of a shared legacy verifier (LEGACY_HELPERS);
 // - `helper-import`: a value import of a shared legacy verifier from its package,
@@ -48,6 +48,7 @@ export const LEGACY_HELPERS = [
   'verifyKiloBearerAgainstCurrentPepper',
   'verifyKiloBearerOrInternalAssertionAgainstCurrentPepper',
   'verifyCallbackToken',
+  'verifyGitUserAssertion',
   'verifyRuntimeProxyAttestation',
   'verifyAutoDecision',
   'unsealRuntimeAuthorization',
@@ -84,7 +85,7 @@ const HELPER_NAMES = new Set(LEGACY_HELPERS);
 const LINE_SIGNALS = [
   [
     'primitive',
-    /\b(?:jwtVerify|compactVerify|flattenedVerify|generalVerify|jwtDecrypt|compactDecrypt|timingSafeEqual)\s*\(|\bjwt\s*\.\s*verify\s*\(|\bsubtle\s*\.\s*verify\s*\(/g,
+    /\b(?:jwtVerify|compactVerify|flattenedVerify|generalVerify|jwtDecrypt|compactDecrypt|timingSafeEqual)\s*\(|\bjwt\s*\.\s*verify\s*\(|\bsubtle\s*\.\s*verify\s*\(|\.\s*admitSts\s*\(/g,
   ],
   ['oauth-provider', /\bnew\s+OAuthProvider\b/g],
   ['helper-call', new RegExp(`\\b(?:${LEGACY_HELPERS.join('|')})\\s*(?:<[^()]*>)?\\s*\\(`, 'g')],

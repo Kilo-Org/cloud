@@ -407,28 +407,11 @@ describe('runSecurityNotificationSweep secrets source', () => {
     }
   );
 
-  it('dispatches with the bundle value under sts and never reads the Secrets Store', async () => {
-    const { db } = createSourceDispatchDb();
-    vi.mocked(getWorkerDb).mockReturnValue(db as never);
-    const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
-      okBundle({ INTERNAL_API_SECRET: BUNDLE_SECRET })
-    );
-    const { env, storeGet, mintTokens } = sourceDispatchEnv('sts', getBundle);
-
-    const result = await runSecurityNotificationSweep(env);
-
-    expect(result).toMatchObject({ processed: 1, sent: 1 });
-    expect(sentHeader()).toBe(BUNDLE_SECRET);
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(storeGet).not.toHaveBeenCalled();
-    expect(mintTokens).not.toHaveBeenCalled();
-  });
-
-  it('skips dispatch under sts when the bundle cannot serve the name, with no fallback', async () => {
+  it('skips dispatch under sts without reading either source', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { db, operations } = createSourceDispatchDb();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
-    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle({}));
+    const getBundle = vi.fn<BundleBinding['getBundle']>();
     const { env, storeGet } = sourceDispatchEnv('sts', getBundle);
 
     const result = await runSecurityNotificationSweep(env);
@@ -436,29 +419,46 @@ describe('runSecurityNotificationSweep secrets source', () => {
     expect(result).toMatchObject({ processed: 0, sent: 0, failed: 0 });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(storeGet).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
     expect(operations).toEqual(['recover-stuck-claims']);
-    expect(warn).toHaveBeenCalledWith('[security-notifications] STS internal secret read failed', {
-      reason: 'not_granted',
-    });
     expect(warn).toHaveBeenCalledWith(
       '[security-notifications] BACKEND_API_URL or app credential missing; skipping dispatch'
     );
   });
 
-  it('skips dispatch under sts without the STS binding, with no fallback', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('pins the dispatch credential to STS in production whatever WEB_INTERNAL_AUTH says', async () => {
     const { db } = createSourceDispatchDb();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
-    const { env, storeGet } = sourceDispatchEnv('sts');
+    const secret = vi.fn(async () => STORE_SECRET);
+    const mintTokens = vi.fn<MintBinding['mintTokens']>(async request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'sts-dispatch-token',
+        jti: 'jti-dispatch',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
 
-    const result = await runSecurityNotificationSweep(env);
-
-    expect(result).toMatchObject({ processed: 0 });
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(storeGet).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith('[security-notifications] STS internal secret read failed', {
-      reason: 'binding_missing',
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
+      SECRETS_SOURCE: 'secrets-store',
+      ENVIRONMENT: 'production',
+      WEB_INTERNAL_AUTH: 'legacy',
+      INTERNAL_API_SECRET: { get: secret },
+      STS: { mintTokens },
     });
+
+    expect(result).toMatchObject({ processed: 1, sent: 1 });
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer sts-dispatch-token');
+    expect(headers.has('X-Internal-Secret')).toBe(false);
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(secret).not.toHaveBeenCalled();
   });
 
   it('skips dispatch and reads neither source on a malformed SECRETS_SOURCE', async () => {
@@ -503,14 +503,14 @@ describe('dispatchNotification', () => {
       .mockResolvedValue(Response.json({ outcome: 'sent' }));
 
     const outcome = await dispatchNotification(
-      'https://app.test',
+      'https://app.kilo.ai',
       { kind: 'ready', header: 'authorization', value: 'Bearer sts-token' },
       'notification-1'
     );
 
     expect(outcome).toEqual({ outcome: 'sent' });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
-    expect(url).toBe('https://app.test/api/internal/security-agent/notifications');
+    expect(url).toBe('https://app.kilo.ai/api/internal/security-agent/notifications');
     const headers = new Headers(init?.headers);
     expect(headers.get('authorization')).toBe('Bearer sts-token');
     expect(headers.has('X-Internal-Secret')).toBe(false);
@@ -597,7 +597,7 @@ function createDispatchDb() {
 describe('runSecurityNotificationSweep dispatch credential', () => {
   const dispatchEnv = {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
-    BACKEND_API_URL: 'https://app.test',
+    BACKEND_API_URL: 'https://app.kilo.ai',
     SECURITY_NOTIFICATION_DISPATCH_ENABLED: 'true',
   };
 
@@ -663,7 +663,7 @@ describe('runSecurityNotificationSweep dispatch credential', () => {
       ...dispatchEnv,
       INTERNAL_API_SECRET: { get: secret },
       WEB_INTERNAL_AUTH: 'sts',
-      STS: { mintTokens, getBundle: vi.fn<BundleBinding['getBundle']>() },
+      STS: { mintTokens },
     });
 
     expect(mintTokens).toHaveBeenCalledTimes(1);

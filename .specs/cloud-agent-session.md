@@ -86,8 +86,11 @@ repository.
 2. A network secret MUST have a variable name, a write-only value, and one to ten exact allowed domains.
    An environment or profile MUST hold at most twenty network secrets.
    One name MUST NOT be both an environment variable and a network secret in the same source.
-3. A workspace with network secrets MUST use Cloudflare Containers. Another provider MUST fail
-   with `Network secrets require a Cloudflare sandbox`. It MUST NOT receive plaintext instead.
+3. A workspace with network secrets MUST use Cloudflare Containers or AWS EC2. Another provider
+   MUST fail with `Network secrets require a Cloudflare or AWS EC2 sandbox`. It MUST NOT receive
+   plaintext instead. An AWS EC2 environment MUST keep each value in the stack's own AWS account;
+   Kilo MUST store only a reference to its version. A secret stored for one of these providers
+   MUST fail on the other with a message to save it again.
 4. Commands MUST receive an opaque placeholder, during workspace setup and during agent execution.
    Cloudflare snapshot build scripts MUST also receive a build-scoped placeholder.
    A Vercel snapshot builder MUST refuse network secrets, without plaintext fallback.
@@ -106,6 +109,7 @@ repository.
 7. Workspace creation MUST capture its network-secret configuration once. Sibling chats and
    new physical allocations MUST retain that configuration and its placeholders.
    Edits MUST apply to new workspaces, not change an existing workspace silently.
+   An AWS EC2 workspace MUST keep the value version it captured after the value changes.
 8. The editor MUST explain domain reachability, token scope, response echo risk, and client token-format checks.
    Network secrets restrict where Kilo sends a value, not which actions the agent can perform there.
    Kilo MUST NOT promise response redaction or protection for raw TCP, SSH, or database protocols.
@@ -401,13 +405,14 @@ repository.
    snapshot. Standalone sessions MUST NOT capture or restore one.
 3. A snapshot MUST belong to one workspace, user, organization, sandbox binding,
    and canonical directory. The source allocation is provenance, not session ownership.
-   Only isolated native Cloudflare Containers with interactive origins qualify.
-   A sandbox serves one workspace only. Other providers retain ordinary recovery.
+   Only isolated Cloudflare Containers and AWS EC2 sandboxes with interactive origins qualify.
+   A sandbox serves one workspace only. Other providers use ordinary recovery.
 4. All sibling sessions in that workspace MUST share one current snapshot.
    A sibling joining or leaving MUST NOT permanently disable future capture.
 5. Capture MAY run once after one minute of aggregate workspace inactivity.
    Preparation, native child executions, terminals and admitted filesystem mutations MUST
    fence capture. Provider capture MUST run outside the Sandbox DO queue and MUST NOT delay Stop.
+   EC2 capture MUST require the workload to stop and the data volume to unmount cleanly.
 6. Publication MUST reject changed allocation, connection, workspace binding, preparation,
    membership, activity or mutation generation. New admitted work MUST fence pending
    publication before dispatch and MUST NOT delete the current snapshot. A capture failure
@@ -419,8 +424,9 @@ repository.
    recreate a deleted workspace.
 8. When a private workspace snapshot exists, cold startup MUST use it as the only source.
    Selection MUST validate ownership, enrollment, provider, startup mode, image class and
-   the 30-day lifetime from durable Sandbox DO metadata. A later base image MUST NOT block
-   the restore. A compatible downloaded runtime release MAY update the restored disk.
+   the 30-day lifetime from durable Sandbox DO metadata. The provider checks base compatibility.
+   EC2 snapshots MUST use the same AWS connection and storage layout as capture.
+   A compatible downloaded runtime release MAY update the restored disk.
 9. Only a confirmed provider restore MAY supply frame-only workspace provenance.
    Every authorized sibling, including later joins, MUST receive it.
    Registration MUST reject supplied restore provenance. Older peers use ordinary recovery.
@@ -444,9 +450,18 @@ repository.
     discards. A failure that may be transient MUST also say that a new message retries. Diagnostics MUST identify workspace, requesting session, allocation, capture
     time, selected source and failure reason. Logs MUST NOT contain snapshot handles,
     credentials or file contents.
-13. Superseded descriptors MUST remain unselectable. Provider artifacts expire 30 days after
-    creation or their last restore; each restore resets this TTL. Snapshots preserve disk,
-    not running processes, terminals or memory.
+   After an issued EC2 restore fails, retry MUST use a new allocation after confirmed cleanup.
+   The EC2 host MUST mount the restored volume before the wrapper starts.
+13. Superseded descriptors MUST remain unselectable. Cloudflare artifacts expire 30 days after creation or their last restore.
+    EC2 workspace selection expires 30 days after capture. Snapshots preserve disk state only.
+
+### Scheduled wakeups
+
+Eligible Kilo v2 chats in registered Cloudflare workspaces can schedule one pending wakeup without approval. The workspace organization must appear in the Cloud Agent Worker's `CLOUD_WAKEUP_ORG_IDS` list. Wakeups are off by default and unavailable in personal chats. A wakeup runs in the same chat, even with the browser closed. A new user message does not cancel it. Stop in another chat does not cancel it either. The agent cannot schedule a Cloud wakeup during an active `/goal`.
+
+The pending wakeup shows its due time, prompt, mode and a Cancel action. Delays below ten minutes keep the sandbox awake. Longer waits can stop the sandbox early only after a fresh snapshot. Active sibling work and open terminals can prevent early stop. The sandbox reports **Sleeping** only after a confirmed stop. A snapshot saves files and chat history, not running processes, terminals or memory.
+
+Deleting the chat or workspace cancels its wakeup. If the organization is removed from the list, the Worker cancels its pending wakeup instead of firing it. If runtime authorization expires before the wakeup runs, the chat tells the user to send a message to continue. A failed snapshot restore offers **Start fresh** and does not run the wakeup on a clean checkout.
 
 ### Turn
 
@@ -803,7 +818,12 @@ are not a complete recovery mechanism. Exact recovery limits are documented in
    locally invent `sleeping`; new authoritative evidence is required.
 9. Details MUST group the current text status, runtime information, and known
    lifecycle timing. Runtime information MUST identify the provider and bounded
-   sandbox type using plain-language labels. Hover, click, and touch MUST show
+   sandbox type using plain-language labels. For an AWS sandbox, runtime
+   information MUST also show the fixed instance type and its capacity from the
+   approved set: 2 vCPU · 4 GiB, 2 vCPU · 8 GiB, 4 vCPU · 8 GiB, or
+   4 vCPU · 16 GiB. The instance type identifies the AWS machine, so an AWS
+   sandbox MUST NOT show a separate `Sandbox type` row. No other value is shown.
+   Hover, click, and touch MUST show
    the same popup, including a Debug section collapsed by default with labeled
    control-plane mode and reported CLI/wrapper versions. Hover MUST NOT move
    keyboard focus. Moving into the popup MUST keep it open; clicking the trigger

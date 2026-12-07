@@ -1168,4 +1168,20 @@ describe('AutoRoutingDecisionSchema routing record compatibility', () => {
     expect(AutoRoutingDecisionSchema.parse({ ...decision, routing }).routing).toEqual(routing);
     expect(AutoRoutingDecisionSchema.parse(decision)).not.toHaveProperty('routing');
   });
+
+  it('allows only current switch reasons in producer responses', () => {
+    const response = { cost: 0, classifierResult: null };
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'cost' },
+      }).success
+    ).toBe(true);
+    expect(
+      AutoRoutingDecisionResponseSchema.safeParse({
+        ...response,
+        decision: { ...decision, routing, switchReason: 'future_reason' },
+      }).success
+    ).toBe(false);
+  });
 });

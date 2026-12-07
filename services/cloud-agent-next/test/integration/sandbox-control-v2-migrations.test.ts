@@ -60,6 +60,7 @@ const EXPECTED_ROUTES_COLUMNS: ColumnSignature[] = [
   { name: 'billing_failure', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'credential_source', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'environment', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
+  { name: 'failure_subtype', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'grant', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'reason', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'repo_key', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
@@ -78,6 +79,7 @@ const CREATE_ATTEMPT_MIGRATION_AT = 1794145671968;
 const BILLING_FAILURE_MIGRATION_AT = 1794258032795;
 const WORKSPACE_ARTIFACTS_MIGRATION_AT = 1794406959569;
 const NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT = 1794934771584;
+const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -241,6 +243,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: BILLING_FAILURE_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_ARTIFACTS_MIGRATION_AT },
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
+        { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
       ]);
       const applied = appliedMigrations(db);
       await migrate(db, migrations);
@@ -284,6 +287,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: BILLING_FAILURE_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_ARTIFACTS_MIGRATION_AT },
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
+        { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);
@@ -301,7 +305,8 @@ describe('sandbox control V2 consolidated migrations', () => {
 
       expect(
         columnSignatures(db, 'routes').filter(
-          column => !['repo_key', 'environment', 'billing_failure'].includes(column.name)
+          column =>
+            !['repo_key', 'environment', 'billing_failure', 'failure_subtype'].includes(column.name)
         )
       ).toEqual(oldRoutesColumns);
       expect(db.select().from(allocationTable).get()).toMatchObject({

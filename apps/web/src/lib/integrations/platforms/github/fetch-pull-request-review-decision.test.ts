@@ -42,6 +42,7 @@ import {
   GitHubGraphQlError,
   GitHubRateLimitError,
 } from './adapter';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 
 beforeEach(() => {
   mockRequest.mockReset();
@@ -188,6 +189,54 @@ describe('fetchPullRequestReviewDecision', () => {
     });
     await expect(request).rejects.not.toHaveProperty('cause');
     await expect(request).rejects.not.toHaveProperty('response');
+  });
+
+  it.each([
+    ['The organization has an IP allow list enabled.', true],
+    ['Resource not accessible by integration.', false],
+  ])(
+    'sanitizes a GraphQL 403 while preserving only the allow-list classification (%s)',
+    async (message, denied) => {
+      const marker = 'synthetic-upstream-detail';
+      mockRequest.mockRejectedValueOnce(
+        Object.assign(new Error(`${message} ${marker}`, { cause: new Error(marker) }), {
+          status: 403,
+          headers: { 'x-fixture': marker },
+          response: { data: marker, headers: { 'x-fixture': marker } },
+        })
+      );
+
+      const error = await fetchPullRequestReviewDecision(params).catch((caught: unknown) => caught);
+
+      postedGraphQlBody();
+      expect(error).toBeInstanceOf(GitHubGraphQlError);
+      expect(error).toMatchObject({
+        message: 'GitHub GraphQL request failed while reading review decisions (403)',
+        status: 403,
+      });
+      if (denied) {
+        expect(error).toHaveProperty('ipAllowListDenied', true);
+      } else {
+        expect(error).not.toHaveProperty('ipAllowListDenied');
+      }
+      expect(isGitHubIpAllowListDenial(error)).toBe(denied);
+      for (const property of ['cause', 'response', 'headers']) {
+        expect(error).not.toHaveProperty(property);
+      }
+    }
+  );
+
+  it('keeps the HTTP 403 rate-limit classification ahead of the allow-list check', async () => {
+    mockRequest.mockRejectedValueOnce(
+      Object.assign(new Error('The organization has an IP allow list enabled.'), {
+        status: 403,
+        response: { headers: { 'retry-after': '60' } },
+      })
+    );
+
+    await expect(fetchPullRequestReviewDecision(params)).rejects.toBeInstanceOf(
+      GitHubRateLimitError
+    );
   });
 
   it('rejects with GitHubRateLimitError on a GraphQL rate limit with exhausted headers', async () => {

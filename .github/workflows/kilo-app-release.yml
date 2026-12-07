@@ -27,8 +27,7 @@ concurrency:
   group: kilo-app-release
   cancel-in-progress: false
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   check-changes:
@@ -150,48 +149,14 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Read the changelog mint key from STS
-        id: sts-notes
-        if: steps.check.outputs.should_build == 'true' && vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'
-        continue-on-error: true
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-kilo-app-release-notes
-          secrets: MCP_CATALOG_TOKEN_SECRET
-
-      # Mint the credential the notes rewrite uses. It is the same mint the MCP
-      # catalog job runs (`.github/workflows/kilo-mcp-catalog.yml`): the shared
-      # `MCP_CATALOG_TOKEN_SECRET` is exchanged for a one-hour token that belongs
-      # to the internal benchmarking bot account, never a maintainer's login.
-      # continue-on-error: notes are never worth a failed release. A mint that
-      # fails leaves the step's output empty, and the notes step then writes the
-      # deterministic block and warns.
+      # The token belongs to the internal benchmarking bot account. A failed
+      # mint leaves the notes on the deterministic block without failing the
+      # release.
       - name: Mint changelog token
         id: mint-notes
-        if: steps.check.outputs.should_build == 'true' && (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' || steps.sts-notes.outcome == 'success')
+        if: steps.check.outputs.should_build == 'true'
         continue-on-error: true
-        env:
-          MCP_CATALOG_TOKEN_SECRET: ${{ steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}
-          WEB_API_BASE_URL: https://app.kilo.ai
-        run: |
-          set -euo pipefail
-          response=$(mktemp)
-          trap 'rm -f "$response"' EXIT
-          status=$(printf 'Authorization: Bearer %s\n' "$MCP_CATALOG_TOKEN_SECRET" |
-            curl -q -sS --proto '=https' -H @- -o "$response" -w '%{http_code}' \
-              -X POST "$WEB_API_BASE_URL/api/internal/mcp-catalog/token" \
-              -H 'content-type: application/json' -d '{}')
-          if [ "$status" != 200 ]; then
-            echo "::error::The changelog token mint returned HTTP $status"
-            exit 1
-          fi
-          token=$(jq -r '.token' "$response" 2>/dev/null)
-          if [ -z "$token" ] || [ "$token" = "null" ]; then
-            echo "::error::The changelog token mint returned no token"
-            exit 1
-          fi
-          echo "::add-mask::$token"
-          echo "token=$token" >> "$GITHUB_OUTPUT"
+        run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Notes for the changelog
         id: notes
@@ -202,9 +167,9 @@ jobs:
           KILO_CHANGELOG_API_KEY: ${{ steps.mint-notes.outputs.token }}
         run: |
           if [ -n "$LAST_TAG" ]; then
-            NOTES=$(node scripts/kilo-app-release-notes.mjs body --from "$LAST_TAG" --to HEAD)
+            NOTES=$(env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL node scripts/kilo-app-release-notes.mjs body --from "$LAST_TAG" --to HEAD)
           else
-            NOTES=$(node scripts/kilo-app-release-notes.mjs body)
+            NOTES=$(env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL node scripts/kilo-app-release-notes.mjs body)
           fi
           printf '%s\n' "$NOTES"
           {
@@ -426,6 +391,8 @@ jobs:
   validate:
     needs: [check-changes, reuse]
     if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && (needs.check-changes.outputs.reuse == 'false' || needs.reuse.outputs.suite == 'fallback') && github.repository == 'Kilo-Org/cloud' }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/kilo-app-ci.yml
 
   # Installs the app closure without id-token and hands its node_modules to the
@@ -520,12 +487,10 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Before the installed closure reaches the runner: every step ahead of the
-      # read is trusted. The bundle is read only when the family is switched to
-      # STS; the default legacy path reads the GitHub secret and needs no OIDC
-      # token. The action fails the job on any error, so there is no fallback.
+      # read is trusted. The action fails the job on any error, so there is no
+      # fallback.
       - name: Read EXPO_TOKEN from STS
         id: sts
-        if: vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/sts-bundle
         with:
           workload: ci-kilo-app-release-preflight
@@ -547,7 +512,7 @@ jobs:
       - name: Verify EAS production environment
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ -z "$EXPO_TOKEN" ]; then
@@ -573,7 +538,7 @@ jobs:
       - name: Assert production config contract
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         # EAS_BUILD_PROFILE belongs inside the quoted command: eas-cli evaluates
         # app.config.ts itself to resolve the project, and the production profile
         # makes that evaluation throw on env the CLI never injects. SENTRY_AUTH_TOKEN
@@ -591,8 +556,8 @@ jobs:
     # status function and the per-gate conditions are required. The expression
     # is wrapped because a bare condition that starts with `!` is a YAML tag.
     if: ${{ !cancelled() && needs.check-changes.result == 'success' && needs.preflight.result == 'success' && needs.app-workspace.result == 'success' && needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && ((needs.reuse.result == 'success' && needs.reuse.outputs.suite == 'passed' && needs.validate.result == 'skipped') || (needs.validate.result == 'success' && needs.reuse.outputs.suite != 'passed')) && github.repository == 'Kilo-Org/cloud' }}
-    # The main-only release environment keeps the App key for rollback. The
-    # selected STS bundle holds both credentials this job needs.
+    # The main-only release environment holds the STS OIDC binding for EXPO_TOKEN
+    # and the scoped GitHub App installation-token mints.
     environment: release
     permissions:
       contents: write
@@ -615,19 +580,14 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Before the installed closure reaches the runner: every step ahead of the
-      # read is trusted. The bundle is read only when the family is switched to
-      # STS; the default legacy path reads the GitHub secret and needs no OIDC
-      # token. The action fails the job on any error, so there is no fallback.
+      # read is trusted. The action fails the job on any error, so there is no
+      # fallback.
       - name: Read mobile release credentials from STS
         id: sts
-        if: vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/sts-bundle
         with:
           workload: ci-kilo-app-release
-          secrets: |
-            EXPO_TOKEN
-            KILOCODE_MAINTAINER_APP_KEY
-
+          secrets: EXPO_TOKEN
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ needs.app-workspace.outputs.artifact }}
@@ -644,7 +604,7 @@ jobs:
       - name: Build iOS and Android
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         # eas-cli evaluates app.config.ts itself before it submits, and it syncs
         # the App ID capabilities from what that evaluation returns. A release
         # must be evaluated as the production profile: an unset EAS_BUILD_PROFILE
@@ -670,7 +630,7 @@ jobs:
       - name: Download artifacts
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: |
           download() {
             url="$1"
@@ -743,28 +703,23 @@ jobs:
           printf '%s\n' "$IDENTITY"
           printf '%s\n' "$IDENTITY" | sed -n 's/^\(ios_build\|android_build\)=/\1=/p' >> "$GITHUB_OUTPUT"
 
-      # Both tag pushes use a kilo-maintainer GitHub App token with Contents:
-      # write and Workflows: write: GitHub refuses a GITHUB_TOKEN tag push when
-      # the tagged commit's .github/workflows differs from every branch tip,
-      # which happens whenever a workflow change merges while this job runs.
-      # The app key is a secret of the release environment, available only to
-      # main. A token never reaches .git/config or a later step's environment,
-      # but it stays valid until revoked, so the marker step revokes its token
-      # before eas submit runs. That revoked token cannot serve Tag release, so
-      # the release tag push mints a second one after both submissions.
+      # Both tag pushes use a kilo-maintainer GitHub App token minted by STS
+      # (POST /v1/ci/github-app-token) with Contents: write and Workflows: write:
+      # GitHub refuses a GITHUB_TOKEN tag push when the tagged commit's
+      # .github/workflows differs from every branch tip, which happens whenever a
+      # workflow change merges while this job runs. The App private key stays in
+      # STS. A token never reaches .git/config or a later step's environment, but
+      # it stays valid until revoked, so the marker step revokes its token before
+      # eas submit runs. That revoked token cannot serve Tag release, so the
+      # release tag push mints a second one after both submissions.
       - name: Mint the iOS upload marker token
         id: marker-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: ./.github/actions/sts-github-app-token
         with:
-          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
-          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
-          repositories: cloud
-          permission-contents: write
-          permission-workflows: write
-          # The marker step revokes the token itself; the end-of-job revocation
-          # would only fail on the revoked token.
-          skip-token-revoke: true
-
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: write
+            workflows: write
       # The cap ledger must never under-count, so the marker is pushed BEFORE
       # the submission, not after it succeeds. App Store Connect can accept the
       # IPA and the run can then be interrupted, or its push can fail, and
@@ -809,25 +764,23 @@ jobs:
       - name: Submit iOS
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL ./node_modules/.bin/eas submit --profile production --platform ios --non-interactive --path artifacts/app.ipa
 
       - name: Submit Android
         working-directory: apps/mobile
         env:
-          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}
+          EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL ./node_modules/.bin/eas submit --profile production --platform android --non-interactive --path artifacts/app.aab
 
       - name: Mint the release tag token
         id: release-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: ./.github/actions/sts-github-app-token
         with:
-          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
-          private-key: ${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
-          repositories: cloud
-          permission-contents: write
-          permission-workflows: write
-
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: write
+            workflows: write
       # Release detection only: the next run reads this to find the last release.
       # The upload cap never counts it (a partial run writes no release tag).
       - name: Tag release
@@ -956,16 +909,32 @@ jobs:
           echo "new=$NEW" >> "$GITHUB_OUTPUT"
           echo "branch=kilo-app-version-bump-$NEW" >> "$GITHUB_OUTPUT"
 
-      - name: Push bump branch
+      # cloud main requires signed commits on every PR head, so the bump is a
+      # commit GitHub creates and signs, a compare-and-swap on this worktree's
+      # main. The API creates the branch when it is missing.
+      - name: Commit the bump through the API
         if: steps.pending.outputs.open == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW: ${{ steps.bump.outputs.new }}
         run: |
-          NEW="${{ steps.bump.outputs.new }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "kilo-app-version-bump-$NEW"
-          git add apps/mobile/app.config.ts
-          git commit -m "chore(kilo-app): bump version to $NEW"
-          git push -u origin "kilo-app-version-bump-$NEW"
+          set -euo pipefail
+          BRANCH="kilo-app-version-bump-$NEW"
+          query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+          input=$(jq -n \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg parent "$(git rev-parse HEAD)" \
+            --arg headline "chore(kilo-app): bump version to $NEW" \
+            --arg path apps/mobile/app.config.ts \
+            --arg content "$(base64 -w0 apps/mobile/app.config.ts)" \
+            '{branch: {repository: $repository, branchName: $branch},
+              expectedHeadOid: $parent,
+              fileChanges: {additions: [{path: $path, contents: $content}]},
+              message: {headline: $headline}}')
+          jq -n --arg query "$query" --argjson input "$input" '{query: $query, variables: {input: $input}}' \
+            | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
+          jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
 
   # The changelog section rides the version-bump branch, not main. Main is
   # protected by the `main-reviews` ruleset (pull_request, 1 approval,
@@ -987,10 +956,14 @@ jobs:
     if: needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
+    # What the PR reports: whether the section landed, and the shape the land
+    # verified. None of it is a credential.
+    outputs:
+      landed: ${{ steps.land.outputs.landed }}
+      head: ${{ steps.land.outputs.head }}
+      files: ${{ steps.land.outputs.files }}
     permissions:
       contents: write # push the section onto the version-bump branch
-      pull-requests: write # open or refresh the version-bump PR
-      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -1002,6 +975,9 @@ jobs:
           NOTES: ${{ needs.check-changes.outputs.notes }}
           BRANCH: ${{ needs.bump-version.outputs.branch }}
           PENDING: kilo-app-changelog-pending
+          VERSION: ${{ needs.check-changes.outputs.version }}
+          IOS_BUILD: ${{ needs.build-and-submit.outputs.ios_build }}
+          ANDROID_BUILD: ${{ needs.build-and-submit.outputs.android_build }}
         run: |
           # The branch is a PR head ref, so a stranger can name it. It reaches
           # this shell as an environment value, never as an interpolated
@@ -1013,9 +989,9 @@ jobs:
           fi
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/kilo-app-notes.md"
           OUT=$(node scripts/kilo-app-release-notes.mjs write \
-            --version "${{ needs.check-changes.outputs.version }}" \
-            --ios-build "${{ needs.build-and-submit.outputs.ios_build }}" \
-            --android-build "${{ needs.build-and-submit.outputs.android_build }}" \
+            --version "$VERSION" \
+            --ios-build "$IOS_BUILD" \
+            --android-build "$ANDROID_BUILD" \
             --body-file "$RUNNER_TEMP/kilo-app-notes.md" \
             --land "origin:$BRANCH" \
             --pending "$PENDING")
@@ -1038,17 +1014,53 @@ jobs:
             echo "::notice::The version-bump branch was already merged — this build's changelog section waits on $PENDING for the next build's section. The submission itself succeeded."
           fi
 
-      # Only a branch that now carries the section gets a PR: a human who merges
-      # it takes the version line and the changelog line to main in one merge.
+  # Only a branch that now carries the section gets a PR: a human who merges it
+  # takes the version line and the changelog line to main in one merge.
+  #
+  # The token is minted here because a job output drops a masked value: the App
+  # action masks the token, so handing it to another job yields an empty string.
+  # This job runs no repository code: a pinned checkout of the workflow commit
+  # (for the STS action and for gh's repository context), the STS read, the
+  # token, and gh.
+  open-pr:
+    needs: [check-changes, bump-version, build-and-submit, changelog]
+    if: needs.changelog.outputs.landed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+    environment: release
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the workflow commit for the local action and gh
+      pull-requests: write # open or refresh the PR, request nothing else
+      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
+      id-token: write # request the GitHub OIDC token the STS policy verifies
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Contents: read is what gh needs to resolve the head branch; Pull
+      # requests: write is the create and the refresh. Nothing else.
+      - name: Mint the PR token
+        id: token
+        uses: ./.github/actions/sts-github-app-token
+        with:
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: read
+            pull_requests: write
       - name: Open or refresh the version-bump PR
-        if: steps.land.outputs.landed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TOKEN: ${{ steps.token.outputs.token }}
           BRANCH: ${{ needs.bump-version.outputs.branch }}
           OLD: ${{ needs.check-changes.outputs.version }}
-          HEAD_SHA: ${{ steps.land.outputs.head }}
-          FILES: ${{ steps.land.outputs.files }}
+          HEAD_SHA: ${{ needs.changelog.outputs.head }}
+          FILES: ${{ needs.changelog.outputs.files }}
         run: |
+          set -euo pipefail
           NEW="${BRANCH#kilo-app-version-bump-}"
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # The files and the head come from the land-time check, so the body
@@ -1068,9 +1080,9 @@ jobs:
 
           ## What to do
 
-          1. Required checks show as pending: PRs opened with the default GITHUB_TOKEN
-             do not trigger workflow runs. Close and reopen this PR (or push an empty
-             commit) to start CI.
+          1. Wait for the required checks. The PR is opened by the Kilo Maintainer
+             App, so opening it starts the mobile suite; nothing needs closing and
+             reopening.
           2. Review and merge. Against main this branch changes only $FILES.
              Verified head $HEAD_SHA. No product code.
           EOF
@@ -1081,12 +1093,16 @@ jobs:
             gh pr edit "$PR" --body-file "$RUNNER_TEMP/kilo-app-bump-pr.md"
             echo "Refreshed the version-bump PR #$PR for $BRANCH"
           else
-            # --head is required: this job checks out main, and without it gh
-            # resolves the head to the checked-out branch and the API refuses
-            # the PR with "No commits between main and main".
-            gh pr create --base main \
+            # --head is required: this job checks out the workflow commit, and
+            # without it gh resolves the head to the checked-out commit and the
+            # API refuses the PR with "No commits between main and main".
+            # The create runs with the App token: the repository refuses a
+            # GITHUB_TOKEN pull-request create. Assigning is not part of that
+            # refusal, so it keeps GITHUB_TOKEN and this job's Issues scope.
+            PR_URL=$(GH_TOKEN="$PR_TOKEN" gh pr create --base main \
               --head "$BRANCH" \
               --title "chore(kilo-app): bump version to $NEW" \
-              --body-file "$RUNNER_TEMP/kilo-app-bump-pr.md" \
-              --assignee iscekic
+              --body-file "$RUNNER_TEMP/kilo-app-bump-pr.md")
+            gh pr edit "$PR_URL" --add-assignee iscekic
+            echo "Opened the version-bump PR $PR_URL for $BRANCH"
           fi

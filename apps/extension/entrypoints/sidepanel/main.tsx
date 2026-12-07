@@ -2,7 +2,8 @@ import './style.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './app';
+import { extensionUtsTarget } from '@/src/shared/uts-target';
+import { ProductionEntry } from './production-entry';
 
 const root = document.querySelector('#root');
 
@@ -19,21 +20,12 @@ const queryClient = new QueryClient({
   },
 });
 
-// Keep the UTS account module and its dependencies out of the legacy bundle.
-// The default (no selector) keeps the legacy device-code sign-in exactly as before.
-let SidePanelApp = App;
-if (
-  import.meta.env.VITE_EXTENSION_UTS_TARGET === 'dev' ||
-  import.meta.env.VITE_EXTENSION_UTS_TARGET === 'production'
-) {
-  const { UtsApp } = await import('./uts-app');
-  SidePanelApp = UtsApp;
-}
-
+// Every build signs in with UTS: local builds use the local issuer, release builds use production.
+// There is no legacy device-code entry and no build-time switch.
 createRoot(root).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <SidePanelApp />
+      <ProductionEntry target={extensionUtsTarget()} />
     </QueryClientProvider>
   </React.StrictMode>
 );

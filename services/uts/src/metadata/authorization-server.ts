@@ -16,8 +16,8 @@ import type { OAuthService } from '../oauth/routes';
  * feed Worker always; the authorization, token, revocation and introspection endpoints once the
  * identity store is bound; the device grant (RFC 8628 section 4) once its user-code secret is read
  * and valid (`deviceServed`); `private_key_jwt` (EdDSA) once `kilo-web`'s key set is valid
- * (`webClientReady`); and the RFC 8693 token exchange where the broker exchange is wired, the CI
- * exchange has trust policies, or `kilo-web`'s legacy bridge is on.
+ * (`webClientReady`); and the RFC 8693 token exchange, which the always-served home-widget grant
+ * offers even where the broker exchange is unwired (development without its STS key set).
  * Without `grant_types_supported`, a reader would assume `authorization_code` and `implicit`.
  */
 export function authorizationServerMetadata(
@@ -34,8 +34,6 @@ export function authorizationServerMetadata(
     return { ...base, response_types_supported: [], grant_types_supported: [] };
   }
   const { issuer } = config.endpoints;
-  // `kilo-web` answers only where its key set is valid; its legacy bridge only where it is on too.
-  const bridge = webClientReady && oauth.deps.web.bridge.status === 'on';
   return {
     ...base,
     authorization_endpoint: `${issuer}${UTS_AUTHORIZE_PATH}`,
@@ -50,9 +48,7 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.authorizationCode,
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
-      ...(oauth.deps.exchange === null && oauth.deps.ci.status !== 'on' && !bridge
-        ? []
-        : [UTS_GRANT_TYPES.tokenExchange]),
+      UTS_GRANT_TYPES.tokenExchange,
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],

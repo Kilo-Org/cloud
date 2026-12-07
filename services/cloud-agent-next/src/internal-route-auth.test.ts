@@ -7,7 +7,12 @@ import {
 import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HonoContext } from './hono-context.js';
-import { INTERNAL_ROUTES, requireInternalApi, type InternalRoute } from './internal-route-auth.js';
+import {
+  INTERNAL_ROUTES,
+  internalResourceMetadata,
+  requireInternalApi,
+  type InternalRoute,
+} from './internal-route-auth.js';
 import {
   serviceToken,
   stubKeySet,
@@ -15,6 +20,11 @@ import {
   type TestSigner,
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
+import {
+  INTERNAL_RESOURCE_METADATA_PATH,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+} from './internal-service-auth.js';
+import type { Env } from './types.js';
 
 const SECRET = 'test-internal-secret';
 
@@ -41,12 +51,15 @@ app.all('/internal/:route', async c => {
   const refused = await requireInternalApi(c, c.req.param('route') as InternalRoute);
   return refused ?? c.text('admitted', 200);
 });
+app.get(INTERNAL_RESOURCE_METADATA_PATH, c => internalResourceMetadata(c.env) ?? c.notFound());
 
 type TestEnv = {
+  ENVIRONMENT?: string;
   INTERNAL_API_SECRET?: string;
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  STS?: Env['STS'];
 };
 
 async function call(
@@ -82,8 +95,8 @@ describe('INTERNAL_ROUTES', () => {
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(9);
-    expect(new Set(labels).size).toBe(9);
+    expect(labels).toHaveLength(10);
+    expect(new Set(labels).size).toBe(10);
   });
 });
 
@@ -122,6 +135,93 @@ describe('requireInternalApi, unset mode', () => {
     );
     expect(response.status).toBe(500);
   });
+});
+
+describe('requireInternalApi in production', () => {
+  const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
+
+  it.each([undefined, 'legacy-only', 'legacy-and-sts'])(
+    'requires STS with selector %s',
+    async selector => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      stubKeySet(signer);
+      const env = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: selector };
+      expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, env)).status).toBe(401);
+      const admitted = await call(
+        'streamsClose',
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
+        env
+      );
+      expect(admitted.status).toBe(200);
+    }
+  );
+
+  it('keeps an explicit disable and refuses an unknown selector', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubKeySet(signer);
+    const disabled = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'disabled' };
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, disabled)).status).toBe(
+      401
+    );
+    expect(
+      (
+        await call(
+          'streamsClose',
+          { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
+          disabled
+        )
+      ).status
+    ).toBe(401);
+
+    const bogus = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'bogus' };
+    expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, bogus)).status).toBe(500);
+  });
+
+  it('refuses both credentials together', async () => {
+    stubKeySet(signer);
+    const response = await call(
+      'streamsClose',
+      { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token(), 'x-internal-api-key': SECRET },
+      PRODUCTION
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('refuses the shared secret on the AWS setup route too', async () => {
+    const response = await call('byocAwsSetup', { 'x-internal-api-key': SECRET }, PRODUCTION);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toBe('admitted');
+  });
+
+  it('advertises the route scopes without any selector', async () => {
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, PRODUCTION);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining(
+        Object.values(INTERNAL_ROUTES).map(route => route.scope)
+      ),
+    });
+  });
+
+  it('advertises the org pending-interactions forward scope when UTS_FEED is bound', async () => {
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, {
+      ...PRODUCTION,
+      UTS_FEED: {} as Env['UTS_FEED'],
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([ORG_PENDING_INTERACTIONS_FORWARD.scope]),
+    });
+  });
+});
+
+it('keeps an unset selector legacy-only outside production despite the production STS issuer', async () => {
+  const env = { ENVIRONMENT: 'development', STS_ENVIRONMENT: 'production' };
+  const fetch = stubKeySet(signer);
+  expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, env)).status).toBe(200);
+  expect((await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, env)).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 describe('requireInternalApi, STS', () => {

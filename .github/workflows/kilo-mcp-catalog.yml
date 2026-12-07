@@ -78,18 +78,20 @@ jobs:
       # also asserts this pattern equals the merge job's.
       - name: Detect catalog-relevant changes
         id: catalog_changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           # If the base object is unavailable, run the catalog work rather than
           # skip it: a false "no changes" would break the required check's
           # promise, while a redundant dump is harmless.
-          base="${{ github.event.pull_request.base.sha }}"
+          base="$BASE_SHA"
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git diff --name-only "$base" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"
@@ -268,19 +270,21 @@ jobs:
       # equality and derives the workspace set the router sources read.
       - name: Detect catalog-relevant changes
         id: merge_changes
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           # If the pushed commit's parent is unavailable (first push, forced
           # push, unknown `before`), run the catalog work rather than skip it: a
           # false "no changes" would break the required check's promise, while a
           # redundant dump is harmless.
-          before="${{ github.event.before }}"
+          before="$BEFORE_SHA"
           if ! git rev-parse --verify "${before}^{commit}" > /dev/null 2>&1; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git diff --name-only "$before" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"
@@ -462,39 +466,11 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Read catalog mint key from STS
-        id: sts
-        if: needs.catalog-prepare.outputs.catalog == 'true' && vars.CATALOG_MINT_SECRET_SOURCE == 'sts'
-        uses: ./.github/actions/sts-bundle
-        with:
-          workload: ci-cloud-catalog-merge
-          secrets: MCP_CATALOG_TOKEN_SECRET
-
       # No package code runs before the short-lived catalog token is minted.
       - name: Mint catalog token
         if: needs.catalog-prepare.outputs.catalog == 'true'
         id: mint
-        continue-on-error: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' }}
-        env:
-          MCP_CATALOG_TOKEN_SECRET: ${{ steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}
-          WEB_API_BASE_URL: https://app.kilo.ai
-        run: |
-          set -euo pipefail
-          response=$(mktemp)
-          trap 'rm -f "$response"' EXIT
-          status=$(printf 'header = "Authorization: Bearer %s"\n' "$MCP_CATALOG_TOKEN_SECRET" |
-            curl -q -sS --proto '=https' --config - -o "$response" -w '%{http_code}' \
-              -X POST "$WEB_API_BASE_URL/api/internal/mcp-catalog/token" \
-              -H 'content-type: application/json' -d '{}')
-          if [[ "$status" != 200 ]]; then
-            echo "::error::The catalog token mint returned HTTP $status"
-            exit 1
-          fi
-          token=$(jq -er '.token | select(type == "string" and length > 0)' "$response" 2>/dev/null)
-          org=$(jq -er '.organizationId | select(type == "string" and length > 0)' "$response" 2>/dev/null)
-          echo "::add-mask::$token"
-          echo "KILO_API_KEY=$token" >> "$GITHUB_ENV"
-          echo "KILO_ORG_ID=$org" >> "$GITHUB_ENV"
+        run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Download catalog workspace
         if: needs.catalog-prepare.outputs.catalog == 'true'
@@ -527,6 +503,9 @@ jobs:
       - name: Regenerate catalog.json
         if: needs.catalog-prepare.outputs.catalog == 'true'
         working-directory: apps/web
+        env:
+          KILO_API_KEY: ${{ steps.mint.outputs.token }}
+          KILO_ORG_ID: ${{ steps.mint.outputs.organization_id }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL IS_SCRIPT=true ./node_modules/.bin/tsx --tsconfig tsconfig.scripts.json src/scripts/mcp-catalog/dump.ts
 
       # Regenerate the skill from the catalog the dump just wrote, so the
@@ -549,61 +528,13 @@ jobs:
             exit 1
           fi
 
-  # DEPLOY_TOKEN_SOURCE_CATALOG controls the two index jobs independently of Worker deploys:
-  # unset or `secret` uses CLOUDFLARE_API_TOKEN; `sts` mints a scoped token over GitHub OIDC
-  # (policy ci-deploy-cloud-mcp-catalog: Vectorize and Workers AI Read / Write).
-  # Both run after catalog-merge passed on the same commit, so the index never takes a stale catalog.
-  catalog-index:
-    name: catalog Vectorize index (main)
-    needs: catalog-merge
-    if: needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) != 'sts'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      # Full history: the id collection walks every version of the catalog.
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      # The ids to delete are the procedures the index was ever built from that
-      # the current catalog no longer has. That union comes from git history, not
-      # from listing the index: a full list of the production index through the
-      # REST API times out, and a single-step diff would strand the ids of a run
-      # whose prune failed (the next run no longer sees them in its base).
-      # Deleting an id the index never had is a no-op.
-      - name: Collect every id the index was ever built from
-        id: prune_ids
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/catalog-ever-ids.txt"
-          : > "$out"
-          for sha in $(git log --format=%H -- services/kilo-mcp/catalog.json); do
-            git show "${sha}:services/kilo-mcp/catalog.json" 2>/dev/null | jq -r 'keys[]' >> "$out" || true
-          done
-          sort -u "$out" -o "$out"
-          echo "file=$out" >> "$GITHUB_OUTPUT"
-
-      - name: Upsert Vectorize index and prune removed procedures
-        run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
-          VECTORIZE_INDEX_NAME: kilo-mcp-catalog
-          MCP_CATALOG_PRUNE_IDS: ${{ steps.prune_ids.outputs.file }}
-
+  # The index mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
+  # and Workers AI Read / Write); it reads no stored CLOUDFLARE_API_TOKEN. It runs after
+  # catalog-merge passed on the same commit, so the index never takes a stale catalog.
   catalog-index-sts:
     name: catalog Vectorize index (main)
     needs: catalog-merge
-    if: needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) == 'sts'
+    if: needs.catalog-merge.outputs.catalog == 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
@@ -612,16 +543,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
-      - name: Check DEPLOY_TOKEN_SOURCE
-        env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_CATALOG }}
-        run: |
-          if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
-            echo "::error::DEPLOY_TOKEN_SOURCE_CATALOG must be unset, secret or sts"
-            exit 1
-          fi
-
       # Full history: the id collection walks every version of the catalog.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -652,8 +573,8 @@ jobs:
           sort -u "$out" -o "$out"
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
-      # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE_CATALOG to `secret`.
+      # Masks the token and hands it on only as a step output. A refusal fails the job: there is
+      # no stored-token fallback.
       - name: Get a deploy token from STS
         id: sts
         env:

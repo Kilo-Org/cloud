@@ -298,6 +298,7 @@ describe('getVercelOnlyCatalogModels', () => {
 
     expect(ids(models)).toEqual([
       'qwen/qwen3.5-flash',
+      'anthropic/claude-opus-5-fast',
       'reflection/beam-free',
       'openai/gpt-5-fast',
     ]);
@@ -325,12 +326,12 @@ describe('getVercelOnlyCatalogModels', () => {
       supported_parameters: ['max_tokens', 'tools', 'reasoning'],
       expiration_date: undefined,
     });
-    expect(models[1]).toMatchObject({
+    expect(models[2]).toMatchObject({
       id: 'reflection/beam-free',
       name: 'Beam (Free)',
       pricing: { prompt: '0', completion: '0' },
     });
-    expect(models[2]).toMatchObject({
+    expect(models[3]).toMatchObject({
       id: 'openai/gpt-5-fast',
       name: 'OpenAI: GPT-5 (Fast)',
       created: 1_755_815_280,
@@ -339,11 +340,10 @@ describe('getVercelOnlyCatalogModels', () => {
     });
   });
 
-  it('keeps a Claude model when a provider other than Anthropic serves it', async () => {
+  it('lists a model only BYOK-only providers serve, for callers with their own key', async () => {
     jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
       'anthropic/claude-opus-5-fast': storedModel('anthropic/claude-opus-5-fast', {}, [
         { provider_name: 'anthropic' },
-        { provider_name: 'bedrock' },
       ]),
     });
 
@@ -361,7 +361,11 @@ describe('getVercelOnlyCatalogModels', () => {
       openRouterMetadata: {},
     });
 
-    expect(ids(models)).toEqual(['reflection/beam-free', 'openai/gpt-5-fast']);
+    expect(ids(models)).toEqual([
+      'anthropic/claude-opus-5-fast',
+      'reflection/beam-free',
+      'openai/gpt-5-fast',
+    ]);
   });
 
   it('keeps a Vercel-only model whose name only an unlisted OpenRouter model has', async () => {
@@ -376,6 +380,7 @@ describe('getVercelOnlyCatalogModels', () => {
 
     expect(ids(models)).toEqual([
       'qwen/qwen3.5-flash',
+      'anthropic/claude-opus-5-fast',
       'reflection/beam-free',
       'openai/gpt-5-fast',
     ]);
@@ -389,6 +394,10 @@ describe('getVercelOnlyCatalogModels', () => {
       },
     });
 
-    expect(ids(models)).toEqual(['reflection/beam-free', 'openai/gpt-5-fast']);
+    expect(ids(models)).toEqual([
+      'anthropic/claude-opus-5-fast',
+      'reflection/beam-free',
+      'openai/gpt-5-fast',
+    ]);
   });
 });

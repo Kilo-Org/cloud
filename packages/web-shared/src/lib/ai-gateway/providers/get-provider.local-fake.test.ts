@@ -23,14 +23,16 @@ import {
   getStoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
+import type { ByokDecryption } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import {
-  getOpenAiChatGptStoredConnection,
+  readOpenAiChatGptStoredConnection,
   type OpenAiChatGptStoredConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import type { ProviderRoutingDecision } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   ReasoningDetailsTransform,
@@ -74,7 +76,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
     jest
       .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
       .isGatewayUserByokEligibleModel(modelId),
-  getByokCredentials: jest.fn().mockResolvedValue([]),
+  getByokCredentials: jest.fn().mockResolvedValue({ kind: 'credentials', credentials: [] }),
   getStoredByokKeys: jest.fn(async () => ({
     keys: [],
     decrypt: async () => {
@@ -88,6 +90,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   getOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
+  readOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
+  openAiChatGptOwnerKey: () => 'chatgpt-owner',
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),
@@ -126,14 +130,28 @@ function responsesInput(requestedModel: string) {
   };
 }
 
-type StoredKey = BYOKResult & { serveCatalogModels?: boolean; isEnabled?: boolean };
+type StoredKey = BYOKResult & {
+  serveCatalogModels?: boolean;
+  isEnabled?: boolean;
+  unreadable?: boolean;
+};
+
+/** Narrows a transcription result that the test expects to be readable. */
+function readable<Route extends object>(result: Route | { kind: 'unreadable' }): Route {
+  if ('kind' in result) throw new Error('Expected a readable route');
+  return result;
+}
 
 /** Stores the owner's keys for the next `getProvider` call and returns its decrypt mock. */
 function storeKeys(...stored: StoredKey[]) {
-  const decrypt = jest.fn(async (providerId: UserByokProviderId): Promise<BYOKResult> => {
+  const decrypt = jest.fn(async (providerId: UserByokProviderId): Promise<ByokDecryption> => {
     const key = stored.find(candidate => candidate.providerId === providerId);
     if (!key) throw new Error(`no stored ${providerId} key`);
-    return { decryptedAPIKey: key.decryptedAPIKey, providerId: key.providerId };
+    if (key.unreadable) return { kind: 'unreadable' };
+    return {
+      kind: 'decrypted',
+      credential: { decryptedAPIKey: key.decryptedAPIKey, providerId: key.providerId },
+    };
   });
   jest
     .mocked(getStoredByokKeys)
@@ -247,7 +265,7 @@ describe('getProvider local fake deterministic routing', () => {
     expect(await getTranscriptionProvider(input)).toEqual({ provider: OPENROUTER, userByok: null });
 
     const env = replaceEnv({ NODE_ENV: 'development', FAKE_LLM_URL: 'http://localhost:8811' });
-    const { provider, userByok } = await getTranscriptionProvider(input);
+    const { provider, userByok } = readable(await getTranscriptionProvider(input));
     expect(provider).toMatchObject({
       type: 'openrouter',
       apiUrl: 'http://localhost:8811/api/openrouter',
@@ -271,7 +289,7 @@ describe('getProvider local fake deterministic routing', () => {
     expect(await getTranscriptionProvider(input)).toEqual({ provider: OPENROUTER, userByok: null });
 
     const decrypt = storeKeys(openRouterKey);
-    const result = await getTranscriptionProvider({ ...input, organizationId: ORG_ID });
+    const result = readable(await getTranscriptionProvider({ ...input, organizationId: ORG_ID }));
     expect(result.provider).toMatchObject({ type: 'openrouter', apiKey: 'user-openrouter-key' });
     expect(result.userByok).toEqual([openRouterKey]);
     expect(decrypt.mock.calls).toEqual([['openrouter']]);
@@ -285,11 +303,13 @@ describe('getProvider local fake deterministic routing', () => {
     const decrypt = storeKeys({ decryptedAPIKey: 'user-openrouter-key', providerId: 'openrouter' });
     const env = replaceEnv({ NODE_ENV: 'development', FAKE_LLM_URL: 'http://localhost:8811' });
 
-    const { provider, userByok } = await getTranscriptionProvider({
-      requestedModel: 'fake-transcribe',
-      user,
-      organizationId: undefined,
-    });
+    const { provider, userByok } = readable(
+      await getTranscriptionProvider({
+        requestedModel: 'fake-transcribe',
+        user,
+        organizationId: undefined,
+      })
+    );
 
     expect(provider).toMatchObject({ apiKey: 'local-fake-llm' });
     expect(userByok).toBeNull();
@@ -392,7 +412,7 @@ describe('getProvider ChatGPT connection routing order', () => {
     jest.mocked(shouldRouteToVercel).mockReset().mockResolvedValue(false);
     jest.mocked(getModelInferenceUserByokProviders).mockReset().mockResolvedValue(['openai']);
     storeKeys();
-    jest.mocked(getOpenAiChatGptStoredConnection).mockReset().mockResolvedValue(null);
+    jest.mocked(readOpenAiChatGptStoredConnection).mockReset().mockResolvedValue(null);
     jest.mocked(resolveOpenAiChatGptAccessToken).mockReset().mockResolvedValue({
       kind: 'access_token',
       accessToken: 'delegated-access-token',
@@ -406,17 +426,17 @@ describe('getProvider ChatGPT connection routing order', () => {
 
   test('an organization request reads the member connection for that organization, never the personal one', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
-    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(null);
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
 
     await getProvider(
       getProviderInput({ ...responsesInput('openai/gpt-5-nano'), organizationId: ORG_ID })
     );
 
-    expect(getOpenAiChatGptStoredConnection).toHaveBeenCalledWith({
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith({
       kiloUserId: user.id,
       organizationId: ORG_ID,
     });
-    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalledWith({
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalledWith({
       kiloUserId: user.id,
       organizationId: null,
     });
@@ -425,7 +445,7 @@ describe('getProvider ChatGPT connection routing order', () => {
 
   test('an enabled connection beats a Vercel openai BYOK row for an eligible responses request', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
-    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
     const decrypt = storeKeys({ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' });
     jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
 
@@ -446,7 +466,7 @@ describe('getProvider ChatGPT connection routing order', () => {
 
   test('a terminal connection failure never resolves to another billing path', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
-    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
     jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'terminal' });
     jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
     const decrypt = storeKeys({ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' });
@@ -461,6 +481,56 @@ describe('getProvider ChatGPT connection routing order', () => {
     expect(decrypt).not.toHaveBeenCalled();
     env.restore();
   });
+
+  test.each([
+    {
+      cause: 'the stored payload cannot be decrypted',
+      arrange: () =>
+        jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
+          kind: 'unreadable',
+          causeName: 'Error',
+          createdBy: user.id,
+        }),
+      decryptsToken: false,
+    },
+    {
+      cause: 'the token cannot be resolved without the KMS service',
+      arrange: () =>
+        jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'kms_unavailable' }),
+      decryptsToken: true,
+    },
+  ])(
+    'an unreadable connection never resolves to another billing path when $cause',
+    async ({ arrange, decryptsToken }) => {
+      const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+      arrange();
+      jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
+      const decrypt = storeKeys({ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' });
+      const decisions: ProviderRoutingDecision[] = [];
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const result = await getProvider(
+        getProviderInput({
+          ...responsesInput('openai/gpt-5-nano'),
+          onDecision: decision => decisions.push(decision),
+        })
+      );
+      errorSpy.mockRestore();
+
+      expect(result).toEqual({ kind: 'chatgpt-connection-unreadable' });
+      expect(shouldRouteToVercel).not.toHaveBeenCalled();
+      expect(decrypt).not.toHaveBeenCalled();
+      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledTimes(decryptsToken ? 1 : 0);
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0].steps).toContainEqual({
+        step: 'chatgpt',
+        outcome: 'rejected',
+        reason: 'unreadable-credential',
+      });
+      env.restore();
+    }
+  );
 
   test('without a connection the same request keeps the Vercel openai BYOK route', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
@@ -497,7 +567,7 @@ describe('getProvider ChatGPT connection routing order', () => {
 
   test('an ineligible chat_completions request resolves exactly as before', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
-    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
 
     const result = await getProvider(getProviderInput(providerInput('openai/gpt-5-nano')));
 
@@ -507,13 +577,13 @@ describe('getProvider ChatGPT connection routing order', () => {
       isFree: false,
       bypassAccessCheck: false,
     });
-    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
     env.restore();
   });
 
   test('an eligible request without the partner key resolves exactly as before', async () => {
     const env = replaceEnv({});
-    jest.mocked(getOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
     storeKeys({ decryptedAPIKey: 'user-vercel-key', providerId: 'openai' });
 
     const result = await getProvider(getProviderInput(responsesInput('openai/gpt-5-nano')));
@@ -745,7 +815,10 @@ describe('getProvider direct BYOK routing', () => {
     jest.mocked(getDirectByokModel).mockReset().mockResolvedValue(null);
     jest.mocked(findDirectByokCatalogModels).mockReset().mockResolvedValue([]);
     jest.mocked(getDirectByokCatalogModelId).mockReset().mockResolvedValue(null);
-    jest.mocked(getByokCredentials).mockReset().mockResolvedValue([]);
+    jest
+      .mocked(getByokCredentials)
+      .mockReset()
+      .mockResolvedValue({ kind: 'credentials', credentials: [] });
     storeKeys();
   });
 
@@ -874,6 +947,31 @@ describe('getProvider direct BYOK routing', () => {
       awsBedrock: { region: 'eu-west-1' },
     });
     expect(route.bypassAccessCheck).toBe(true);
+  });
+
+  test('rejects a direct BYOK model id whose key cannot be decrypted, instead of falling back', async () => {
+    jest.mocked(getDirectByokModel).mockResolvedValue({
+      provider: directByokProvider('synthetic'),
+      model: directByokModel('hf:moonshotai/Kimi-K2.6'),
+    });
+    storeKeys({ decryptedAPIKey: 'synthetic-key', providerId: 'synthetic', unreadable: true });
+    const decisions: ProviderRoutingDecision[] = [];
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const input = providerInput('synthetic/hf:moonshotai/Kimi-K2.6');
+    const result = await getProvider(
+      getProviderInput({ ...input, onDecision: decision => decisions.push(decision) })
+    );
+    errorSpy.mockRestore();
+
+    expect(result).toEqual({ kind: 'byok-key-unreadable' });
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0].steps).toContainEqual({
+      step: 'direct-byok-model',
+      outcome: 'rejected',
+      provider_id: 'synthetic',
+      reason: 'unreadable-credential',
+    });
   });
 
   function directByokProvider(

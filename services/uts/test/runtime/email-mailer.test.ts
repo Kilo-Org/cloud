@@ -63,9 +63,17 @@ function storeRecording(withCode = true) {
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
+    ssoDispatchOf: unexpected,
+    ssoConnectionCard: unexpected,
+    readFlow: unexpected,
+    localSignInOwner: unexpected,
+    finishResolvedEmail: unexpected,
     completeFlow: unexpected,
     readEmailLink: unexpected,
     completeEmailLink: unexpected,
+    beginSignUp: unexpected,
+    readSignUp: unexpected,
+    completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');
       return { outcome: 'stored', withCode, expiresAt: new Date('2026-11-27T12:10:00Z') };
@@ -117,7 +125,7 @@ function formOf(call: StandInCall | undefined): FormData {
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
-  it('checks the token once, stores the email, then sends one plain-text message', async () => {
+  it('checks the token once, stores the email, then sends one text and HTML message', async () => {
     const { calls, fetcher } = standIns();
     const { calls: stored, store } = storeRecording();
     const response = await handleEmailRequest(
@@ -150,6 +158,13 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
+    // The HTML part carries the same link (as the button and as text) and the same code.
+    const html = String(message.get('html'));
+    const link = /signin\/email\/link#t=[A-Za-z0-9_-]{43}/.exec(text)?.[0];
+    expect(link).toBeDefined();
+    expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
+    expect(html).toContain(`>${/sign-in page: (\d{6})/.exec(text)?.[1]}</span>`);
+    expect(html).toContain('until 12:10 UTC');
   });
 
   it('sends the link alone while codes are stopped', async () => {
@@ -164,36 +179,114 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(text).toContain('The link works for 10 minutes');
   });
 
+  it('answers a form without a token with the check step, and stores, sends and counts nothing', async () => {
+    const { calls, fetcher } = standIns();
+    const { calls: stored, store } = storeRecording();
+    const signIn = methods(fetcher, store);
+    // One client address: 11 posts without a token pass the email window's 10 writes.
+    const post = (fields: Record<string, string>) =>
+      new Request(`${ISSUER}/signin/email/start`, {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '198.51.100.250',
+        },
+        body: new URLSearchParams(fields),
+      });
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const response = await handleEmailRequest(
+        post({ email: 'a@example.com', return_to: '/device', device_code: 'BCDF-GHJK' }),
+        '/signin/email/start',
+        signIn
+      );
+      expect(response?.status).toBe(200);
+      const html = (await response?.text()) ?? '';
+      const form =
+        /<form method="post" action="\/signin\/email\/start" id="email-check-form" data-turnstile="required">[\s\S]*?<\/form>/.exec(
+          html
+        )?.[0] ?? '';
+      expect(form).toContain('<input type="hidden" name="return_to" value="/device">');
+      expect(form).toContain('<input type="hidden" name="route" value="email">');
+      expect(form).toContain('<input type="hidden" name="email" value="a@example.com">');
+      expect(form).toContain('<input type="hidden" name="device_code" value="BCDF-GHJK">');
+      expect(form).toContain('data-sitekey="1x00000000000000000000AA"');
+      expect(form).not.toContain('data-appearance');
+      expect(html).not.toContain('did not pass');
+    }
+    expect(stored).toEqual([]);
+    expect(calls).toEqual([]);
+    const sent = await handleEmailRequest(
+      post({ email: 'a@example.com', route: 'email', 'cf-turnstile-response': TOKEN }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(sent?.status).toBe(200);
+    expect(stored).toEqual(['startEmail']);
+  });
+
   it.each([
-    ['no token', {}, undefined],
     [
       'a token Cloudflare refuses',
-      { 'cf-turnstile-response': TOKEN },
       () => Response.json({ success: false, 'error-codes': ['invalid-input-response'] }),
     ],
     [
       'a token of another form',
-      { 'cf-turnstile-response': TOKEN },
       () => Response.json({ success: true, hostname: 'localhost', action: 'other-form' }),
     ],
     [
       'a token of another site',
-      { 'cf-turnstile-response': TOKEN },
       () => Response.json({ success: true, hostname: 'evil.example', action: 'email-sign-in' }),
     ],
-  ])('refuses %s with 400 before anything is stored or sent', async (_case, token, answer) => {
-    const { calls, fetcher } = standIns(answer === undefined ? {} : { siteverify: answer });
+  ])(
+    'answers %s with the check step again, 400, before anything is stored or sent',
+    async (_case, answer) => {
+      const { calls, fetcher } = standIns({ siteverify: answer });
+      const { calls: stored, store } = storeRecording();
+      const response = await handleEmailRequest(
+        start({ email: 'a@example.com', 'cf-turnstile-response': TOKEN }),
+        '/signin/email/start',
+        methods(fetcher, store)
+      );
+      expect(response?.status).toBe(400);
+      const html = (await response?.text()) ?? '';
+      expect(html).toContain(
+        '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>'
+      );
+      expect(html).toContain('id="email-check-form"');
+      expect(stored).toEqual([]);
+      expect(calls.map(call => call.url)).toEqual([SITEVERIFY]);
+    }
+  );
+
+  it('starts SSO for an SSO-domain address without a token, and gives any other the check step', async () => {
+    const { calls, fetcher } = standIns();
     const { calls: stored, store } = storeRecording();
-    const response = await handleEmailRequest(
-      start({ email: 'a@example.com', ...token }),
-      '/signin/email/start',
-      methods(fetcher, store)
+    const signIn = methods(
+      fetcher,
+      {
+        ...store,
+        ssoDispatchOf: async domain => (domain === 'corp.example' ? 'sso' : 'none'),
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+      },
+      { ...MAIL_ENV, SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }
     );
-    expect(response?.status).toBe(400);
-    expect(await response?.text()).toContain('did not pass');
+    const sso = await handleEmailRequest(
+      start({ email: 'person@corp.example' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(sso?.status).toBe(200);
+    expect(await sso?.text()).toContain('https://api.workos.com/sso/authorize');
+    const email = await handleEmailRequest(
+      start({ email: 'person@example.com' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(email?.status).toBe(200);
+    expect(await email?.text()).toContain('id="email-check-form"');
     expect(stored).toEqual([]);
-    expect(calls.filter(call => call.url === MESSAGES)).toEqual([]);
-    expect(calls.length).toBe(answer === undefined ? 0 : 1);
+    expect(calls).toEqual([]);
   });
 
   it.each([
@@ -352,7 +445,11 @@ describe('recipient rule', () => {
     }).mail;
     const transport = noticeEmailTransport(mail, fetcher);
     if (transport === null) throw new Error('mail settings are on');
-    const notice = { subject: 'New sign-in', text: 'A new sign-in to your account.' };
+    const notice = {
+      subject: 'New sign-in',
+      text: 'A new sign-in to your account.',
+      html: '<p>A new sign-in to your account.</p>',
+    };
     // Nothing valid left: no call.
     expect(await transport({ ...notice, to: ['x <victim@example.net>'] })).toBe('no_target');
     expect(calls).toEqual([]);
@@ -378,7 +475,11 @@ describe('recipient rule', () => {
     const mail = readSignInConfig(signInInput(MAIL_ENV), config).mail;
     const transport = noticeEmailTransport(mail, fetcher);
     if (transport === null) throw new Error('mail settings are on');
-    const notice = { subject: 'New sign-in', text: 'A new sign-in to your account.' };
+    const notice = {
+      subject: 'New sign-in',
+      text: 'A new sign-in to your account.',
+      html: '<p>A new sign-in to your account.</p>',
+    };
     expect(await transport({ ...notice, to: ['owner@example.com', 'old@gmail.com'] })).toBe('sent');
     expect(formOf(calls[0]).getAll('to')).toEqual(['owner@example.com']);
     expect(await transport({ ...notice, to: ['old@gmail.com'] })).toBe('no_target');
@@ -507,12 +608,13 @@ describe('switching the email sign-in on', () => {
   it('offers it, with the widget, only when every mail setting is set', () => {
     const { fetcher } = standIns();
     const { store } = storeRecording();
-    expect(signInChoices(methods(fetcher, store), '/signin/done').email).toEqual({
+    const page = new Request(`${ISSUER}/signin/done`);
+    expect(signInChoices(methods(fetcher, store), page, '/signin/done').email).toEqual({
       turnstileSiteKey: '1x00000000000000000000AA',
     });
     for (const name of required) {
       const { [name]: _dropped, ...vars } = MAIL_ENV;
-      expect(signInChoices(methods(fetcher, store, vars), '/signin/done').email).toBeNull();
+      expect(signInChoices(methods(fetcher, store, vars), page, '/signin/done').email).toBeNull();
     }
   });
 

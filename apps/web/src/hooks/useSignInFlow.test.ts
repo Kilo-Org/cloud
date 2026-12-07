@@ -5,6 +5,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SignInFlowProps, SignInFlowReturn } from './useSignInFlow';
 import type { SignInHint } from './useSignInHint';
+import type * as BrowserSignOut from '@/lib/auth/browser-sign-out';
 
 const mockSignIn =
   jest.fn<
@@ -16,6 +17,7 @@ const mockSignIn =
   >();
 const mockSaveHint = jest.fn<(hint: SignInHint) => void>();
 const mockClearHint = jest.fn();
+const assign = jest.fn<(url: string) => void>();
 const mockSendMagicLink =
   jest.fn<(email: string, callbackUrl?: string) => Promise<{ success: true }>>();
 let mockHint: SignInHint | null = null;
@@ -34,6 +36,7 @@ jest.mock('@/lib/auth/send-magic-link', () => ({ sendMagicLink: mockSendMagicLin
 const { useSignInFlow } = require('./useSignInFlow') as {
   useSignInFlow: (props: SignInFlowProps) => SignInFlowReturn;
 };
+const { UtsSignInContext } = require('@/lib/auth/browser-sign-out') as typeof BrowserSignOut;
 
 type LinkedomParseHtml = (html: string) => { window: typeof globalThis; document: Document };
 
@@ -181,18 +184,24 @@ type MountedFlow = {
   cleanup: () => void;
 };
 
-function mountFlow(props?: SignInFlowProps): MountedFlow {
+function mountFlow(props?: SignInFlowProps, utsSignIn = true): MountedFlow {
   const dom = installDom();
   let root!: Root;
+  const probe = (nextProps?: SignInFlowProps) =>
+    createElement(
+      UtsSignInContext.Provider,
+      { value: utsSignIn },
+      createElement(FlowProbe, { props: nextProps })
+    );
   act(() => {
     root = createRoot(dom.container);
-    root.render(createElement(FlowProbe, { props }));
+    root.render(probe(props));
   });
   return {
     container: dom.container,
     root,
     render: nextProps => {
-      act(() => root.render(createElement(FlowProbe, { props: nextProps })));
+      act(() => root.render(probe(nextProps)));
     },
     cleanup: () => {
       act(() => root.unmount());
@@ -268,6 +277,11 @@ describe('useSignInFlow discovery cancellation', () => {
           ).click()
         );
       } else {
+        assign.mockClear();
+        Object.defineProperty(globalThis.window, 'location', {
+          configurable: true,
+          value: { assign },
+        });
         act(() => button(mounted!.container, nextAction === 'sso' ? 'sso' : 'google').click());
       }
       await act(async () => {
@@ -280,16 +294,40 @@ describe('useSignInFlow discovery cancellation', () => {
         expect(mounted.container.querySelector('#state')?.textContent).toBe('provider-select');
       } else if (nextAction === 'email') {
         expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
-      } else if (nextAction === 'sso') {
-        expect(mockSignIn).toHaveBeenCalledWith(
-          'workos',
-          { callbackUrl: '/users/after-sign-in' },
-          { organization: 'org-stale' }
-        );
       } else {
-        expect(mockSignIn).toHaveBeenCalledWith('google', { callbackUrl: '/users/after-sign-in' });
+        // Browser sign-in is UTS: SSO and OAuth choices continue on the issuer flow
+        // instead of starting a legacy NextAuth sign-in.
+        expect(mockSignIn).not.toHaveBeenCalled();
+        expect(assign).toHaveBeenCalledWith(
+          '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in'
+        );
       }
       expect(mounted.container.querySelector('#error')?.textContent).toBe('');
+    }
+  );
+
+  it.each(['sso', 'oauth'] as const)(
+    'with the switch off, continues to %s on the NextAuth sign-in as before',
+    async nextAction => {
+      fetchMock.mockResolvedValueOnce(response({ success: true }));
+      mounted = mountFlow(undefined, false);
+      assign.mockClear();
+      Object.defineProperty(globalThis.window, 'location', {
+        configurable: true,
+        value: { assign },
+      });
+      act(() => button(mounted!.container, nextAction === 'sso' ? 'sso' : 'google').click());
+      await act(async () => {
+        button(mounted!.container, 'first').click();
+        await flushAsyncWork();
+      });
+
+      expect(assign).not.toHaveBeenCalled();
+      expect(mockSignIn.mock.calls).toEqual([
+        nextAction === 'sso'
+          ? ['workos', { callbackUrl: '/users/after-sign-in' }, { organization: 'org-stale' }]
+          : ['google', { callbackUrl: '/users/after-sign-in' }],
+      ]);
     }
   );
 

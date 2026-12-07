@@ -409,3 +409,46 @@ describe('session registration hosted repository metadata', () => {
     ).resolves.toMatchObject({ ok: false });
   });
 });
+
+describe('session registration GitLab review identity', () => {
+  const base = {
+    generatedBranch: 'kilo/eager-hub-j9o',
+    identity: {
+      sessionId: 'workspace_probe',
+      userId: 'user_fixture',
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    },
+    auth: {},
+    agent: { mode: 'code', model: 'kilo/test-model' },
+  };
+
+  it('carries the merge request IID into GitLab repository metadata for a review', async () => {
+    const result = await buildSessionMetadataFromRegistration({
+      ...base,
+      repository: {
+        type: 'gitlab',
+        url: 'https://gitlab.example.com/acme/widgets.git',
+        branch: 'main',
+        mergeRequestIid: 7,
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
+    const metadata = parseSessionMetadata(JSON.parse(JSON.stringify(result.metadata)));
+    expect(metadata.repository).toMatchObject({ type: 'gitlab', mergeRequestIid: 7 });
+  });
+
+  it('omits the merge request IID for an ordinary GitLab session', async () => {
+    const result = await buildSessionMetadataFromRegistration({
+      ...base,
+      repository: {
+        type: 'gitlab',
+        url: 'https://gitlab.example.com/acme/widgets.git',
+        branch: 'main',
+      },
+    });
+    if (!result.ok) throw new Error(result.error);
+    const metadata = parseSessionMetadata(JSON.parse(JSON.stringify(result.metadata)));
+    expect(metadata.repository).not.toHaveProperty('mergeRequestIid');
+  });
+});

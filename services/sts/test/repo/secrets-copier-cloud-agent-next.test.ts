@@ -3,10 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import {
   readCloudAgentNextSecret,
-  readCloudAgentNextStoreSecret,
+  secretsSource,
   type CloudAgentNextSecretName,
   type CloudAgentNextSecretsEnv,
-  type CloudAgentNextStoreSecretName,
 } from '../../../cloud-agent-next/src/secrets';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, shippedPolicyDocuments } from './repo';
@@ -14,19 +13,19 @@ import { parseWorkerConfig } from './worker-configs';
 
 /**
  * The copier table this PR body publishes, proven against the three sources it claims to agree:
- * the shipped policy (its `secrets`), the reader (which binding each family reads today) and the
+ * the shipped policy (its `secrets`), the reader (which binding each name reads today) and the
  * wrangler manifest (which of those bindings is a Secrets Store entry, and under which
  * `secret_name`).
  *
- * A read answers only from the one binding its family holds, so exactly one candidate returns its
- * own sentinel. A name the policy grants and the reader does not serve, or two names sharing one
+ * A read answers only from the one binding it holds, so exactly one candidate returns its own
+ * sentinel. A name the policy grants and the reader does not serve, or two names sharing one
  * binding, fails here instead of at cutover, where the legacy read keeps working and `sts` answers
  * `not_granted`.
  *
- * `INTERNAL_API_SECRET` has two families in this Worker: the inbound `x-internal-api-key` checks
- * read the plain Worker secret, and outbound BYOC and session calls read the Secrets Store copy
- * `INTERNAL_API_SECRET_PROD`. Both are rows, and both resolve to the one
- * `/shared/INTERNAL_API_SECRET` bundle key after the flip.
+ * `INTERNAL_API_SECRET` is not a row: production pins every shared-key arm to STS, so the policy
+ * no longer grants it. The reader keeps the name for its non-production arms, and the manifest
+ * keeps the `INTERNAL_API_SECRET_PROD` store binding until its deletion pass; neither serves a
+ * production read, and a shared-key rollback must restore the grant first.
  */
 
 const WORKLOAD = 'cloud-agent-next';
@@ -37,7 +36,7 @@ const CONFIG_PATH = 'services/cloud-agent-next/wrangler.jsonc';
  * (src/policy/schema.ts `bundleFolder`); every other name resolves from
  * `/workloads/cloud-agent-next`.
  */
-const SHARED_NAMES: readonly string[] = ['INTERNAL_API_SECRET', 'NEXTAUTH_SECRET'];
+const SHARED_NAMES: readonly string[] = ['NEXTAUTH_SECRET'];
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
@@ -51,13 +50,15 @@ const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|STAGING|TEST)$/;
 
 /** The reader's own name unions: a name outside them is a type error here, not a runtime failure. */
 const NAMES: readonly CloudAgentNextSecretName[] = [
-  'INTERNAL_API_SECRET',
   'NEXTAUTH_SECRET',
   'AGENT_ENV_VARS_PRIVATE_KEY',
+  'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
+  'AWS_BYOC_CREDENTIALS',
+  'AWS_BYOC_KILO_ROLE_ARN',
+  'AWS_EC2_BYOC_RELEASE',
+  'AWS_EC2_HOST_AMI_IDS',
 ];
-
-const STORE_NAMES: readonly CloudAgentNextStoreSecretName[] = ['INTERNAL_API_SECRET'];
 
 /** One row of the copier table: the four columns the PR body publishes. */
 type CopierRow = {
@@ -79,12 +80,6 @@ type CopierRow = {
  */
 const PUBLISHED_ROWS: readonly CopierRow[] = [
   {
-    oldBinding: 'INTERNAL_API_SECRET',
-    storeSecretName: '—',
-    stsLookup: '/shared/INTERNAL_API_SECRET',
-    policyEntry: 'INTERNAL_API_SECRET',
-  },
-  {
     oldBinding: 'NEXTAUTH_SECRET',
     storeSecretName: '—',
     stsLookup: '/shared/NEXTAUTH_SECRET',
@@ -97,16 +92,40 @@ const PUBLISHED_ROWS: readonly CopierRow[] = [
     policyEntry: 'AGENT_ENV_VARS_PRIVATE_KEY',
   },
   {
+    oldBinding: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+    policyEntry: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+  },
+  {
     oldBinding: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
     storeSecretName: '—',
     stsLookup: '/workloads/cloud-agent-next/R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
     policyEntry: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
   },
   {
-    oldBinding: 'INTERNAL_API_SECRET_PROD',
-    storeSecretName: 'INTERNAL_API_SECRET_PROD',
-    stsLookup: '/shared/INTERNAL_API_SECRET',
-    policyEntry: 'INTERNAL_API_SECRET',
+    oldBinding: 'AWS_BYOC_CREDENTIALS',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_BYOC_CREDENTIALS',
+    policyEntry: 'AWS_BYOC_CREDENTIALS',
+  },
+  {
+    oldBinding: 'AWS_BYOC_KILO_ROLE_ARN',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_BYOC_KILO_ROLE_ARN',
+    policyEntry: 'AWS_BYOC_KILO_ROLE_ARN',
+  },
+  {
+    oldBinding: 'AWS_EC2_BYOC_RELEASE',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_EC2_BYOC_RELEASE',
+    policyEntry: 'AWS_EC2_BYOC_RELEASE',
+  },
+  {
+    oldBinding: 'AWS_EC2_HOST_AMI_IDS',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_EC2_HOST_AMI_IDS',
+    policyEntry: 'AWS_EC2_HOST_AMI_IDS',
   },
 ];
 
@@ -169,7 +188,10 @@ describe('the secrets copier table for cloud-agent-next', () => {
     }
 
     const { config } = readWorkerConfig(CONFIG_PATH);
-    expect(['sts', 'secrets-store']).toContain(config.vars?.SECRETS_SOURCE);
+    // Production admits only STS: the top-level profile has no source selector.
+    expect(config.vars?.ENVIRONMENT).toBe('production');
+    expect(config.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(secretsSource({ ENVIRONMENT: 'production' })).toBe('sts');
     const sts = (config.services ?? []).find(service => service.binding === 'STS');
     expect(sts?.service, WORKLOAD).toBe('sts');
     expect(sts?.entrypoint, WORKLOAD).toBe('SecretsBroker');
@@ -202,34 +224,11 @@ describe('the secrets copier table for cloud-agent-next', () => {
       });
     }
 
-    for (const name of STORE_NAMES) {
-      const binding = await serving(candidates, name, readCloudAgentNextStoreSecret);
-      const entry = storeEntries.find(candidate => candidate.binding === binding);
-      if (entry === undefined) {
-        throw new Error(`${WORKLOAD}: ${name} -> ${binding} is not a Secrets Store binding`);
-      }
-      // Manifest <-> store name: the entry names the canonical name or its `_PROD` alias.
-      expect([name, `${name}_PROD`], `${WORKLOAD}: ${binding}`).toContain(entry.secret_name);
-      rows.push({
-        oldBinding: binding,
-        storeSecretName: entry.secret_name,
-        stsLookup: stsLookup(name),
-        policyEntry: name,
-      });
-    }
-
-    // One-to-one: no two rows share a binding, and the manifest holds no production Secrets Store
-    // binding the reader does not serve.
+    expect(storeEntries, WORKLOAD).toEqual([]);
     expect(rows.map(row => row.oldBinding).sort(), WORKLOAD).toEqual(
       [...new Set(rows.map(row => row.oldBinding))].sort()
     );
-    expect(storeEntries.map(entry => entry.binding).sort(), WORKLOAD).toEqual(
-      rows
-        .filter(row => row.storeSecretName !== '—')
-        .map(row => row.oldBinding)
-        .sort()
-    );
-    expect(rows, WORKLOAD).toHaveLength(NAMES.length + STORE_NAMES.length);
+    expect(rows, WORKLOAD).toHaveLength(NAMES.length);
     // Every row is a policy entry the workload's policy grants, in the folder STS reads first.
     for (const row of rows) {
       expect(policy.secrets, `${WORKLOAD}: ${row.oldBinding}`).toContain(row.policyEntry);

@@ -1,0 +1,284 @@
+import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { IdentityStoreError, type UtsDb } from '../db/client';
+import {
+  accounts,
+  browserSessions,
+  orgMemberships,
+  orgSsoPolicies,
+  signInMethods,
+  ssoConnections,
+  ssoDomains,
+} from '../db/schema';
+import { recordBrowserSignIn } from '../notices/sign-in';
+import { mailboxDomain } from '../subjects/credential-authority';
+import type { AccountRefusal, SignedIn } from './providers/store';
+import type { AuthMethod, NetworkContext } from './store';
+import { claimAccountDeniedAudit } from './rate-store';
+import { writeSignInAudit, writeSignInNotice } from './store-effects';
+
+const now = sql<string>`now()`;
+
+type Method = typeof signInMethods.$inferInsert;
+type Provider = Method['provider'];
+type Identity = {
+  provider: Provider;
+  subject: string;
+  email: string | null;
+  connectionId: string | null;
+};
+type SessionInput = {
+  environment: UtsEnvironment;
+  network: NetworkContext;
+  sessionTokenHash: Uint8Array;
+};
+type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
+
+export function dbInputError(sqlState: '22004' | '22023') {
+  return new IdentityStoreError('permanent', {
+    sqlState,
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+export function requireInputs(...values: unknown[]): void {
+  if (values.some(value => value === undefined || value === null)) throw dbInputError('22004');
+}
+
+export const bytes = (value: Uint8Array) =>
+  Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+export const col = ({ name }: { name: string }) => sql.identifier(name);
+
+export function ssoDomain(email: string | null) {
+  if (email === null) return '';
+  const at = email.lastIndexOf('@');
+  return at === -1 ? '' : email.slice(at + 1).toLowerCase();
+}
+
+export async function ssoRequired(tx: UtsDb, email: string | null) {
+  if (email === null) return false;
+  const match = await tx
+    .select({ orgId: ssoDomains.orgId })
+    .from(ssoDomains)
+    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
+    .where(
+      and(
+        eq(ssoDomains.domain, ssoDomain(email)),
+        eq(ssoDomains.status, 'verified'),
+        eq(orgSsoPolicies.enforcement, 'required')
+      )
+    )
+    .limit(1);
+  return match.length !== 0;
+}
+
+export async function lockAccount(tx: UtsDb, accountId: string) {
+  const [account] = await tx
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(eq(accounts.id, accountId))
+    .for('no key update');
+  return account !== undefined;
+}
+
+export async function accountSignInDenied(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  accountId: string,
+  reason: AccountRefusal,
+  attributes: { method: AuthMethod | 'email'; provider?: Provider; passkeyId?: string }
+) {
+  if (await claimAccountDeniedAudit(tx, accountId)) {
+    await writeSignInAudit(
+      tx,
+      environment,
+      'ai.kilo.uts.sign_in.denied',
+      3002,
+      1,
+      'denied',
+      reason,
+      accountId,
+      { ...attributes, reason }
+    );
+  }
+}
+
+export async function openBrowserSession(
+  tx: UtsDb,
+  input: SessionInput,
+  accountId: string,
+  method: AuthMethod,
+  attributes: Record<string, unknown>
+) {
+  const b = browserSessions;
+  const { userAgent, clientIp, asn, country, city } = input.network;
+  const tokenHash = bytes(input.sessionTokenHash);
+  const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
+    insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
+      ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
+      ${col(b.asn)}, ${col(b.country)}, ${col(b.city)})
+    values (${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
+      now() + interval '14 days', now() + interval '30 days', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
+    returning ${b.id}, ${b.authTime}
+  `);
+  await recordBrowserSignIn(tx, {
+    id: rows[0].id,
+    accountId,
+    tokenHash,
+    deviceKeyHash: null,
+    amr: [method],
+    userAgent,
+    clientIp,
+    asn,
+    country,
+    city,
+  });
+  await writeSignInAudit(
+    tx,
+    input.environment,
+    'ai.kilo.uts.session.created',
+    3002,
+    1,
+    'success',
+    null,
+    accountId,
+    { method, sessionKind: 'browser', sessionId: rows[0].id, country, asn, ...attributes }
+  );
+  return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
+}
+
+async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>, flowHash: Uint8Array) {
+  const m = signInMethods;
+  const gate = input.gatePassId ?? null;
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    insert into ${m} (${col(m.accountId)}, ${col(m.provider)}, ${col(m.providerSubject)},
+      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)},
+      ${col(m.providerFlowHash)})
+    values (${input.accountId}, ${input.provider}, ${input.providerSubject}, ${input.verifiedEmail ?? null},
+      ${input.ssoConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
+      ${bytes(flowHash)})
+    returning ${m.id}
+  `);
+  return rows[0].id;
+}
+
+export async function addSignInMethod(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  input: Omit<Method, 'lastUsedAt'>,
+  flowHash: Uint8Array
+) {
+  const methodId = await insertMethod(tx, input, flowHash);
+  const auditId = await writeSignInAudit(
+    tx,
+    environment,
+    'ai.kilo.uts.sign_in_method.linked',
+    3001,
+    99,
+    'success',
+    null,
+    input.accountId,
+    { methodId, provider: input.provider, linkedBy: 'gate_pass', gatePassId: input.gatePassId }
+  );
+  await writeSignInNotice(
+    tx,
+    input.accountId,
+    'sign_in_method_changed',
+    { change: 'added', provider: input.provider },
+    auditId
+  );
+}
+
+export async function signInWithMethod(
+  tx: UtsDb,
+  input: SessionInput,
+  identity: Identity,
+  method: AuthMethod,
+  expectedAccount?: string
+): Promise<Result> {
+  const { environment } = input;
+  const m = signInMethods;
+  const matchingMethod = and(
+    eq(m.provider, identity.provider),
+    eq(m.providerSubject, identity.subject)
+  );
+  const [located] = await tx
+    .select({ id: m.id, accountId: m.accountId })
+    .from(m)
+    .where(matchingMethod);
+  if (!located) return { outcome: 'account_missing' };
+  const { accountId } = located;
+  if (expectedAccount !== undefined && accountId !== expectedAccount)
+    return { outcome: 'link_required' };
+  await lockAccount(tx, accountId);
+  const [known] = await tx
+    .select({
+      status: accounts.status,
+      email: accounts.primaryEmail,
+      ssoConnectionId: m.ssoConnectionId,
+      verifiedEmail: m.verifiedEmail,
+      importedAt: accounts.importedAt,
+    })
+    .from(m)
+    .innerJoin(accounts, eq(accounts.id, m.accountId))
+    .where(and(eq(m.id, located.id), eq(m.accountId, accountId), matchingMethod));
+  if (
+    !known ||
+    (identity.provider === 'workos' && known.ssoConnectionId !== identity.connectionId) ||
+    (identity.provider === 'email' && known.verifiedEmail !== identity.subject)
+  )
+    return { outcome: 'link_required' };
+  const attributes = { method, provider: identity.provider };
+  if (known.status !== 'active') {
+    await accountSignInDenied(tx, environment, accountId, 'account_blocked', attributes);
+    return { outcome: 'account_blocked' };
+  }
+  if (known.importedAt !== null && identity.provider === 'workos') {
+    const membership = orgMemberships;
+    const connection = ssoConnections;
+    const [current] = await tx
+      .select({ orgId: membership.orgId })
+      .from(membership)
+      .innerJoin(connection, eq(membership.orgId, connection.orgId))
+      .where(
+        and(
+          eq(membership.accountId, accountId),
+          eq(membership.status, 'active'),
+          eq(connection.id, sql`${identity.connectionId}`),
+          eq(connection.status, 'active')
+        )
+      );
+    if (
+      !current ||
+      identity.email === null ||
+      mailboxDomain(known.email) !== mailboxDomain(identity.email)
+    )
+      return { outcome: 'sso_required' };
+  }
+  if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {
+    await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+    return { outcome: 'sso_required' };
+  }
+  await tx
+    .update(m)
+    .set({ lastUsedAt: now })
+    .where(
+      and(
+        eq(m.id, located.id),
+        or(isNull(m.lastUsedAt), lt(m.lastUsedAt, sql`now() - interval '1 hour'`))
+      )
+    );
+  const accountCreated = false;
+  const methodLinked = false;
+  const session = await openBrowserSession(tx, input, accountId, method, {
+    provider: identity.provider,
+    accountCreated,
+    methodLinked,
+  });
+  return {
+    outcome: 'signed_in',
+    signedIn: { sessionId: session.id, accountId, accountCreated, methodLinked },
+  };
+}

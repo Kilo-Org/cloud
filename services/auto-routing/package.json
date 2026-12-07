@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev --var KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED:false --var SECRETS_COMPARE_ENABLED:false --var SECRETS_SOURCE:secrets-store",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "replay": "tsx scripts/decide-replay.ts",
     "types": "wrangler types --include-runtime=false",
     "typecheck": "tsgo --noEmit",
@@ -19,7 +19,9 @@
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/usage-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

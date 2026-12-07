@@ -8,9 +8,17 @@ import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
 import { assertKiloModelAvailable, buildKiloOverrideValidationUrl } from './model-validation.js';
 
+const logRecords = vi.hoisted(() => ({
+  entries: [] as { level: 'info' | 'warn' | 'error'; fields: Record<string, unknown> }[],
+}));
+
 vi.mock('./logger.js', () => ({
   logger: {
-    withFields: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+    withFields: (fields: Record<string, unknown>) => ({
+      info: () => void logRecords.entries.push({ level: 'info', fields }),
+      warn: () => void logRecords.entries.push({ level: 'warn', fields }),
+      error: () => void logRecords.entries.push({ level: 'error', fields }),
+    }),
   },
 }));
 
@@ -25,6 +33,7 @@ describe('model validation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    logRecords.entries.length = 0;
     fetchMock = vi.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
   });
@@ -75,6 +84,56 @@ describe('model validation', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, string | undefined, string]>([
+    ['a known platform', 'cli', 'cli'],
+    ['no platform', undefined, 'missing'],
+    ['unrecognized input', 'kilo-client/9.1 build 42', 'unrecognized'],
+  ])(
+    'logs the caller platform for %s when the selected model is unavailable',
+    async (_case, createdOnPlatform, expectedPlatform) => {
+      fetchMock.mockResolvedValue(Response.json({ valid: false, reason: 'unavailable' }));
+
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'missing/model',
+          originalToken: 'stored-token',
+          createdOnPlatform,
+          procedure: 'send',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Selected model is not available for this cloud agent session',
+      });
+
+      expect(logRecords.entries).toEqual([
+        {
+          level: 'warn',
+          fields: expect.objectContaining({
+            responseClass: 'unavailable-model',
+            createdOnPlatform: expectedPlatform,
+          }),
+        },
+      ]);
+      expect(JSON.stringify(logRecords.entries)).not.toContain('build 42');
+    }
+  );
+
+  it('leaves the caller platform out of every other validation log line', async () => {
+    fetchMock.mockResolvedValue(Response.json({ valid: true }));
+
+    await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      createdOnPlatform: 'cli',
+      procedure: 'start',
+    });
+
+    expect(logRecords.entries).toHaveLength(1);
+    expect(logRecords.entries[0]?.fields).not.toHaveProperty('createdOnPlatform');
   });
 
   it('retries transient validation failures twice with exponential backoff', async () => {

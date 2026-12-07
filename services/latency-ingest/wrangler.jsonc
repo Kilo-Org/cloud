@@ -12,6 +12,9 @@
   },
   "observability": {
     "enabled": true,
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   // Cloudflare logpush ships the structured client_latency lines to Axiom.
   "logpush": true,
@@ -28,7 +31,29 @@
     // lockstep with the app version. A client without the sampler never POSTs,
     // so this floor still rejects 1.0.10 and below.
     "MIN_APP_VERSION": "1.0.11",
+    "WORKER_ENV": "production",
   },
+  // The bearer is verified before any telemetry is read: a UTS access token against the
+  // revocation feed this binding reads (`latency-ingest`, admitted in
+  // services/uts-feed/src/reader.ts), a legacy Kilo JWT against the account signing secret STS
+  // serves from /shared.
+  "services": [
+    // STS serves the secret bundle over the account-internal binding. `props.caller` is what STS
+    // authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // latency-ingest.yaml grants NEXTAUTH_SECRET, which resolves from /shared.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "latency-ingest" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "latency-ingest" },
+    },
+  ],
   "ratelimits": [
     {
       "name": "LATENCY_RATE_LIMITER",
@@ -36,4 +61,35 @@
       "simple": { "limit": 120, "period": 60 },
     },
   ],
+  "env": {
+    // Local development only; no deploy workflow targets this name. NEXTAUTH_SECRET comes from
+    // .dev.vars as a plain string, and this block binds no STS, so the local Worker never reads
+    // the production secret.
+    "local": {
+      "name": "latency-ingest-local",
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "logpush": true,
+      "vars": {
+        "MIN_APP_VERSION": "1.0.11",
+        "WORKER_ENV": "development",
+      },
+      "ratelimits": [
+        {
+          "name": "LATENCY_RATE_LIMITER",
+          "namespace_id": "1004",
+          "simple": { "limit": 120, "period": 60 },
+        },
+      ],
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "latency-ingest-local" },
+        },
+      ],
+    },
+  },
 }

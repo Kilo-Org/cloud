@@ -5,13 +5,6 @@ import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 import { callbacks } from './callbacks';
 
 const CALLBACK_SECRET = 'test-callback-token-secret';
@@ -35,12 +28,15 @@ type CallbackHeaders = {
 };
 
 function createRouteHarness(cloudAgentSessionId = CLOUD_AGENT_SESSION_ID) {
-  const getRequest = vi.fn(async () => ({
-    processStatus: 'inprogress',
-    cloudAgentSessionId,
-  }));
-  const updateRequest = vi.fn(async () => undefined);
-  const stub = { getRequest, updateRequest };
+  const updateRequest = vi.fn(async (_requestId: string, _updates: unknown) => undefined);
+  const settleExecutionCallback = vi.fn(
+    async (requestId: string, claimedSessionId: string, updates: unknown) => {
+      if (claimedSessionId !== cloudAgentSessionId) return 'session-mismatch';
+      await updateRequest(requestId, updates);
+      return 'settled';
+    }
+  );
+  const stub = { settleExecutionCallback };
   const env = {
     ENVIRONMENT: 'development',
     CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => CALLBACK_SECRET) },
@@ -50,7 +46,7 @@ function createRouteHarness(cloudAgentSessionId = CLOUD_AGENT_SESSION_ID) {
     },
   } as unknown as Env;
 
-  return { env, getRequest, updateRequest };
+  return { env, settleExecutionCallback, updateRequest };
 }
 
 function callbackHeaders(headers: CallbackHeaders): HeadersInit {
@@ -200,7 +196,7 @@ describe('webhook execution callback auth', () => {
     { namespace: NAMESPACE, triggerId: 'trigger-tampered', requestId: REQUEST_ID },
     { namespace: NAMESPACE, triggerId: TRIGGER_ID, requestId: 'request-tampered' },
   ])('rejects identity header tampering for %o', async identity => {
-    const { env, getRequest } = createRouteHarness();
+    const { env, settleExecutionCallback } = createRouteHarness();
     const callbackToken = await deriveCallbackToken({
       secret: CALLBACK_SECRET,
       scope: 'webhook-execution-callback',
@@ -210,7 +206,7 @@ describe('webhook execution callback auth', () => {
     const response = await requestCallback(env, { ...identity, callbackToken });
 
     expect(response.status).toBe(401);
-    expect(getRequest).not.toHaveBeenCalled();
+    expect(settleExecutionCallback).not.toHaveBeenCalled();
   });
 
   it('keeps session mismatch guard after callback authentication', async () => {
@@ -257,7 +253,7 @@ function sourceHarness(
     CALLBACK_TOKEN_SECRET: BUNDLE_CALLBACK_SECRET,
   })
 ) {
-  const { env: base, getRequest, updateRequest } = createRouteHarness();
+  const { env: base, settleExecutionCallback, updateRequest } = createRouteHarness();
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
     bundle === 'no-binding' ? bundleWith({}) : bundle
   );
@@ -265,10 +261,12 @@ function sourceHarness(
   const env = {
     ...base,
     ENVIRONMENT: environment,
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
     CALLBACK_TOKEN_SECRET: { get: storeGet },
     STS: bundle === 'no-binding' ? undefined : { getBundle },
   } as unknown as Env;
-  return { env, getBundle, storeGet, getRequest, updateRequest };
+  return { env, getBundle, storeGet, settleExecutionCallback, updateRequest };
 }
 
 function tokenFor(secret: string) {
@@ -297,45 +295,32 @@ describe('webhook execution callback secrets source', () => {
     expect(getBundle).not.toHaveBeenCalled();
   });
 
-  it('accepts only a bundle-value token in production and never reads the Secrets Store', async () => {
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  it('refuses legacy callback tokens in production without reading either source', async () => {
     const { env, getBundle, storeGet, updateRequest } = sourceHarness('production');
 
     expect((await requestCallback(env, {})).status).toBe(401);
-    // A tokenless callback loads no bundle.
-    expect(getBundle).not.toHaveBeenCalled();
-
-    const fromStore = await tokenFor(STORE_CALLBACK_SECRET);
-    expect((await requestCallback(env, { callbackToken: fromStore })).status).toBe(401);
-    expect(updateRequest).not.toHaveBeenCalled();
-    const fromBundle = await tokenFor(BUNDLE_CALLBACK_SECRET);
-    expect((await requestCallback(env, { callbackToken: fromBundle })).status).toBe(200);
-    expect(updateRequest).toHaveBeenCalledWith(
-      REQUEST_ID,
-      expect.objectContaining({ process_status: 'success' })
-    );
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(storeGet).not.toHaveBeenCalled();
-    const refusal = (reason: string) => [
-      'Callback authentication failed',
-      { route: 'execution-callback', secret: 'CALLBACK_TOKEN_SECRET', source: 'sts', reason },
-    ];
     expect(
-      warn.mock.calls.filter(([message]) => message === 'Callback authentication failed')
-    ).toEqual([refusal('missing'), refusal('invalid')]);
+      (await requestCallback(env, { callbackToken: await tokenFor(STORE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(
+      (await requestCallback(env, { callbackToken: await tokenFor(BUNDLE_CALLBACK_SECRET) })).status
+    ).toBe(401);
+    expect(updateRequest).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
   });
 
   it.each<[string, string | undefined, BundleResult | 'no-binding', string]>([
-    ['no grant', 'production', bundleWith({}), 'not_granted'],
-    ['an STS denial', 'production', { status: 'denied', reason: 'unknown_workload' }, 'denied'],
-    ['no STS binding in production', 'production', 'no-binding', 'binding_missing'],
     ['a staging ENVIRONMENT', 'staging', bundleWith({}), 'unsupported_environment'],
     ['no ENVIRONMENT', undefined, bundleWith({}), 'unsupported_environment'],
   ])(
     'answers a generic 503 on %s before any Durable Object call, with no fallback',
     async (_case, environment, bundle, reason) => {
       const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
-      const { env, getBundle, storeGet, getRequest } = sourceHarness(environment, bundle);
+      const { env, getBundle, storeGet, settleExecutionCallback } = sourceHarness(
+        environment,
+        bundle
+      );
       const callbackToken = await tokenFor(STORE_CALLBACK_SECRET);
 
       const response = await requestCallback(env, { callbackToken });
@@ -352,8 +337,8 @@ describe('webhook execution callback secrets source', () => {
         reason,
       });
       expect(storeGet).not.toHaveBeenCalled();
-      expect(getRequest).not.toHaveBeenCalled();
-      if (environment !== 'production') expect(getBundle).not.toHaveBeenCalled();
+      expect(settleExecutionCallback).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
     }
   );
 });

@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { defaultMintAuthority } from '../../src/tokens/mint';
+import { SENDERS, mintAsShipped, refusalReason } from './mint-support';
+
+describe('phase 2 C1 production refusals under the shipped policies', () => {
+  const production = defaultMintAuthority.policies
+    .forEnvironment('production')
+    .map(policy => ({ workload: policy.workload }));
+
+  it.each(production)(
+    'refuses $workload in production every phase 2 C1 scope it is not granted, never as unknown_scope',
+    async ({ workload }) => {
+      const granted = new Set(
+        SENDERS.filter(([, sender]) => sender === workload).map(([entry]) => entry.scope)
+      );
+      const refused = new Set(
+        SENDERS.map(([entry]) => entry).filter(entry => !granted.has(entry.scope))
+      );
+      for (const entry of refused) {
+        expect(await mintAsShipped('production', workload, entry)).toEqual({
+          status: 'ok',
+          tokens: [
+            {
+              status: 'denied',
+              ...entry,
+              reason: refusalReason('production', workload, entry.audience),
+            },
+          ],
+        });
+      }
+    }
+  );
+});

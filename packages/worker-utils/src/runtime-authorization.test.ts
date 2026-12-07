@@ -4,6 +4,7 @@ import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-poli
 import {
   checkRuntimeAuthorization,
   createRuntimeAuthorization,
+  createRuntimeAuthorizationForAdmission,
   renewRuntimeAuthorization,
   renewRuntimeToken,
   sealRuntimeAuthorization,
@@ -163,6 +164,82 @@ describe('runtime authorization', () => {
           verifyKiloTokenForPolicy(token, secret, { audience: other, mode: 'allow-legacy' })
         ).rejects.toThrow();
       }
+    }
+  });
+
+  it('seals a destination from a verified admission without any bearer', async () => {
+    const result = await createRuntimeAuthorizationForAdmission({
+      ...commonInput,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        tokenSource: 'cloud-agent',
+      },
+    });
+
+    expect(result.authorization).toMatchObject({
+      userId: 'user',
+      authorizationUserId: 'user',
+      organizationId: 'org',
+      resourceId: 'session',
+      source: { admissionSource: 'user', tokenSource: 'cloud-agent' },
+    });
+    expect(decodeJwt(result.tokens['kilo-api'])).toMatchObject({
+      tokenPurpose: 'delegated-workload',
+      runtimeAuthorization: { id: result.authorization.id },
+    });
+  });
+
+  it('reuses one principal and membership lookup when a user authorizes itself', async () => {
+    const lookups = { principal: [] as string[], membership: [] as string[] };
+    const counting: RuntimeAuthorizationAdapters = {
+      getPrincipal: vi.fn(async ({ userId }) => {
+        lookups.principal.push(userId);
+        return principals.get(userId) ?? null;
+      }),
+      getMembership: vi.fn(async ({ organizationId, userId }) => {
+        lookups.membership.push(`${organizationId}:${userId}`);
+        return memberships.get(`${organizationId}:${userId}`) ?? null;
+      }),
+      isDeviceSessionActive: vi.fn(async () => true),
+    };
+
+    const result = await createRuntimeAuthorizationForAdmission({
+      ...commonInput,
+      adapters: counting,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        createdOnPlatform: 'cli',
+      },
+    });
+
+    expect(result.authorization.source.createdOnPlatform).toBe('cli');
+    // One lookup per call, not one per principal: the admitted user is its own authorizer.
+    expect(lookups.principal).toEqual(['user']);
+    expect(lookups.membership).toEqual(['org:user']);
+    await checkRuntimeAuthorization({
+      ...commonInput,
+      adapters: counting,
+      authorization: result.authorization,
+    });
+    // Renewal deduplicates the same way: one principal and one membership lookup.
+    expect(lookups.principal).toEqual(['user', 'user']);
+    expect(lookups.membership).toEqual(['org:user', 'org:user']);
+  });
+
+  it('refuses a verified admission whose account pepper changed or organization differs', async () => {
+    for (const admissionInput of [
+      { userId: 'user', pepper: 'rotated-away', organizationId: 'org' },
+      { userId: 'user', pepper: null, organizationId: 'org' },
+      { userId: 'user', pepper: 'user-pepper', organizationId: 'other-org' },
+      { userId: 'user', pepper: 'user-pepper' },
+    ]) {
+      await expect(
+        createRuntimeAuthorizationForAdmission({ ...commonInput, admission: admissionInput })
+      ).rejects.toThrow('Invalid runtime admission');
     }
   });
 

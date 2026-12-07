@@ -225,15 +225,8 @@
   },
   "login": {
     "welcome": "환영합니다",
-    "retrySignIn": "로그인 다시 시도",
     "logo": "Kilo 로고",
-    "continuingSignIn": "로그인을 진행 중입니다.",
-    "signInCode": "로그인 코드:",
-    "signInCodeAccessibility": "로그인 코드: {{code}}",
     "openSignInPageInBrowser": "브라우저에서 로그인 페이지 열기",
-    "copySignInLink": "로그인 링크 복사",
-    "cancelSignIn": "로그인 취소",
-    "startingSignIn": "로그인 시작 중…",
     "organizationUsesSso": "조직에서 통합 로그인(SSO)을 사용합니다.",
     "continueWithSso": "SSO로 계속하기",
     "useDifferentEmail": "다른 이메일 사용",
@@ -263,7 +256,6 @@
     "accessDenied": "접근이 거부되었습니다.",
     "codeSent": "코드 전송됨",
     "signInCodeField": "로그인 코드",
-    "accountCreated": "계정이 생성되었습니다. Kilo에 오신 것을 환영합니다.",
     "pleaseEnterEmail": "이메일 주소를 입력하세요.",
     "or": "또는"
   },
@@ -1395,7 +1387,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Kilo GitHub 앱을 설치하여 모든 저장소의 Dependabot 알림을 자동으로 동기화하고 보안 문제를 관리하세요.",
-      "connectOwnerOnly": "조직 소유자 또는 관리자에게 {{platform}}을(를) 연결해 달라고 요청하세요.",
       "connectTitle": "GitHub 연결로 시작하기",
       "couldNotLoad": "보안 에이전트를 불러올 수 없습니다.",
       "installApp": "GitHub 앱 설치",
@@ -3835,12 +3826,8 @@
     "admissionRequired": "기기를 인증할 수 없습니다. '$t(login.moreSignInOptions)' 항목을 선택해 다른 기기나 웹에서 로그인하세요.",
     "default": "문제가 발생했습니다. 다시 시도하세요.",
     "retryableAdmission": "이 기기를 확인하지 못했습니다. 다시 시도하세요.",
-    "startSignInFailed": "로그인을 시작하지 못했습니다. 다시 시도하세요.",
     "couldNotOpenBrowser": "브라우저를 열지 못했습니다. 다시 시도하세요.",
     "signInTimedOut": "로그인 제한 시간이 초과되었습니다. 다시 시도하세요.",
-    "networkError": "네트워크 오류가 발생했습니다. 다시 시도하세요.",
-    "accessDeniedByUser": "사용자가 접근을 거부했습니다.",
-    "codeExpired": "코드가 만료되었습니다.",
     "tooManySignInAttempts": "로그인 시도가 너무 많습니다. 잠시 기다린 후 다시 시도하세요."
   },
   "models": {
@@ -5084,7 +5071,6 @@
     "inputDescription": "도구 결과를 포함하여 모든 입력을 Enkrypt AI로 검사합니다. Enkrypt AI를 사용할 수 없을 때 요청은 거부되지 않고 검사 없이 전송됩니다.",
     "outputTitle": "출력 가드레일",
     "outputDescription": "구성원이 응답을 받기 전에 Enkrypt AI로 응답을 검사합니다. 직접 켜지 않는 한 꺼져 있습니다.",
-    "outputUnavailable": "Kilo가 이 조직의 출력 스캔을 활성화하지 않아 응답이 검사되지 않으며 여기에서 설정할 항목이 없습니다. 활성화를 요청하려면 {{supportEmail}}로 문의하세요.",
     "detectorsHint": "차단은 표시된 요청을 거부합니다. 기록만은 요청을 지연시키지 않고 기록합니다.",
     "detectorsHintOutput": "차단은 표시된 응답을 실패 처리합니다. 기록만은 응답을 지연시키지 않고 기록합니다.",
     "choiceLog": "기록만",

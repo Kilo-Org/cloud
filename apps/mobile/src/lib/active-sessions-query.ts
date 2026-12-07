@@ -26,10 +26,10 @@ import { useTRPC } from '@/lib/trpc';
 export function useActiveSessions(options?: UseAgentSessionsOptions) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { token, isLoading, isSigningOut, authEpoch } = useAuth();
+  const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
   const { isLoaded } = useOrganization();
   const canRead =
-    Boolean(token) &&
+    hasSession &&
     !isLoading &&
     !isSigningOut &&
     isLoaded &&

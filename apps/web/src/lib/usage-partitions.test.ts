@@ -4,6 +4,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 import { readFileSync } from 'node:fs';
@@ -164,13 +165,13 @@ describe('Enkrypt usage partitions', () => {
     };
 
     const result = await provisionEnkryptUsagePartitions(fakeDb as never, now);
-    const names = months.slice(0, 3).map(month => `enkrypt_usage_${month.replace('-', '_')}`);
+    const names = months.slice(0, 3).map(month => `enkrypt_usage_v2_${month.replace('-', '_')}`);
 
     expect(result).toEqual({ created: names, errors: [] });
     expect(statements).toEqual(
       names.map(
         (name, index) =>
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."enkrypt_usage" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."enkrypt_usage_v2" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
       )
     );
   });
@@ -181,7 +182,11 @@ describe('Enkrypt usage partitions', () => {
 
     try {
       await expect(provisionEnkryptUsagePartitions(fakeDb as never)).resolves.toEqual({
-        created: ['enkrypt_usage_2026_06', 'enkrypt_usage_2026_07', 'enkrypt_usage_2026_08'],
+        created: [
+          'enkrypt_usage_v2_2026_06',
+          'enkrypt_usage_v2_2026_07',
+          'enkrypt_usage_v2_2026_08',
+        ],
         errors: [],
       });
     } finally {
@@ -225,13 +230,17 @@ describe('Enkrypt usage partitions', () => {
       const now = new Date(2026, 10, 15, 12);
 
       await expect(provisionEnkryptUsagePartitions(fakeDb as never, now)).resolves.toEqual({
-        created: ['enkrypt_usage_2026_11', 'enkrypt_usage_2027_01'],
-        errors: [{ name: 'enkrypt_usage_2026_12', error }],
+        created: ['enkrypt_usage_v2_2026_11', 'enkrypt_usage_v2_2027_01'],
+        errors: [{ name: 'enkrypt_usage_v2_2026_12', error }],
       });
       expect(fakeDb.execute).toHaveBeenCalledTimes(3);
 
       await expect(provisionEnkryptUsagePartitions(fakeDb as never, now)).resolves.toEqual({
-        created: ['enkrypt_usage_2026_11', 'enkrypt_usage_2026_12', 'enkrypt_usage_2027_01'],
+        created: [
+          'enkrypt_usage_v2_2026_11',
+          'enkrypt_usage_v2_2026_12',
+          'enkrypt_usage_v2_2027_01',
+        ],
         errors: [],
       });
     }
@@ -433,5 +442,141 @@ describe('hourly usage partitions', () => {
         throw rollback;
       })
     ).rejects.toBe(rollback);
+  });
+});
+
+describe('daily usage partitions', () => {
+  test.each([
+    { now: new Date('2026-11-30T23:59:00Z'), months: ['2026-11', '2026-12', '2027-01', '2027-02'] },
+    { now: new Date('2026-12-31T23:59:00Z'), months: ['2026-12', '2027-01', '2027-02', '2027-03'] },
+    {
+      now: new Date('2026-11-30T23:30:00-01:00'),
+      months: ['2026-12', '2027-01', '2027-02', '2027-03'],
+    },
+  ])('provisions complete UTC months with date bounds from $now', async ({ now, months }) => {
+    const statements: string[] = [];
+    const dialect = new PgDialect();
+    const fakeDb = {
+      execute: async (query: SQL) => {
+        statements.push(dialect.sqlToQuery(query).sql);
+        return { rows: [] };
+      },
+    };
+
+    const result = await provisionUsageDailyPartitions(fakeDb as never, now);
+    const names = months.slice(0, 3).map(month => `usage_daily_${month.replace('-', '_')}`);
+
+    expect(result).toEqual({ created: names, errors: [] });
+    expect(statements).toEqual(
+      names.map(
+        (name, index) =>
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${months[index]}-01') TO ('${months[index + 1]}-01')`
+      )
+    );
+  });
+
+  test('uses the current month when no date is supplied', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-15T12:00:00Z'));
+    const fakeDb = { execute: jest.fn().mockResolvedValue({ rows: [] }) };
+
+    try {
+      await expect(provisionUsageDailyPartitions(fakeDb as never)).resolves.toEqual({
+        created: ['usage_daily_2026_06', 'usage_daily_2026_07', 'usage_daily_2026_08'],
+        errors: [],
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('reports a failed month and continues provisioning later months', async () => {
+    const error = new Error('permission denied');
+    const fakeDb = {
+      execute: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValueOnce(error)
+        .mockResolvedValue({ rows: [] }),
+    };
+
+    await expect(
+      provisionUsageDailyPartitions(fakeDb as never, new Date('2026-11-15T12:00:00Z'))
+    ).resolves.toEqual({
+      created: ['usage_daily_2026_11', 'usage_daily_2027_01'],
+      errors: [{ name: 'usage_daily_2026_12', error }],
+    });
+    expect(fakeDb.execute).toHaveBeenCalledTimes(3);
+  });
+
+  test.each(['America/New_York', 'Asia/Tokyo'])(
+    'is idempotent against the migrated database, extends it, and routes rows by day in database timezone %s',
+    async timeZone => {
+      const rollback = new Error('rollback daily usage partitions');
+      await expect(
+        db.transaction(async tx => {
+          await tx.execute(sql`SELECT set_config('TimeZone', ${timeZone}, true)`);
+          // 2027-02 is the last month the migration created; 2027-03 and 2027-04 are new.
+          const result = await provisionUsageDailyPartitions(tx, new Date('2027-02-15T12:00:00Z'));
+          expect(result).toEqual({
+            created: ['usage_daily_2027_02', 'usage_daily_2027_03', 'usage_daily_2027_04'],
+            errors: [],
+          });
+          const again = await provisionUsageDailyPartitions(tx, new Date('2027-02-15T12:00:00Z'));
+          expect(again).toEqual(result);
+          await tx.execute(sql`
+            INSERT INTO usage_daily (
+              day, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+              cost_microdollars, market_cost_microdollars, latency_ms_sum, generation_time_ms_sum,
+              user_numeric_id, request_count, error_count, cancelled_count, latency_count,
+              generation_time_count, is_user_byok, is_free
+            ) SELECT
+              day, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, false, false
+            FROM (VALUES
+              ('2026-12-31'::date),
+              ('2027-01-01'),
+              ('2027-02-28'),
+              ('2027-03-01'),
+              ('2027-03-31'),
+              ('2027-04-30')
+            ) AS days(day)
+          `);
+          const routed = await tx.execute(sql`
+            SELECT day::text AS day, tableoid::regclass::text AS partition
+            FROM usage_daily ORDER BY day
+          `);
+          expect(routed.rows).toEqual([
+            { day: '2026-12-31', partition: 'usage_daily_2026_12' },
+            { day: '2027-01-01', partition: 'usage_daily_2027_01' },
+            { day: '2027-02-28', partition: 'usage_daily_2027_02' },
+            { day: '2027-03-01', partition: 'usage_daily_2027_03' },
+            { day: '2027-03-31', partition: 'usage_daily_2027_03' },
+            { day: '2027-04-30', partition: 'usage_daily_2027_04' },
+          ]);
+          throw rollback;
+        })
+      ).rejects.toBe(rollback);
+    }
+  );
+
+  test('the migration created a partition for every month from 2025-04 through 2027-02', async () => {
+    const expected = Array.from({ length: 23 }, (_, index) => {
+      const from = new Date(Date.UTC(2025, 3 + index, 1)).toISOString().slice(0, 7);
+      const to = new Date(Date.UTC(2025, 4 + index, 1)).toISOString().slice(0, 7);
+      return {
+        name: `usage_daily_${from.replace('-', '_')}`,
+        bounds: `FOR VALUES FROM ('${from}-01') TO ('${to}-01')`,
+      };
+    });
+    expect(expected[0].name).toBe('usage_daily_2025_04');
+    expect(expected.at(-1)?.name).toBe('usage_daily_2027_02');
+    const result = await db.execute<{ name: string; bounds: string }>(sql`
+      SELECT child.relname AS name, pg_get_expr(child.relpartbound, child.oid) AS bounds
+      FROM pg_inherits
+      JOIN pg_class child ON child.oid = pg_inherits.inhrelid
+      WHERE pg_inherits.inhparent = 'public.usage_daily'::regclass
+        AND child.relname BETWEEN 'usage_daily_2025_04' AND 'usage_daily_2027_02'
+      ORDER BY child.relname
+    `);
+    expect(result.rows).toEqual(expected);
   });
 });

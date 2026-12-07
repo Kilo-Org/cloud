@@ -201,29 +201,22 @@ describe('cloudflare-containers creation causes', () => {
     expect(resolveHandle).not.toHaveBeenCalled();
   });
 
-  it('retries billing admission with a fresh handle and unchanged attribution', async () => {
+  it('fails closed after one retryable billing admission error', async () => {
     const error = Object.assign(new Error('Durable Object reset'), { retryable: true });
-    const failed = { ensureBillingAdmission: vi.fn().mockRejectedValue(error) };
-    const recovered = { ensureBillingAdmission: vi.fn().mockResolvedValue({ success: true }) };
-    const resolveHandle = vi.fn().mockReturnValueOnce(failed).mockReturnValue(recovered);
+    const handle = { ensureBillingAdmission: vi.fn().mockRejectedValue(error) };
+    const resolveHandle = vi.fn().mockReturnValue(handle);
 
-    await expect(providerWith(resolveHandle).create(intent)).resolves.toMatchObject({
-      providerRef: expect.any(String),
+    await expect(providerWith(resolveHandle).create(intent)).rejects.toMatchObject({
+      code: 'meter_unavailable',
     });
 
-    expect(resolveHandle).toHaveBeenCalledTimes(2);
-    expect(recovered.ensureBillingAdmission.mock.calls[0]).toEqual(
-      failed.ensureBillingAdmission.mock.calls[0]
-    );
+    expect(resolveHandle).toHaveBeenCalledOnce();
+    expect(handle.ensureBillingAdmission).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { flags: { retryable: true }, attempts: 3 },
-    { flags: { retryable: false }, attempts: 1 },
-    { flags: { overloaded: true }, attempts: 1 },
-  ])(
-    'fails closed when billing admission fails after $attempts attempts: $flags',
-    async ({ flags, attempts }) => {
+  it.each([{ retryable: true }, { retryable: false }, { overloaded: true }])(
+    'fails closed when billing admission fails: %j',
+    async flags => {
       const error = Object.assign(new Error('Billing admission failed'), flags);
       const ensureBillingAdmission = vi.fn().mockRejectedValue(error);
       const resolveHandle = vi.fn(() => ({ ensureBillingAdmission }));
@@ -232,8 +225,8 @@ describe('cloudflare-containers creation causes', () => {
         code: 'meter_unavailable',
       });
 
-      expect(ensureBillingAdmission).toHaveBeenCalledTimes(attempts);
-      expect(resolveHandle).toHaveBeenCalledTimes(attempts);
+      expect(ensureBillingAdmission).toHaveBeenCalledOnce();
+      expect(resolveHandle).toHaveBeenCalledOnce();
     }
   );
 

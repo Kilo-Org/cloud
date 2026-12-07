@@ -1,11 +1,13 @@
 import 'server-only';
-import { STS_USAGE_RECORD } from '@kilocode/sts-contracts';
+import {
+  STS_USAGE_RECORD,
+  STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+  STS_WEB_USAGE_RECORD_CLASSIFIER,
+  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
+} from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
-  WEB_USAGE_BENCHMARK_GRADER_RECORD,
-  WEB_USAGE_CLASSIFIER_RECORD,
-  WEB_USAGE_REGION_HANDOFF_RECORD,
   authorizeInternalApiRequest,
   insufficientScope,
   verifyServiceToken,
@@ -37,6 +39,8 @@ import {
 type UsageRecordAuthMode = 'legacy' | 'dual' | 'sts';
 
 function usageRecordAuthMode(value: string | undefined): UsageRecordAuthMode | null {
+  // Production requires STS without a selector; the switch governs non-production deployments.
+  if (process.env.VERCEL_ENV === 'production') return 'sts';
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
@@ -83,19 +87,19 @@ const RECORD_GRANTS: Record<UsageRecordPath, readonly [RecordGrant, ...RecordGra
   '/api/internal/usage/record': [
     QUEUE,
     {
-      scope: WEB_USAGE_REGION_HANDOFF_RECORD,
+      scope: STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope,
       workload: 'ai-gateway',
       caller: 'ai-gateway',
       source: 'region_handoff',
     },
     {
-      scope: WEB_USAGE_CLASSIFIER_RECORD,
+      scope: STS_WEB_USAGE_RECORD_CLASSIFIER.scope,
       workload: 'auto-routing',
       caller: 'auto-routing',
       source: null,
     },
     {
-      scope: WEB_USAGE_BENCHMARK_GRADER_RECORD,
+      scope: STS_WEB_USAGE_RECORD_BENCHMARK_GRADER.scope,
       workload: 'auto-routing-benchmark',
       caller: 'auto-routing-benchmark',
       source: null,
@@ -104,7 +108,7 @@ const RECORD_GRANTS: Record<UsageRecordPath, readonly [RecordGrant, ...RecordGra
   [ENKRYPT_USAGE_WRITE_PATH]: [
     QUEUE,
     {
-      scope: WEB_USAGE_REGION_HANDOFF_RECORD,
+      scope: STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope,
       workload: 'ai-gateway',
       caller: 'ai-gateway',
       source: null,

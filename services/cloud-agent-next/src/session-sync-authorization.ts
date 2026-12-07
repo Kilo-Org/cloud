@@ -1,17 +1,19 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { withTimeout } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import {
+  cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
+  type CloudAgentRunnerAuthorization,
   type CloudAgentSyncAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
+import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
-import { withDORetry } from './utils/do-retry.js';
 import type { Env } from './types.js';
 
 const requestSchema = z.strictObject({
@@ -24,8 +26,88 @@ const requestSchema = z.strictObject({
     .optional(),
 });
 
+const runnerRequestSchema = z.strictObject({
+  handle: requestSchema.shape.handle,
+  originProof: z.string().max(256),
+});
+
+const PRESENCE_RUNNER_GRANT_METHOD = 'resolvePresenceRunnerGrant';
+
+/** workerd rejects a call to a method the RPC receiver's version does not have. */
+function isRpcMethodUnavailable(error: unknown, method: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('does not implement the method') &&
+    error.message.includes(method)
+  );
+}
+
+/** A receiver that predates the method is a rolling-deploy condition, not a fault. */
+class PresenceRunnerGrantUnavailableError extends Error {
+  constructor() {
+    super('Presence runner grant RPC is not available on the receiver');
+    this.name = 'PresenceRunnerGrantUnavailableError';
+  }
+}
+
 /** Binding-only authorization. No human credential or general service secret enters the sandbox. */
 export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
+  async authorizePresenceRunner(input: unknown): Promise<CloudAgentRunnerAuthorization | null> {
+    const deny = (reason: string) => {
+      console.warn({ event: 'session_sync_runner_authorization_denied', reason });
+      return null;
+    };
+    const parsed = runnerRequestSchema.safeParse(input);
+    if (!parsed.success) return deny('invalid_request');
+    const { handle } = parsed.data;
+    const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
+    if (!originProof) return deny('invalid_proof');
+    try {
+      return await withTimeout(
+        (async () => {
+          const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
+          if (!claims) return deny('invalid_handle');
+          const deadlineAt = Date.now() + 4_000;
+          const credential = await withCallScope({ deadlineAt }, () =>
+            getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+              retry: stubRetryForDeadline(deadlineAt),
+            }).resolvePresenceRunnerGrant(handle, originProof)
+          );
+          if (
+            !credential ||
+            !credential.verifiedAllocationId ||
+            credential.userId !== claims.userId
+          )
+            return deny('grant_not_verified');
+          if (claims.exp * 1000 <= Date.now()) return deny('credential_expired');
+          return cloudAgentRunnerAuthorizationSchema.parse({
+            userID: claims.userId,
+            ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
+            expiresAt: claims.exp * 1000,
+            instanceID: `hosted-${credential.verifiedAllocationId}`,
+          });
+        })(),
+        4_500,
+        'Cloud Agent runner authorization timed out'
+      );
+    } catch (error) {
+      if (isRpcMethodUnavailable(error, PRESENCE_RUNNER_GRANT_METHOD)) {
+        // The caller answers 503 and retries, so a receiver that updates during the deploy
+        // recovers without a permanent denial. Count the skew apart from real dependency faults.
+        console.warn({
+          event: 'session_sync_runner_authorization_skew',
+          code: 'presence_runner_grant_rpc_unimplemented',
+        });
+        throw new PresenceRunnerGrantUnavailableError();
+      }
+      console.warn({
+        event: 'session_sync_runner_authorization_failed',
+        reason: 'dependency_failure',
+      });
+      throw error;
+    }
+  }
+
   async authorizeUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
     return withTimeout(
       this.#resolveUpload(input),
@@ -36,26 +118,30 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
 
   async #resolveUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
     const deadlineAt = Date.now() + 4_000;
-    const retryConfig = {
-      maxAttempts: 3,
-      baseBackoffMs: 100,
-      maxBackoffMs: 500,
-      scope: { deadlineAt },
-    };
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
     const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
     const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
     if (!claims) return null;
-    const credential = await withDORetry(
-      () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
+    const credential = await withCallScope({ deadlineAt }, () =>
       // The token is not forwarded: this reads only the grant's identity.
-      stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'session-ingest'),
-      'resolveSessionSyncUploadAuthorization',
-      retryConfig
+      readRuntimeCredentialProxyGrant(
+        getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }),
+        handle,
+        originProof,
+        'ingest-binding'
+      )
     );
-    if (!credential || credential.runtimeAuthorization.userId !== claims.userId) return null;
+    if (
+      !credential ||
+      'type' in credential ||
+      credential.runtimeAuthorization.userId !== claims.userId
+    ) {
+      return null;
+    }
     // The handle signature binds its own root; scope members only add roots.
     const roots = [
       ...new Set([claims.kiloSessionId, ...(credential.scopeView?.memberRootKiloSessionIds ?? [])]),
@@ -91,11 +177,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         if (Date.now() >= deadlineAt) throw new Error('Native session ownership lookup timed out');
         const cloudSessionId = row.sessionId;
         if (!cloudSessionId) continue;
-        owned = await withDORetry(
-          () => getSandboxSessionStub(this.env, claims.userId, cloudSessionId),
-          stub => stub.hasSessionSyncDescendant(row.rootId, sessionID),
-          'authorizeSessionSyncDescendant',
-          retryConfig
+        owned = await withCallScope({ deadlineAt }, () =>
+          getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).hasSessionSyncDescendant(row.rootId, sessionID)
         );
         if (owned) break;
       }

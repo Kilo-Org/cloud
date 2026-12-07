@@ -87,7 +87,7 @@ export async function recordEnkryptUsageRecords(
           organization_id: usageRecord.organizationId,
           kilo_user_id: usageRecord.kiloUserId,
           session_id: usageRecord.sessionId,
-          api_kind: usageRecord.apiKind,
+          microdollar_usage_id: usageRecord.microdollarUsageId,
           decision: usageRecord.decision,
           credits_cost: usageRecord.creditsCost,
           charged_microdollars: enkryptCreditsToMicrodollars(usageRecord.creditsCost),
@@ -328,9 +328,8 @@ export function startEnkryptInputGuardrail(
       ? Math.max(0, Math.round(finishedAt - waitStartedAt))
       : addedLatencyMs;
   };
-  // Started as soon as the scans finish rather than after the response, so the call counts the
-  // rate limit reads are not held back for as long as the upstream response streams.
-  after(Promise.all([blockingResults, logOnlyResults]).then(() => calls.flush()));
+  // The call counts are written as each call starts; this keeps the function alive until they are.
+  after(Promise.all([blockingResults, logOnlyResults]).then(calls.written, calls.written));
   after(async () => {
     const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
     await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));

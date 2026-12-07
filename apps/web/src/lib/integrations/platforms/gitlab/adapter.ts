@@ -1221,15 +1221,19 @@ export async function findKiloWebhook(
   accessToken: string,
   projectId: string | number,
   kiloWebhookUrl: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  previousWebhookUrl?: string
 ): Promise<GitLabWebhook | null> {
   const webhooks = await listProjectWebhooks(accessToken, projectId, instanceUrl);
 
   const normalizedTargetUrl = normalizeUrlForComparison(kiloWebhookUrl);
 
-  const kiloWebhook = webhooks.find(
-    hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl
-  );
+  const previousUrl = previousWebhookUrl && normalizeUrlForComparison(previousWebhookUrl);
+  const kiloWebhook =
+    webhooks.find(hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl) ??
+    (previousUrl
+      ? webhooks.find(hook => normalizeUrlForComparison(hook.url) === previousUrl)
+      : undefined);
 
   if (kiloWebhook) {
     logExceptInTest('[findKiloWebhook] Found existing Kilo webhook', {
@@ -1408,6 +1412,9 @@ export async function fetchGitLabMergeRequest(params: {
   return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
 }
 
+/** Canonical marker that identifies a Kilo review summary note. */
+const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
+
 /**
  * Looks for the <!-- kilo-review --> marker in MR notes.
  *
@@ -1428,16 +1435,106 @@ export async function findKiloReviewNote(
   mrIid: number,
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<{ noteId: number; body: string } | null> {
+  const { trustedNotes, notesRead, complete } = await scanKiloReviewNotes(
+    accessToken,
+    projectId,
+    mrIid,
+    instanceUrl
+  );
+
+  logExceptInTest('[findKiloReviewNote] Fetched notes', {
+    projectId,
+    mrIid,
+    totalNotes: notesRead,
+    candidateNotes: trustedNotes.length,
+    complete,
+  });
+
+  const latestNote = trustedNotes[0];
+  if (latestNote !== undefined) {
+    logExceptInTest('[findKiloReviewNote] Found note with marker', {
+      projectId,
+      mrIid,
+      noteId: latestNote.noteId,
+      markedNotesCount: trustedNotes.length,
+    });
+    return { noteId: latestNote.noteId, body: latestNote.body };
+  }
+
+  if (!complete) throw new Error('GitLab MR note listing was incomplete');
+
+  logExceptInTest('[findKiloReviewNote] No existing Kilo review note found', {
+    projectId,
+    mrIid,
+    totalNotes: notesRead,
+  });
+
+  return null;
+}
+
+type ScannedKiloReviewNote = { noteId: number; body: string; updatedAt: string };
+
+type KiloReviewNotesScan = {
+  complete: boolean;
+  /** Current-credential-author marker notes, newest first. */
+  trustedNotes: ScannedKiloReviewNote[];
+  /** A non-system note by another author carried the canonical marker. */
+  otherAuthorMarker: boolean;
+  /** Every note row read, for the caller's diagnostic. */
+  notesRead: number;
+};
+
+function nextNotesPage(
+  headers: Headers,
+  page: number,
+  pageFull: boolean
+): number | 'end' | 'incomplete' {
+  const nextHeader = headers.get('x-next-page')?.trim();
+  const links = headers.get('link');
+  const nextLink = links?.match(/<([^>]+)>\s*;\s*rel\s*=\s*"?next"?(?=\s*(?:[,;]|$))/i);
+  if (nextHeader || nextLink) {
+    const linkedPage =
+      nextLink && URL.parse(nextLink[1], DEFAULT_GITLAB_URL)?.searchParams.get('page');
+    const next = page + 1;
+    if ((nextHeader && nextHeader !== String(next)) || (nextLink && linkedPage !== String(next))) {
+      return 'incomplete';
+    }
+    return next;
+  }
+
+  const totalHeader = headers.get('x-total-pages');
+  if (totalHeader !== null) {
+    if (!/^\d+$/.test(totalHeader)) return 'incomplete';
+    return page < Number(totalHeader) ? page + 1 : 'end';
+  }
+  if (nextHeader === '' || links?.match(/<[^>]+>\s*;\s*rel\s*=\s*"?(?:prev|first|last)"?/i)) {
+    return 'end';
+  }
+  return pageFull || links ? 'incomplete' : 'end';
+}
+
+/**
+ * The one bounded notes scan shared by {@link findKiloReviewNote} and
+ * {@link observeKiloReviewNotes}. Only notes by the GitLab account that owns
+ * the access token and carrying the canonical marker are retained, so the
+ * provider's other note text never enters web memory, and the read stops at
+ * MAX_MR_NOTE_BODY_BYTES. It throws on a user or notes lookup failure.
+ */
+async function scanKiloReviewNotes(
+  accessToken: string,
+  projectId: string | number,
+  mrIid: number,
+  instanceUrl: string
+): Promise<KiloReviewNotesScan> {
   const tokenUser = await fetchGitLabUser(accessToken, instanceUrl);
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
 
-  // Only candidate notes are kept: the provider's other note text is never retained, and the
-  // retained bytes are bounded by MAX_MR_NOTE_BODY_BYTES across pages.
-  const candidateNotes: Array<{ id: number; body: string; updated_at: string }> = [];
+  const trustedNotes: ScannedKiloReviewNote[] = [];
+  let otherAuthorMarker = false;
   let retainedNoteBytes = 0;
   let notesRead = 0;
-  let reachedByteLimit = false;
+  let complete = true;
   let page = 1;
   const perPage = 100;
   const budget = new GitLabListingBudget('MR note listing');
@@ -1465,62 +1562,96 @@ export async function findKiloReviewNote(
 
       const data = await readGitLabList<GitLabNote>(response, 'MR notes fetch');
       notesRead += data.length;
+      if (notesRead > MAX_GITLAB_PAGINATION_ITEMS) {
+        complete = false;
+        break;
+      }
 
       for (const note of data) {
-        if (note.system || note.author.id !== tokenUser.id) continue;
-        if (!note.body?.includes('<!-- kilo-review -->')) continue;
+        if (note.system) continue;
+        if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
+        if (note.author.id !== tokenUser.id) {
+          otherAuthorMarker = true;
+          continue;
+        }
 
         // The body is written back to this note when Kilo updates the summary, so it stays
         // whole; only its size counts against the read budget.
         retainedNoteBytes += Buffer.byteLength(note.body);
-        candidateNotes.push({ id: note.id, body: note.body, updated_at: note.updated_at });
+        trustedNotes.push({ noteId: note.id, body: note.body, updatedAt: note.updated_at });
         if (retainedNoteBytes >= MAX_MR_NOTE_BODY_BYTES) {
-          reachedByteLimit = true;
+          complete = false;
           break;
         }
       }
 
-      const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
-      const totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
-      checkGitLabPaginationBounds(totalPages, notesRead, 'MR note listing');
-      if (reachedByteLimit) break;
-      if (page >= totalPages) break;
-      page++;
+      if (!complete) break;
+      const next = nextNotesPage(response.headers, page, data.length >= perPage);
+      const totalPages = Number(response.headers.get('x-total-pages'));
+      if (totalPages > MAX_GITLAB_PAGINATION_PAGES) {
+        complete = false;
+        break;
+      }
+      if (next === 'end') break;
+      if (next === 'incomplete' || next > MAX_GITLAB_PAGINATION_PAGES) {
+        complete = false;
+        break;
+      }
+      page = next;
     }
   } finally {
     budget.dispose();
   }
 
-  logExceptInTest('[findKiloReviewNote] Fetched notes', {
+  trustedNotes.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  return { complete, trustedNotes, otherAuthorMarker, notesRead };
+}
+
+/**
+ * Bounded read of a merge request's notes for the web publication gate.
+ *
+ * The richer view over {@link scanKiloReviewNotes}: it keeps the same byte
+ * budget and page bounds, and additionally reports who authored each marker
+ * note and whether the scan finished. An incomplete scan must not be read as
+ * absence. It throws on a user or notes lookup failure; the caller treats a
+ * throw as an unverifiable publication,
+ * never as a confirmed missing one.
+ */
+export type GitLabKiloReviewNotesObservation = {
+  complete: boolean;
+  /** Current-credential-author marker notes, newest first. */
+  trustedNotes: ScannedKiloReviewNote[];
+  /** A non-system note by another author carried the canonical marker. */
+  otherAuthorMarker: boolean;
+};
+
+export async function observeKiloReviewNotes(
+  accessToken: string,
+  projectId: string | number,
+  mrIid: number,
+  instanceUrl: string = DEFAULT_GITLAB_URL
+): Promise<GitLabKiloReviewNotesObservation> {
+  const { complete, trustedNotes, otherAuthorMarker, notesRead } = await scanKiloReviewNotes(
+    accessToken,
+    projectId,
+    mrIid,
+    instanceUrl
+  );
+
+  logExceptInTest('[observeKiloReviewNotes] Fetched notes', {
     projectId,
     mrIid,
     totalNotes: notesRead,
-    candidateNotes: candidateNotes.length,
-    reachedByteLimit,
+    trustedNotes: trustedNotes.length,
+    otherAuthorMarker,
+    complete,
   });
 
-  if (candidateNotes.length > 0) {
-    const latestNote = candidateNotes.sort((a, b) => {
-      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
-    })[0];
-
-    logExceptInTest('[findKiloReviewNote] Found note with marker', {
-      projectId,
-      mrIid,
-      noteId: latestNote.id,
-      markedNotesCount: candidateNotes.length,
-    });
-
-    return { noteId: latestNote.id, body: latestNote.body };
-  }
-
-  logExceptInTest('[findKiloReviewNote] No existing Kilo review note found', {
-    projectId,
-    mrIid,
-    totalNotes: notesRead,
-  });
-
-  return null;
+  return {
+    complete,
+    trustedNotes,
+    otherAuthorMarker,
+  };
 }
 
 export async function updateKiloReviewNote(
@@ -1878,6 +2009,38 @@ export async function getMRDiffRefs(
     headSha: mr.diff_refs.head_sha,
     startSha: mr.diff_refs.start_sha,
   };
+}
+
+/**
+ * Best common ancestor of two commits, or null when GitLab reports none.
+ *
+ * A reviewed head that is not the merge base is not an ancestor of the listed
+ * head, so a force-pushed branch cannot be treated as a fast-forward for fix
+ * evidence. The compare endpoint itself reports a diff either way.
+ */
+export async function fetchGitLabMergeBaseSha(params: {
+  accessToken: string;
+  projectPath: string;
+  fromSha: string;
+  toSha: string;
+  instanceUrl?: string;
+}): Promise<string | null> {
+  const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+  const encodedProjectId = encodeURIComponent(params.projectPath);
+  const baseUrl = buildGitLabUrl(
+    instanceUrl,
+    `/api/v4/projects/${encodedProjectId}/repository/merge_base`
+  );
+  const url = `${baseUrl}?refs%5B%5D=${encodeURIComponent(params.fromSha)}&refs%5B%5D=${encodeURIComponent(params.toSha)}`;
+  const response = await fetchGitLab(url, {
+    headers: { Authorization: `Bearer ${params.accessToken}` },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`GitLab merge base fetch failed: ${response.status}`);
+  }
+  const data = await readGitLabObject<{ id: string }>(response, 'merge base fetch');
+  return data.id;
 }
 
 /**
@@ -3016,6 +3179,60 @@ export async function validatePersonalAccessToken(
 export type GitLabCommitStatusState = 'pending' | 'running' | 'success' | 'failed' | 'canceled';
 
 /**
+ * GitLab refused to update the pipeline that carries the commit status.
+ *
+ * This is a permission boundary of the connected project, not a defect in the
+ * request: GitLab resolves the commit to a ref and denies the pipeline update
+ * (HTTP 403) when the token cannot manage that ref, which happens when the
+ * project protects the branch for a higher role than the token holds. Kilo's
+ * project access tokens hold the Developer role, so a branch protected for
+ * Maintainers refuses every status. Callers that report unexpected failures
+ * must record this as the expected outcome it is and keep the review running.
+ */
+export class GitLabCommitStatusPermissionError extends Error {
+  constructor(
+    readonly projectId: string | number,
+    readonly sha: string,
+    readonly state: GitLabCommitStatusState,
+    readonly requestPath: string,
+    readonly reason: GitLabCommitStatusFailureReason,
+    readonly statusCode: number
+  ) {
+    super(
+      `GitLab rejected the commit status: POST ${requestPath} returned ${statusCode}. ` +
+        "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
+        'typically because the project protects that branch for a higher role than the token holds.'
+    );
+    this.name = 'GitLabCommitStatusPermissionError';
+  }
+}
+
+/**
+ * A local classification of a failed status request, for the log line. The
+ * provider's response body is deliberately not used: a self-managed instance
+ * or an intermediate proxy can return arbitrary content, and the status plus
+ * this reason are all the diagnostic a caller needs.
+ */
+export type GitLabCommitStatusFailureReason =
+  | 'credential_rejected'
+  | 'permission_denied'
+  | 'not_found'
+  | 'request_failed';
+
+function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFailureReason {
+  switch (status) {
+    case 401:
+      return 'credential_rejected';
+    case 403:
+      return 'permission_denied';
+    case 404:
+      return 'not_found';
+    default:
+      return 'request_failed';
+  }
+}
+
+/**
  * GitLab commit statuses are idempotent by (sha, name): posting the same
  * name+sha combination updates the existing status rather than creating
  * a duplicate. This means we don't need to track a status ID like GitHub.
@@ -3036,32 +3253,50 @@ export async function setCommitStatus(
 ): Promise<void> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
+  const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
 
-  const response = await fetchGitLab(
-    buildGitLabUrl(instanceUrl, `/api/v4/projects/${encodedProjectId}/statuses/${sha}`),
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        state,
-        name: 'kilo/code-review',
-        ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
-        ...(options.description ? { description: options.description } : {}),
-      }),
-    }
-  );
+  const response = await fetchGitLab(buildGitLabUrl(instanceUrl, requestPath), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      state,
+      name: 'kilo/code-review',
+      ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
+      ...(options.description ? { description: options.description } : {}),
+    }),
+  });
 
   if (!response.ok) {
+    // The response body belongs to the provider and can carry anything a
+    // self-managed instance or an intermediate proxy chooses to return, so it
+    // never reaches a log line or an error. The status, the request and a
+    // locally derived reason are the whole diagnostic.
+    const reason = gitLabCommitStatusFailureReason(response.status);
     logExceptInTest('[setCommitStatus] Failed to set commit status', {
       status: response.status,
+      reason,
       projectId,
       sha: sha.substring(0, 8),
       state,
     });
-    throw new Error(`GitLab set commit status failed: ${response.status}`);
+
+    if (response.status === 403) {
+      throw new GitLabCommitStatusPermissionError(
+        projectId,
+        sha,
+        state,
+        requestPath,
+        reason,
+        response.status
+      );
+    }
+
+    throw new Error(
+      `GitLab set commit status failed: POST ${requestPath} returned ${response.status}`
+    );
   }
 
   logExceptInTest('[setCommitStatus] Set commit status', {

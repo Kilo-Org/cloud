@@ -33,12 +33,23 @@
   // This deployment's version id keys the feed's data-center cache, so no other Worker on the zone
   // can read or plant an entry (src/revocation.ts). Every env block binds it too.
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
-  // The HTTPS feed (head, list, bootstrap; src/https-auth.ts) stays off here: without
-  // FEED_HTTPS_ENABLED "true" and STS_URL set to this environment's STS issuer, those paths answer
-  // 503 with Retry-After. Staging turns it on below. services/uts/test/repo checks both blocks.
+  // The HTTPS feed (head, list, bootstrap) admits the production Gateway's STS read token.
   "vars": {
     "UTS_ENVIRONMENT": "production",
+    "STS_URL": "https://sts.kiloapps.io",
   },
+  "ratelimits": [
+    {
+      "name": "HTTPS_FEED_LIMITER",
+      "namespace_id": "1035",
+      "simple": { "limit": 3600, "period": 10 },
+    },
+    {
+      "name": "HTTPS_FEED_UPSTREAM_LIMITER",
+      "namespace_id": "1036",
+      "simple": { "limit": 40, "period": 10 },
+    },
+  ],
   // The mint Worker's SignerKeys and FeedReads entrypoints. Each answers only the caller named
   // here, which must be this block's deployed name (services/uts/test/repo checks both). Placement
   // does not apply to a named entrypoint, so the reads run where this Worker runs. FeedReads reads
@@ -54,6 +65,12 @@
       "binding": "UTS_FEED_READS",
       "service": "uts",
       "entrypoint": "FeedReads",
+      "props": { "caller": "uts-feed" },
+    },
+    {
+      "binding": "UTS_WIDGET_GRANTS",
+      "service": "uts",
+      "entrypoint": "WidgetGrantReads",
       "props": { "caller": "uts-feed" },
     },
   ],
@@ -76,7 +93,6 @@
       // domain on this zone, so the fetch reaches the STS Worker without a service binding.
       "vars": {
         "UTS_ENVIRONMENT": "staging",
-        "FEED_HTTPS_ENABLED": "true",
         "STS_URL": "https://sts-staging.kiloapps.io",
       },
       "services": [
@@ -92,6 +108,12 @@
           "entrypoint": "FeedReads",
           "props": { "caller": "uts-feed-staging" },
         },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-staging",
+          "entrypoint": "WidgetGrantReads",
+          "props": { "caller": "uts-feed-staging" },
+        },
       ],
     },
     // Local development only; no deploy workflow targets this name.
@@ -104,7 +126,6 @@
       // `sts-local`: the staging environment on loopback, signing with its own keys.
       "vars": {
         "UTS_ENVIRONMENT": "development",
-        "FEED_HTTPS_ENABLED": "true",
         "STS_URL": "http://localhost:8825",
       },
       "services": [
@@ -118,6 +139,12 @@
           "binding": "UTS_FEED_READS",
           "service": "uts-local",
           "entrypoint": "FeedReads",
+          "props": { "caller": "uts-feed-local" },
+        },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-local",
+          "entrypoint": "WidgetGrantReads",
           "props": { "caller": "uts-feed-local" },
         },
       ],

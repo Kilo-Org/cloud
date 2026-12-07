@@ -40,6 +40,10 @@ jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
   return { ...actual, enqueueUsage: jest.fn(actual.enqueueUsage) };
 });
+// The production publisher is pinned to STS; a held token keeps the real publication local.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-publish-token', () => ({
+  usagePublishToken: async () => ({ kind: 'token', token: 'synthetic-publish-token' }),
+}));
 jest.mock('./usage-record-client', () => ({ recordUsageInPrimaryRegion: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -67,7 +71,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: () => {},
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing', () => ({ calculateCustomCost_mUsd: () => undefined }));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   normalizeJa4: () => null,
   usageEventWireBody: jest.fn((event: unknown) => event),
@@ -310,6 +313,9 @@ afterEach(() => {
   delete process.env.VERCEL_REGION;
 });
 
+/** The production Usage Ingest origin/path the pinned STS publisher requires, character for character. */
+const PRODUCTION_USAGE_INGEST_URL = 'https://usage-ingest.engineering-e11.workers.dev/usage';
+
 function configureQueueEnvironment(overrides: Record<string, string | undefined> = {}) {
   for (const [key, value] of Object.entries({
     VERCEL_ENV: 'production',
@@ -321,7 +327,13 @@ function configureQueueEnvironment(overrides: Record<string, string | undefined>
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
+  // Production queues are pinned to STS, whose destination is fixed; other deployments keep
+  // testing the legacy secret against the configured test URL.
+  const production =
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+  config.USAGE_INGEST_URL = production
+    ? PRODUCTION_USAGE_INGEST_URL
+    : 'https://usage.example.test/usage';
   process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
 }
 
@@ -604,9 +616,11 @@ describe('production queued transport details', () => {
     }
   );
 
-  test('selected production mode retries a real HTTP publication with the same finalized identity', async () => {
+  test('selected staging queue retries a real HTTP publication with the same finalized identity', async () => {
     jest.spyOn(Math, 'random').mockReturnValue(0);
-    configureQueueEnvironment();
+    // Staging is also the queue transport and keeps the legacy secret, so the real HTTP server
+    // below is a valid destination; Vercel production is pinned to the fixed STS origin.
+    configureQueueEnvironment({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
     const bodies: UsageRecordRequest[] = [];
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
@@ -705,7 +719,9 @@ describe('production queued transport details', () => {
   });
 
   test('writes every unconfigured-publisher row but reports at most once per interval', async () => {
-    configureQueueEnvironment();
+    // Staging is the queue transport that still reads the legacy secret, so its absence is the
+    // unconfigured state; production is pinned to STS and no longer reads it.
+    configureQueueEnvironment({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
     delete process.env.USAGE_INGEST_PUBLISH_SECRET;
     const record = async () => {
       const lifetime = requestLifetime();
@@ -1168,6 +1184,12 @@ describe('queued usage accounting', () => {
           else process.env[key] = String(value);
         }
         const lifecycle = requestLifetime();
+        // Production queues publish over the pinned STS destination; other selections stay on the
+        // legacy secret path this suite stubs.
+        config.USAGE_INGEST_URL =
+          target === 'production' && vercel === 'production'
+            ? PRODUCTION_USAGE_INGEST_URL
+            : 'https://usage.example.test/usage';
         const result = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
         lifecycle.close();
         await lifecycle.drain();

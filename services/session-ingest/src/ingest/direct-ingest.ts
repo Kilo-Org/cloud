@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -20,6 +19,7 @@ import {
 import { readBoundedStream } from './bounded-stream-reader';
 import { parseDirectIngestConfig, selectDirectIngestUser } from './direct-ingest-rollout';
 import { applyMetadataChanges } from './metadata';
+import { stripScopedUploadMutations } from './scoped-upload';
 import {
   StageAndEnqueueError,
   stageAndEnqueue,
@@ -36,6 +36,7 @@ export type DirectIngestRequest = {
   contentLength: string | undefined;
   kiloUserId: string;
   sessionId: string;
+  expectedOrganizationId?: string | null;
   ingestVersion: number;
   ingestedAt: number;
   ingestRequestId: string;
@@ -304,25 +305,36 @@ export async function handleDirectIngestRequest(
     });
   }
 
+  if (request.expectedOrganizationId !== undefined) {
+    for (const item of validation.items) {
+      stripScopedUploadMutations(item);
+    }
+  }
+
   let ingestResult: DirectIngestResult;
   try {
-    ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
-      () =>
-        getSessionIngestDO(request.env, {
-          kiloUserId: request.kiloUserId,
-          sessionId: request.sessionId,
-        }),
-      async stub =>
-        stub.ingest(
-          validation.items,
-          request.kiloUserId,
-          request.sessionId,
-          request.ingestVersion,
-          request.ingestedAt
-        ),
-      'SessionIngestDO.ingest.direct',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+    const stub = getSessionIngestDO(request.env, {
+      kiloUserId: request.kiloUserId,
+      sessionId: request.sessionId,
+    });
+    // Ingest writes, so no native retry can redeliver it: one attempt.
+    ingestResult =
+      request.expectedOrganizationId === undefined
+        ? await stub.ingest(
+            validation.items,
+            request.kiloUserId,
+            request.sessionId,
+            request.ingestVersion,
+            request.ingestedAt
+          )
+        : await stub.ingestScoped(
+            validation.items,
+            request.kiloUserId,
+            request.sessionId,
+            request.ingestVersion,
+            request.ingestedAt,
+            request.expectedOrganizationId
+          );
   } catch (error) {
     return fallbackAfterDirectFailure(
       request,
@@ -450,13 +462,18 @@ async function runMetadataProjection(
   changes: Array<{ name: string; value: string | null }>
 ): Promise<void> {
   if (changes.length === 0) return;
-  await applyMetadataChanges(
+  const args = [
     request.env,
     request.kiloUserId,
     request.sessionId,
-    new Map(changes.map(change => [change.name, change.value])),
-    request.executionContext
-  ).catch(error => {
+    new Map<string, string | null>(changes.map(change => [change.name, change.value])),
+    request.executionContext,
+  ] as const;
+  const projection =
+    request.expectedOrganizationId === undefined
+      ? applyMetadataChanges(...args)
+      : applyMetadataChanges(...args, undefined, undefined, request.expectedOrganizationId);
+  await projection.catch(error => {
     console.error({
       event: 'direct_ingest_metadata_error',
       ingestRequestId: request.ingestRequestId,
@@ -655,6 +672,9 @@ function legacyQueueParams(request: DirectIngestRequest, r2Key: string) {
     kiloUserId: request.kiloUserId,
     sessionId: request.sessionId,
     ingestVersion: request.ingestVersion,
+    ...(request.expectedOrganizationId !== undefined && {
+      expectedOrganizationId: request.expectedOrganizationId,
+    }),
   };
 }
 

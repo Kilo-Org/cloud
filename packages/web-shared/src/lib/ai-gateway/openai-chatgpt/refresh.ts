@@ -10,7 +10,6 @@ import {
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
   createOpenAiChatGptConnectionSealingKey,
-  decryptOpenAiChatGptConnection,
   healthyOpenAiChatGptConnection,
   markOpenAiChatGptConnectionErrored,
   openAiChatGptOwnerKey,
@@ -21,6 +20,7 @@ import {
 } from './store';
 import {
   OPENAI_CHATGPT_REFRESH_KMS_ACTOR,
+  readOpenAiChatGptConnection,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
@@ -117,7 +117,13 @@ export type OpenAiChatGptAccessTokenOutcome =
     }
   | { kind: 'no_connection' }
   | { kind: 'terminal' }
-  | { kind: 'failed' };
+  | { kind: 'failed' }
+  /**
+   * The KMS service did not open the stored connection, or could not create the data key a
+   * refresh must store the rotated token set under, such as during an outage. The connection
+   * exists, so the caller must not serve the request through another billing path either.
+   */
+  | { kind: 'kms_unavailable' };
 
 /**
  * One locked refresh attempt. `retry` is a retryable failure that the caller
@@ -376,18 +382,21 @@ async function attemptRefresh(
  * The data key every write of one refresh shares, created at most once. OpenAI rotates
  * the refresh token on use, so the key must exist before the token request is sent: a
  * rotated pair that cannot be stored would leave only the spent refresh token behind.
+ * Resolves null, after logging, when the KMS service cannot create it.
  */
-type SealingKeySource = () => Promise<OpenAiChatGptSealingKey>;
+type SealingKeySource = () => Promise<OpenAiChatGptSealingKey | null>;
 
 function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
-  let pending: Promise<OpenAiChatGptSealingKey> | null = null;
-  return () => {
-    pending ??= createOpenAiChatGptConnectionSealingKey(owner, OPENAI_CHATGPT_REFRESH_KMS_ACTOR);
+  let created: OpenAiChatGptSealingKey | null = null;
+  return async () => {
+    if (created) return created;
     // A failed attempt is not reused, so the next attempt asks the KMS service again.
-    pending.catch(() => {
-      pending = null;
-    });
-    return pending;
+    created = await createOpenAiChatGptConnectionSealingKey(
+      owner,
+      OPENAI_CHATGPT_REFRESH_KMS_ACTOR
+    ).catch(() => null);
+    if (!created) logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+    return created;
   };
 }
 
@@ -395,7 +404,7 @@ function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
  * Re-reads the connection under the row lock so a sibling instance that already
  * refreshed is not refreshed again, then returns the fresh token, decides to
  * refresh, or reports why it cannot. A disabled row is no connection: the row
- * can be disabled by the ordinary BYOK toggle while the payload still says
+ * can be disabled by the connection card's switch while the payload still says
  * `connected`.
  *
  * A terminal failure is written back inside this same transaction, while the
@@ -411,7 +420,12 @@ async function resolveInsideLock(
   const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
   if (!row || !row.is_enabled) return { kind: 'no_connection' };
 
-  const connection = await decryptOpenAiChatGptConnection(row);
+  const read = await readOpenAiChatGptConnection(row);
+  if (read.kind === 'unreadable') {
+    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+    return { kind: 'kms_unavailable' };
+  }
+  const { connection } = read;
   if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
 
   if (isUsableWithoutRefresh(connection, nowSeconds())) {
@@ -424,13 +438,8 @@ async function resolveInsideLock(
 
   // Usually already created before the lock was taken; a row the replica had not shown
   // yet creates it here, still before anything is sent to OpenAI.
-  let sealingKey: OpenAiChatGptSealingKey;
-  try {
-    sealingKey = await sealingKeySource();
-  } catch {
-    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-    return { kind: 'failed' };
-  }
+  const sealingKey = await sealingKeySource();
+  if (!sealingKey) return { kind: 'kms_unavailable' };
 
   const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
   if (attempt.kind === 'terminal') {
@@ -465,7 +474,15 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // The replica is enough here: a lagging row still holds an unexpired token,
     // and the refresh below re-reads the row on the primary under the lock.
     const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-    const current = row?.is_enabled === true ? await decryptOpenAiChatGptConnection(row) : null;
+    const read =
+      row?.is_enabled === true
+        ? await readOpenAiChatGptConnection(row)
+        : ({ kind: 'opened', connection: null } as const);
+    if (read.kind === 'unreadable') {
+      logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+      return { kind: 'kms_unavailable' };
+    }
+    const current = read.connection;
     const currentKeyId = row?.encrypted_connection_envelope?.key_id;
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       return {
@@ -478,14 +495,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // A live row needs a refresh, so its data key is created now, before the row lock,
     // keeping the KMS round trip out of the time the lock is held.
     const sealingKeySource = memoizedSealingKey(owner);
-    if (current) {
-      try {
-        await sealingKeySource();
-      } catch {
-        logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-        return { kind: 'failed' };
-      }
-    }
+    if (current && !(await sealingKeySource())) return { kind: 'kms_unavailable' };
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {
       const decision = await db.transaction(tx =>

@@ -20,6 +20,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   };
 });
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row'),
+  readVercelModelIdOverridesConfig: jest.fn(async () => null),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
 }));
@@ -1439,7 +1444,6 @@ describe('BYOK Router', () => {
           created_by: ownerUser.id,
           created_at: expect.any(String),
           updated_at: expect.any(String),
-          is_private_provider: false,
           private_provider: null,
         });
         await expect(caller.byok.list(scope)).resolves.toEqual([created]);

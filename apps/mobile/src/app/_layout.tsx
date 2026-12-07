@@ -129,7 +129,6 @@ import {
   setupNotificationResponseHandler,
 } from '@/lib/notifications';
 import { restorePersistedCacheOnColdStart } from '@/lib/persist/read-cache';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { queryClient } from '@/lib/query-client';
 import { useTRPC } from '@/lib/trpc';
 import { readNotificationPreviewsIfLoaded } from '@/lib/hooks/agent-push-preference';
@@ -296,8 +295,7 @@ function RootLayoutNav({
     authenticatedOwner.authEpoch,
     authenticatedOwner.restored
   );
-  const offlineUserId =
-    !MOBILE_USES_UTS && userId === undefined && userIdUnreachable ? restoredUserId : null;
+  const offlineUserId = userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);
@@ -393,9 +391,7 @@ function RootLayoutNav({
   // before the auth gate resolves so allowlisted queries can hydrate under
   // the splash; the authenticated mount abandons or rescopes it on identity.
   useEffect(() => {
-    if (!MOBILE_USES_UTS) {
-      void restorePersistedCacheOnColdStart(queryClient);
-    }
+    void restorePersistedCacheOnColdStart(queryClient);
   }, []);
 
   // Restore a deep-link destination persisted before process death. Waits for

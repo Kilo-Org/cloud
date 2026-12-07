@@ -42,7 +42,6 @@ import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gatew
 import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import type { CustomPricingConfig } from '@kilocode/db/schema-types';
 import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
@@ -1228,24 +1227,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       userByok: [{ providerId: 'openai' as const, decryptedAPIKey: 'test-byok-key' }],
       isFree: false,
     };
-    const customPricing: CustomPricingConfig = {
-      models: [
-        {
-          model,
-          pricing: [
-            {
-              start_context_length: 0,
-              pricing: {
-                prompt_per_million: 0.5,
-                completion_per_million: 0,
-                input_cache_read_per_million: null,
-                input_cache_write_per_million: null,
-              },
-            },
-          ],
-        },
-      ],
-    };
 
     it.each([
       {
@@ -1281,12 +1262,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         cost: 0,
       },
       {
-        name: 'a custom-priced model',
-        customPricing,
-        upstream: { usage: { prompt_tokens: 1000, cost: 0.00002, is_byok: false } },
-        cost: 0.0005,
-      },
-      {
         name: 'a body with snake_case Vercel metadata',
         upstream: {
           usage: { prompt_tokens: 12 },
@@ -1296,9 +1271,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       },
     ])('bills what the response reports for $name', async testCase => {
       if (testCase.provider) mockedGetEmbeddingProvider.mockResolvedValue(testCase.provider);
-      if (testCase.customPricing) {
-        jest.mocked(getCustomPricingConfig).mockResolvedValue(testCase.customPricing);
-      }
       mockedFetch.mockResolvedValue(
         Response.json({ object: 'list', data: [], model: 'upstream/model', ...testCase.upstream })
       );
@@ -1421,7 +1393,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       try {
         const response = await handleEmbeddingsRequest(makeRequest());
 
-        expect(timeoutSpy).toHaveBeenCalledWith(600_000);
+        expect(timeoutSpy).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(503);
         await expect(response.json()).resolves.toMatchObject({
           error_type: ProxyErrorType.upstream_disconnect,

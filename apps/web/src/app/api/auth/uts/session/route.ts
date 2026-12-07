@@ -5,6 +5,10 @@ import {
   hasScopedBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  browserSessionCheckOutcome,
+  logBrowserSessionCheck,
+} from '@/lib/auth/browser-session-check-log';
 
 /**
  * The browser's verified status without account or credential data. Switching off issuance
@@ -26,14 +30,21 @@ export async function GET(request?: Request): Promise<Response> {
     !hasBrowserBinding(cookieHeader) &&
     !hasScopedBrowserAuthority(cookieHeader)
   ) {
+    logBrowserSessionCheck(request, 'route_unavailable');
     return browserSessionResponse({ status: 404 });
   }
   const state = await getBrowserSessionState();
+  logBrowserSessionCheck(request, browserSessionCheckOutcome(state));
   switch (state.status) {
     case 'signed_in':
       return browserSessionResponse({
         status: 200,
-        json: { status: 'signed_in', family: state.family, expires: state.expires },
+        json: {
+          status: 'signed_in',
+          family: state.family,
+          expires: state.expires,
+          isNewUser: state.isNewUser,
+        },
       });
     case 'unavailable':
       return browserSessionResponse({

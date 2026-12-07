@@ -19,6 +19,9 @@ import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { maintainRows } from '../src/audit/outbox';
+import { IdentityStore } from '../src/db/client';
+import { identityStoreGrants } from '../src/grants/store';
 import { isLoopbackHost } from './connection';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
@@ -473,12 +476,12 @@ async function main() {
     (await post('/introspect', { token: t3, client_id: THIRD_PARTY })).body
   );
   // The row-maintenance cron ends the blocked client's families in batches.
-  const maintained = await admin.query<{ kind: string; deleted: number }>(
-    'SELECT kind, deleted FROM uts.maintain_oauth_rows()'
-  );
+  const app = new pg.Client({ connectionString: appUrl });
+  await app.connect();
+  const store = new IdentityStore(app);
+  const maintained = await maintainRows(store, 'oauth_rows');
   log('maintenance after the block', {
-    blockedClientFamilies: maintained.rows.find(row => row.kind === 'blocked_client_families')
-      ?.deleted,
+    blockedClientFamilies: maintained.find(row => row.kind === 'blocked_client_families')?.deleted,
     family: await familyOfT3(),
   });
 
@@ -500,8 +503,7 @@ async function main() {
     http.push(performance.now() - started);
     if (response.status !== 200) throw new Error(`timed refresh answered ${response.status}`);
   }
-  const app = new pg.Client({ connectionString: appUrl });
-  await app.connect();
+  const grants = identityStoreGrants(store);
   const statement: number[] = [];
   const grantId = (
     await admin.query<{ id: string }>('SELECT id FROM uts.refresh_grants WHERE token_hash = $1', [
@@ -510,16 +512,17 @@ async function main() {
   ).rows[0].id;
   for (let run = 0; run < timingRuns; run += 1) {
     const started = performance.now();
-    await app.query('SELECT * FROM uts.refresh_first_party($1, $2, $3, $4, $5, $6, $7, $8)', [
-      'development',
-      sha256(grant),
+    const refreshed = await grants.refreshFirstParty({
+      environment: 'development',
+      tokenHash: sha256(grant),
       grantId,
-      'kilo-cli',
-      Buffer.from(device.jkt, 'base64url'),
-      randomUUID(),
-      ['kilo-api:profile.read'],
-      null,
-    ]);
+      clientId: 'kilo-cli',
+      proof: { jkt: Buffer.from(device.jkt, 'base64url'), jti: randomUUID() },
+      scopes: ['kilo-api:profile.read'],
+      resources: null,
+    });
+    if (refreshed.outcome !== 'issued')
+      throw new Error(`timed refresh returned ${refreshed.outcome}`);
     statement.push(performance.now() - started);
   }
   await app.end();

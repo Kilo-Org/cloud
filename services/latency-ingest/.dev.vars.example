@@ -1,5 +1,7 @@
-# latency-ingest has no secrets. MIN_APP_VERSION is a plain wrangler var (see
-# wrangler.jsonc), and the per-session limiter key is derived from the caller's
-# bearer with crypto.subtle, so nothing here is required for local dev.
+# NEXTAUTH_SECRET is the account signing secret the local bearer verifier reads as a plain
+# string under the `local` profile (see wrangler.jsonc). `pnpm dev:env` syncs it from
+# apps/web/.env.local. MIN_APP_VERSION is a plain wrangler var, and the per-session limiter key is
+# derived from the caller's bearer with crypto.subtle, so nothing else is required for local dev.
 #
 # Copy this file to .dev.vars only when a local-only override is needed.
+NEXTAUTH_SECRET=""

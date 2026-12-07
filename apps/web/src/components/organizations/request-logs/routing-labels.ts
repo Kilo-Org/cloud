@@ -39,6 +39,7 @@ const BYOK_SKIP_REASON_LABELS: Record<string, string> = {
   'provider-settings': 'Excluded by provider settings',
   'ignored-by-request': 'Provider ignored by the request',
   'unusable-credential': 'Credential unusable',
+  'unreadable-credential': 'Credential could not be decrypted',
 };
 
 const PRIVATE_PROVIDER_SKIP_REASON_LABELS: Record<string, string> = {
@@ -75,9 +76,13 @@ const SENT_TO_LABELS: Record<string, string> = {
 
 const REJECTED_RESULT_LABELS: Record<string, string> = {
   'chatgpt-reconnect': 'Rejected: the ChatGPT connection must be reconnected',
+  'chatgpt-connection-unreadable': 'Rejected: the ChatGPT connection could not be decrypted',
+  'byok-key-unreadable': 'Rejected: the BYOK key could not be decrypted',
   'claude-billing-unavailable': 'Rejected: Claude organization billing is unavailable',
   'claude-billing-reconnect': 'Rejected: the Claude organization must be linked again',
   'custom-llm-unavailable': 'Rejected: the promotional model is unavailable',
+  'custom-llm-credential-unreadable':
+    'Rejected: the promotional model credentials could not be decrypted',
   'byok-private-provider-unavailable': 'Rejected: the private provider is unavailable',
   'direct-byok-catalog-only':
     'Rejected: the key or private provider only serves Kilo catalog model IDs',
@@ -93,6 +98,7 @@ const PROMOTIONAL_MODEL_REJECTION_LABELS: Record<string, string> = {
   'country-denied': 'This promotional model is not available in the country the request came from.',
   'not-eligible': 'This promotional model is not available to this user.',
   'invalid-credentials': 'This promotional model is temporarily unavailable.',
+  'unreadable-credential': "This promotional model's credentials could not be decrypted.",
 };
 
 function lookup(labels: Record<string, string>, value: string): string {
@@ -239,6 +245,8 @@ const PRIVATE_PROVIDER_REJECTION_LABELS: Record<string, (privateProvider: string
   'unknown-model': privateProvider => `The ${privateProvider} does not offer the requested model.`,
   'invalid-credentials': privateProvider =>
     `The ${privateProvider}'s credentials could not be used.`,
+  'unreadable-credential': privateProvider =>
+    `The ${privateProvider}'s credentials could not be decrypted.`,
 };
 
 function isPrivateProviderStep(step: RequestLogRoutingStep): boolean {
@@ -265,11 +273,15 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
     case 'selected':
       return 'Served by the connected ChatGPT subscription.';
     case 'rejected':
-      return 'The ChatGPT connection must be reconnected.';
+      return step.reason === 'unreadable-credential'
+        ? 'The ChatGPT connection could not be decrypted.'
+        : 'The ChatGPT connection must be reconnected.';
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
-      return 'No ChatGPT connection is available.';
+      return step.reason === 'disabled'
+        ? 'The ChatGPT connection is turned off or must be reconnected.'
+        : 'No ChatGPT connection is available.';
   }
 }
 
@@ -280,6 +292,9 @@ function describeByokKey(step: RequestLogRoutingStep, failedOver: boolean): stri
     return failedOver
       ? `Tried the ${key}${through} first. It failed, so the request failed over to the next BYOK key.`
       : `Served with the ${key}${through}.`;
+  }
+  if (step.reason === 'unreadable-credential') {
+    return 'None of the BYOK keys that serve this model could be decrypted.';
   }
   return step.reason === 'none-served'
     ? 'None of the BYOK keys could serve the request.'

@@ -120,13 +120,11 @@ vi.mock('@/components/ui/text', async () => {
 /** The saved configuration the form starts from, in the router's output shape. */
 function payload({
   enabled = true,
-  outputAvailable = false,
   policyText = '',
   policyFormat = 'rules',
   policyRules = 0,
 }: {
   enabled?: boolean;
-  outputAvailable?: boolean;
   policyText?: string;
   policyFormat?: 'rules' | 'policy_text';
   policyRules?: number;
@@ -177,7 +175,7 @@ function payload({
         },
       },
     },
-    output_available: outputAvailable,
+    output_available: true,
     invalid_saved_detectors: false,
     invalid_saved_output_detectors: false,
     groups: [],
@@ -301,24 +299,13 @@ afterEach(() => {
   }
 });
 
-describe('GuardrailsForm output gate', () => {
-  it('keeps the output title and says why nothing can be set when Kilo has not enabled it', async () => {
-    const renderer = await mountForm(payload({ outputAvailable: false }));
-    const text = renderedText(renderer.root);
-
-    expect(text).toContain(i18n.t('organizationGuardrails.outputTitle'));
-    expect(text).toContain(i18n.t('organizationGuardrails.outputUnavailable'));
-    expect(text).not.toContain(i18n.t('organizationGuardrails.outputDescription'));
-    expect(findAll(renderer.root, 'Switch')).toEqual([]);
-  });
-
-  it('renders the output section itself, without the unavailable sentence, when Kilo enabled it', async () => {
-    const renderer = await mountForm(payload({ outputAvailable: true }));
+describe('GuardrailsForm output section', () => {
+  it('always renders the output section with its switch', async () => {
+    const renderer = await mountForm(payload());
     const text = renderedText(renderer.root);
 
     expect(text).toContain(i18n.t('organizationGuardrails.outputTitle'));
     expect(text).toContain(i18n.t('organizationGuardrails.outputDescription'));
-    expect(text).not.toContain(i18n.t('organizationGuardrails.outputUnavailable'));
     expect(findAll(renderer.root, 'Switch').length).toBeGreaterThan(0);
   });
 });

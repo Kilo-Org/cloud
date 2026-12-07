@@ -1,5 +1,6 @@
 import type { NextResponse as NextResponseType } from 'next/server';
 import type { User } from '@kilocode/db';
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getProvider,
   type ProviderRoute,
@@ -15,7 +16,11 @@ import {
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   getDirectByokModel,
@@ -25,7 +30,10 @@ import {
   isInferenceProviderUserByok,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { isVercelUserByokProviderAllowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  isVercelUserByokProviderAllowed,
+  normalizeInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
   allowedInferenceProviders,
@@ -33,6 +41,7 @@ import {
   chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
+  credentialUnreadableResponse,
   directByokCatalogOnlyMessage,
   directByokCatalogOnlyResponse,
   efficientPoolBlockedResponse,
@@ -139,6 +148,17 @@ async function resolveAccessCheck(input: ProviderPolicyInput) {
   };
 }
 
+/** The providers that serve the model on Kilo's own accounts, for a refusal to name. */
+async function kiloServableProviders(
+  model: string,
+  kiloIgnoredProviders: readonly string[]
+): Promise<string[]> {
+  const ignored = new Set(kiloIgnoredProviders);
+  return withoutVirtualProvider([...(await getProviderSlugsForModel(model))])
+    .filter(provider => !ignored.has(provider))
+    .sort();
+}
+
 async function resolveIsNonTrialEnterprise(input: ProviderPolicyInput): Promise<boolean> {
   if (!input.organizationId) return false;
   const { plan } = await input.balanceAndSettingsPromise;
@@ -183,6 +203,7 @@ export async function resolveProviderAndPolicy(
         (await getAccessCheck()).groupModelAllowedForInferenceProviderUserByok;
 
   const isNonTrialEnterprise = await resolveIsNonTrialEnterprise(input);
+  const kiloIgnoredProviders = await getByokOnlyProviders(model, isNonTrialEnterprise);
   const organizationAccount = input.organizationId
     ? await input.balanceAndSettingsPromise
     : undefined;
@@ -206,7 +227,7 @@ export async function resolveProviderAndPolicy(
     getAllowedProviders: async () =>
       isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
     isDirectByokProviderAllowed: isDirectByokServingAllowed,
-    kiloIgnoredProviders: getIgnoredProviders(model, isNonTrialEnterprise),
+    kiloIgnoredProviders,
     openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
     managedRoutesOnly: input.managedRoutesOnly,
     onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
@@ -216,6 +237,16 @@ export async function resolveProviderAndPolicy(
     // The person's enabled ChatGPT connection is terminally dead. Fail readably
     // instead of silently serving the request through another billing path.
     return reject(chatGptReconnectResponse(getProviderResult.message));
+  }
+  if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
+    return reject(credentialUnreadableResponse('chatgpt'));
+  }
+  if (getProviderResult.kind === 'byok-key-unreadable') {
+    return reject(credentialUnreadableResponse('byok'));
+  }
+  if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
+    // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
+    return reject(credentialUnreadableResponse('custom-llm'));
   }
   if (getProviderResult.kind === 'claude-billing-reconnect') {
     // The organization's Claude link was connected by a person who is gone.
@@ -323,6 +354,7 @@ export async function resolveProviderAndPolicy(
         organizationId: input.organizationId,
         account: await input.balanceAndSettingsPromise,
         exempt: route.isFree || !!route.userByok || !!route.skipBalanceCheck,
+        organizationBot: isOrganizationBot(input.botId),
       });
       if (creditsBlocked) {
         // A benchmark payer that cannot fund this call is a trusted pre-provider refusal: the
@@ -364,6 +396,29 @@ export async function resolveProviderAndPolicy(
       return poolRouted ? efficientPoolBlockedResponse() : modelNotAllowedResponse();
     }
     if (!groupProvidersAllowed) return modelNotAllowedResponse();
+    if (route.userByok === null && isGatewayBackend(providerType)) {
+      // Kilo's ignored providers would leave the upstream no provider to route to, so refuse here
+      // and name the providers that could serve the model instead.
+      const { effectiveProviderConfig } = await getAccessCheck();
+      const routingProvider = effectiveProviderConfig ?? request.body.provider;
+      // Without an organization allow-list, the request's own `ignore` is not folded into `only`.
+      // An endpoint such as `deepinfra/turbo` leaves the provider's other endpoints eligible.
+      const requestIgnored = (routingProvider?.ignore ?? [])
+        .filter(provider => !provider.includes('/'))
+        .map(provider => normalizeInferenceProviderId(provider))
+        .filter(provider => !kiloIgnoredProviders.includes(provider));
+      const requestRemaining = remainingOnlyProviders(routingProvider?.only, requestIgnored);
+      if (
+        requestRemaining?.length &&
+        remainingOnlyProviders(requestRemaining, kiloIgnoredProviders)?.length === 0
+      ) {
+        return poolRouted
+          ? efficientPoolBlockedResponse()
+          : inferenceProvidersNotAllowedResponse(
+              await kiloServableProviders(model, kiloIgnoredProviders)
+            );
+      }
+    }
     if (
       route.provider.type === 'vercel' &&
       route.userByok?.some(
@@ -420,13 +475,17 @@ export async function resolveProviderAndPolicy(
 
   const failoverRoutes = resolveFailoverRoutes.map(
     resolveRoute => async (): Promise<ProviderRoute | null> => {
-      let failoverRoute: ProviderRoute;
+      let failoverRoute: ProviderRoute | null;
       try {
         failoverRoute = await resolveRoute();
       } catch (error) {
         console.error('[byok-failover] Skipping a failover route that could not be resolved', {
           errorType: error instanceof Error ? error.name : 'unknown',
         });
+        return null;
+      }
+      if (!failoverRoute) {
+        console.error('[byok-failover] Skipping a failover route whose key could not be decrypted');
         return null;
       }
       if (await routeRejection(failoverRoute)) {

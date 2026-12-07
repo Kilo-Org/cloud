@@ -1,9 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { ByokPrivateModelSchema } from '@kilocode/db/schema-types';
-import {
-  parseByokPrivateProviderModelsResponse,
-  toByokPrivateModelId,
-} from './private-provider-models';
+import { parseByokPrivateProviderModelsResponse } from './private-provider-models';
+import { toByokPrivateModelId } from './private-provider-model-id';
 
 // Trimmed from real `GET /models` responses of each provider.
 const OPENROUTER = {

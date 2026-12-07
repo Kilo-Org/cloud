@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
@@ -108,6 +109,9 @@ async function createPairing(
   headersList: Headers,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   const userAgent = headersList.get('user-agent') || undefined;
   const ipAddress = callerAddressOrNull(headersList) ?? undefined;
 

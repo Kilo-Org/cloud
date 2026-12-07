@@ -44,6 +44,7 @@ import {
 import { sha256Hex, normalizeGitUrl } from '@kilocode/worker-utils';
 
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { logger } from '../../logger.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { createSessionWithLedger } from '../../session/session-registration.js';
@@ -702,6 +703,7 @@ async function replayCompletedParent(args: {
   row: OperationLedgerRow;
 }): Promise<ContinuationOutput> {
   const { db, ctx, input, row } = args;
+  assertHostedTenant(ctx.hostedTenant, row.organization_id);
   if (row.organization_id) {
     await assertOrganizationMembership(db, ctx.userId, row.organization_id);
   }
@@ -751,6 +753,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     }
 
     const { organizationId, sources } = await loadContinuationSources(db, ctx.userId, input);
+    assertHostedTenant(ctx.hostedTenant, organizationId);
     if (organizationId) await assertOrganizationMembership(db, ctx.userId, organizationId);
     const digest = await continuationRequestDigest(input, organizationId);
 

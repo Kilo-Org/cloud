@@ -1,0 +1,357 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
+import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
+import {
+  AWS_STACK_PROXY_FRESHNESS_MS,
+  AWS_STACK_PROXY_HEARTBEAT_MS,
+  AWS_STACK_PROXY_PROTOCOL_VERSION,
+  AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyMessageSchema,
+  awsStackProxyWorkerMessageSchema,
+  type AwsStackProxyGrant,
+  type AwsStackProxyMessage,
+  type AwsStackProxyProof,
+  type AwsStackProxyWorkerMessage,
+} from '@kilocode/worker-utils/aws-stack-proxy';
+import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
+import {
+  EgressAuditRequestSchema,
+  type EgressAuditRequest,
+} from '@kilocode/worker-utils/egress-audit';
+import { cleanEgressHeaders } from '@kilocode/worker-utils/egress-http';
+import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
+import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
+import { ControlPlaneUnavailable } from './egress-lease.js';
+import { createGrantRegistry } from './grants.js';
+
+/** The subset of the WHATWG WebSocket that the link uses. */
+export type LinkSocket = {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'open' | 'close' | 'error', listener: () => void): void;
+  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+};
+
+const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+const PROTOCOL_ERROR = 4400;
+
+type Reply = Extract<
+  AwsStackProxyWorkerMessage,
+  { type: 'audit_result' | 'scm_result' | 'secret_result' }
+>;
+
+/** A request the link contract cannot carry. It fails alone; the link and other grants stay up. */
+class UnsendableRequest extends Error {}
+
+/** The secret exists but cannot be read now. `retryable` tells the client whether to retry. */
+class NetworkSecretUnavailable extends Error {
+  constructor(readonly retryable: boolean) {
+    super('Network secret unavailable');
+    this.name = 'NetworkSecretUnavailable';
+  }
+}
+type Pending = {
+  kind: Reply['type'];
+  resolve: (reply: Reply) => void;
+  reject: (error: Error) => void;
+};
+
+/** The Worker origin is a bare HTTPS origin, so a path or credential cannot redirect the link. */
+export function workerOrigin(value: string): URL {
+  const origin = new URL(value);
+  if (
+    origin.protocol !== 'https:' ||
+    origin.port ||
+    origin.username ||
+    origin.password ||
+    origin.search ||
+    origin.hash ||
+    origin.pathname !== '/'
+  )
+    throw new Error('Invalid Kilo origin');
+  return origin;
+}
+
+/**
+ * The stack proxy's one connection to the Worker. It proves the proxy instance role, mirrors the
+ * Worker's grants into its registry, and is the grants' audit sink and SCM authority.
+ * Audit resolves only on a Worker acknowledgement, so audited egress fails closed when the link
+ * is down or its bounded queue is full. An SCM request gets its credential headers from the
+ * Worker for that one request, then goes upstream from this proxy; tokens are never stored.
+ */
+export function createStackLink(input: {
+  origin: string;
+  installationId: string;
+  prove(nonce: string, signal: AbortSignal): Promise<AwsStackProxyProof>;
+  /** Sends an authorized SCM request to its public destination. */
+  upstream(request: Request): Promise<Response>;
+  /** Reads one network secret version with the proxy role. The Worker never sends the value. */
+  readSecret(ref: AwsNetworkSecretRef, signal: AbortSignal): Promise<string>;
+  connect?: (url: string) => LinkSocket;
+  now?: () => number;
+  maxPendingRequests?: number;
+  reconnectDelayMs?: (attempt: number) => number;
+}) {
+  const origin = workerOrigin(input.origin);
+  const installationId = awsStackProxyInstallationIdSchema.parse(input.installationId);
+  const linkUrl = new URL(`/aws-stack-proxy/${installationId}/link`, origin);
+  linkUrl.protocol = 'wss:';
+  const now = input.now ?? Date.now;
+  const connect = input.connect ?? ((url: string) => new WebSocket(url) as LinkSocket);
+  const maxPending = input.maxPendingRequests ?? 256;
+  const reconnectDelay =
+    input.reconnectDelayMs ??
+    ((attempt: number) => Math.min(30_000, 500 * 2 ** attempt) * (0.5 + Math.random() / 2));
+  const pending = new Map<string, Pending>();
+  let ready: LinkSocket | undefined;
+  const grants = createGrantRegistry({ audit, forwardScm, resolveSecret, now });
+
+  async function session(signal: AbortSignal): Promise<boolean> {
+    const socket = connect(linkUrl.href);
+    const closed = Promise.withResolvers<boolean>();
+    let state: 'challenge' | 'proving' | 'ready' = 'challenge';
+    let renewedAt = now();
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const proving = new AbortController();
+    const fail = () => socket.close(PROTOCOL_ERROR, 'protocol error');
+    const abort = () => socket.close(1000, 'proxy stopping');
+    signal.addEventListener('abort', abort, { once: true });
+
+    function handle(message: AwsStackProxyWorkerMessage) {
+      if (message.type === 'challenge') {
+        if (state !== 'challenge') return fail();
+        state = 'proving';
+        input
+          .prove(message.nonce, proving.signal)
+          .then(proof =>
+            send(socket, {
+              type: 'proof',
+              protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
+              proof,
+            })
+          )
+          .catch(fail);
+        return;
+      }
+      if (message.type === 'snapshot') {
+        if (state !== 'proving') return fail();
+        grants.replace(message.grants, message.freshForMs);
+        renewedAt = now();
+        state = 'ready';
+        ready = socket;
+        heartbeat = setInterval(() => {
+          // A socket without renewals is dead even if it has not closed; the grants have expired.
+          if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) socket.close(4408, 'stale link');
+          else send(socket, { type: 'heartbeat' });
+        }, AWS_STACK_PROXY_HEARTBEAT_MS);
+        return;
+      }
+      if (state !== 'ready') return fail();
+      switch (message.type) {
+        case 'grant':
+          grants.put(message.grant);
+          return;
+        case 'revoke':
+          grants.revoke(message.address, message.allocationId);
+          send(socket, {
+            type: 'revoked',
+            address: message.address,
+            allocationId: message.allocationId,
+          });
+          return;
+        case 'renew':
+          grants.renew(message.freshForMs);
+          renewedAt = now();
+          return;
+        case 'audit_result':
+        case 'scm_result':
+        case 'secret_result': {
+          const entry = pending.get(message.id);
+          if (entry?.kind === message.type) entry.resolve(message);
+          return;
+        }
+      }
+    }
+
+    socket.addEventListener('message', event => {
+      try {
+        if (typeof event.data !== 'string' || event.data.length > MAX_MESSAGE_BYTES) return fail();
+        const parsed = awsStackProxyWorkerMessageSchema.safeParse(JSON.parse(event.data));
+        if (!parsed.success) return fail();
+        handle(parsed.data);
+      } catch {
+        fail();
+      }
+    });
+    const finish = () => {
+      const reachedReady = state === 'ready';
+      clearInterval(heartbeat);
+      proving.abort();
+      signal.removeEventListener('abort', abort);
+      if (ready === socket) ready = undefined;
+      for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
+      closed.resolve(reachedReady);
+    };
+    socket.addEventListener('close', finish);
+    socket.addEventListener('error', () => socket.close());
+    return closed.promise;
+  }
+
+  return {
+    /** Keeps one link open until the signal aborts. Grants outlive a short reconnect. */
+    async run(signal: AbortSignal) {
+      let attempt = 0;
+      while (!signal.aborted) {
+        // Only an abort ends the loop: without a link every grant expires and the stack has no egress.
+        const reachedReady = await session(signal).catch(() => false);
+        attempt = reachedReady ? 0 : attempt + 1;
+        await wait(reconnectDelay(attempt), undefined, { signal }).catch(() => {});
+      }
+    },
+    grants,
+  };
+
+  /** One request and its reply on the current link, bounded in count and time. */
+  async function ask<T extends Reply['type']>(
+    kind: T,
+    message: (id: string) => AwsStackProxyMessage,
+    signal: AbortSignal
+  ): Promise<Extract<Reply, { type: T }>> {
+    const socket = ready;
+    if (!socket || pending.size >= maxPending) throw new ControlPlaneUnavailable();
+    const id = randomUUID();
+    // The Worker closes the link on a malformed message, which would drop every grant on the stack.
+    const outgoing = awsStackProxyMessageSchema.safeParse(message(id));
+    if (!outgoing.success) throw new UnsendableRequest();
+    const reply = Promise.withResolvers<Reply>();
+    pending.set(id, { kind, ...reply });
+    const abort = () => reply.reject(new ControlPlaneUnavailable());
+    const timeout = setTimeout(abort, AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      send(socket, outgoing.data);
+      return (await reply.promise) as Extract<Reply, { type: T }>;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      pending.delete(id);
+    }
+  }
+
+  async function audit(grant: AwsStackProxyGrant, row: EgressAuditRequest, signal: AbortSignal) {
+    const request = EgressAuditRequestSchema.parse(row);
+    const reply = await ask(
+      'audit_result',
+      id => ({
+        type: 'audit',
+        id,
+        sandboxId: grant.sandboxId,
+        allocationId: grant.allocationId,
+        request,
+      }),
+      signal
+    );
+    if (!reply.accepted) throw new ControlPlaneUnavailable();
+  }
+
+  async function forwardScm(grant: AwsStackProxyGrant, request: Request, signal: AbortSignal) {
+    const target = new URL(request.url);
+    if (
+      target.protocol !== 'https:' ||
+      target.port ||
+      target.username ||
+      target.password ||
+      target.hash ||
+      !isAllowedEgressUrl(target, STANDARD_SCM_HOSTS)
+    )
+      throw new ControlPlaneUnavailable();
+    const credentials = AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS.flatMap(name => {
+      const value = request.headers.get(name);
+      return value === null ? [] : [[name, value] as [typeof name, string]];
+    });
+    const reply = await ask(
+      'scm_result',
+      id => ({
+        type: 'scm',
+        id,
+        sandboxId: grant.sandboxId,
+        allocationId: grant.allocationId,
+        method: request.method,
+        url: target.href,
+        headers: credentials,
+      }),
+      signal
+    ).catch((error: unknown) => {
+      if (error instanceof UnsendableRequest) return undefined;
+      throw error;
+    });
+    const result = reply?.result ?? { kind: 'deny', status: 400 };
+    if (result.kind === 'deny') {
+      await request.body?.cancel();
+      return new Response(null, { status: result.status });
+    }
+    const headers = cleanEgressHeaders(request.headers);
+    for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
+    for (const [name, value] of result.headers) headers.set(name, value);
+    const options: RequestInit & { duplex: 'half' } = {
+      method: request.method,
+      headers,
+      body: request.body,
+      duplex: 'half',
+      redirect: 'manual',
+      signal,
+    };
+    return input.upstream(new Request(target, options));
+  }
+
+  /**
+   * Asks the grant's owner what one placeholder means for this request. The answer names an SSM
+   * parameter version in this stack; the proxy reads the value itself and keeps it only in memory.
+   */
+  async function resolveSecret(
+    grant: AwsStackProxyGrant,
+    alias: string,
+    request: Request,
+    signal: AbortSignal
+  ): Promise<unknown> {
+    const reply = await ask(
+      'secret_result',
+      id => ({
+        type: 'secret',
+        id,
+        sandboxId: grant.sandboxId,
+        allocationId: grant.allocationId,
+        credential: alias,
+        method: request.method,
+        url: request.url,
+      }),
+      signal
+    ).catch((error: unknown) => {
+      if (error instanceof UnsendableRequest) return undefined;
+      if (error instanceof ControlPlaneUnavailable) throw new NetworkSecretUnavailable(true);
+      throw error;
+    });
+    const result = reply?.result ?? { kind: 'unknown' as const };
+    switch (result.kind) {
+      case 'unknown':
+        return null;
+      case 'unavailable':
+        throw new NetworkSecretUnavailable(result.retryable);
+      case 'denied':
+        return { type: 'network-denied', key: result.key, reason: result.reason };
+      case 'resolved': {
+        const { aws, ...policy } = result.secret;
+        if (aws.installation !== installationId) throw new NetworkSecretUnavailable(false);
+        const value = await input.readSecret(aws, signal).catch((error: unknown) => {
+          throw new NetworkSecretUnavailable(Reflect.get(Object(error), 'retryable') === true);
+        });
+        return { type: 'network', ...policy, value };
+      }
+    }
+  }
+}
+
+function send(socket: LinkSocket, message: AwsStackProxyMessage) {
+  socket.send(JSON.stringify(message));
+}

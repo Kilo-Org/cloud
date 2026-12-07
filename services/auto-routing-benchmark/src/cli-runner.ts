@@ -48,6 +48,7 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
   // already billed.
   'infra_unavailable',
+  'server_misconfigured',
   // The exact model is permanently failed. Terminal for the pair without a new attempt or
   // another permanent-failure vote.
   'model_permanently_failed',
@@ -182,15 +183,34 @@ export class BenchmarkCaseNotStartedError extends Error {
   }
 }
 
+const CATALOG_LOAD_DIAGNOSTIC = /\bfailed to load (?:the )?(?:kilo )?model catalog\b/i;
+const EMPTY_CATALOG_DIAGNOSTIC = /\bno models are currently available\b/i;
+// The one safe classification a failed catalog load carries: its status, its failure kind,
+// or an empty catalog. The raw stderr, prompts and credentials never leave this helper.
+const CATALOG_LOAD_DETAIL =
+  /\bfailed to load (?:the )?(?:kilo )?model catalog\s*\((?:HTTP\s+(\d{3})|(network|schema|unauthorized))\)/i;
+
 export function isCatalogLoadFailureResult(
   result: Pick<CliRunResult, 'text' | 'stderrTail' | 'costUsd' | 'timedOut'>
 ): boolean {
   if (result.text.length > 0 || (result.costUsd ?? 0) !== 0 || result.timedOut) return false;
   const diagnostic = stripVTControlCharacters(result.stderrTail);
-  return (
-    /\bfailed to load (?:the )?(?:kilo )?model catalog\b/i.test(diagnostic) ||
-    /\bno models are currently available\b/i.test(diagnostic)
-  );
+  return CATALOG_LOAD_DIAGNOSTIC.test(diagnostic) || EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic);
+}
+
+/**
+ * A normalized catalog load failure code for structured logs, or null when the stderr does
+ * not carry a known one. Only the fixed vocabulary below is returned (`http_<status>`,
+ * `network`, `schema`, `unauthorized`, `empty`), never any stderr text.
+ */
+export function catalogLoadFailureDetail(result: Pick<CliRunResult, 'stderrTail'>): string | null {
+  const diagnostic = stripVTControlCharacters(result.stderrTail);
+  const match = CATALOG_LOAD_DETAIL.exec(diagnostic);
+  const status = match?.[1];
+  if (status !== undefined) return `http_${status}`;
+  const reason = match?.[2];
+  if (reason !== undefined) return reason.toLowerCase();
+  return EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic) ? 'empty' : null;
 }
 
 const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
@@ -318,8 +338,17 @@ export type CaseInferenceProxy = {
   invocation: string;
   /** The shared invocation header name; defaults to {@link BENCHMARK_CASE_HEADER}. */
   invocationHeader?: string;
-  /** Platform-bot transport for the exact catalog read routes, never for inference. */
-  catalog?: { url: string; authorization: string };
+  /**
+   * Platform-bot transport for the exact catalog read routes, never for inference. The
+   * optional organization pair is a second credential: the organization catalog route is
+   * the only route that ever receives it, and the gateway catalog routes keep `authorization`.
+   */
+  catalog?: {
+    url: string;
+    authorization: string;
+    organizationId?: string;
+    organizationAuthorization?: string;
+  };
 };
 
 /**
@@ -537,6 +566,10 @@ export async function debugRunCli(
     model: string;
     prompt: string;
     kiloToken: string;
+    /** Scoped credentials for the list and catalog routes of a split debug run. */
+    kiloApiToken?: string;
+    debugCatalogToken?: string;
+    debugOrganizationCatalogToken?: string;
     kiloApiUrl: string;
     orgId?: string | null;
   }
@@ -556,6 +589,13 @@ export async function debugRunCli(
         model: params.model,
         prompt: params.prompt,
         kiloToken: params.kiloToken,
+        ...(params.kiloApiToken === undefined ? {} : { kiloApiToken: params.kiloApiToken }),
+        ...(params.debugCatalogToken === undefined
+          ? {}
+          : { debugCatalogToken: params.debugCatalogToken }),
+        ...(params.debugOrganizationCatalogToken === undefined
+          ? {}
+          : { debugOrganizationCatalogToken: params.debugOrganizationCatalogToken }),
         kiloApiUrl: params.kiloApiUrl,
         orgId: params.orgId ?? null,
         timeoutMs: DECIDER_CLI_TIMEOUT_MS,
@@ -864,6 +904,8 @@ export type ProbeGatewayEndpoint = (typeof PROBE_GATEWAY_ENDPOINTS)[number];
 
 const PROBE_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 export const PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+// One path segment in the organization catalog route, never a traversal or an encoding.
+const SAFE_ORGANIZATION_ID = /^[A-Za-z0-9._-]+$/;
 
 function isProbeGatewayEndpoint(value: string): value is ProbeGatewayEndpoint {
   return PROBE_GATEWAY_ENDPOINTS.some(endpoint => endpoint === value);
@@ -901,6 +943,19 @@ export function caseInferenceProxyProblem(proxy: CaseInferenceProxy): string | n
       !/^Bearer \S+$/.test(proxy.catalog.authorization)
     ) {
       return 'catalog transport must be an http(s) base with a bearer token';
+    }
+    const { organizationId, organizationAuthorization } = proxy.catalog;
+    if (organizationId !== undefined || organizationAuthorization !== undefined) {
+      if (
+        typeof organizationId !== 'string' ||
+        !SAFE_ORGANIZATION_ID.test(organizationId) ||
+        organizationId === '.' ||
+        organizationId === '..' ||
+        typeof organizationAuthorization !== 'string' ||
+        !/^Bearer \S+$/.test(organizationAuthorization)
+      ) {
+        return 'catalog organization transport must be a safe organization id with a bearer token';
+      }
     }
   }
   return null;

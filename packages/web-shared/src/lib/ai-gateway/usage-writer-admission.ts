@@ -9,7 +9,7 @@ type WriterPool = {
   readonly waitingCount: number;
 };
 
-type QueueSource = 'queue' | 'queue_vercel';
+type QueueSource = 'queue';
 type RejectionReason = 'queue_limit' | 'pool_waiting' | 'pool_busy';
 type Admission =
   | { admitted: false; reason: RejectionReason; classOnly?: true }

@@ -1,10 +1,11 @@
-import { ByokPrivateModelIdSchema } from '@kilocode/db/schema-types';
+import {
+  BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH,
+  BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH,
+} from '@kilocode/db/schema-types';
 import type { ImportedByokPrivateModel, ImportedModelGuess } from '@/lib/byok/types';
 import { normalizeRawModel, type RawModel } from '@/lib/providers/direct-byok/models-dev';
+import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
 
-const MAX_MODEL_ID_LENGTH = 200;
-const MAX_INTERNAL_ID_LENGTH = 500;
-const MAX_NAME_LENGTH = 200;
 /** Bounds the import list; a private provider itself keeps at most `BYOK_PRIVATE_PROVIDER_MAX_MODELS`. */
 export const MAX_LISTED_MODELS = 5_000;
 
@@ -39,11 +40,11 @@ const NON_CHAT_MODEL_ID_PATTERNS = [
 
 type JsonObject = Record<string, unknown>;
 
-function isJsonObject(value: unknown): value is JsonObject {
+export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function field(value: unknown, ...path: string[]): unknown {
+export function field(value: unknown, ...path: string[]): unknown {
   let current = value;
   for (const key of path) {
     if (!isJsonObject(current)) return undefined;
@@ -106,29 +107,6 @@ function isChatModel(entry: JsonObject, id: string): boolean {
   return !NON_CHAT_MODEL_ID_PATTERNS.some(pattern => pattern.test(lowerId));
 }
 
-/**
- * A public model id for an upstream id: lowercase, with every character the gateway does not
- * allow in model ids replaced by `-`. Returns null when nothing usable is left.
- */
-export function toByokPrivateModelId(internalId: string): string | null {
-  const id = internalId
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._/-]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .slice(0, MAX_MODEL_ID_LENGTH)
-    .replace(/^[-/]+|[-/]+$/g, '');
-  return ByokPrivateModelIdSchema.safeParse(id).success ? id : null;
-}
-
-export function uniqueModelId(id: string, taken: ReadonlySet<string>): string {
-  if (!taken.has(id)) return id;
-  for (let suffix = 2; ; suffix++) {
-    const candidate = `${id.slice(0, MAX_MODEL_ID_LENGTH - String(suffix).length - 1)}-${suffix}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-}
-
 /** The entries of one page of a `GET /models` response. */
 export function modelEntries(response: unknown): unknown[] {
   if (Array.isArray(response)) return response;
@@ -189,7 +167,7 @@ export function parseByokPrivateProviderModelsResponse(
     if (
       !internalId ||
       !isChatModel(entry, internalId) ||
-      internalId.length > MAX_INTERNAL_ID_LENGTH ||
+      internalId.length > BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH ||
       internalIds.has(internalId)
     ) {
       continue;
@@ -206,7 +184,7 @@ export function parseByokPrivateProviderModelsResponse(
       ...(imageInputStated(entry) === undefined ? (['vision'] as const) : []),
       'reasoning',
     ];
-    const name = model.name.trim().slice(0, MAX_NAME_LENGTH);
+    const name = model.name.trim().slice(0, BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH);
 
     ids.add(id);
     internalIds.add(internalId);

@@ -5,6 +5,7 @@ import {
   getAutoRoutingClassifierModel,
   updateAutoRoutingClassifierModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -17,7 +18,7 @@ export async function GET() {
   if (authFailedResponse) return authFailedResponse;
 
   const result = await getAutoRoutingClassifierModel();
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
 export const PUT = auditedAdminRoute(
@@ -41,6 +42,6 @@ export const PUT = auditedAdminRoute(
     addAdminAuditMetadata({ model: parsed.data.model });
 
     const result = await updateAutoRoutingClassifierModel(parsed.data.model);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

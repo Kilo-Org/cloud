@@ -1,4 +1,11 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  GATEWAY_CI_BOTS,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   BotTokenPolicySchema,
@@ -22,6 +29,19 @@ const load = (value: unknown) =>
     utsScopeEntry
   );
 
+const OTHER_ORG = '1944703b-ea86-4f97-849a-64364a7f21e7';
+
+const ciPolicy = (
+  workload: string,
+  lifetimeSeconds = gatewayCiBotMaxLifetimeSeconds(workload)
+) => ({
+  workload,
+  account: gatewayCiBotAccountId(workload),
+  org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+  lifetimeSeconds,
+});
+
 describe('bot-token policies', () => {
   it('stay off without the var, with an empty var and with an empty list', () => {
     expect(botTokenPolicies({}, utsScopeEntry)).toEqual({ status: 'off' });
@@ -32,6 +52,24 @@ describe('bot-token policies', () => {
   it('turn on with valid policies, one workload holding two bot accounts', () => {
     const second = { ...policy, account: 'bot-internal-other' };
     expect(load([policy, second])).toEqual({ status: 'on', policies: [policy, second] });
+  });
+
+  it('accept a product bot id and refuse an id that only looks like one', () => {
+    const webhook = {
+      ...policy,
+      account: 'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae7',
+    };
+    expect(load([webhook])).toEqual({ status: 'on', policies: [webhook] });
+    for (const account of [
+      'bot-webhook-',
+      'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae',
+      'bot-webhook-7C9E6679-7425-40DE-944B-E07FC1F90AE7',
+      'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae78',
+      'bot-webhook-7c9e6679-7425-40de-944b-e07fc1f90ae7-extra',
+      'bot-internal--webhook',
+    ]) {
+      expect(load([{ ...policy, account }]).status).toBe('misconfigured');
+    }
   });
 
   it('stay off and name the rule for a var that is not JSON or breaks the schema', () => {
@@ -71,12 +109,7 @@ describe('bot-token policies', () => {
       status: 'misconfigured',
       problems: [`${at}: a scope is not registered`],
     });
-    for (const scope of [
-      'kilo-api:sessions.write',
-      'kilo-api:mcp.read',
-      'uts:pats.manage',
-      'uts:probe.read',
-    ]) {
+    for (const scope of ['kilo-api:sessions.write', 'kilo-api:mcp.read', 'uts:pats.manage']) {
       expect(load([{ ...policy, scopes: [scope] }])).toEqual({
         status: 'misconfigured',
         problems: [`${at}: a scope is session-bound, privileged, staff-only or a UTS scope`],
@@ -92,5 +125,52 @@ describe('bot-token policies', () => {
     expect(botTokenLifetimeSeconds(parsed, gateway)).toBe(3600);
     expect(botTokenLifetimeSeconds(parsed, organizations)).toBe(600);
     expect(botTokenLifetimeSeconds({ ...parsed, lifetimeSeconds: 300 }, organizations)).toBe(300);
+  });
+
+  it('cap bench workloads at one hour and every other CI workload at 600', () => {
+    const workloads = Object.keys(GATEWAY_CI_BOTS);
+    for (const workload of workloads) {
+      const max = gatewayCiBotMaxLifetimeSeconds(workload);
+      expect(max).toBe(workload.startsWith('ci-kilo-bench-') ? 3600 : 600);
+      expect(load([ciPolicy(workload, max)])).toMatchObject({ status: 'on' });
+      expect(load([ciPolicy(workload, max + 1)]).status).toBe('misconfigured');
+    }
+    expect(load(workloads.map(workload => ciPolicy(workload)))).toMatchObject({
+      status: 'on',
+    });
+  });
+
+  it('pin every CI policy to its exact registered account and the fixed Kilo payer', () => {
+    const good = ciPolicy('ci-kilocode-docs-sync');
+    for (const broken of [
+      { ...good, org: OTHER_ORG },
+      { ...good, account: gatewayCiBotAccountId('ci-kilo-bench-eval') },
+      { ...good, account: `bot-ci-${KILO_CI_BOT_PAYER_ORGANIZATION_ID}` },
+      { ...good, account: 'bot-internal-bouncer-watch' },
+      { ...good, scopes: [KILO_GATEWAY_INFERENCE_SCOPE, 'kilo-api:organizations.read'] },
+    ]) {
+      expect(load([broken]).status).toBe('misconfigured');
+    }
+    expect(load([good, ciPolicy('ci-kilocode-docs-sync', 300)]).status).toBe('misconfigured');
+  });
+
+  it('refuse any other workload claiming a reserved CI subject', () => {
+    for (const account of [
+      gatewayCiBotAccountId('ci-kilo-bench-eval'),
+      `bot-ci-${KILO_CI_BOT_PAYER_ORGANIZATION_ID}`,
+    ]) {
+      expect(
+        load([
+          {
+            workload: 'some-other-worker',
+            account,
+            org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+            scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+            lifetimeSeconds: 600,
+          },
+        ]).status
+      ).toBe('misconfigured');
+    }
+    expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
   });
 });

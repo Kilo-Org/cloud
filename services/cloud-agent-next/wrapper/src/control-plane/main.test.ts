@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONTROL_PLANE_ALLOCATION_ID_ENV } from '../../../src/shared/control-plane-protocol.js';
+import { CONTROL_WRAPPER_LOG_PATH } from '../../../src/shared/runtime-distribution.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
 import type { WrapperSentryContext, WrapperSentryReporter } from '../sentry.js';
 import type { ControlPlaneConnection } from './connection.js';
@@ -64,6 +65,7 @@ function createFakeConnection(): {
         started += 1;
       },
       send: () => undefined,
+      sendWakeupRequest: () => false,
       recycle: () => {
         recycled += 1;
       },
@@ -642,4 +644,64 @@ describe('createNativeStatusReporter', () => {
     expect(fields[0]?.elapsedMs).not.toBe(-1);
     reporter.stop();
   });
+});
+
+/**
+ * The uploader and `logToFile` must resolve one path by construction. The
+ * default `/opt/kilo-cloud/logs` needs root to write, so this asserts the value
+ * `main` hands the uploader rather than exercising the default file itself.
+ */
+describe('control-plane wrapper file log path wiring', () => {
+  async function captureUploaderLogPath(mode: 'empty' | 'override'): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), 'control-plane-log-path-'));
+    const capturePath = join(directory, 'captured.txt');
+    const uploaderModule = join(import.meta.dir, '../control/file-log-uploader.js');
+    const mainModule = join(import.meta.dir, 'main.ts');
+    const script = [
+      "import { mock } from 'bun:test';",
+      'let received;',
+      `mock.module(${JSON.stringify(uploaderModule)}, () => ({
+        createControlFileLogUploader: options => {
+          received = options.wrapperLogPath;
+          return { start() {}, uploadNow: async () => {}, finalize: async () => {}, stop() {} };
+        },
+      }));`,
+      `const { runControlPlaneWrapper } = await import(${JSON.stringify(mainModule)});`,
+      `await runControlPlaneWrapper(
+        {
+          WRAPPER_LOG_PATH: process.env.CAPTURE_MODE === 'empty' ? '' : '/var/tmp/wrapper-custom.log',
+          HOME: process.env.HOME,
+          CLOUD_AGENT_SENTRY_DSN: '',
+          CLOUD_AGENT_SENTRY_ENVIRONMENT: '',
+        },
+        { capture: () => 'event', flush: async () => {} }
+      );`,
+      `await Bun.write(${JSON.stringify(capturePath)}, received ?? '(unset)');`,
+    ].join('\n');
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      env: {
+        ...process.env,
+        HOME: directory,
+        CAPTURE_MODE: mode,
+        CLOUD_AGENT_SENTRY_DSN: '',
+        CLOUD_AGENT_SENTRY_ENVIRONMENT: '',
+      },
+      stdout: 'ignore',
+      stderr: 'pipe',
+      timeout: 20_000,
+    });
+    const exit = await child.exited;
+    const stderr = await new Response(child.stderr).text();
+    expect(exit, stderr).toBe(0);
+    try {
+      return await readFile(capturePath, 'utf8');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it('passes the resolver output, not the raw launch value, to the file log uploader', async () => {
+    expect(await captureUploaderLogPath('empty')).toBe(CONTROL_WRAPPER_LOG_PATH);
+    expect(await captureUploaderLogPath('override')).toBe('/var/tmp/wrapper-custom.log');
+  }, 30_000);
 });

@@ -51,6 +51,10 @@ vi.mock('../services/worktree-deletion', () => ({
   isWorktreeDeleting: vi.fn(async () => false),
 }));
 
+vi.mock('../services/session-creation-fence', () => ({
+  sessionRetirementForCreation: vi.fn(async () => ({ kind: 'available' })),
+}));
+
 import { getWorkerDb } from '@kilocode/db/client';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';

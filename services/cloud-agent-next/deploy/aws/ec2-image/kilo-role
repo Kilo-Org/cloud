@@ -1,0 +1,62 @@
+#!/bin/sh
+# Choose this VM's role before the Kilo units start. The image has cloud-init off.
+# A sandbox has IMDS off, so the token request returns 403 at once. The stack proxy has IMDS on
+# and gets its settings as user data, which this script writes to /etc/kilo/proxy.env.
+# Any other answer fails the unit, so a proxy never starts as a sandbox.
+set -eu
+marker='#kilo-proxy-env v1'
+keys='KILO_ORIGIN KILO_INSTALLATION_ID KILO_PROXY_ADDRESS KILO_LAUNCH_BUCKET KILO_KMS_KEY_ARN'
+# Tests point these at a fake IMDS and a temporary file.
+imds=${KILO_ROLE_IMDS:-http://169.254.169.254/latest}
+target=${KILO_ROLE_ENV_FILE:-/etc/kilo/proxy.env}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+deadline=$(($(date +%s) + 60))
+
+fail() {
+	echo "kilo-role: $*" >&2
+	exit 1
+}
+# Prints the HTTP status, or 000 after a transport error.
+request() {
+	out=$1
+	shift
+	curl -sS -o "$out" -w '%{http_code}' --connect-timeout 1 --max-time 5 "$@" 2>/dev/null || :
+}
+retry() {
+	[ "$(date +%s)" -lt "$deadline" ] || fail "IMDS did not answer (last status $1)"
+	sleep 1
+}
+
+while :; do
+	status=$(request "$work/token" -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' \
+		"$imds/api/token")
+	case $status in
+	200) break ;;
+	403)
+		echo 'kilo-role: sandbox (IMDS is off)'
+		exit 0
+		;;
+	esac
+	retry "$status"
+done
+while :; do
+	status=$(request "$work/user-data" -H "X-aws-ec2-metadata-token: $(cat "$work/token")" \
+		"$imds/user-data")
+	case $status in
+	200) break ;;
+	404) fail 'IMDS is on, but the VM has no user data' ;;
+	esac
+	retry "$status"
+done
+
+[ "$(head -n 1 "$work/user-data")" = "$marker" ] || fail 'the user data is not a Kilo proxy env file'
+tail -n +2 "$work/user-data" >"$work/proxy.env"
+pattern="($(echo "$keys" | tr ' ' '|'))=[A-Za-z0-9._:/-]+"
+! grep -q -v -x -E "$pattern" "$work/proxy.env" || fail 'the user data has an unknown line'
+for key in $keys; do
+	[ "$(grep -c "^$key=" "$work/proxy.env")" = 1 ] || fail "the user data must set $key once"
+done
+install -m 0600 "$work/proxy.env" "$target.tmp"
+mv -f "$target.tmp" "$target"
+echo 'kilo-role: stack proxy'

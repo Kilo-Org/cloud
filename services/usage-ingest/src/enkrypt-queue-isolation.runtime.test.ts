@@ -9,7 +9,6 @@ import { stsStandIn } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'synthetic-isolation-publisher';
-const writerSecret = 'synthetic-isolation-writer';
 
 const ENKRYPT_PATH = '/api/internal/enkrypt-usage/record';
 const EXA_PATH = '/api/internal/exa-usage/record';
@@ -74,11 +73,9 @@ async function withRuntime(
           ...(environment === 'staging' ? { env: 'staging' } : {}),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}${LLM_PATH}`,
+            STS_ENVIRONMENT: 'staging',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: publishSecret,
-            USAGE_WRITER_SECRET: writerSecret,
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
         stsStandIn(environment === 'staging' ? 'staging' : undefined),
       ],
@@ -104,7 +101,6 @@ async function withRuntime(
     const logged = JSON.stringify(server.getLogs());
     for (const sensitive of [
       publishSecret,
-      writerSecret,
       enkryptRecord.kiloUserId,
       enkryptRecord.sessionId,
       enkryptRecord.organizationId,

@@ -1,9 +1,11 @@
 import 'server-only';
 import crypto from 'node:crypto';
+import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { github_install_states, type GitHubInstallState } from '@kilocode/db/schema';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
+import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 
 const STATE_TTL_MINUTES = 10;
 
@@ -13,6 +15,7 @@ export type CreateInstallStateParams = {
   ownerId: string;
   githubAppType: string;
   returnTo?: string | null;
+  flow?: 'shell';
 };
 
 /**
@@ -21,10 +24,15 @@ export type CreateInstallStateParams = {
  * The row expires after 10 minutes.
  */
 export async function createInstallState(params: CreateInstallStateParams): Promise<string> {
+  const validatedReturnTo = params.returnTo ? validateReturnPath(params.returnTo) : null;
+  const pathname = validatedReturnTo?.split(/[?#]/, 1)[0];
+  const shellPath = pathname === APP_SHELL_PREFIX || pathname?.startsWith(`${APP_SHELL_PREFIX}/`);
+  if (Boolean(shellPath) !== (params.flow === 'shell')) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid install return path' });
+  }
+
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + STATE_TTL_MINUTES * 60 * 1000).toISOString();
-
-  const validatedReturnTo = params.returnTo ? validateReturnPath(params.returnTo) : null;
 
   await db.insert(github_install_states).values({
     token,
@@ -52,7 +60,12 @@ export type InstallStatePreflightResult =
   | InstallStateUserMismatch
   | UnusableInstallState;
 
-export type InstallStateRejectionReason = 'consumed' | 'expired' | 'not_found' | 'unavailable';
+export type InstallStateRejectionReason =
+  | 'consumed'
+  | 'expired'
+  | 'not_found'
+  | 'unavailable'
+  | 'shell_required';
 
 export type ConsumeInstallStateResult =
   | { status: 'success'; state: GitHubInstallState }
@@ -93,8 +106,11 @@ export async function checkInstallState(
 
 export async function consumeInstallState(
   token: string,
-  userId: string
+  userId: string,
+  mode: 'web' | 'shell' = 'web'
 ): Promise<ConsumeInstallStateResult> {
+  const pathname = sql`split_part(split_part(${github_install_states.return_to}, '?', 1), '#', 1)`;
+  const shellPath = sql<boolean>`COALESCE(${pathname} = ${APP_SHELL_PREFIX} OR ${pathname} LIKE ${`${APP_SHELL_PREFIX}/%`}, false)`;
   const result = await db
     .update(github_install_states)
     .set({ consumed_at: sql`NOW()` })
@@ -102,6 +118,7 @@ export async function consumeInstallState(
       and(
         eq(github_install_states.token, token),
         eq(github_install_states.kilo_user_id, userId),
+        mode === 'shell' ? shellPath : sql`NOT ${shellPath}`,
         isNull(github_install_states.consumed_at),
         sql`${github_install_states.expires_at} > NOW()`
       )
@@ -117,6 +134,7 @@ export async function consumeInstallState(
       ownerType: github_install_states.owner_type,
       ownerId: github_install_states.owner_id,
       returnTo: github_install_states.return_to,
+      shellPath,
       consumed: sql<boolean>`${github_install_states.consumed_at} IS NOT NULL`,
       expired: sql<boolean>`${github_install_states.expires_at} <= NOW()`,
     })
@@ -127,6 +145,9 @@ export async function consumeInstallState(
   if (!diagnostic) return { status: 'unusable', reason: 'not_found' };
   if (diagnostic.consumed) return { status: 'unusable', reason: 'consumed' };
   if (diagnostic.expired) return { status: 'unusable', reason: 'expired' };
+  if (mode === 'web' && diagnostic.shellPath) {
+    return { status: 'unusable', reason: 'shell_required' };
+  }
   if (diagnostic.userId !== userId) {
     return {
       status: 'user_mismatch',
@@ -135,50 +156,6 @@ export async function consumeInstallState(
     };
   }
   return { status: 'unusable', reason: 'unavailable' };
-}
-
-/**
- * Consumes an install state for a browser that cannot present a web session:
- * the app shell. The row's user is the caller, so callers must first check that
- * the row's `return_to` is a shell path — only the shell mints those.
- */
-export async function consumeInstallStateWithoutSession(
-  token: string
-): Promise<ConsumeInstallStateResult> {
-  const result = await db
-    .update(github_install_states)
-    .set({ consumed_at: sql`NOW()` })
-    .where(
-      and(
-        eq(github_install_states.token, token),
-        isNull(github_install_states.consumed_at),
-        sql`${github_install_states.expires_at} > NOW()`
-      )
-    )
-    .returning();
-
-  const state = result[0];
-  if (state) return { status: 'success', state };
-
-  const reason = await describeUnusableInstallState(token);
-  return { status: 'unusable', reason };
-}
-
-/** Why a token could not be used, for the caller's log and the user's copy. */
-async function describeUnusableInstallState(token: string): Promise<InstallStateRejectionReason> {
-  const [diagnostic] = await db
-    .select({
-      consumed: sql<boolean>`${github_install_states.consumed_at} IS NOT NULL`,
-      expired: sql<boolean>`${github_install_states.expires_at} <= NOW()`,
-    })
-    .from(github_install_states)
-    .where(eq(github_install_states.token, token))
-    .limit(1);
-
-  if (!diagnostic) return 'not_found';
-  if (diagnostic.consumed) return 'consumed';
-  if (diagnostic.expired) return 'expired';
-  return 'unavailable';
 }
 
 /**

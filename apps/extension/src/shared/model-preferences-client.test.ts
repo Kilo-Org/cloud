@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import {
   addModelFavorite,
   classifyModelPreferencesError,

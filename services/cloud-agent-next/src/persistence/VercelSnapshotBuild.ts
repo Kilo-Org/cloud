@@ -60,7 +60,6 @@ import {
 } from '../sandbox-control/startup-command-marker.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
 import { selectStartup } from '../sandbox-control/startup-selection.js';
-import { withDORetry } from '../utils/do-retry.js';
 
 const BUILD_ALARM_DELAY_MS = 1_000;
 const RETRY_DELAY_MS = [1_000, 5_000, 15_000, 30_000, 60_000] as const;
@@ -799,31 +798,26 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         const prepared = this.next(state, { validator_control_id: validatorControlId });
         if (!this.save(prepared)) throw new SnapshotBuildOwnershipLostError();
         await this.external(prepared, () =>
-          withDORetry(
-            () => getSandboxControlStub(this.env, validatorControlId),
-            stub =>
-              stub.initializeSnapshotValidator({
-                build: {
-                  ...ownerToProjection(owner),
-                  credentialId: state.credential_id,
-                  generation: state.build_generation,
-                },
-                allocation: {
-                  providerRef,
-                  locator: {
-                    teamId: config.teamId,
-                    projectId: config.projectId,
-                    snapshotId: requiredBuildField(state.snapshot_id, 'snapshot_result_missing'),
-                    runtimeBuildId: state.runtime_build_id,
-                    runtime: 'node24',
-                  },
-                  createdAt: session.requestedAt,
-                  expiresAt,
-                },
-                credentialHash,
-              }),
-            'seedByocValidatorControl'
-          )
+          getSandboxControlStub(this.env, validatorControlId).initializeSnapshotValidator({
+            build: {
+              ...ownerToProjection(owner),
+              credentialId: state.credential_id,
+              generation: state.build_generation,
+            },
+            allocation: {
+              providerRef,
+              locator: {
+                teamId: config.teamId,
+                projectId: config.projectId,
+                snapshotId: requiredBuildField(state.snapshot_id, 'snapshot_result_missing'),
+                runtimeBuildId: state.runtime_build_id,
+                runtime: 'node24',
+              },
+              createdAt: session.requestedAt,
+              expiresAt,
+            },
+            credentialHash,
+          })
         );
         const selection = selectStartup(this.env, 'vercel');
         if (selection.mode !== 'downloaded') throw new Error('provider_configuration_failed');
@@ -909,11 +903,7 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
           throw new Error('validator_call_home_ended');
         }
         const status = await this.external(state, () =>
-          withDORetry(
-            () => getSandboxControlStub(this.env, validatorControlId),
-            stub => stub.getSnapshotValidatorStatus(),
-            'verifyByocValidatorCallHome'
-          )
+          getSandboxControlStub(this.env, validatorControlId).getSnapshotValidatorStatus()
         );
         if (status.physical !== 'running') {
           logger
@@ -1317,10 +1307,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     if (!validatorControlId) return;
     const providerRef = encodeVercelProviderRef({ sandboxName: state.validator_name, sessionId });
     const confirm = () =>
-      withDORetry(
-        () => getSandboxControlStub(this.env, validatorControlId),
-        stub => stub.confirmSnapshotValidatorStopped(providerRef),
-        'confirmByocValidatorStopped'
+      getSandboxControlStub(this.env, validatorControlId).confirmSnapshotValidatorStopped(
+        providerRef
       );
     if (allowMissingOwner) {
       await this.cleanupExternal(owner, confirm);
@@ -1599,7 +1587,21 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
       .returning({ organization_id: vercelSnapshotBuilds.organization_id })
       .get();
     if (!erased) return false;
-    await this.ctx.storage.deleteAlarm();
+    // A terminal build keeps nothing: reclaim the whole database instead of
+    // leaving an empty table behind, then recreate the schema so the same
+    // object can host the next build generation. `deleteAll()` also clears the
+    // alarm at this compatibility date; the explicit call keeps it true if
+    // that behaviour is ever gated.
+    try {
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+      await migrate(this.db, migrations);
+    } catch (error) {
+      // A half-rebuilt database must not serve the next request. Abort the
+      // isolate so the next one constructs this object and migrates again.
+      this.ctx.abort(error instanceof Error ? error.message : 'snapshot_schema_rebuild_failed');
+      throw error;
+    }
     return true;
   }
 }

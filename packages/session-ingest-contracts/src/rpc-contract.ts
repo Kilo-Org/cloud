@@ -125,6 +125,13 @@ export const cloudAgentWorktreeLocationSchema = z
   })
   .strict();
 export type CloudAgentWorktreeLocation = z.infer<typeof cloudAgentWorktreeLocationSchema>;
+
+/** Keep the Session Ingest provider value stable across independent Worker deployments. */
+export function cloudAgentWorktreeProvider(
+  provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
+): CloudAgentWorktreeLocation['provider'] {
+  return provider === 'aws-ec2' ? 'aws' : provider;
+}
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';
@@ -162,6 +169,9 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Begin-only precondition: the worktree must still have exactly one root
     // session and it must be this session. Descendants are allowed.
     onlyIfSoleSessionId: sessionIdSchema.optional(),
+    // Set only by the server-derived scoped delete. A completed tombstone must
+    // prove it belongs to this sole root before replaying success.
+    requireSoleRootProof: z.boolean().optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<
@@ -394,6 +404,12 @@ export const WORKSPACE_DELETING = 'workspace_deleting';
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
+export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
+/**
+ * Stable retryable conflict returned when a personal session delete lost two
+ * write-write races; the caller may retry the same request.
+ */
+export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
 export const deleteHostedWorkspaceSessionSchema = z
   .object({
@@ -401,6 +417,7 @@ export const deleteHostedWorkspaceSessionSchema = z
     workspaceId: cloudAgentWorktreeIdSchema,
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
+    requirePersonalSubtree: z.literal(true).optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;
@@ -422,10 +439,24 @@ export type AssertHostedWorkspaceSessionDeletableParams = z.input<
   typeof assertHostedWorkspaceSessionDeletableSchema
 >;
 
+export const managedPersonalSessionDeleteSchema =
+  assertHostedWorkspaceSessionDeletableSchema.extend({
+    generation: z.uuid().nullable(),
+  });
+export type ManagedPersonalSessionDeleteParams = z.input<typeof managedPersonalSessionDeleteSchema>;
+
 export type AssertHostedWorkspaceSessionDeletableResult = {
   /** The workspace whose final-root invariant was checked, if any. */
   workspaceId: CloudAgentWorktreeId | null;
 };
+
+/**
+ * The tenant a hosted CLI caller is bound to: an organization, or `null` for the caller's
+ * personal sessions only. The tenant-scoped RPC methods take it as their first argument, so a
+ * receiver without them fails the call instead of ignoring the tenant.
+ */
+export const hostedTenantOrganizationIdSchema = z.uuid().nullable();
+export type HostedTenantOrganizationId = z.input<typeof hostedTenantOrganizationIdSchema>;
 
 export const resolveCloudAgentRootSessionSchema = z.object({
   kiloUserId: z.string().min(1),
@@ -1606,6 +1637,15 @@ export type SessionIngestRpcMethods = {
   assertHostedWorkspaceSessionDeletable: (
     params: AssertHostedWorkspaceSessionDeletableParams
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
+  prepareManagedPersonalSessionDelete: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
+  confirmManagedPersonalSessionTeardown: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<void>;
+  eraseManagedPersonalSession: (
+    params: AssertHostedWorkspaceSessionDeletableParams
+  ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
     params: ResolveCloudAgentRootSessionForKiloSessionParams
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
@@ -1619,6 +1659,22 @@ export type SessionIngestRpcMethods = {
     params: ListCloudAgentWorkspacesParams
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
+    params: GetCloudAgentWorkspaceParams
+  ) => Promise<GetCloudAgentWorkspaceResult>;
+  resolveTenantCloudAgentRootSession: (
+    organizationId: HostedTenantOrganizationId,
+    params: ResolveCloudAgentRootSessionForKiloSessionParams
+  ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
+  listTenantCloudAgentRootSessions: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentRootSessionsParams
+  ) => Promise<CloudAgentRootSessionsPage>;
+  listTenantCloudAgentWorkspaces: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentWorkspacesParams
+  ) => Promise<CloudAgentWorkspacesPage>;
+  getTenantCloudAgentWorkspace: (
+    organizationId: HostedTenantOrganizationId,
     params: GetCloudAgentWorkspaceParams
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (

@@ -1,7 +1,23 @@
-import { GET } from './route';
+import { GET, POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { NextResponse } from 'next/server';
+import type { User } from '@kilocode/db/schema';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+
+const mockVerify = jest.fn();
+jest.mock('@kilocode/verify', () => ({ createVerifier: () => ({ verify: mockVerify }) }));
+jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
+  utsEnvironmentTransport: () => ({
+    status: 'configured',
+    transport: { environment: 'development' },
+  }),
+}));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
+  queryPersonalRuntimeControlTarget: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
@@ -39,3 +55,57 @@ it.each([401, 403])(
     expect(balance).not.toHaveBeenCalled();
   }
 );
+
+describe('scoped continuation balance', () => {
+  const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+  const user = { id: 'test-owner' };
+  const request = () =>
+    new Request('http://127.0.0.1/api/cloud-agent-next/balance', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'answerQuestion', sessionId }),
+    });
+
+  function verified(amr: string[]) {
+    mockVerify.mockResolvedValue({
+      ok: true,
+      credential: 'access_token',
+      caller: { kind: 'user', clientId: 'kilo-web', subject: user.id, org: null, actor: null },
+      claims: { cloud_session: sessionId, exp: 120, iat: 60, amr },
+    });
+  }
+
+  it('admits a funded exact scoped reply while browser issuance is off', async () => {
+    const saved = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER: 'legacy',
+    });
+    try {
+      verified(['sso']);
+      jest.mocked(findUserById).mockResolvedValue(user as User);
+      jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue({
+        kiloSessionId: 'test-session',
+        worktreeId: 'test-worktree',
+      });
+      balance.mockResolvedValue({ balance: 12 });
+      expect((await POST(request())).status).toBe(204);
+      expect(mockVerify).toHaveBeenCalledWith(
+        'Bearer fixture',
+        { issuer: 'uts', scope: 'cloud-agent-next:questions.answer', requiresSession: true },
+        expect.anything()
+      );
+      expect(balance).toHaveBeenCalledWith(undefined, user);
+      expect(auth).not.toHaveBeenCalled();
+    } finally {
+      saved.restore();
+    }
+  });
+
+  it('refuses verified legacy SSO claims before consulting any payer', async () => {
+    verified(['legacy_session', 'sso']);
+    expect((await POST(request())).status).toBe(403);
+    expect(findUserById).not.toHaveBeenCalled();
+    expect(balance).not.toHaveBeenCalled();
+    expect(auth).not.toHaveBeenCalled();
+  });
+});

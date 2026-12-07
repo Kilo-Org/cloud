@@ -9,4 +9,7 @@ identity:
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main]
   events: [push]
-secrets: [MCP_CATALOG_TOKEN_SECRET]
+audiences: [web]
+scopes:
+  - web:mcp-catalog-token.mint
+secrets: []

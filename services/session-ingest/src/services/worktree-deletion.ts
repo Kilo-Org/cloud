@@ -29,12 +29,13 @@ import {
   type RecordCloudAgentWorktreeCleanupParams,
   type CanDestroyCloudAgentWorktreeSandboxParams,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, normalizeGitUrl, withDORetry } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
 import type { Env } from '../env';
+import { errorClass } from '../util/error-class';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
-import { notifyUserSessionEvent } from '../session-events';
+import { notifyUserSessionEvent, type SessionEventExecutionContext } from '../session-events';
 import {
   allocationLocation,
   firstWorktreeSessionId,
@@ -417,7 +418,20 @@ async function beginWorktreeDeletionOn(
   params: BeginCloudAgentWorktreeDeletionParams
 ): Promise<CloudAgentWorktreeDeletionState> {
   const row = await lockWorktree(tx, params);
-  if (row.deletion_completed_at !== null) return deletionState(row);
+  if (row.deletion_completed_at !== null) {
+    // Only the server-derived scoped replay must prove this tombstone was the
+    // same sole root. A legacy caller's retry against a pre-migration tombstone
+    // (no stored root) keeps replaying success, as before.
+    if (params.requireSoleRootProof === true) {
+      if (
+        params.onlyIfSoleSessionId === undefined ||
+        row.deletion_sole_root_session_id !== params.onlyIfSoleSessionId
+      ) {
+        throw new Error(WORKTREE_MEMBERSHIP_CHANGED);
+      }
+    }
+    return deletionState(row);
+  }
   await lockRoots(tx, params);
   let manifest: CloudAgentWorktreeDeletionState['manifest'];
   if (row.deletion_started_at !== null) {
@@ -445,6 +459,9 @@ async function beginWorktreeDeletionOn(
     .set({
       deletion_started_at: row.deletion_started_at ?? new Date().toISOString(),
       deletion_manifest: manifest,
+      ...(params.onlyIfSoleSessionId !== undefined
+        ? { deletion_sole_root_session_id: params.onlyIfSoleSessionId }
+        : {}),
     })
     .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
     .returning();
@@ -855,7 +872,8 @@ export async function canDestroyWorktreeSandbox(
 async function deleteWorktreeContentCore(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
-  timing: { setStage: (stage: string) => void; sessionCount?: number }
+  timing: { setStage: (stage: string) => void; sessionCount?: number },
+  afterCommit: (deletedSessions: readonly DeletedSessionRecord[]) => void
 ): Promise<WorktreeContentDeletion> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   timing.setStage('readState');
@@ -880,25 +898,19 @@ async function deleteWorktreeContentCore(
   if (state.completed) {
     return { result: { success: true, deletedSessionIds: sessionIds }, deletedSessions: [] };
   }
+  async function clearAccessCache(sessionId: string): Promise<void> {
+    await getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }).deleteSession(sessionId);
+  }
   for (const sessionId of sessionIds) {
     timing.setStage('ingestCleanup');
-    await withDORetry(
-      () => getSessionIngestDO(env, { kiloUserId: params.kiloUserId, sessionId }),
-      stub => stub.clearForWorktree(params.kiloUserId, sessionId),
-      'SessionIngestDO.clearForWorktree'
-    );
+    await getSessionIngestDO(env, {
+      kiloUserId: params.kiloUserId,
+      sessionId,
+    }).clearForWorktree(params.kiloUserId, sessionId);
     timing.setStage('accessCacheCleanup');
-    await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      stub => stub.deleteSession(sessionId),
-      'SessionAccessCacheDO.deleteSession'
-    );
+    await clearAccessCache(sessionId);
     timing.setStage('connectionCleanup');
-    await withDORetry(
-      () => getUserConnectionDO(env, { kiloUserId: params.kiloUserId }),
-      stub => stub.clearSession(sessionId),
-      'UserConnectionDO.clearSession'
-    );
+    await getUserConnectionDO(env, { kiloUserId: params.kiloUserId }).clearSession(sessionId);
   }
   timing.setStage('sqlTransaction');
   const { deletedSessionIds, deletedSessions } = await db.transaction(async tx => {
@@ -942,6 +954,24 @@ async function deleteWorktreeContentCore(
       .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId));
     return { deletedSessionIds: sessionIds, deletedSessions };
   });
+  // The rows are committed, so publish their deletion before any best-effort cache wait: a
+  // stalled refresh RPC must not stop the caller from registering the events.
+  afterCommit(deletedSessions);
+  // The first cache pass ran before this transaction, so its tombstones can lapse while a slow
+  // delete is still uncommitted. Re-arm them for the rows just deleted, so the fence always
+  // starts after the row is gone. A cache failure here must never reject the deletion.
+  if (deletedSessions.length > 0) {
+    timing.setStage('accessCacheRearm');
+    for (const session of deletedSessions) {
+      try {
+        await clearAccessCache(session.sessionId);
+      } catch (error) {
+        console.error('Failed to re-arm the access-cache tombstone after deletion', {
+          errorClass: errorClass(error),
+        });
+      }
+    }
+  }
   return { result: { success: true, deletedSessionIds }, deletedSessions };
 }
 
@@ -949,7 +979,7 @@ function notifyDeletedSessions(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
   deletedSessions: readonly DeletedSessionRecord[],
-  executionContext: ExecutionContext | undefined
+  executionContext: SessionEventExecutionContext | undefined
 ): void {
   const deletedAt = new Date().toISOString();
   for (const session of deletedSessions) {
@@ -1009,12 +1039,13 @@ async function finalizeWorktreeDeletion(
 export async function deleteWorktreeContent(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
-  executionContext?: ExecutionContext
+  executionContext?: SessionEventExecutionContext
 ): Promise<CloudAgentWorktreeDeletionResult> {
   return deletionDiagnostic('delete_content', params, async timing => {
-    const { result, deletedSessions } = await deleteWorktreeContentCore(env, params, timing);
-    timing.setStage('notifications');
-    notifyDeletedSessions(env, params, deletedSessions, executionContext);
+    const { result } = await deleteWorktreeContentCore(env, params, timing, deletedSessions => {
+      timing.setStage('notifications');
+      notifyDeletedSessions(env, params, deletedSessions, executionContext);
+    });
     return result;
   });
 }
@@ -1022,15 +1053,16 @@ export async function deleteWorktreeContent(
 export async function completeWorktreeDeletion(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
-  executionContext?: ExecutionContext
+  executionContext?: SessionEventExecutionContext
 ): Promise<CloudAgentWorktreeDeletionResult> {
   return deletionDiagnostic('complete', params, async timing => {
-    const { result, deletedSessions } = await deleteWorktreeContentCore(env, params, timing);
-    // Publish as soon as the content transaction commits. The tombstone is a
-    // separate transaction that can fail; a lost event would leave clients
-    // believing the deleted sessions still exist.
-    timing.setStage('notifications');
-    notifyDeletedSessions(env, params, deletedSessions, executionContext);
+    const { result } = await deleteWorktreeContentCore(env, params, timing, deletedSessions => {
+      // Publish as soon as the content transaction commits, before the best-effort cache
+      // refresh. The tombstone is a separate transaction that can fail; a lost event would
+      // leave clients believing the deleted sessions still exist.
+      timing.setStage('notifications');
+      notifyDeletedSessions(env, params, deletedSessions, executionContext);
+    });
     return finalizeWorktreeDeletion(env, params, result.deletedSessionIds, timing);
   });
 }

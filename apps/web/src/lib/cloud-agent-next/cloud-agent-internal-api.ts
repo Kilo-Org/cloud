@@ -1,12 +1,20 @@
 /**
  * Authenticated internal-service HTTP calls into the Cloud Agent Worker.
  * The browser-facing tRPC client lives in `./cloud-agent-client`; these
- * `/internal/...` endpoints are only reachable with the internal API key.
+ * `/internal/...` endpoints require a service credential.
  */
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { fetchWithinBudget, readJsonWithinBudget } from '@/lib/bounded-service-fetch';
+import {
+  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
+  STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
+  STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
+} from '@kilocode/sts-contracts';
+import { cloudAgentInternalAuth } from './sender-auth';
+import { fetchWithinBudget, readJsonWithinBudget, untilAborted } from '@/lib/bounded-service-fetch';
 import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import * as z from 'zod';
 
@@ -23,10 +31,11 @@ export async function closeCloudAgentOrgStreams(
 ): Promise<void> {
   const response = await fetch(`${CLOUD_AGENT_NEXT_API_URL}/internal/streams/close`, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-internal-api-key': await readInternalApiSecret(),
-    },
+    ...(await cloudAgentInternalAuth(
+      CLOUD_AGENT_NEXT_API_URL,
+      STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
+      true
+    )),
     body: JSON.stringify({ userId, organizationId }),
     signal: AbortSignal.timeout(30_000),
   });
@@ -74,20 +83,22 @@ export async function readCloudAgentWidgetApprovalKey(
   const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
   const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
   const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
-  // The secret read spends the same budget and the caller's abort ends it too; the read itself is
-  // left to finish, so an STS revalidation it started is not cut short. Nothing is sent after either
-  // has fired.
+  // Acquiring the service credential spends the same budget as the request.
   deadline.throwIfAborted();
-  const internalApiSecret = await untilAborted(readInternalApiSecret(), deadline);
+  const auth = await untilAborted(
+    cloudAgentInternalAuth(
+      CLOUD_AGENT_NEXT_API_URL,
+      STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
+      true
+    ),
+    deadline
+  );
   deadline.throwIfAborted();
   const response = await fetchWithinBudget(
     `${CLOUD_AGENT_NEXT_API_URL}/internal/widgets/approval-key`,
     {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-internal-api-key': internalApiSecret,
-      },
+      ...auth,
       body: JSON.stringify(input),
       cache: 'no-store',
       signal: deadline,
@@ -106,21 +117,6 @@ export async function readCloudAgentWidgetApprovalKey(
     )
   );
   return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
-}
-
-/**
- * Settles with `promise`, or rejects with the signal's reason once it aborts first. The caller checks
- * that the signal has not fired yet, since an abort event never fires twice.
- */
-async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(signal.reason);
-  signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    return await Promise.race([promise, aborted.promise]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
 }
 
 export type VercelSnapshotBuildStartInput = (
@@ -145,10 +141,11 @@ export async function startVercelSnapshotBuild(
       `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-snapshot-build/start`,
       {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': await readInternalApiSecret(),
-        },
+        ...(await cloudAgentInternalAuth(
+          CLOUD_AGENT_NEXT_API_URL,
+          STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
+          true
+        )),
         body: JSON.stringify(input),
         signal: AbortSignal.timeout(30_000),
       }
@@ -172,7 +169,10 @@ export async function getVercelRuntimeIdentity(): Promise<VercelRuntimeIdentity>
   let response: Response;
   try {
     response = await fetch(`${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-runtime-identity`, {
-      headers: { 'x-internal-api-key': await readInternalApiSecret() },
+      ...(await cloudAgentInternalAuth(
+        CLOUD_AGENT_NEXT_API_URL,
+        STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ
+      )),
       cache: 'no-store',
       signal: AbortSignal.timeout(30_000),
     });
@@ -204,7 +204,10 @@ export async function getVercelComputeEnrollment(organizationId: string): Promis
     response = await fetch(
       `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-enrollment/${encodeURIComponent(organizationId)}`,
       {
-        headers: { 'x-internal-api-key': await readInternalApiSecret() },
+        ...(await cloudAgentInternalAuth(
+          CLOUD_AGENT_NEXT_API_URL,
+          STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ
+        )),
         cache: 'no-store',
         signal: AbortSignal.timeout(30_000),
       }
@@ -236,7 +239,10 @@ export async function getVercelComputeEnrollmentForUser(userId: string): Promise
     response = await fetch(
       `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-enrollment/user/${encodeURIComponent(userId)}`,
       {
-        headers: { 'x-internal-api-key': await readInternalApiSecret() },
+        ...(await cloudAgentInternalAuth(
+          CLOUD_AGENT_NEXT_API_URL,
+          STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ
+        )),
         cache: 'no-store',
         signal: AbortSignal.timeout(30_000),
       }
@@ -276,10 +282,11 @@ export async function cleanupVercelSnapshotBuild(
       `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-snapshot-build/cleanup`,
       {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': await readInternalApiSecret(),
-        },
+        ...(await cloudAgentInternalAuth(
+          CLOUD_AGENT_NEXT_API_URL,
+          STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
+          true
+        )),
         body: JSON.stringify(input),
         signal: AbortSignal.timeout(30_000),
       }

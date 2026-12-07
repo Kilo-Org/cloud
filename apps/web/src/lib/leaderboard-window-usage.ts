@@ -1,15 +1,18 @@
 import { sql } from 'drizzle-orm';
 
+const WINDOW_START_DAY = sql`((now() at time zone 'UTC')::date - 30)`;
+const TODAY = sql`(now() at time zone 'UTC')::date`;
+
 /**
- * Per-day usage of the complete UTC days in the leaderboard window, the seven
- * days before today, summed from `usage_hourly` by provider, models, mode and
+ * Per-day usage of the complete UTC days in the leaderboard window, the 30
+ * days before today, summed from `usage_daily` by provider, models, mode and
  * BYOK with `usage_date`. The dimension ids are summed first and only the
  * grouped rows are joined to the lookup tables, so the join runs once per
- * group, not once per hourly row. Readers filter these day rows, so a per-row
+ * group, not once per daily row. Readers filter these day rows, so a per-row
  * filter such as `output_tokens > 0` drops a whole day of a dimension, never
- * single hours. A day is complete once all 24 of its hours are recorded in
- * `usage_hourly_hours`, so a day with a missing hour is left out rather than
- * shown short.
+ * part of one. A day is complete once it is recorded in `usage_daily_days`,
+ * which the daily rollup does only once all 24 of its hours are built, so a
+ * day that is not built yet is left out rather than shown short.
  */
 export const LEADERBOARD_WINDOW_USAGE_SQL = sql`(
   select
@@ -28,31 +31,27 @@ export const LEADERBOARD_WINDOW_USAGE_SQL = sql`(
       , daily.error_count
   from (
     select
-        (hourly.hour at time zone 'UTC')::date as usage_date
-        , hourly.provider_id
-        , hourly.requested_model_id
-        , hourly.model_id
-        , hourly.inference_provider_id
-        , hourly.mode_id
-        , hourly.is_user_byok
-        , sum(hourly.input_tokens) as input_tokens
-        , sum(hourly.output_tokens) as output_tokens
-        , sum(hourly.cache_hit_tokens) as cache_hit_tokens
-        , sum(hourly.cost_microdollars) as cost_microdollars
-        , sum(hourly.request_count) as request_count
-        , sum(hourly.error_count) as error_count
-    from usage_hourly as hourly
+        day_usage.day as usage_date
+        , day_usage.provider_id
+        , day_usage.requested_model_id
+        , day_usage.model_id
+        , day_usage.inference_provider_id
+        , day_usage.mode_id
+        , day_usage.is_user_byok
+        , sum(day_usage.input_tokens) as input_tokens
+        , sum(day_usage.output_tokens) as output_tokens
+        , sum(day_usage.cache_hit_tokens) as cache_hit_tokens
+        , sum(day_usage.cost_microdollars) as cost_microdollars
+        , sum(day_usage.request_count) as request_count
+        , sum(day_usage.error_count) as error_count
+    from usage_daily as day_usage
     where
-        hourly.hour >= ((now() at time zone 'UTC')::date - 7)::timestamp at time zone 'UTC'
-        and hourly.hour < ((now() at time zone 'UTC')::date)::timestamp at time zone 'UTC'
-        and (hourly.hour at time zone 'UTC')::date in (
-            select (hours.hour at time zone 'UTC')::date
-            from usage_hourly_hours as hours
-            where
-                hours.hour >= ((now() at time zone 'UTC')::date - 7)::timestamp at time zone 'UTC'
-                and hours.hour < ((now() at time zone 'UTC')::date)::timestamp at time zone 'UTC'
-            group by 1
-            having count(*) = 24
+        day_usage.day >= ${WINDOW_START_DAY}
+        and day_usage.day < ${TODAY}
+        and day_usage.day in (
+            select days.day
+            from usage_daily_days as days
+            where days.day >= ${WINDOW_START_DAY} and days.day < ${TODAY}
         )
     group by 1, 2, 3, 4, 5, 6, 7
   ) as daily

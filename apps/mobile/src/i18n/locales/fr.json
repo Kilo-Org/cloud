@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "Bienvenue",
-    "retrySignIn": "Réessayer la connexion",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Votre connexion se poursuit.",
-    "signInCode": "Votre code de connexion :",
-    "signInCodeAccessibility": "Code de connexion : {{code}}",
     "openSignInPageInBrowser": "Ouvrir la page de connexion dans le navigateur",
-    "copySignInLink": "Copier le lien de connexion",
-    "cancelSignIn": "Annuler la connexion",
-    "startingSignIn": "Connexion en cours…",
     "organizationUsesSso": "Votre organisation utilise l'authentification unique.",
     "continueWithSso": "Continuer avec l'authentification unique",
     "useDifferentEmail": "Utiliser une autre adresse e-mail",
@@ -265,7 +258,6 @@
     "accessDenied": "Accès refusé.",
     "codeSent": "Code envoyé",
     "signInCodeField": "Code de connexion",
-    "accountCreated": "Compte créé. Bienvenue sur Kilo.",
     "pleaseEnterEmail": "Saisissez votre adresse e-mail.",
     "or": "ou"
   },
@@ -1394,7 +1386,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installez l'application GitHub de Kilo pour synchroniser automatiquement les alertes Dependabot et gérer les signalements de sécurité dans tous vos dépôts.",
-      "connectOwnerOnly": "Demandez à un propriétaire ou à un administrateur de l'organisation de connecter {{platform}}.",
       "connectTitle": "Connecter GitHub pour commencer",
       "couldNotLoad": "Impossible de charger l'agent de sécurité",
       "installApp": "Installer l'application GitHub",
@@ -3970,12 +3961,8 @@
     "admissionRequired": "Impossible de vérifier votre appareil. Utilisez « $t(login.moreSignInOptions) » pour vous connecter sur un autre appareil ou depuis un navigateur.",
     "default": "Une erreur s'est produite. Réessayez.",
     "retryableAdmission": "Impossible de vérifier cet appareil. Réessayez.",
-    "startSignInFailed": "Impossible de lancer la connexion. Réessayez.",
     "couldNotOpenBrowser": "Impossible d'ouvrir le navigateur. Veuillez réessayer.",
     "signInTimedOut": "Le délai de connexion a expiré. Réessayez.",
-    "networkError": "Erreur réseau. Veuillez réessayer.",
-    "accessDeniedByUser": "L'utilisateur a refusé l'accès",
-    "codeExpired": "Le code a expiré",
     "tooManySignInAttempts": "Trop de tentatives de connexion. Veuillez patienter et réessayer."
   },
   "models": {
@@ -5267,7 +5254,6 @@
     "inputDescription": "Analyse chaque entrée avec Enkrypt AI, y compris les résultats d'outils. Lorsque Enkrypt est indisponible, les requêtes sont envoyées sans analyse plutôt que rejetées.",
     "outputTitle": "Garde-fous de sortie",
     "outputDescription": "Analyse les réponses avec Enkrypt AI avant qu'elles ne parviennent aux membres. Désactivé tant que vous ne l'activez pas.",
-    "outputUnavailable": "Kilo n'a pas activé l'analyse des sorties pour cette organisation, donc les réponses ne sont pas vérifiées et il n'y a rien à configurer ici. Contactez {{supportEmail}} pour en faire la demande.",
     "detectorsHint": "Bloquer rejette une requête signalée. Journaliser uniquement l'enregistre sans retarder la requête.",
     "detectorsHintOutput": "Bloquer fait échouer une réponse signalée. Journaliser uniquement l'enregistre sans retarder la réponse.",
     "choiceLog": "Journaliser uniquement",

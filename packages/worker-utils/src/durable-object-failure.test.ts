@@ -100,7 +100,7 @@ describe('isNetworkConnectionLost', () => {
 });
 
 describe('isDurableObjectRetryDeadline', () => {
-  it('recognizes the retry scope deadline', () => {
+  it('recognizes the call scope deadline', () => {
     expect(
       isDurableObjectRetryDeadline(
         new DOMException('Durable Object retry deadline exceeded', 'TimeoutError')

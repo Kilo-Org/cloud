@@ -1,4 +1,6 @@
 import {
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
   githubBrokerRejectionProvenanceSchema,
   type GitHubBrokerRejectionProvenance,
 } from '@kilocode/worker-utils/github-authorization';
@@ -74,6 +76,8 @@ const GITHUB_AUTHORIZATION_REASONS = [
   'repository_not_installed',
   'integration_mismatch',
   'invalid_org_id',
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
 ] as const;
 
 /** The client extras already declared on the resolve/issue results. */
@@ -150,7 +154,12 @@ export const GRANT_FAILURE_REASONS = [
 ] as const;
 export type GrantFailureReason = (typeof GRANT_FAILURE_REASONS)[number];
 
-export const GRANT_PROVIDERS = ['cloudflare', 'vercel', 'cloudflare-containers', 'aws'] as const;
+export const GRANT_PROVIDERS = [
+  'cloudflare',
+  'vercel',
+  'cloudflare-containers',
+  'aws-ec2',
+] as const;
 export type GrantProvider = (typeof GRANT_PROVIDERS)[number];
 export const GRANT_CONTAINMENT = ['enabled', 'disabled'] as const;
 export type GrantContainment = (typeof GRANT_CONTAINMENT)[number];

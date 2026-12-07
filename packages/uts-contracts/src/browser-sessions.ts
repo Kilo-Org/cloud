@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
+import { TicketResponseSchema } from './signin';
 
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
@@ -28,12 +29,32 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * `access_denied`. The token's `sub` is always the session's subject.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
+/**
+ * `POST <issuer>/account/browser-sessions/tickets`: one 60-second single-use ticket for the one
+ * purpose and audience the scope's mapping fixes (contract C3).
+ */
+export const UTS_BROWSER_SESSION_TICKET_PATH = '/account/browser-sessions/tickets';
+/** `tickets` (200): the ticket and the purpose and audience it opens. */
+export const BrowserSessionTicketSchema = TicketResponseSchema;
+export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
+
+export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
+
+/** An effective membership in the organization named by the form's `org` field. */
+export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
+export const BrowserInheritedMembershipSchema = z.strictObject({
+  source: z.literal('inherited'),
+  role: z.enum(['owner', 'admin']),
+});
+export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 
 export const UTS_BROWSER_RECOVERY_REQUEST_PARAM = 'recovery_request';
 export const UTS_BROWSER_RECOVERY_GRANT_TYPE = 'urn:kilo:oauth:grant-type:web-recovery';
+export const UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE =
+  'urn:kilo:oauth:grant-type:web-code-inspection';
 export const KILO_WEB_RECOVERY_REQUEST_TYP = 'kilo-web-recovery+jwt';
 
 export const BrowserRecoveryBindingSchema = z.strictObject({
@@ -59,24 +80,25 @@ export const KILO_WEB_CLIENT_MAX_KEYS = 2;
 /** A client assertion lives at most this long (`exp - iat`). */
 export const KILO_WEB_ASSERTION_MAX_LIFETIME_SECONDS = 300;
 
-/** The `typ` header of the legacy bridge's subject token. */
-export const KILO_LEGACY_SESSION_TOKEN_TYP = 'kilo-legacy-session+jwt';
-/** The legacy bridge's subject token lives at most this long (`exp - iat`). */
-export const KILO_LEGACY_SESSION_MAX_LIFETIME_SECONDS = 60;
-/**
- * A legacy bridge key id: the prefix and the RFC 7638 SHA-256 thumbprint of the public key. The
- * bridge's subject token is signed under a key of its own (`KILO_WEB_BRIDGE_JWKS`), never under a
- * client assertion key, so the key that authenticates the BFF on every call cannot also vouch for
- * a legacy session of any user, and removing the bridge key turns the bridge off.
- */
-export const KILO_BRIDGE_KID_PREFIX = 'kilo-bridge-';
-/** RFC 8693 section 3: the `subject_token_type` of the legacy bridge (a JWT). */
-export const UTS_JWT_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:jwt';
-/** RFC 8693 section 3: the `issued_token_type` of the legacy bridge (an access token). */
-export const UTS_ACCESS_TOKEN_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
-
-/** The sign-in method of a session the legacy bridge created; never a fresh sign-in. */
+/** The sign-in method of a session the removed legacy bridge created; never a fresh sign-in. */
 export const LEGACY_SESSION_AMR = 'legacy_session';
+
+const INTERACTIVE_BROWSER_AMR = {
+  oauth: true,
+  sso: true,
+  email_link: true,
+  email_code: true,
+  passkey: true,
+  access_code: true,
+};
+
+export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined): boolean {
+  return (
+    amr !== undefined &&
+    !amr.includes(LEGACY_SESSION_AMR) &&
+    amr.some(method => Object.hasOwn(INTERACTIVE_BROWSER_AMR, method))
+  );
+}
 
 const Base64urlKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
@@ -89,29 +111,10 @@ export const KiloWebPublicJwkSchema = z.strictObject({
   kid: z.string().regex(/^kilo-web-[A-Za-z0-9_-]{43}$/),
   x: Base64urlKey,
 });
-export type KiloWebPublicJwk = z.infer<typeof KiloWebPublicJwkSchema>;
 
 /** The value of the UTS var `KILO_WEB_CLIENT_JWKS`: one or two public keys, distinct kids. */
 export const KiloWebClientJwksSchema = z
   .strictObject({ keys: z.array(KiloWebPublicJwkSchema).min(1).max(KILO_WEB_CLIENT_MAX_KEYS) })
-  .refine(
-    jwks => new Set(jwks.keys.map(key => key.kid)).size === jwks.keys.length,
-    'each kid appears once'
-  );
-export type KiloWebClientJwks = z.infer<typeof KiloWebClientJwksSchema>;
-
-/** The value of the UTS var `KILO_WEB_BRIDGE_JWKS`: one or two bridge public keys, distinct kids. */
-export const KiloBridgeJwksSchema = z
-  .strictObject({
-    keys: z
-      .array(
-        KiloWebPublicJwkSchema.extend({
-          kid: z.string().regex(/^kilo-bridge-[A-Za-z0-9_-]{43}$/),
-        })
-      )
-      .min(1)
-      .max(KILO_WEB_CLIENT_MAX_KEYS),
-  })
   .refine(
     jwks => new Set(jwks.keys.map(key => key.kid)).size === jwks.keys.length,
     'each kid appears once'
@@ -124,11 +127,11 @@ const EpochSeconds = z.number().int().positive();
 const LowercaseUuid = z.uuid().regex(/^[0-9a-f-]{36}$/);
 
 /**
- * The session fields of a code exchange, a legacy bridge exchange and a `read`. `subject` is the
- * account id and every access token's `sub`. `auth_time` is the last sign-in or step-up;
- * `issued_at` is when the current handle was issued (a sign-in, a step-up or a bridge) and never
- * moves on `read` or `token`. `sso_connection` and `sso_organization` are the WorkOS ids of a
- * verified SSO profile, present only when `amr` includes `sso`.
+ * The session fields of a code exchange and a `read`. `subject` is the account id and every access
+ * token's `sub`. `auth_time` is the last sign-in or step-up; `issued_at` is when the current
+ * handle was issued (a sign-in or a step-up) and never moves on `read` or `token`.
+ * `sso_connection` and `sso_organization` are the WorkOS ids of a verified SSO profile, present
+ * only when `amr` includes `sso`.
  */
 const SessionShape = {
   session_id: LowercaseUuid,
@@ -169,22 +172,6 @@ export const BrowserSessionGrantSchema = z
     ...SessionShape,
   })
   .refine(ssoOnlyWithSso, SSO_RULE);
-export type BrowserSessionGrant = z.infer<typeof BrowserSessionGrantSchema>;
-
-/** The legacy bridge's answer (RFC 8693 section 2.2.1): the grant plus `issued_token_type`. */
-export const LegacyBridgeGrantSchema = z
-  .strictObject({
-    access_token: z.string().min(1),
-    issued_token_type: z.literal(UTS_ACCESS_TOKEN_TOKEN_TYPE),
-    token_type: z.literal('Bearer'),
-    expires_in: z.number().int().positive(),
-    scope: UtsScopeSchema,
-    issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
-    session_handle: SessionHandleSchema,
-    ...SessionShape,
-  })
-  .refine(ssoOnlyWithSso, SSO_RULE);
-export type LegacyBridgeGrant = z.infer<typeof LegacyBridgeGrantSchema>;
 
 /** `read` (200): only a live session; any other handle answers 401 `invalid_session`. */
 export const BrowserSessionReadSchema = z
@@ -192,14 +179,14 @@ export const BrowserSessionReadSchema = z
   .refine(ssoOnlyWithSso, SSO_RULE);
 export type BrowserSessionRead = z.infer<typeof BrowserSessionReadSchema>;
 
-/** `token` (200): one access token for one scope, no refresh members. */
+/** `token` (200) when `include_session_deadline=true`: the effective deadline is in Unix seconds. */
 export const BrowserSessionTokenSchema = z.strictObject({
   access_token: z.string().min(1),
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive(),
+  session_deadline: EpochSeconds,
   scope: UtsScopeSchema,
 });
-export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;
 
 /**
  * `end` (200): `session_id` only on the call that ended the session; a repeat, or the stored handle
@@ -211,15 +198,12 @@ export const BrowserSessionEndSchema = z.strictObject({
   status: z.literal('ended'),
   session_id: LowercaseUuid.optional(),
 });
-export type BrowserSessionEnd = z.infer<typeof BrowserSessionEndSchema>;
 
 /** `end-all` (200): how many browser sessions this call ended; 0 for a repeat or a dead handle. */
 export const BrowserSessionEndAllSchema = z.strictObject({
   status: z.literal('ended'),
   ended: z.number().int().nonnegative(),
 });
-export type BrowserSessionEndAll = z.infer<typeof BrowserSessionEndAllSchema>;
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */
 export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') });
-export type DeviceRevoke = z.infer<typeof DeviceRevokeSchema>;

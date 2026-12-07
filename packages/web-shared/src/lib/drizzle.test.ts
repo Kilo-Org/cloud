@@ -10,8 +10,10 @@ import {
   selectReplicaUrls,
   shouldExitOnPoolError,
   sql,
+  type CleanupVacuumAttempt,
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { PoolClient } from 'pg';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -19,6 +21,19 @@ import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
+
+/** Ends a pinned reader, destroying the client when the rollback itself fails. */
+async function endPinnedReader(reader: PoolClient, ended: boolean): Promise<'ended' | 'destroyed'> {
+  if (ended) return 'ended';
+  try {
+    await reader.query('ROLLBACK');
+    return 'ended';
+  } catch (error) {
+    // Never return an open or aborted transaction to the pool.
+    reader.release(error as Error);
+    return 'destroyed';
+  }
+}
 
 describe('drizzle', () => {
   describe('pool', () => {
@@ -256,7 +271,9 @@ describe('drizzle', () => {
     function stsEnv(overrides: Record<string, string> = {}): void {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        SECRETS_SOURCE: 'sts',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
         NEXT_PHASE: '',
         VERCEL_REGION: 'fra1',
         USE_PRODUCTION_DB: 'false',
@@ -298,7 +315,7 @@ describe('drizzle', () => {
       const testDatabaseUrl = process.env.POSTGRES_URL;
       stsEnv({ POSTGRES_URL: testDatabaseUrl ?? '' });
       // A read enrolling none of the database names (the original allowlist): `fromSts` is
-      // false for them, so the selector alone must not take the pools off the environment.
+      // false for them, so the installed read must not take the pools off the environment.
       const read = jest.fn(async (_name: string, envValue: string) => envValue);
       const fake: ServerSecretRead = Object.assign(read, { fromSts: () => false });
       installServerSecretRead(fake);
@@ -499,12 +516,17 @@ describe('drizzle', () => {
   });
 
   describe('cleanupDbForTest', () => {
+    // `cleanupDbForTest` restores migration-seeded runtime controls to their seeded value
+    // rather than leaving them empty, so the emptiness invariant skips those relations.
+    const SEEDED_CONFIG_RELATIONS = ['legacy_device_auth_issuance'];
+
     async function publicRelations() {
       const { rows } = await db.execute<{ name: string }>(sql`
         SELECT format('%I', c.relname) AS name
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
         ORDER BY c.relname
       `);
       return rows.map(row => row.name);
@@ -533,6 +555,34 @@ describe('drizzle', () => {
         WHERE n.nspname = 'public' AND pg_sequence_last_value(s.seqrelid) IS NOT NULL
       `);
       return rows.map(row => row.name);
+    }
+
+    /** Every application heap that still has pages. */
+    async function zeroPageHeaps() {
+      const { rows } = await db.execute<{ name: string }>(sql`
+        SELECT c.relname AS name
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relkind = 'r'
+          AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
+          AND pg_relation_size(c.oid) > 0
+      `);
+      return rows;
+    }
+
+    /** Physical pages of a partitioned table's leaves, which hold every row it stores. */
+    async function leafPages(root: string) {
+      const { rows } = await db.execute<{ bytes: string }>(sql`
+        SELECT coalesce(sum(pg_relation_size(c.oid)), 0)::bigint AS bytes
+        FROM pg_class parent
+        JOIN pg_namespace n ON n.oid = parent.relnamespace
+        JOIN pg_inherits inherited ON inherited.inhparent = parent.oid
+        JOIN pg_class c ON c.oid = inherited.inhrelid
+        WHERE n.nspname = 'public' AND parent.relname = ${root}
+      `);
+      return Number(rows[0].bytes);
     }
 
     beforeEach(cleanupDbForTest);
@@ -647,16 +697,84 @@ describe('drizzle', () => {
 
       await cleanupDbForTest();
 
-      const { rows } = await db.execute<{ name: string }>(sql`
-        SELECT c.relname AS name
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND c.relkind = 'r'
-          AND c.relname <> 'migrations'
-          AND pg_relation_size(c.oid) > 0
-      `);
-      expect(rows).toEqual([]);
+      expect(await zeroPageHeaps()).toEqual([]);
+    });
+
+    it('retries VACUUM until a concurrent reader releases its snapshot', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      let destroyed = false;
+      try {
+        // A snapshot older than the DELETE keeps every deleted page until it ends, so the first
+        // VACUUM cannot truncate. The horizon is database-wide: reading any table takes one.
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        try {
+          await reader.query('SELECT count(*) FROM web_uts_authority.uts_web_authority_outbox');
+
+          const owner = await insertTestUser();
+          await createTestOrganization('Cleanup reader pin', owner.id, 0);
+          // A partitioned table stores its rows only in its leaves, so the page check must follow
+          // pg_inherits instead of trusting the root's own size.
+          await db.insert(exa_usage_log).values({
+            kilo_user_id: owner.id,
+            path: '/search',
+            cost_microdollars: 1,
+          });
+          expect(await leafPages('exa_usage_log')).toBeGreaterThan(0);
+
+          const attempts: CleanupVacuumAttempt[] = [];
+          await cleanupDbForTest({
+            async onVacuumAttempt(attempt) {
+              attempts.push(attempt);
+              // Release the snapshot after the first pass finished without truncating, so the
+              // retry can truncate. Without the retry this test never reaches zero pages.
+              if (!ended) {
+                await reader.query('COMMIT');
+                ended = true;
+              }
+            },
+          });
+
+          expect(attempts.length).toBeGreaterThan(1);
+          expect(attempts[0].untruncated).toContain('public.exa_usage_log');
+          expect(await zeroPageHeaps()).toEqual([]);
+        } finally {
+          // End the pinned transaction however the fixtures or the cleanup failed.
+          destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        }
+      } finally {
+        if (!destroyed) reader.release();
+      }
+    });
+
+    it('ends the pinned reader when the cleanup fails', async () => {
+      const reader = await pool.connect();
+      let ended = false;
+      let destroyed = false;
+      try {
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await insertTestUser();
+        await expect(
+          cleanupDbForTest({
+            async onVacuumAttempt() {
+              throw new Error('cleanup fixture failure');
+            },
+          })
+        ).rejects.toThrow('cleanup fixture failure');
+        // End the transaction through the shared helper, then assert the pool state it leaves.
+        destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        ended = true;
+        // The backend must be idle, never idle in transaction, so no open transaction returns to
+        // the pool even though the cleanup threw.
+        const { rows } = await db.execute<{ open: number }>(sql`
+          SELECT count(*)::int AS open FROM pg_stat_activity
+          WHERE datname = current_database() AND state LIKE 'idle in transaction%'
+        `);
+        expect(rows[0].open).toBe(0);
+      } finally {
+        if (!ended) destroyed = (await endPinnedReader(reader, ended)) === 'destroyed';
+        if (!destroyed) reader.release();
+      }
     });
   });
 });

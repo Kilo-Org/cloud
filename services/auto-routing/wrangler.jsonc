@@ -33,37 +33,19 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // `INTERNAL_CREDENTIAL_ACCEPT` is unset here, which means `legacy-only`: `/admin/*` and
-  // `POST /decide` accept only `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before
-  // (src/auth.ts). Accepting STS service tokens needs the `auto-routing` scopes granted in STS
-  // policy (they are registered in @kilocode/sts-contracts), then a separate change that sets it
-  // (`legacy-and-sts`, later `sts-only`) and `STS_ENVIRONMENT` `production`. Rollback is a
-  // redeploy with it unset or `legacy-only`.
   "vars": {
+    "WORKER_ENV": "production",
+    "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the classifier's usage writes to
-    // `/api/internal/usage/record` send `INTERNAL_API_SECRET_PROD` as `x-internal-api-key`.
-    // `"sts"` sends a `web:usage.classifier.record` STS service token over the `STS` binding
-    // instead; set it only once the Worker has that binding, STS grants the scope and the route
-    // accepts STS. Removing it is the rollback.
-    // `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` (decision D59) is unset, so the routing-table reads
-    // over `BENCHMARK_SERVICE` (src/benchmark-origin.ts) send `INTERNAL_API_SECRET` as the bearer.
-    // `"sts"` sends only an `auto-routing-benchmark:routing-tables.read` STS service token over
-    // the `STS` binding instead; set it only once STS grants that scope to `auto-routing` and the
-    // benchmark Worker's ADMIN_CREDENTIAL_ACCEPT admits STS. Removing it is the rollback.
-    // Client eval and gateway policy each keep their legacy bearer until their receiver admits STS.
-    // Set BENCHMARK_CLIENT_EVAL_SENDER_AUTH or AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH to "sts"
-    // independently; unset its switch to restore the legacy sender.
+    // Production pins STS on these edges (a production `STS_ENVIRONMENT`): the benchmark Worker
+    // admits only `auto-routing-benchmark:*` tokens, and web `/api/internal/usage/record` admits
+    // only `web:usage.classifier.record`. `WEB_INTERNAL_AUTH` therefore governs local
+    // development only and is declared in dev/local/auth/worker.ts.
+    "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
-    // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means
-    // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
-    // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
-    "SECRETS_SOURCE": "sts",
-    // Keep serving from STS without reading the rollback bindings in the background.
-    "SECRETS_COMPARE_ENABLED": "false",
-    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    // Every runtime secret read goes through the `STS` binding, in production and under
+    // `pnpm dev` (whose local renderer binds a local STS).
   },
   "durable_objects": {
     "bindings": [
@@ -95,9 +77,18 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its five secrets. The Secrets Store bindings remain for rollback.
+  // auto-routing.yaml grants its four secrets. A shared-key rollback must restore the revoked
+  // INTERNAL_API_SECRET grant first.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },
+    // The custom-router UTS gate verifies a user bearer against the revocation feed this binding
+    // reads (`auto-routing`, admitted in services/uts-feed/src/reader.ts).
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "auto-routing" },
+    },
     {
       "binding": "STS",
       "service": "sts",
@@ -110,34 +101,6 @@
     {
       "binding": "AUTO_ROUTING_CONFIG",
       "id": "4316b8db31e347e19cfadad1b6386ad5",
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "OPENROUTER_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "OPENROUTER_API_KEY",
-    },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      // Shared with the gateway, which verifies decision IDs (ADR 0005).
-      "binding": "AUTO_ROUTING_DECISION_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "AUTO_ROUTING_DECISION_SECRET_PROD",
     },
   ],
 }

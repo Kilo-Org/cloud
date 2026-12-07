@@ -1,8 +1,10 @@
 import { describe, test, expect, afterEach, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
   organizations,
+  organization_sso_domains,
   external_side_effect_outbox,
   organization_audit_logs,
   organization_invitations,
@@ -635,6 +637,36 @@ describe('Organizations', () => {
   });
 
   describe('addSsoUserToOrganization', () => {
+    test('an SSO re-login with an existing membership does not wait for readiness', async () => {
+      const member = await insertTestUser();
+      const organization = await createOrganization('SSO Org', member.id);
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+      });
+      const renewalId = randomUUID();
+      try {
+        await db.execute(sql`
+          INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+          VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
+        `);
+        await expect(addSsoUserToOrganization(organization.id, member.id)).resolves.toBe(false);
+        const { rows } = await db.execute<{ live: boolean }>(sql`
+          SELECT held_until > clock_timestamp() AS live
+          FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
+        `);
+        expect(rows).toEqual([{ live: true }]);
+        expect(await isOrganizationMember(db, organization.id, member.id)).toBe(true);
+      } finally {
+        flags.restore();
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${renewalId}::uuid
+        `);
+      }
+    }, 15_000);
+
     test('disables the personal account for a brand-new user provisioned via SSO', async () => {
       const owner = await insertTestUser();
       const member = await insertTestUser();
@@ -665,10 +697,10 @@ describe('Organizations', () => {
       async (accountKind, role) => {
         const owner = await insertTestUser();
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const email = `jit-invite-${accountKind}-${role}@example.com`;
         const invitation = await inviteUserToOrganization(organization.id, owner.id, email, role);
         const member = await insertTestUser({
@@ -719,10 +751,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'independent-jit@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -758,10 +790,10 @@ describe('Organizations', () => {
           google_user_email: `jit-invite-${status}@example.com`,
         });
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -801,10 +833,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-revoked-after@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -836,10 +868,10 @@ describe('Organizations', () => {
         google_user_email: 'jit-invite-invalid@example.com',
       });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -868,10 +900,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-alias+tag@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -905,10 +937,10 @@ describe('Organizations', () => {
         normalized_email: 'jit-stale-old@example.com',
       });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -945,10 +977,10 @@ describe('Organizations', () => {
         const member = await insertTestUser({ google_user_email: `jit-scope-${kind}@example.com` });
         const organization = await createOrganization('SSO Org', owner.id);
         const otherOrganization = await createOrganization('Other Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           kind === 'other-org' ? otherOrganization.id : organization.id,
           owner.id,
@@ -988,10 +1020,10 @@ describe('Organizations', () => {
         const owner = await insertTestUser();
         const member = await insertTestUser({ google_user_email: `jit-race-${order}@example.com` });
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -1086,10 +1118,10 @@ describe('Organizations', () => {
       const invitee = await insertTestUser({ google_user_email: 'child-sso-invite@example.com' });
       const parent = await createOrganization('Parent Org', owner.id);
       const child = await createOrganization('Child Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, parent.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: parent.id,
+        domain: 'example.com',
+      });
       await addUserToOrganization(parent.id, invitee.id, 'member');
       await db
         .update(organizations)
@@ -1743,10 +1775,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'member@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
 
       const invitation = await inviteUserToOrganization(
         organization.id,
@@ -1779,14 +1811,35 @@ describe('Organizations', () => {
       expect(await isOrganizationMember(db, organization.id, invitee.id)).toBe(true);
     });
 
+    test('requires direct SSO authentication for an invitation on a second claimed domain', async () => {
+      const owner = await insertTestUser();
+      const invitee = await insertTestUser({
+        google_user_email: 'second-domain-member@second-multi.example.com',
+      });
+      const organization = await createOrganization('Multi Domain SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values([
+        { organization_id: organization.id, domain: 'first-multi.example.com' },
+        { organization_id: organization.id, domain: 'second-multi.example.com' },
+      ]);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        invitee.google_user_email,
+        'member'
+      );
+      expect(invitation.authentication_requirement).toBe('workos');
+      expect(invitation.sso_source_organization_id).toBe(organization.id);
+    });
+
     test('a fresh direct SSO invitation restores a removed member', async () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'removed@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       await db.insert(organization_membership_removals).values({
         organization_id: organization.id,
         kilo_user_id: invitee.id,
@@ -1839,10 +1892,10 @@ describe('Organizations', () => {
         invitee.google_user_email,
         'member'
       );
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       try {
         await db.insert(external_side_effect_outbox).values({
           invitation_id: invitation.id,
@@ -1903,10 +1956,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'policy@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -1914,9 +1967,8 @@ describe('Organizations', () => {
         'member'
       );
       await db
-        .update(organizations)
-        .set({ sso_domain: null })
-        .where(eq(organizations.id, organization.id));
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organization.id));
       const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
         provider: 'workos',
         ssoSourceOrganizationId: organization.id,
@@ -1929,10 +1981,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'stale@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -1977,10 +2029,10 @@ describe('Organizations', () => {
           google_user_email: `stale-outbox-${createdOffsetMs}@example.com`,
         });
         const organization = await createOrganization('Direct SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -2076,10 +2128,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'rollback-outbox@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -2143,10 +2195,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'fresh-outbox@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const [removal] = await db
         .insert(organization_membership_removals)
         .values({

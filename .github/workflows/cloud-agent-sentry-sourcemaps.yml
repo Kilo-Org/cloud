@@ -4,15 +4,14 @@ name: Upload Cloud Agent Sentry source maps
 # deploy job validates and stages the maps and upload arguments without using
 # a Sentry token. This job reads the token from STS, checks the
 # hand-off archive, and runs only a sentry-cli binary verified against the
-# workflow's lockfile. Policies: ci-cloud-agent-sentry (production)
-# and ci-cloud-agent-sentry-staging (staging), D53/M112. Keep deploy-workers.yml
-# its only caller: any workflow on main that calls this file in one of those
-# environments receives the token.
+# workflow's lockfile. Policy: ci-cloud-agent-sentry (production), D53/M112.
+# Keep deploy-workers.yml its only caller: any workflow on main that calls this
+# file in that environment receives the token.
 on:
   workflow_call:
     inputs:
       target_environment:
-        description: 'GitHub environment of the deploy: production or staging'
+        description: 'GitHub environment of the deploy: production'
         required: true
         type: string
       source_sha:
@@ -28,7 +27,7 @@ jobs:
   upload:
     if: >-
       github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
-      (inputs.target_environment == 'production' || inputs.target_environment == 'staging')
+      inputs.target_environment == 'production'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     # Best-effort, like the upload step it replaces: a failed upload never fails
@@ -86,7 +85,7 @@ jobs:
         if: steps.handoff.outputs.artifact_id != ''
         uses: ./.github/actions/sts-bundle
         with:
-          workload: ${{ inputs.target_environment == 'production' && 'ci-cloud-agent-sentry' || format('ci-cloud-agent-sentry-{0}', inputs.target_environment) }}
+          workload: ci-cloud-agent-sentry
           secrets: SENTRY_AUTH_TOKEN
 
       # Upload only this run attempt's maps. The archive contains no executable

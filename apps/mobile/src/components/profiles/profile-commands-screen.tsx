@@ -260,15 +260,13 @@ export function ProfileCommandsScreen({
         <SetupCommandField
           command={command}
           label={commandLabel}
+          multiline
           accessibilityHint={rowHint}
           readOnly={!canManage}
           onChangeText={value => {
             setCommands(current => replaceCommand(current, index, value));
           }}
           onEndEditing={() => {
-            commit(index);
-          }}
-          onSubmitEditing={() => {
             commit(index);
           }}
         />

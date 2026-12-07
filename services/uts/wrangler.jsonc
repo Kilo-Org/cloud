@@ -42,37 +42,66 @@
     // WebAuthn related origin that the app host lists (design 5.14).
     "WEBAUTHN_RP_ID": "app.kilo.ai",
     "WEBAUTHN_ORIGINS": "https://uts.kiloapps.io",
-    // The identity-store login rotation (src/rotation/config.ts) ships off; turning it on here
-    // belongs to the later rotation phase, after STS delivers UTS_HYPERDRIVE_SWITCH_TOKEN, the login
-    // seeds sit in /db-switch/uts and the origins are pinned (README, "Login rotation").
+    // The released Android app's signing certificates, as `android:apk-key-hash:` origins derived
+    // from public/.well-known/assetlinks.json. Only the native passkey sign-in accepts them.
+    "WEBAUTHN_ANDROID_ORIGINS": "android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs",
+    // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
     "LOGIN_ROTATION": "off",
-    // The authority gate of the single-account canary: until it is on, the import and authority
-    // routes answer 503 (src/subjects/routes.ts). The import stays pinned to the separate
-    // production UTS_ACCOUNT_IMPORT_CANARY_ID pin, unset here, so this admits at most that one
-    // account (README, "Single-account canary"). Staging sets no mode.
-    "UTS_AUTHORITY_SYNC_MODE": "on",
-    // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
-    // values sit in production's /workloads/uts bundle, the only source of runtime secrets; a
-    // rollback removes a provider's client id (README, "Production sign-in providers").
+    // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
+    // account and organization. The benchmark Worker gets the four destination scopes its split
+    // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own
+    // organization's model catalog, the two operations the Watch receivers admit. Removing the
+    // Watch entry stops new Watch tokens only. Every per-job CI bot (GATEWAY_CI_BOTS) runs as its
+    // own `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone;
+    // the bench workloads keep the full hour their sandbox build needs.
+    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"bouncer-watch\",\"account\":\"bot-internal-bouncer-watch\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:bouncer-watch-catalog.read\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-docs-sync\",\"account\":\"bot-internal-ci-kilocode-docs-sync\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-v2-port-tracker\",\"account\":\"bot-internal-ci-kilocode-v2-port-tracker\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-landing-review-bot\",\"account\":\"bot-internal-ci-kilocode-landing-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-publish-version\",\"account\":\"bot-internal-ci-kilocode-publish-version\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilo-bench-eval\",\"account\":\"bot-internal-ci-kilo-bench-eval\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-deepswe\",\"account\":\"bot-internal-ci-kilo-bench-deepswe\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-frontier\",\"account\":\"bot-internal-ci-kilo-bench-frontier\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-smoke\",\"account\":\"bot-internal-ci-kilo-bench-smoke\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-handbook-weekly-digest\",\"account\":\"bot-internal-ci-handbook-weekly-digest\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-handbook-kilo-review\",\"account\":\"bot-internal-ci-handbook-kilo-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600}]",
+    // The shared `git-forge` cutover: the Web workload mints, from the durable grant its user gave
+    // in the browser, the live forge reads the integrations need: the GitLab project credential,
+    // the GitHub user credential, the Bitbucket workspace token and the three Bitbucket Code
+    // Reviewer operations. Every other git-forge scope stays closed; the browser-only Bitbucket
+    // repository listing is minted from the live session, not through this policy. Without a
+    // policy both workflow routes answer 404.
+    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:gitlab.credentials.read\",\"git-token-service:github-user-authorizations.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]}]",
+    // GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, Apple and Claude sign-in. Their
+    // client secrets (SIGNIN_<PROVIDER>_CLIENT_SECRET, SIGNIN_APPLE_PRIVATE_KEY,
+    // SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY) sit in production's /workloads/uts bundle, the only
+    // source of runtime secrets; a rollback removes a provider's client id, or sets
+    // SIGNIN_APPLE_ENABLED to false (README, "Production sign-in providers").
     "SIGNIN_GITHUB_CLIENT_ID": "Ov23lie6u5czgxYlcfcO",
     "SIGNIN_GOOGLE_CLIENT_ID": "1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com",
     "SIGNIN_GITLAB_CLIENT_ID": "1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56",
     "SIGNIN_DISCORD_CLIENT_ID": "1576007028156006440",
-    "SIGNIN_LINKEDIN_CLIENT_ID": "78ip501sirfk5q",
-    "SIGNIN_APPLE_ENABLED": "false",
+    "SIGNIN_LINKEDIN_CLIENT_ID": "78089xi7ptev4z",
+    "SIGNIN_WORKOS_CLIENT_ID": "client_01K1V7KF5MXBPGS665QA5JRXSX",
+    "SIGNIN_APPLE_ENABLED": "true",
     "SIGNIN_APPLE_CLIENT_ID": "ai.kilo.web",
     "SIGNIN_APPLE_TEAM_ID": "X96D76J65Z",
     "SIGNIN_APPLE_KEY_ID": "H8XABLNQ68",
+    "SIGNIN_OPENAI_CLIENT_ID": "oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ",
+    "SIGNIN_ANACONDA_CLIENT_ID": "e71c4d81-129a-483b-aacc-706bfa923035",
+    "SIGNIN_ANTHROPIC_CLIENT_ID": "clid_01BXo7qdGuYMJ9nmxaJLSj7c",
+    "SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE": "https://auth.claude.com",
+    "SIGNIN_ANTHROPIC_ASSERTION_ISSUER": "https://app.kilo.ai",
+    "SIGNIN_ANTHROPIC_ASSERTION_SUBJECT": "kilo-production",
+    "SIGNIN_ANTHROPIC_ASSERTION_KEY_ID": "kilo-production-b7c961a25957",
+    // Account copy continuity: Apple, Claude and OpenAI share Web's registrations
+    // (same_registration); Anaconda has its own UTS client with the issuer's public subjects
+    // (public_oidc_subject). Each version is the sha256 of that provider's entry in
+    // import-continuity-evidence.json (README, "Provider continuity").
+    "UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS": "{\"apple\":{\"sourceEnvironment\":\"production\",\"basis\":\"same_registration\",\"legacy\":{\"issuer\":\"https://appleid.apple.com\",\"clientId\":\"ai.kilo.web\",\"teamId\":\"X96D76J65Z\"},\"uts\":{\"issuer\":\"https://appleid.apple.com\",\"clientId\":\"ai.kilo.web\",\"teamId\":\"X96D76J65Z\"},\"utsRegistrationVersion\":\"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f70cd52426f8084038280\",\"evidence\":\"cloud-pr-13939\"},\"anthropic\":{\"sourceEnvironment\":\"production\",\"basis\":\"same_registration\",\"legacy\":{\"issuer\":\"https://identity.anthropic.com/users\",\"clientId\":\"clid_01BXo7qdGuYMJ9nmxaJLSj7c\",\"teamId\":null},\"uts\":{\"issuer\":\"https://identity.anthropic.com/users\",\"clientId\":\"clid_01BXo7qdGuYMJ9nmxaJLSj7c\",\"teamId\":null},\"utsRegistrationVersion\":\"sha256:fda4abadd1d6101eb0f7c0b48fbbccefb9f1d063e7b2f08176c2d5c7e9af49b9\",\"evidence\":\"cloud-pr-13939\"},\"openai\":{\"sourceEnvironment\":\"production\",\"basis\":\"same_registration\",\"legacy\":{\"issuer\":\"https://auth.openai.com\",\"clientId\":\"oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ\",\"teamId\":null},\"uts\":{\"issuer\":\"https://auth.openai.com\",\"clientId\":\"oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ\",\"teamId\":null},\"utsRegistrationVersion\":\"sha256:1a6bdbff1d72ea0ef7f44f46b70b1ec0ddeded3c6acaa8f2ae9323318896af24\",\"evidence\":\"cloud-pr-13939\"},\"anaconda\":{\"sourceEnvironment\":\"production\",\"basis\":\"public_oidc_subject\",\"legacy\":{\"issuer\":\"https://auth.anaconda.com/api/auth\",\"clientId\":\"8272288e-e862-4a1d-b31f-f06974b24c3f\",\"teamId\":null},\"uts\":{\"issuer\":\"https://auth.anaconda.com/api/auth\",\"clientId\":\"e71c4d81-129a-483b-aacc-706bfa923035\",\"teamId\":null},\"utsRegistrationVersion\":\"sha256:746b836a3e13a545d51f4127463fd3c4764119c31289f21e51501644b181e701\",\"evidence\":\"cloud-uts-anaconda-own-client\"},\"linkedin\":{\"sourceEnvironment\":\"production\",\"basis\":\"same_registration\",\"legacy\":{\"issuer\":\"https://www.linkedin.com/oauth\",\"clientId\":\"78089xi7ptev4z\",\"teamId\":null},\"uts\":{\"issuer\":\"https://www.linkedin.com/oauth\",\"clientId\":\"78089xi7ptev4z\",\"teamId\":null},\"utsRegistrationVersion\":\"sha256:3ee7f70b22a0d1034143f08c9bc5e7aa55673e7ce4c0a1df893ea824e35df20d\",\"evidence\":\"web-linkedin-authorize-20261204\"}}",
+    "UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS": "{\"apple\":\"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f70cd52426f8084038280\",\"anthropic\":\"sha256:fda4abadd1d6101eb0f7c0b48fbbccefb9f1d063e7b2f08176c2d5c7e9af49b9\",\"openai\":\"sha256:1a6bdbff1d72ea0ef7f44f46b70b1ec0ddeded3c6acaa8f2ae9323318896af24\",\"anaconda\":\"sha256:746b836a3e13a545d51f4127463fd3c4764119c31289f21e51501644b181e701\",\"linkedin\":\"sha256:3ee7f70b22a0d1034143f08c9bc5e7aa55673e7ce4c0a1df893ea824e35df20d\"}",
+    "ATTEST_APPLE_TEAM_ID": "X96D76J65Z",
+    "ATTEST_APPLE_BUNDLE_ID": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_PACKAGE_NAME": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_CERT_DIGESTS": "89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B",
     // The public half of the `kilo-web` client key (src/bff/client-auth.ts): the web app signs its
     // private-key JWTs with the private half, UTS_KILO_WEB_CLIENT_KEY in the web workload's STS
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments
     // (README, "Provisioning per environment").
     "KILO_WEB_CLIENT_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"use\":\"sig\",\"kid\":\"kilo-web-VxOQKGx5ma7ih9e_ATbc8U1rHgqroo8pdJfmPzdPrUA\",\"x\":\"sGtfyyVQeLYMFxvC-UIVXEicNMX8wwYUXdvpV-IxpbA\"}]}",
-    // Email sign-in and the notice email stay off until UTS_MAILGUN_DOMAIN, UTS_MAIL_FROM and
-    // UTS_TURNSTILE_SITE_KEY are added here, after the secrets SIGNIN_EMAIL_HASH_KEY,
-    // UTS_MAILGUN_SENDING_KEY and UTS_TURNSTILE_SECRET_KEY are set in the environment's
-    // /workloads/uts bundle. Staging also needs UTS_MAIL_ALLOWED_RECIPIENTS; production must not
-    // set it (README, "Configuration").
+    "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
+    "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
+    "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
   },
   "durable_objects": {
     "bindings": [
@@ -100,9 +129,7 @@
   // services/audit-relay consumes; only UTS produces to it, so the consumer accepts only UTS
   // streams from it (design 8.1).
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts" }] },
-  // The STS secrets broker as caller `uts` (policy services/sts/policy/uts.yaml): the UTS bundle
-  // from /workloads/uts, the only source of the runtime secrets and of the rotation job's switch
-  // token (README, "Runtime secrets" and "Login rotation").
+  // Runtime secrets and the login rotation job use separate STS callers and bundles.
   "services": [
     {
       "binding": "STS",
@@ -110,16 +137,27 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts" },
     },
+    {
+      "binding": "STS_ROTATION",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "uts-login-rotation" },
+    },
+    {
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
+      "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
+      "props": { "caller": "uts" },
+    },
   ],
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and
   // sign-in rows, end long transactions, sweep notices, and check relay lag (src/scheduled.ts).
   "triggers": { "crons": ["* * * * *"] },
-  // The identity store's three Hyperdrive configs (README "Deploys"): the primary (logins
-  // uts_app_a/b), the PAT lookup config (uts_pat_a/b) and the read replica (uts_reader_a/b).
-  // Bindings are not inherited, so the staging block lists its own.
+  // Import uses a separate primary login. Bindings are not inherited by staging.
   "hyperdrive": [
     { "binding": "IDENTITY_STORE", "id": "314ea5eee7314e09b59728ff5453e9d9" },
     { "binding": "IDENTITY_STORE_PAT", "id": "f041609cd77043d7b81bdd9265f46cec" },
+    { "binding": "IDENTITY_STORE_IMPORT", "id": "2aae2941dad84879ba75a7a03057c718" },
     { "binding": "IDENTITY_STORE_REPLICA", "id": "4194e3ece2b442e381ec6d82f9bc0dcf" },
   ],
   "env": {
@@ -147,12 +185,13 @@
         "LOGIN_ROTATION": "off",
         // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Each client id is the switch: its
         // SIGNIN_<PROVIDER>_CLIENT_SECRET is set first, in the staging /workloads/uts bundle
-        // (README, "Configuration"). Production offers all five too, with its own registrations.
+        // (README, "Configuration"). LinkedIn reuses the Web app's development registration ("Kilo
+        // Code Dev"), as production reuses Web's production one.
         "SIGNIN_GITHUB_CLIENT_ID": "Ov23liHukmJusfuEp36F",
         "SIGNIN_GOOGLE_CLIENT_ID": "798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com",
         "SIGNIN_GITLAB_CLIENT_ID": "60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a",
         "SIGNIN_DISCORD_CLIENT_ID": "1575877341895196733",
-        "SIGNIN_LINKEDIN_CLIENT_ID": "78mnagua76hqnx",
+        "SIGNIN_LINKEDIN_CLIENT_ID": "78sc7295on6beo",
         // The staging `kilo-web` client key's public half; its own key pair, never production's.
         "KILO_WEB_CLIENT_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"use\":\"sig\",\"kid\":\"kilo-web-UQlBjpcQfLHdVVP-tQ89Q-2zQX-U9UORc-fYdjr78_U\",\"x\":\"f9LColt9QcxWljhkRByVv9ZD9hQhcbPAlkiBPHVoGiE\"}]}",
       },
@@ -179,6 +218,7 @@
       "hyperdrive": [
         { "binding": "IDENTITY_STORE", "id": "5dd523ea0fa447ebaf442a0300d8f848" },
         { "binding": "IDENTITY_STORE_PAT", "id": "48227f1c669742618bb7bc6adf9a416c" },
+        { "binding": "IDENTITY_STORE_IMPORT", "id": "2b1c37643b6e46089d30464b5cd8c9b2" },
         { "binding": "IDENTITY_STORE_REPLICA", "id": "5fa4d303a52e4274a9750b20e2f507f0" },
       ],
     },

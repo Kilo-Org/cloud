@@ -25,6 +25,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ProfilesManager } from '@/components/cloud-agent/profile-editor/ProfilesManager';
+import { useAwsComputeAccess } from '@/hooks/useAwsComputeAccess';
+import { AwsComputeSettings } from './AwsComputeSettings';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
 import { useVercelComputeEnrollment } from '@/hooks/useVercelComputeEnrollment';
 import { useVercelComputeStatus } from '@/hooks/useVercelComputeStatus';
@@ -44,6 +46,7 @@ import { WebSearchSection } from './WebSearchSection';
 export type SettingsSection =
   | 'general'
   | 'profiles'
+  | 'personal-profiles'
   | 'environments'
   | 'compute'
   | 'sidebar'
@@ -57,6 +60,7 @@ type CloudAgentSettingsDialogProps = {
   onSetupStarted?: () => void;
   onSectionChange?: (section: SettingsSection) => void;
   onProfileSelect?: (profileId: string) => void;
+  orgProfilesOnly?: boolean;
   openToNewProfile?: boolean;
   initialSelectedProfileId?: string | null;
 };
@@ -95,12 +99,16 @@ function CloudAgentSettings({
   onSetupStarted,
   onSectionChange,
   onProfileSelect,
+  orgProfilesOnly,
   openToNewProfile,
   initialSelectedProfileId,
 }: Omit<CloudAgentSettingsDialogProps, 'open' | 'onOpenChange'>) {
-  const [section, setSection] = useState(initialSection);
-  const [environmentsVisited, setEnvironmentsVisited] = useState(initialSection === 'environments');
+  const resolvedInitialSection =
+    initialSection === 'personal-profiles' && !organizationId ? 'profiles' : initialSection;
+  const [section, setSection] = useState(resolvedInitialSection);
+  const [visitedSections, setVisitedSections] = useState(() => new Set([resolvedInitialSection]));
   const changeSection = (next: SettingsSection) => {
+    setVisitedSections(visited => (visited.has(next) ? visited : new Set([...visited, next])));
     setSection(next);
     onSectionChange?.(next);
   };
@@ -116,12 +124,17 @@ function CloudAgentSettings({
     organizationId,
     enabled: settings?.canManage === true,
   });
+  const awsComputeAccess = useAwsComputeAccess({
+    organizationId,
+    enabled: settings?.canManage === true,
+  });
   const canManageCompute =
     settings?.canManage === true &&
     ((enrollmentQuery.isSuccess && enrollmentQuery.data.enrolled) ||
       statusQuery.data != null ||
       enrollmentQuery.isError ||
-      statusQuery.isError);
+      statusQuery.isError ||
+      awsComputeAccess);
   const activeSection = section === 'compute' && !canManageCompute ? 'general' : section;
 
   return (
@@ -136,6 +149,7 @@ function CloudAgentSettings({
         {organizationId &&
         settings &&
         !settings.canManage &&
+        activeSection !== 'personal-profiles' &&
         activeSection !== 'sidebar' &&
         activeSection !== 'preferences' ? (
           <DialogDescription className="mt-1 flex items-center gap-1.5">
@@ -155,12 +169,12 @@ function CloudAgentSettings({
           if (
             value === 'general' ||
             value === 'profiles' ||
+            (value === 'personal-profiles' && organizationId) ||
             value === 'environments' ||
             value === 'sidebar' ||
             value === 'preferences' ||
             (value === 'compute' && canManageCompute)
           ) {
-            if (value === 'environments') setEnvironmentsVisited(true);
             changeSection(value);
           }
         }}
@@ -208,6 +222,15 @@ function CloudAgentSettings({
           <NavGroupLabel icon={User} className="md:mt-3">
             You
           </NavGroupLabel>
+          {organizationId && (
+            <TabsTrigger
+              value="personal-profiles"
+              className="gap-2 pointer-coarse:min-h-11 md:w-full md:justify-start"
+            >
+              <FolderCog className="size-4 shrink-0" aria-hidden />
+              Personal profiles
+            </TabsTrigger>
+          )}
           <TabsTrigger
             value="preferences"
             className="gap-2 pointer-coarse:min-h-11 md:w-full md:justify-start"
@@ -287,7 +310,7 @@ function CloudAgentSettings({
           forceMount
           className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col data-[state=inactive]:hidden"
         >
-          {environmentsVisited && (
+          {visitedSections.has('environments') && (
             <EnvironmentsSection
               organizationId={organizationId}
               canManage={canManage}
@@ -298,15 +321,42 @@ function CloudAgentSettings({
         </TabsContent>
         <TabsContent
           value="profiles"
+          forceMount={visitedSections.has('profiles') || undefined}
+          hidden={activeSection !== 'profiles'}
           className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col data-[state=inactive]:hidden"
         >
           <ProfilesManager
+            owner={organizationId ? 'organization' : 'user'}
             organizationId={organizationId}
             onProfileSelect={onProfileSelect}
-            openToNewProfile={openToNewProfile}
-            initialSelectedProfileId={initialSelectedProfileId}
+            openToNewProfile={resolvedInitialSection === 'profiles' ? openToNewProfile : undefined}
+            initialSelectedProfileId={
+              resolvedInitialSection === 'profiles' ? initialSelectedProfileId : undefined
+            }
           />
         </TabsContent>
+        {organizationId && (
+          <TabsContent
+            value="personal-profiles"
+            forceMount={visitedSections.has('personal-profiles') || undefined}
+            hidden={activeSection !== 'personal-profiles'}
+            className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col data-[state=inactive]:hidden"
+          >
+            <ProfilesManager
+              owner="user"
+              organizationId={organizationId}
+              onProfileSelect={orgProfilesOnly ? undefined : onProfileSelect}
+              openToNewProfile={
+                resolvedInitialSection === 'personal-profiles' ? openToNewProfile : undefined
+              }
+              initialSelectedProfileId={
+                resolvedInitialSection === 'personal-profiles'
+                  ? initialSelectedProfileId
+                  : undefined
+              }
+            />
+          </TabsContent>
+        )}
         <TabsContent
           value="sidebar"
           className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
@@ -318,11 +368,14 @@ function CloudAgentSettings({
             value="compute"
             className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
           >
-            <VercelComputeSettings
-              organizationId={organizationId}
-              enrollmentQuery={enrollmentQuery}
-              statusQuery={statusQuery}
-            />
+            <div className="space-y-4">
+              <VercelComputeSettings
+                organizationId={organizationId}
+                enrollmentQuery={enrollmentQuery}
+                statusQuery={statusQuery}
+              />
+              <AwsComputeSettings organizationId={organizationId} />
+            </div>
           </TabsContent>
         )}
       </Tabs>

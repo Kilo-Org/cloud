@@ -9,13 +9,8 @@ import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
 
 // A later migration drops these view columns, so this route must not select them.
 const {
-  http_x_vercel_ip_latitude: _latitude,
-  http_x_vercel_ip_longitude: _longitude,
   cache_discount: _cacheDiscount,
-  has_middle_out_transform: _hasMiddleOutTransform,
   abuse_classification: _abuseClassification,
-  upstream_id: _upstreamId,
-  moderation_latency: _moderationLatency,
   ...selectedUsageColumns
 } = getViewSelectedFields(microdollar_usage_view);
 

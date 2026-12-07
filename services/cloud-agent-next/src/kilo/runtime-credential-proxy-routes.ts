@@ -125,6 +125,19 @@ function isAllowedProviderRoute(
   );
 }
 
+const gatewayInferencePath =
+  /^\/api\/(?:openrouter|gateway)\/(?:v1\/)?(chat\/completions|messages|responses|embeddings)$/;
+
+export function runtimeProxyGatewayInferencePath(
+  route: RuntimeCredentialProxyRoute,
+  method: string,
+  path: string
+): string | null {
+  if (route !== 'provider' || method !== 'POST') return null;
+  const match = gatewayInferencePath.exec(path);
+  return match ? `/api/v1/${match[1]}` : null;
+}
+
 const ORGANIZATION_MODEL_CATALOG_PATH =
   /^\/api\/(?:openrouter|gateway)\/(?:api\/)?organizations\/[A-Za-z0-9._-]+\/models$/;
 

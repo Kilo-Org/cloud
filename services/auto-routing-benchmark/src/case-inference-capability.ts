@@ -28,8 +28,14 @@ export async function issueCaseInferenceCapability(
   };
 }
 
+/**
+ * Verifies a capability against the configured signing secrets, skipping a blank value with the
+ * same check `verifyCallbackToken` applies. The route configures only the dedicated
+ * `BENCHMARK_CASE_CAPABILITY_SECRET`; the shared `INTERNAL_API_SECRET` is the non-production
+ * legacy gateway arm's assignment signing key and never a capability verifier.
+ */
 export async function verifyCaseInferenceCapability(
-  secret: string,
+  secrets: readonly string[],
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseInvocation | null> {
@@ -57,12 +63,19 @@ export async function verifyCaseInferenceCapability(
   )
     return null;
 
-  const authenticated = await verifyCallbackToken({
-    secret,
-    token: authorization.slice('Bearer '.length),
-    scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
-    resourceParts: benchmarkCaseCapabilityParts(invocation.data),
-    observation: { receiver: 'auto-routing-benchmark', caller: headers.get('x-kilo-caller') },
-  });
-  return authenticated ? invocation.data : null;
+  const token = authorization.slice('Bearer '.length);
+  for (const secret of secrets) {
+    // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
+    if (secret.trim().length === 0) continue;
+    if (
+      await verifyCallbackToken({
+        secret,
+        token,
+        scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
+        resourceParts: benchmarkCaseCapabilityParts(invocation.data),
+      })
+    )
+      return invocation.data;
+  }
+  return null;
 }

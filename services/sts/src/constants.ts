@@ -1,4 +1,4 @@
-import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import { STS_GITHUB_APP_RELAY, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 
 /** Refresher cadence: one read of each manager folder every four minutes (design 4.4). */
 export const REFRESH_INTERVAL_MS = 4 * 60 * 1000;
@@ -141,6 +141,12 @@ export const TOKEN_KEY_RETIRED_GRACE_MS = TOKEN_CLOCK_SKEW_SECONDS * 1000;
  */
 export const TOKEN_JWKS_CACHE_MS = 5 * 60 * 1000;
 
+/**
+ * An isolate serves its last signed JWKS snapshot this long while the key-set object keeps its
+ * own copy: short enough that an emergency kid removal reaches verifiers quickly.
+ */
+export const JWKS_SNAPSHOT_CACHE_MS = 5_000;
+
 /** While reads arrive, the key-set object rebuilds its document this long before it expires. */
 export const TOKEN_KEY_SET_REFRESH_AHEAD_MS = 60 * 1000;
 
@@ -182,73 +188,8 @@ export const TOKEN_AUDIT_RETENTION_MS = 60 * 60 * 1000;
 export const TOKEN_AUDIT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 
 /**
- * The lease object gives up on a lease whose creation took longer than this, measured from when
- * STS called the object (so the object's cold start and the call to it count), and checked again
- * after the `lease.created` row is written: it revokes the lease and answers `unavailable`, so no
- * lease outlives a caller that already stopped waiting. A creation is a login and one create call,
- * 8 seconds each at most.
- */
-export const LEASE_CREATE_BUDGET_MS = 20_000;
-
-/** STS stops waiting for the lease object after this long, past the object's own budget. */
-export const LEASE_OBJECT_DEADLINE_MS = 25_000;
-
-/**
- * A revocation Infisical could not take is retried by the lease object's alarm until Infisical
- * confirms it, through the lease's expiry and `LEASE_REVOKE_CLEANUP_MS` past it. The alarm retries
- * a lease no sooner than this after its last attempt, whether a caller or the alarm made it, or
- * after Infisical's `Retry-After` on a 429 when longer.
- */
-export const LEASE_REVOKE_RETRY_MS = 30_000;
-
-/**
- * An owed revocation is retried this long past its lease's expiry: `VALID UNTIL` refuses new
- * logins at expiry, but a session that is open stays until a revocation ends it, and Infisical's own
- * expiry revocation can fail. After this the object stops, writes `lease.revoked` with result
- * `unconfirmed`, and logs an error for a person to end the sessions by hand.
- */
-export const LEASE_REVOKE_CLEANUP_MS = 24 * 60 * 60 * 1000;
-
-/** Owed revocations one alarm retries, least recently tried first; the next alarm takes the rest. */
-export const LEASE_REVOKE_RETRIES_PER_ALARM = 5;
-
-/** A failed lease or revoke call: the caller retries after this many seconds. */
-export const LEASE_RETRY_AFTER_SECONDS = 30;
-
-/** Lease creations one workload may start per minute, whatever their outcome. */
-export const LEASE_CREATES_PER_MINUTE = 4;
-
-/**
- * Infisical's lease expiry may differ from the requested lifetime by this much (clock skew and the
- * call's own duration); a lease outside it is revoked at once.
- */
-export const LEASE_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
-
-/** A lease row stays this long after the lease ended, for revoke answers and the rate count. */
-export const LEASE_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
-
-/**
- * The lease object sweeps each configured replica this often (README "Replica sessions"): it ends
- * there the sessions of lease roles that are gone, blocked or past `VALID UNTIL`. Each alarm starts
- * the sweep before any other work, and the next sweep is due this long after that alarm fired, so
- * a replica session of an ended lease ends at most this plus 10 seconds (the timeouts below) after
- * the role change reaches the replica, plus however late the platform runs the alarm, while the
- * replica answers.
- */
-export const LEASE_REPLICA_SWEEP_INTERVAL_MS = 60_000;
-
-/** One sweep connects within this, then its statement must answer within the same again. */
-export const LEASE_REPLICA_SWEEP_STEP_TIMEOUT_MS = 5_000;
-
-/**
- * A replica's sweep failing this many times in a row (15 minutes) is logged as an error, once per
- * streak; earlier failures are warnings, since the next sweep retries a minute later.
- */
-export const LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR = 15;
-
-/**
- * The manager folder that holds the token-minting credentials (design 4.4). Only the deploy-token
- * object reads it, with a read of its own; the refresher drops it from its `/ci` copy, and no
+ * The manager folder that holds token-minting credentials. Only the mint paths read it
+ * directly; the refresher drops it from its `/ci` copy, and no
  * policy may name a secret in `MINTING_SECRET_NAMES`, so no bundle can carry one.
  */
 export const MINTING_FOLDER = '/ci/minting';
@@ -260,7 +201,66 @@ export const MINTING_FOLDER = '/ci/minting';
  */
 export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
 
-export const MINTING_SECRET_NAMES: readonly string[] = [CLOUDFLARE_MINTING_TOKEN_SECRET];
+/**
+ * The Kilo Maintainer App's private key, PEM-encoded, in `MINTING_FOLDER`. STS signs the App JWT
+ * itself with it; no bundle carries it. It replaces the `KILOCODE_MAINTAINER_APP_KEY` bundle
+ * secret one caller at a time (README "GitHub App installation tokens").
+ */
+export const GITHUB_APP_PRIVATE_KEY_SECRET = 'KILOCODE_MAINTAINER_APP_PRIVATE_KEY';
+
+/**
+ * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
+ * in `MINTING_FOLDER` and never grantable in any bundle policy.
+ */
+export const DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_APP_PASSWORD';
+export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
+
+export const MINTING_SECRET_NAMES: readonly string[] = [
+  CLOUDFLARE_MINTING_TOKEN_SECRET,
+  GITHUB_APP_PRIVATE_KEY_SECRET,
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+];
+
+/**
+ * The GitHub Apps STS signs installation tokens for, by the policy's name. `clientId` is the App's
+ * public client id and the JWT's `iss`; `owner` and `slug` bind the resolved installation to this
+ * App, so a key for another App cannot mint.
+ */
+export const GITHUB_APP_INSTALLATIONS = {
+  'kilo-maintainer': {
+    clientId: STS_GITHUB_APP_RELAY.clientId,
+    owner: STS_GITHUB_APP_RELAY.owner,
+    slug: STS_GITHUB_APP_RELAY.appSlug,
+  },
+} as const;
+
+export type GithubAppInstallationConfig =
+  (typeof GITHUB_APP_INSTALLATIONS)[keyof typeof GITHUB_APP_INSTALLATIONS];
+
+/** Bound on one GitHub API request. */
+export const GITHUB_FETCH_TIMEOUT_MS = 8_000;
+
+/**
+ * The GitHub App token object gives up on a mint that took longer than this from the moment STS
+ * called it: a key read and at most two GitHub calls, 8 seconds each.
+ */
+export const GITHUB_APP_TOKEN_MINT_BUDGET_MS = 25_000;
+
+/** STS stops waiting for the GitHub App token object after this long, past its own budget. */
+export const GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS = 30_000;
+
+/** A failed mint: the caller retries after this many seconds. */
+export const GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS = 30;
+
+/** A GitHub App token request body is a repository and permission subset; above this it is refused. */
+export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
+
+/** A mint row stays this long: the hourly limit is the only reader. */
+export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
+
+/** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
+export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
 
 /**
  * Staging and production STS mint in one Cloudflare account (the single `account_id` in
@@ -335,6 +335,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
       '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
+      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
       '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],
@@ -443,3 +444,47 @@ export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Request body limit for DB migration lease issue/revoke endpoints. */
+export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;
+
+/** One Postgres connect or statement step gives up after this long. */
+export const DB_MIGRATION_LEASE_STEP_TIMEOUT_MS = 8_000;
+
+/**
+ * The DB migration lease object gives up on an issuance that took longer than this from when STS
+ * called it: a minting secret read (at most 8 s) and one Postgres create call (at most 8 s).
+ */
+export const DB_MIGRATION_LEASE_ISSUE_BUDGET_MS = 20_000;
+
+/** STS stops waiting for the DB migration lease object after this long, past its own budget. */
+export const DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS = 25_000;
+
+/** Retry-After seconds returned on transient DB migration lease failures. */
+export const DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS = 30;
+
+/** Base retry delay for an owed role drop; doubles per failure up to the cap. */
+export const DB_MIGRATION_LEASE_DROP_RETRY_MS = 30_000;
+export const DB_MIGRATION_LEASE_DROP_RETRY_CAP_MS = 60 * 60 * 1000;
+
+/** How long past expiry the alarm retries an owed drop before marking the lease `unconfirmed`. */
+export const DB_MIGRATION_LEASE_DROP_CLEANUP_MS = 24 * 60 * 60 * 1000;
+
+/** Maximum owed drops attempted per alarm invocation. */
+export const DB_MIGRATION_LEASE_DROPS_PER_ALARM = 5;
+
+/** How long ended DB migration lease rows stay in DO SQLite for revoke idempotency and limits. */
+export const DB_MIGRATION_LEASE_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Failed DB migration lease attempts allowed per GitHub run attempt within an hour. */
+export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN = 5;
+
+/** Failed DB migration lease attempts allowed per workload within an hour. */
+export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR = 30;
+
+/**
+ * Denial windows one alarm writes, each an audit append and a queue send. A flood of varied
+ * denials can close thousands in one minute; the rest stay in SQLite and the alarm keeps coming
+ * back a second later (`DenialDO`), so one slow append cannot run the alarm past its budget.
+ */
+export const DENIAL_FLUSH_PER_ALARM = 500;

@@ -253,44 +253,47 @@ function getSnapshotOfferings(
  * Chat models only Vercel serves, under the OpenRouter-style ids that route to them. Their catalog
  * entries come from `getVercelOnlyCatalogModels`, which finds them the same way.
  */
-function getVercelOnlyOfferings(
+async function getVercelOnlyOfferings(
   vercelModels: GatewayModelMap,
   openRouterCatalogModels: readonly { id: string; name: string }[],
   openRouterModelIds: Iterable<string>,
   vercelModelIdOverrides: VercelModelIdOverrides,
   updatedAt: string
-): VercelOffering[] {
-  return findVercelOnlyModels({
+): Promise<VercelOffering[]> {
+  const vercelOnlyModels = findVercelOnlyModels({
     openRouterModelIds,
     openRouterModels: openRouterCatalogModels,
     vercelMetadata: vercelModels,
     overrides: vercelModelIdOverrides,
-  }).map(vercelOnlyModel => {
-    const { id, name, storedModel, contextWindow, modalities, pricing } = vercelOnlyModel;
-    return {
-      model: {
-        slug: id,
-        name,
-        author: id.includes('/') ? id.slice(0, id.indexOf('/')) : 'Other',
-        description: storedModel.description ?? '',
-        context_length: contextWindow,
-        input_modalities: modalities.input,
-        output_modalities: modalities.output,
-        group: 'Other',
-        updated_at: updatedAt,
-        endpoint: null,
-      },
-      endpoints: storedModel.endpoints.map(endpoint => ({
-        ...endpoint,
-        pricing: endpoint.pricing ?? {
-          prompt: pricing.input,
-          completion: pricing.output,
-        },
-      })),
-      isVercelOnly: true,
-      isFree: isFreeModel(id),
-    };
   });
+  return await Promise.all(
+    vercelOnlyModels.map(async (vercelOnlyModel): Promise<VercelOffering> => {
+      const { id, name, storedModel, contextWindow, modalities, pricing } = vercelOnlyModel;
+      return {
+        model: {
+          slug: id,
+          name,
+          author: id.includes('/') ? id.slice(0, id.indexOf('/')) : 'Other',
+          description: storedModel.description ?? '',
+          context_length: contextWindow,
+          input_modalities: modalities.input,
+          output_modalities: modalities.output,
+          group: 'Other',
+          updated_at: updatedAt,
+          endpoint: null,
+        },
+        endpoints: storedModel.endpoints.map(endpoint => ({
+          ...endpoint,
+          pricing: endpoint.pricing ?? {
+            prompt: pricing.input,
+            completion: pricing.output,
+          },
+        })),
+        isVercelOnly: true,
+        isFree: await isFreeModel(id),
+      };
+    })
+  );
 }
 
 /**
@@ -299,7 +302,7 @@ function getVercelOnlyOfferings(
  * serves, is listed under the OpenRouter provider it maps to. Endpoints of providers OpenRouter
  * does not list get a provider built from Vercel's data, added after the OpenRouter providers.
  */
-export function injectVercelModels({
+export async function injectVercelModels({
   vercelModels,
   openRouterCatalogModels,
   openRouterModelIds,
@@ -313,7 +316,7 @@ export function injectVercelModels({
   providerModelData: ProviderModelData;
   vercelModelIdOverrides: VercelModelIdOverrides;
   updatedAt: string;
-}) {
+}): Promise<void> {
   const openRouterProvidersByVercelId = new Map<string, ProviderData[]>();
   for (const providerData of providerModelData) {
     const vercelProviderId = openRouterToVercelInferenceProviderId(providerData.provider.slug);
@@ -322,7 +325,7 @@ export function injectVercelModels({
       providerData,
     ]);
   }
-  const vercelOnlyOfferings = getVercelOnlyOfferings(
+  const vercelOnlyOfferings = await getVercelOnlyOfferings(
     vercelModels,
     openRouterCatalogModels,
     openRouterModelIds,

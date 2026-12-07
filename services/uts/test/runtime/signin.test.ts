@@ -1,11 +1,13 @@
 import {
   DeviceAuthorizationResponseSchema,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
+import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -374,6 +376,29 @@ describe('passkey ceremonies', () => {
     });
   });
 
+  it('takes the autofill flag only on the sign-in ceremony, counting it in the autofill window', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),
+    });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'sign_in', autofill: true }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    const registration = await handlePasskeyOptions(
+      pageJson(
+        '/signin/passkey/options',
+        { ceremony: 'registration', autofill: true },
+        { cookie: COOKIE }
+      ),
+      store.deps
+    );
+    expect(registration.status).toBe(400);
+    expect(await errorOf(registration)).toBe('invalid_request');
+    expect(store.calls).toHaveLength(1);
+  });
+
   it('give registration options for the session with a resident key and the passkeys to exclude', async () => {
     const handle = crypto.getRandomValues(new Uint8Array(32));
     const existing = crypto.getRandomValues(new Uint8Array(32));
@@ -542,8 +567,8 @@ describe('device authorization', () => {
     const deps = deviceDeps(store.deps);
     for (const refused of [
       'gateway:unknown.read',
-      'kilo-api:organizations.write',
-      Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
+      'kilo-api:permission-policy.read',
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
     ]) {
       const response = await handleDeviceAuthorization(
         request({ client_id: 'kilo-cli', scope: refused }),
@@ -559,6 +584,29 @@ describe('device authorization', () => {
     expect(response.status).toBe(200);
     expect(store.calls).toHaveLength(1);
     expect(store.calls[0].input[0]).toMatchObject({ scopes });
+  });
+
+  it('stores exactly 48 device scopes and refuses an otherwise valid 49th scope', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const base = deviceDeps(store.deps);
+    const deps = { ...base, scopes: () => base.scopes('gateway:models.read') };
+    const scopes = Array.from({ length: 49 }, (_, i) => `gateway:permission${i}`).sort();
+    const send = (selected: readonly string[]) =>
+      handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: selected.join(' ') }),
+        deps
+      );
+    expect(await errorOf(await send(scopes))).toBe('invalid_scope');
+    expect(store.calls).toEqual([]);
+    const atLimit = scopes.slice(0, 48);
+    expect((await send(atLimit)).status).toBe(200);
+    expect(store.calls[0]?.input[0]).toMatchObject({ scopes: atLimit });
   });
 
   it('draws another user code when one is taken, and gives up after three', async () => {
@@ -791,6 +839,16 @@ describe('device verification page', () => {
     );
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Set-Cookie')).toBeNull();
+    // Its Back link returns to the same continuation, which still hands the code over.
+    const back = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(
+      await unavailable.text()
+    )?.[1];
+    expect(back).toBe(`/device?flow=${flow}`);
+    const retried = await handleDevicePage(
+      withCookies(new URL(back ?? '', location).href, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+    );
+    expect(await retried.text()).toContain('data-code="BCDF-GHJK"');
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {
@@ -811,8 +869,11 @@ describe('device verification page', () => {
     expect(html).toContain('No passkey? <a id="type-code" href="/device">Type the code');
     expect(html).toContain('Kilo CLI');
     expect(html).toContain('Signed in as <strong>issuer-account@example.test</strong>');
-    expect(html).toContain('<form method="post" action="/device/sign-out">');
-    expect(html).toContain('<button type="submit">Not you? Sign out</button>');
+    expect(html).toContain(
+      '<form method="post" action="/device/sign-out" id="device-sign-out-form">'
+    );
+    expect(html).toContain('<button type="submit" id="device-sign-out">Not you? Sign out</button>');
+    expect(html).toContain('<div class="actions" id="device-actions">');
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(html).toContain('Berlin, DE');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
@@ -1062,7 +1123,12 @@ describe('device grant at the token endpoint', () => {
     return {
       store,
       grant: deviceCodeGrant(
-        { config, sign: signerAccess(env, config), scopes: testScopes },
+        {
+          config,
+          sign: signerAccess(env, config),
+          scopes: testScopes,
+          publish: async () => 'published',
+        },
         store.deps.signIn
       ),
     };
@@ -1087,21 +1153,28 @@ describe('device grant at the token endpoint', () => {
       'access_denied',
       'expired_token',
     ] as const) {
-      const response = await call(await tokenRequest(), { outcome });
+      const response = await call(await tokenRequest(), { outcome, feedEntries: [] });
       expect(response.status).toBe(400);
       expect(await errorOf(response)).toBe(outcome);
     }
-    expect(await errorOf(await call(await tokenRequest(), { outcome: 'dpop_replay' }))).toBe(
-      'invalid_dpop_proof'
-    );
+    expect(
+      await errorOf(await call(await tokenRequest(), { outcome: 'dpop_replay', feedEntries: [] }))
+    ).toBe('invalid_dpop_proof');
   });
 
   it('needs a DPoP proof and a client that uses the device grant', async () => {
     expect(
-      await errorOf(await call(await tokenRequest('kilo-cli', false), { outcome: 'invalid_grant' }))
+      await errorOf(
+        await call(await tokenRequest('kilo-cli', false), {
+          outcome: 'invalid_grant',
+          feedEntries: [],
+        })
+      )
     ).toBe('invalid_dpop_proof');
     expect(
-      await errorOf(await call(await tokenRequest('kilo-mobile'), { outcome: 'invalid_grant' }))
+      await errorOf(
+        await call(await tokenRequest('kilo-mobile'), { outcome: 'invalid_grant', feedEntries: [] })
+      )
     ).toBe('unauthorized_client');
   });
 
@@ -1157,6 +1230,34 @@ describe('one-time tickets', () => {
     });
   });
 
+  it('passes only an exact role-bound Session Sync resource to the issue statement', async () => {
+    const store = fakeTickets({
+      issue: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const resource = 'urn:kilo:service:session-sync-live';
+    const marker = await sessionSyncRelayResource('viewer', 'ses_東京');
+    for (const [resource_id, purpose] of [
+      ['presence', 'stream'],
+      ['notifications:runner', 'stream'],
+      ['relay:viewer:short', 'stream'],
+      [marker, 'terminal'],
+    ]) {
+      const request = await issueRequest({ resource, resource_id, purpose });
+      expect(await errorOf(await handleTicketIssue(request, store.deps))).toBe('invalid_request');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleTicketIssue(
+      await issueRequest({ resource, resource_id: marker }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'session-sync-live',
+      purpose: 'stream',
+      resource: marker,
+    });
+  });
+
   it('refuse a sign-in ticket, another resource form, a token proof and a missing proof', async () => {
     const store = fakeTickets();
     expect(
@@ -1196,6 +1297,82 @@ describe('one-time tickets', () => {
       const store = fakeTickets({ issue: async () => ({ outcome }) });
       expect(await errorOf(await handleTicketIssue(await issueRequest(), store.deps))).toBe(error);
     }
+  });
+
+  it('mint a stream ticket for a listed client under its session read scope and organization, capped at the stored expiry', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 20_500) }),
+    });
+    const stream = {
+      client_id: 'kilo-mobile',
+      resource: 'urn:kilo:service:cloud-agent-stream',
+      resource_id: 'stream:session-1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...stream, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 20,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-stream',
+      purpose: 'stream',
+      resource: 'stream:session-1',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      orgId,
+    });
+
+    const refusals = fakeTickets({ issueForScope: async () => ({ outcome: 'org_denied' }) });
+    const denied = await handleTicketIssue(await issueRequest(stream), refusals.deps);
+    expect(denied.status).toBe(403);
+    expect(await errorOf(denied)).toBe('access_denied');
+
+    const none = fakeTickets();
+    const refused: Record<string, string>[] = [
+      { ...stream, purpose: 'terminal' },
+      { ...stream, org: 'not-an-org' },
+      { org: orgId },
+    ];
+    for (const fields of refused) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_request'
+      );
+    }
+    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
+    // grant: no statement runs.
+    const unlisted: Record<string, string>[] = [
+      { ...stream, client_id: 'kilo-cli' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
+    ];
+    for (const fields of unlisted) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_target'
+      );
+    }
+    expect(none.calls).toEqual([]);
+
+    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
+    const staging = {
+      ...none.deps,
+      config: { ...none.deps.config, environment: 'staging' as const },
+    };
+    const absent = await handleTicketIssue(await issueRequest(stream), staging);
+    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
+    expect(none.calls).toEqual([]);
+
+    const elapsed = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
   });
 
   const redeemedStore = () =>
@@ -1270,16 +1447,86 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('refuse every caller in production and staging, whose redeemer lists are empty', async () => {
+  it('list cloud-agent-next in production and staging and Session Sync in production, for their own audiences', async () => {
+    const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
+    expect(TICKET_REDEEMERS.production).toEqual({
+      'cloud-agent-next': audiences,
+      'session-sync': ['session-sync-live'],
+    });
+    expect(TICKET_REDEEMERS.staging).toEqual({ 'cloud-agent-next': audiences });
     for (const environment of ['production', 'staging'] as const) {
-      expect(TICKET_REDEEMERS[environment]).toEqual({});
-      const store = fakeTickets();
-      const deps = { ...store.deps, config: { ...config, environment } };
+      const refused = fakeTickets();
+      const deps = { ...refused.deps, config: { ...config, environment } };
+      for (const [caller, audience] of [
+        ['uts-ticket-test', 'kilo-chat'],
+        ['cloud-agent-next', 'kilo-chat'],
+        ['uts-ticket-test', 'cloud-agent-stream'],
+      ] as const) {
+        expect(
+          await redeemTicket(deps, caller, randomCredential(), audience, 'stream', null)
+        ).toEqual({ status: 'refused' });
+      }
+      expect(refused.calls).toEqual([]);
+
+      const listed = fakeTickets({
+        redeem: async () => ({
+          outcome: 'redeemed',
+          accountId: 'oauth/runtime-user',
+          purpose: 'stream',
+          resource: 'stream:session-1',
+          orgId: null,
+          grantId,
+          clientId: 'kilo-web',
+        }),
+      });
       expect(
-        await redeemTicket(deps, 'uts-ticket-test', randomCredential(), 'kilo-chat', 'stream', null)
-      ).toEqual({ status: 'refused' });
-      expect(store.calls).toEqual([]);
+        await redeemTicket(
+          { ...listed.deps, config: { ...config, environment } },
+          'cloud-agent-next',
+          randomCredential(),
+          'cloud-agent-stream',
+          'stream',
+          'stream:session-1'
+        )
+      ).toMatchObject({ status: 'redeemed' });
+      expect(listed.calls).toHaveLength(1);
     }
+  });
+
+  it('admit Session Sync for its own live audience in production', async () => {
+    const store = fakeTickets({
+      redeem: async () => ({
+        outcome: 'redeemed',
+        accountId: 'oauth/runtime-user',
+        purpose: 'stream',
+        resource: 'presence:viewer',
+        orgId: null,
+        grantId,
+        clientId: 'kilo-cli',
+      }),
+    });
+    const deps = { ...store.deps, config: { ...config, environment: 'production' as const } };
+    const result = await redeemTicket(
+      deps,
+      'session-sync',
+      randomCredential(),
+      'session-sync-live',
+      'stream',
+      'presence:viewer'
+    );
+    expect(result.status).toBe('redeemed');
+    expect(store.calls).toEqual([
+      {
+        method: 'redeem',
+        input: [
+          'production',
+          expect.any(Uint8Array),
+          'session-sync-live',
+          'stream',
+          'presence:viewer',
+        ],
+      },
+    ]);
   });
 
   it('answer invalid_ticket alike for a malformed or unknown ticket, and 503-style failures by class', async () => {

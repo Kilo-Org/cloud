@@ -8,7 +8,6 @@ const installedRead = jest.fn<Promise<string>, []>();
 
 beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
-  delete process.env.SECRETS_SOURCE;
   installedRead.mockReset();
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
@@ -20,13 +19,9 @@ afterEach(() => {
 });
 
 describe('readInternalApiSecret without an installed read (scripts, tests)', () => {
-  it.each([undefined, 'env', 'sts', '', 'secrets-store'])(
-    'returns the configured value whatever SECRETS_SOURCE says (%j)',
-    async source => {
-      if (source !== undefined) process.env.SECRETS_SOURCE = source;
-      await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-    }
-  );
+  it('returns the configured environment value', async () => {
+    await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+  });
 
   it('keeps an empty configured value empty', async () => {
     process.env.INTERNAL_API_SECRET = '';

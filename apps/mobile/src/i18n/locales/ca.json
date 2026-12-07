@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "Et donem la benvinguda",
-    "retrySignIn": "Torna a iniciar la sessió",
     "logo": "Logotip de Kilo",
-    "continuingSignIn": "S'està continuant l'inici de sessió.",
-    "signInCode": "El teu codi d'inici de sessió:",
-    "signInCodeAccessibility": "Codi d'inici de sessió: {{code}}",
     "openSignInPageInBrowser": "Obre la pàgina d'inici de sessió al navegador",
-    "copySignInLink": "Copia l'enllaç d'inici de sessió",
-    "cancelSignIn": "Cancel·la l'inici de sessió",
-    "startingSignIn": "S'està iniciant la sessió…",
     "organizationUsesSso": "La teva organització utilitza l'inici de sessió únic.",
     "continueWithSso": "Continua amb SSO",
     "useDifferentEmail": "Utilitza una altra adreça de correu",
@@ -264,7 +257,6 @@
     "signInCodeExpired": "El teu codi d'inici de sessió ha caducat. Torna-ho a provar.",
     "accessDenied": "S'ha denegat l'accés.",
     "codeSent": "Codi enviat",
-    "accountCreated": "S'ha creat el compte. Et donem la benvinguda a Kilo.",
     "pleaseEnterEmail": "Introdueix la teva adreça de correu electrònic.",
     "signInCodeField": "Codi d'inici de sessió",
     "or": "o"
@@ -2060,7 +2052,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instal·la l'aplicació de GitHub de Kilo per sincronitzar automàticament les alertes de Dependabot i gestionar les incidències de seguretat de tots els teus repositoris.",
-      "connectOwnerOnly": "Demana a un propietari o administrador de l'organització que connecti {{platform}}.",
       "connectTitle": "Connecta GitHub per començar",
       "couldNotLoad": "No s'ha pogut carregar l'agent de seguretat.",
       "installApp": "Instal·la l'aplicació de GitHub",
@@ -3970,12 +3961,8 @@
     "admissionRequired": "No es pot verificar el teu dispositiu. Utilitza «$t(login.moreSignInOptions)» per iniciar la sessió en un altre dispositiu o des del web.",
     "default": "S'ha produït un error. Torna-ho a provar.",
     "retryableAdmission": "No s'ha pogut verificar aquest dispositiu. Torna-ho a provar.",
-    "startSignInFailed": "No s'ha pogut iniciar la sessió. Torna-ho a provar.",
     "couldNotOpenBrowser": "No s'ha pogut obrir el navegador. Torna-ho a provar.",
     "signInTimedOut": "S'ha esgotat el temps per iniciar la sessió. Torna-ho a provar.",
-    "networkError": "Error de xarxa. Torna-ho a provar.",
-    "accessDeniedByUser": "L'usuari ha denegat l'accés.",
-    "codeExpired": "El codi ha caducat.",
     "tooManySignInAttempts": "Has fet massa intents d'inici de sessió. Espera un moment i torna-ho a provar."
   },
   "models": {
@@ -5267,7 +5254,6 @@
     "inputDescription": "Analitza cada entrada amb Enkrypt AI, inclosos els resultats de les eines. Quan Enkrypt no està disponible, les sol·licituds s'envien sense analitzar en lloc de ser rebutjades.",
     "outputTitle": "Salvaguardes de sortida",
     "outputDescription": "Analitza les respostes amb Enkrypt AI abans que les rebin els membres. Està desactivat tret que l'activis.",
-    "outputUnavailable": "Kilo no ha activat l'anàlisi de sortida per a aquesta organització, així que les respostes no es comproven i aquí no hi ha res a configurar. Contacta amb {{supportEmail}} per sol·licitar-ho.",
     "detectorsHint": "«Bloqueig» rebutja una sol·licitud marcada. «Només registre» la registra sense endarrerir la sol·licitud.",
     "detectorsHintOutput": "«Bloqueig» fa fallar una resposta marcada. «Només registre» la registra sense endarrerir la resposta.",
     "choiceLog": "Només registre",

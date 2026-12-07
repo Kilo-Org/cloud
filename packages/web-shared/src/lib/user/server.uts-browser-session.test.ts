@@ -22,13 +22,34 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
+  return { ...actual, readDb: new Proxy(actual.readDb, {}) };
+});
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof UserLookup>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
+  return { findUserById: jest.fn(actual.findUserById) };
+});
+
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
-import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  kilocode_users,
+  organization_sso_domains,
+  organizations,
+  passkey_credentials,
+  session_step_up_proofs,
+  type User,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
+import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -38,9 +59,9 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   SessionCheckUnavailableError,
   sessionCheckResponseHeaders,
@@ -52,17 +73,23 @@ import {
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  createBrowserBinding,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 import {
   getBrowserSessionState,
   getUserFromAuth,
   getUserFromAuthOrRedirect,
-  sessionAuthOptions,
+  getUserFromSessionForStepUp,
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
-const SWITCH_VARIABLES = ['UTS_BROWSER_SESSIONS', 'UTS_KILO_WEB_CLIENT_KEY'] as const;
+const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
 const READ_PATH = '/account/browser-sessions/read';
 const DAY_SECONDS = 24 * 60 * 60;
 
@@ -75,13 +102,13 @@ beforeEach(async () => {
   mockRedirect.mockClear();
   const key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });
 
 afterEach(() => {
   for (const name of SWITCH_VARIABLES) delete process.env[name];
+  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
 });
 
@@ -165,85 +192,50 @@ function legacySession(user: User, token: { exp?: number; isAdmin?: boolean } = 
   );
 }
 
-describe('switch off and NextAuth-only browsers', () => {
-  test('with the switch off the UTS cookie is ignored and NextAuth is read as before', async () => {
+describe('the retired NextAuth cookie', () => {
+  test('never authenticates a browser and is never read', async () => {
+    const user = await insertTestUser();
+    requestWith('next-auth.session-token=x');
+    legacySession(user);
+    fetchSpy.mockClear();
+
+    const result = await getUserFromAuth({ adminOnly: false });
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
+    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
+    ['a preview deployment', { VERCEL_TARGET_ENV: 'preview' }],
+  ])('where %s, a NextAuth session signs the browser in exactly as before', async (_case, env) => {
     const bffUser = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(bffUser);
-    delete process.env.UTS_BROWSER_SESSIONS;
+    jest.replaceProperty(process, 'env', { ...process.env, ...env });
     fetchSpy.mockClear();
     requestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(legacyUser);
 
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user?.id).toBe(legacyUser.id);
-    expect(result.credential).toBe('session');
-    expect(result.utsBrowserRefusal).toBeUndefined();
-    expect(mockGetServerSession.mock.calls).toEqual([
-      [{ ...sessionAuthOptions, secret: getEnvVariable('NEXTAUTH_SECRET') }],
-    ]);
     expect(await getBrowserSessionState()).toMatchObject({
       status: 'signed_in',
       family: 'nextauth',
-      expires: expect.any(String),
+      isNewUser: false,
     });
+    expect(await getUserFromAuthOrRedirect()).toMatchObject({ id: legacyUser.id });
+    expect(mockRedirect).not.toHaveBeenCalled();
+    // The UTS cookie is not read where the switch does not select UTS.
     expect(fetchSpy).not.toHaveBeenCalled();
-  });
 
-  test('a request without a UTS cookie reads NextAuth as before, without calling UTS', async () => {
-    const user = await insertTestUser();
-    requestWith('next-auth.session-token=x');
-    legacySession(user);
-    fetchSpy.mockClear();
-
-    const result = await getUserFromAuth({ adminOnly: false });
-    expect(result.user?.id).toBe(user.id);
-    expect(result.credential).toBe('session');
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  test('the NextAuth session answers the browser state without a UTS cookie; a rotated one is signed out', async () => {
-    const user = await insertTestUser();
-    requestWith('next-auth.session-token=x');
-    legacySession(user);
-    fetchSpy.mockClear();
-
-    expect(await getBrowserSessionState()).toMatchObject({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: expect.any(String),
-    });
-    await revokeWebSessions(user.id);
+    // A rotated pepper still ends that NextAuth session.
+    await revokeWebSessions(legacyUser.id);
+    expect((await getUserFromAuth({ adminOnly: false })).authFailedResponse?.status).toBe(401);
     expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-});
-
-describe('NextAuth session expiry', () => {
-  test('the browser state carries the verified token expiry, not the dropped renewal, and re-signs nothing', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const exp = Math.floor(Date.now() / 1000) + 3 * DAY_SECONDS;
-    requestWith('next-auth.session-token=x');
-    legacySession(admin, { exp, isAdmin: true });
-    fetchSpy.mockClear();
-
-    expect(await getBrowserSessionState()).toEqual({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: new Date(exp * 1000).toISOString(),
-    });
-    // One read, through the Server Component adapter, which has no response to set a cookie on.
-    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-    expect(mockGetServerSession.mock.calls[0]).toHaveLength(1);
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  test('a session read without a verified expiry never signs the browser in', async () => {
-    const user = await insertTestUser();
-    requestWith('next-auth.session-token=x');
-    legacySession(user, { exp: undefined });
-
-    await expect(getBrowserSessionState()).rejects.toThrow('without a verified expiry');
   });
 });
 
@@ -257,10 +249,63 @@ describe('one session family per browser', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.credential).toBe('uts_session');
     expect(result.browserSessionFamily).toBe('uts');
+    expect(result.scopedUtsBrowserSession).toBeUndefined();
     expect(result.webSessionId).toMatch(/^[0-9a-f-]{36}$/);
     expect(result.utsBrowserRefusal).toBeUndefined();
     expect(result.userBearerFamily).toBeUndefined();
     expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('only a successful scoped authority supplies scoped session provenance to tRPC', async () => {
+    const user = await insertTestUser();
+    const fixedCookie = await signInThroughUts(user);
+    const credential = fixedCookie.slice(fixedCookie.indexOf('=') + 1);
+    const bindingCookie = (await createBrowserBinding(false)).split(';')[0];
+    const initial = await readBrowserAuthority(bindingCookie, false);
+    if (initial.kind !== 'initial') throw new Error('Expected an initial browser authority');
+    const operation = randomUUID();
+    expect(
+      await reserveBrowserAuthority(
+        initial.authority.binding_hash,
+        initial.authority.generation,
+        operation,
+        'issue'
+      )
+    ).toBe(true);
+    const published = await publishBrowserAuthority(
+      initial.authority,
+      operation,
+      {
+        generation: randomUUID(),
+        family: 'uts',
+        userId: user.id,
+        credential,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      false,
+      bindingCookie
+    );
+    if (published === null) throw new Error('Expected published browser authority');
+    const scopedCookie = published.map(value => value.split(';')[0]).join('; ');
+    requestWith(scopedCookie);
+    const scoped = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/session', {
+        headers: { cookie: scopedCookie },
+      }),
+    });
+    expect(scoped.user.id).toBe(user.id);
+    expect(scoped.browserSessionFamily).toBe('uts');
+    expect(scoped.scopedUtsBrowserSession).toBe(true);
+
+    requestWith(fixedCookie);
+    const fixed = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/session', {
+        headers: { cookie: fixedCookie },
+      }),
+    });
+    expect(fixed.user.id).toBe(user.id);
+    expect(fixed.browserSessionFamily).toBe('uts');
+    expect(fixed.scopedUtsBrowserSession).toBeUndefined();
   });
 
   test('the browser state exposes expiry and family without account or session identifiers', async () => {
@@ -271,7 +316,12 @@ describe('one session family per browser', () => {
     legacySession(legacyUser);
 
     const state = await getBrowserSessionState();
-    expect(state).toEqual({ status: 'signed_in', family: 'uts', expires: expect.any(String) });
+    expect(state).toEqual({
+      status: 'signed_in',
+      family: 'uts',
+      expires: expect.any(String),
+      isNewUser: false,
+    });
     const serialized = JSON.stringify(state);
     expect(serialized).not.toContain(user.id);
     expect(serialized).not.toContain(user.google_user_email);
@@ -393,52 +443,39 @@ describe('outage', () => {
     }
   );
 
-  test('loads the exact selected signer for a chunked NextAuth credential', async () => {
+  test('a bare chunked NextAuth credential loads no signer and signs nobody in', async () => {
     const user = await insertTestUser();
     requestWith(
       '__Secure-next-auth.session-token.0=first; __Secure-next-auth.session-token.1=last'
     );
     legacySession(user);
     const priorRead = globalThis.__kilocodeServerSecretRead;
-    const selected = ' selected Web session signer fixture ';
-    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) =>
-      name === 'NEXTAUTH_SECRET' ? selected : env
-    );
-    installServerSecretRead(
-      Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
-    );
+    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) => env);
+    installServerSecretRead(read);
     try {
-      expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-      expect(mockGetServerSession).toHaveBeenCalledWith({
-        ...sessionAuthOptions,
-        secret: selected,
-      });
-      expect(read.mock.calls.filter(([name]) => name === 'NEXTAUTH_SECRET')).toEqual([
-        ['NEXTAUTH_SECRET', ''],
-      ]);
+      expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+      expect(read.mock.calls.filter(([name]) => name === 'NEXTAUTH_SECRET')).toEqual([]);
     } finally {
       globalThis.__kilocodeServerSecretRead = priorRead;
     }
   });
 
-  test('a signer rejection is unavailable, not a credential rejection or a sign-in redirect', async () => {
+  test('the retired cookie never reaches the signer', async () => {
     requestWith('next-auth.session-token=legacy-cookie');
     const priorRead = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) => {
+      if (name === 'NEXTAUTH_SECRET') throw new Error('synthetic signer supplier failure');
+      return env;
+    });
+    installServerSecretRead(read);
     try {
-      installServerSecretRead(async (name, env) => {
-        if (name === 'NEXTAUTH_SECRET') throw new Error('synthetic signer supplier failure');
-        return env;
-      });
-
       const result = await getUserFromAuth({ adminOnly: false });
       expect(result.user).toBeNull();
-      expect(result.authFailedResponse?.status).toBe(503);
-      expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(result.sessionCheckUnavailable).toBeUndefined();
       expect(result.credentialsRejected).toBe(false);
-      await expect(getUserFromAuthOrRedirect()).rejects.toBeInstanceOf(
-        SessionCheckUnavailableError
-      );
-      expect(mockRedirect).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {
       globalThis.__kilocodeServerSecretRead = priorRead;
@@ -497,47 +534,95 @@ describe('outage', () => {
 });
 
 describe('staff authority', () => {
-  test('an admin request with a UTS cookie is refused by name and never falls back', async () => {
+  const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+  afterEach(() => {
+    if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
+    else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
+  });
+
+  test('a staff sign-in through UTS passes the existing staff checks and never reads NextAuth', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
+    const [session] = uts.sessions.values();
     requestWith(cookie);
-    legacySession(admin);
-    fetchSpy.mockClear();
+
+    const result = await getUserFromAuth({ adminOnly: true });
+    expect(result.user?.id).toBe(admin.id);
+    expect(result.credential).toBe('uts_session');
+    expect(result.webSessionId).toBe(session?.session_id);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+
+    // The step-up mint binds its proof to the same UTS session.
+    const stepUp = await getUserFromSessionForStepUp();
+    expect(stepUp.user?.id).toBe(admin.id);
+    expect(stepUp.credential).toBe('uts_session');
+    expect(stepUp.webSessionId).toBe(session?.session_id);
+  });
+
+  test('a UTS session of an account that is not staff is refused as before', async () => {
+    const user = await insertTestUser();
+    requestWith(await signInThroughUts(user));
 
     const result = await getUserFromAuth({ adminOnly: true });
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(403);
     expect(await result.authFailedResponse?.json()).toMatchObject({
-      error: 'Access denied (UTS browser session)',
+      error: 'Access denied (nonadmin)',
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(result.utsBrowserRefusal).toBe(true);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('tRPC staff admission refuses a UTS session by name', async () => {
+  test('step-up accepts only a proof bound to this UTS session', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
-
     const ctx = await createTRPCContext({
       req: new Request('http://localhost:3000/api/trpc/admin.x', { headers: { cookie } }),
     });
     expect(ctx.credential).toBe('uts_session');
-    expect(ctx.browserSessionFamily).toBe('uts');
-    const admitted = await admitStaff({
-      user: ctx.user,
-      credential: ctx.credential,
-      webSessionId: ctx.webSessionId,
-      webSessionPepper: ctx.webSessionPepper,
-      headers: new Headers(),
-      surface: 'trpc',
-      route: 'admin.x',
-      method: 'query',
-      actionClass: 'platform_read',
-      proof: { kind: 'bootstrap' },
-    });
-    expect(admitted).toEqual({ ok: false, refusal: { kind: 'uts_session' } });
+    const [passkey] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: admin.id,
+        credential_id: `uts-staff-${randomUUID()}`,
+        public_key: 'unused-public-key',
+      })
+      .returning();
+    const proveFor = async (sessionId: string) => {
+      const verifiedAt = new Date();
+      await db.insert(session_step_up_proofs).values({
+        kilo_user_id: admin.id,
+        session_id_hash: hashWebSessionId(sessionId),
+        method: 'webauthn_uv',
+        passkey_credential_id: passkey?.id,
+        purpose: 'session',
+        verified_at: verifiedAt.toISOString(),
+        expires_at: new Date(verifiedAt.getTime() + 5 * 60_000).toISOString(),
+      });
+    };
+    const admit = () =>
+      admitStaff({
+        user: ctx.user,
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId,
+        webSessionPepper: ctx.webSessionPepper,
+        headers: new Headers(),
+        surface: 'trpc',
+        route: 'admin.x',
+        method: 'query',
+        actionClass: 'platform_read',
+        proof: { kind: 'request', target: { kind: 'none', id: null } },
+      });
+
+    await proveFor(randomUUID());
+    const unproved = await admit();
+    expect(unproved.ok).toBe(false);
+    expect(!unproved.ok && unproved.refusal.kind).toBe('step_up');
+
+    await proveFor(ctx.webSessionId ?? '');
+    const proved = await admit();
+    expect(proved.ok && proved.admission.user.id).toBe(admin.id);
   });
 });
 
@@ -575,39 +660,75 @@ describe('account and SSO policy', () => {
     expect(uts.touches()).toBe(1);
   });
 
-  test('a domain that requires SSO admits only the verified SSO organization', async () => {
+  test('a domain that requires SSO admits only the WorkOS organization the authority sync bound', async () => {
     const owner = await insertTestUser();
     const domain = `sso-${randomUUID().slice(0, 8)}.example`;
     const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
     const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
+    // As in production: the SSO backfill records the WorkOS binding; no directory sync ever set
+    // `external_org_id`, and a stale one must not decide the session.
     await db
       .update(organizations)
-      .set({ sso_domain: domain, external_org_id: workOsOrganization })
+      .set({ external_org_id: 'org_directory_mapping' })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
+    const binding = { stream: 'organization', subject: organization.id.toLowerCase() };
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
+    const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };
+    try {
+      // No binding yet: the decision refuses rather than trusting the session.
+      expect(await callbackThroughUts(member.id, sso)).toMatchObject({
+        kind: 'failed',
+        code: 'sso_organization_mismatch',
+      });
+      await db.insert(uts_web_authority_versions).values({
+        ...binding,
+        source_version: 1,
+        workos_organization_id: workOsOrganization,
+      });
+      expect(await callbackThroughUts(member.id)).toMatchObject({
+        kind: 'failed',
+        reason: 'account_refused',
+        code: 'sso_required',
+        userId: member.id,
+      });
+      expect(
+        await callbackThroughUts(member.id, {
+          amr: ['sso'],
+          sso_connection: 'conn_1',
+          sso_organization: 'org_directory_mapping',
+        })
+      ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
 
-    expect(await callbackThroughUts(member.id)).toMatchObject({
-      kind: 'failed',
-      reason: 'account_refused',
-      code: 'sso_required',
-      userId: member.id,
-    });
-    expect(
-      await callbackThroughUts(member.id, {
-        amr: ['sso'],
-        sso_connection: 'conn_other',
-        sso_organization: 'org_other',
-      })
-    ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
-
-    const cookie = await signInThroughUts(member, {
-      amr: ['sso'],
-      sso_connection: 'conn_1',
-      sso_organization: workOsOrganization,
-    });
-    requestWith(cookie);
-    const result = await getUserFromAuth({ adminOnly: false });
-    expect(result.user?.id).toBe(member.id);
-    expect(result.ssoSourceOrganizationId).toBe(organization.id);
+      const cookie = await signInThroughUts(member, sso);
+      requestWith(cookie);
+      const result = await getUserFromAuth({ adminOnly: false });
+      expect(result.user?.id).toBe(member.id);
+      expect(result.ssoSourceOrganizationId).toBe(organization.id);
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(
+          and(
+            eq(uts_web_authority_versions.stream, binding.stream),
+            eq(uts_web_authority_versions.subject, binding.subject)
+          )
+        );
+    }
   });
+});
+
+test('a verified UTS session retries a replica account miss without a second issuer read', async () => {
+  const user = await insertTestUser();
+  requestWith(await signInThroughUts(user));
+  const lookup = jest.mocked(UserLookup.findUserById);
+  lookup.mockClear().mockResolvedValueOnce(undefined);
+  const before = uts.calls.length;
+  const auth = await getUserFromAuth({ adminOnly: false });
+  expect(auth.user?.id).toBe(user.id);
+  expect(lookup.mock.calls).toEqual([
+    [user.id, readDb],
+    [user.id, db],
+  ]);
+  expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
 });

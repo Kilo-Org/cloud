@@ -1,3 +1,5 @@
+import { RoutingUsageMetadataSchema } from './routing-metadata';
+export * from './routing-metadata';
 import {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,
@@ -34,6 +36,7 @@ export type {
   ExaUsageWriteResponse,
 } from './exa';
 export {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
@@ -69,6 +72,7 @@ const CoreUsageSchema = z.object({
 });
 
 const UsageMetadataSchema = z.object({
+  ...RoutingUsageMetadataSchema.shape,
   id: z.string(),
   message_id: z.string(),
   created_at: z.iso.datetime(),

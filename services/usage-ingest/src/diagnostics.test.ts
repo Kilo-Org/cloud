@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import worker from './index';
 import type { Env } from './publish-usage';
 import { usage, wireUsage } from './usage.test-fixture';
+import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -29,13 +30,14 @@ function setup() {
   const send = vi.fn().mockResolvedValue(undefined);
   const metrics = vi.fn();
   const env = {
+    STS_ENVIRONMENT: 'staging',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_ENKRYPT_QUEUE: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_ENKRYPT_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
-    USAGE_WRITER_URL: 'https://writer.invalid/api/internal/usage/record',
-    USAGE_WRITER_SECRET: 'synthetic-writer',
+    STS: writerTokenBinding(),
+    USAGE_WRITER_URL: 'http://127.0.0.1:8799/api/internal/usage/record',
     USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
   } satisfies Env;
   const logs = () =>
@@ -276,11 +278,11 @@ it('logs entry before writer completion, retains batch/message identity and only
   const serialized = JSON.stringify(logs());
   for (const value of [
     'synthetic-publisher',
-    'synthetic-writer',
+    WRITER_TEST_TOKEN,
     'synthetic-bypass',
     usage.core.kilo_user_id,
     usage.metadata.http_user_agent,
-    'writer.invalid',
+    '127.0.0.1:8799',
   ]) {
     expect(serialized).not.toContain(value);
   }

@@ -18,7 +18,10 @@ import { captureException } from '@sentry/nextjs';
 import { trackSecurityAgentAutoDismiss } from '../posthog-tracking';
 import { getSecurityAgentConfig } from '../db/security-config';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
-import { dismissDependabotAlert } from '../github/dependabot-api';
+import {
+  dismissDependabotAlert,
+  dismissDependabotAlertByRepositoryId,
+} from '../github/dependabot-api';
 import type { Owner } from '@/lib/code-reviews/core';
 import type {
   SecurityAgentConfig,
@@ -219,7 +222,7 @@ async function dismissFindingWithAuditEvent(
 
 type DependabotWritebackFinding = Pick<
   SecurityFinding,
-  'id' | 'source' | 'source_id' | 'repo_full_name'
+  'id' | 'source' | 'source_id' | 'repo_full_name' | 'provider_repository_id'
 >;
 
 /**
@@ -247,14 +250,28 @@ export async function writebackDependabotDismissal(
     return;
   }
 
-  await dismissDependabotAlert(
-    installationId,
-    target.repoOwner,
-    target.repoName,
-    target.alertNumber,
-    'not_used',
-    `[Kilo Code auto-dismiss] ${dismissedComment}`
-  );
+  // A finding with an immutable repository ID is written back by that ID with a token restricted
+  // to it, never by its stored name, which may now belong to another repository. Older rows
+  // without an ID keep the name.
+  const comment = `[Kilo Code auto-dismiss] ${dismissedComment}`;
+  if (finding.provider_repository_id) {
+    await dismissDependabotAlertByRepositoryId(
+      installationId,
+      Number(finding.provider_repository_id),
+      target.alertNumber,
+      'not_used',
+      comment
+    );
+  } else {
+    await dismissDependabotAlert(
+      installationId,
+      target.repoOwner,
+      target.repoName,
+      target.alertNumber,
+      'not_used',
+      comment
+    );
+  }
 
   log('Wrote back Dependabot dismissal', {
     findingId: finding.id,

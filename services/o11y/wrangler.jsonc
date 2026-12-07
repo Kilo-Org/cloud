@@ -7,7 +7,7 @@
   "name": "o11y",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-02-01",
+  "compatibility_date": "2026-06-03",
   // Traces stay off: a fetch span records url.full, and the Slack webhook URL is the secret.
   // https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/
   "observability": {
@@ -16,10 +16,8 @@
     "traces": { "enabled": false },
   },
   "logpush": true,
-  // `@kilocode/verify` verifies JOSE tokens; before 2026-03-03 this flag is not on by default
-  // (design section 7). It changes when Workerd reports unhandled rejections, not verification.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
-  "dev": { "port": 8801 },
+  "compatibility_flags": ["nodejs_compat"],
+  "dev": { "port": 8829 },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   /**
    * Smart Placement
@@ -90,64 +88,16 @@
     "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] }],
-  /**
-   * `ADMIN_CREDENTIAL_ACCEPT` is unset here, which means `legacy-only`: the admin routes accept
-   * only X-O11Y-ADMIN-TOKEN, exactly as before (src/admin-middleware.ts). Accepting STS service
-   * tokens needs the `o11y` scopes registered and granted, then a separate change that sets it
-   * and STS_ENVIRONMENT. Rollback is a redeploy with it unset or `legacy-only`.
-   * `API_METRICS_CREDENTIAL_ACCEPT`, also unset, takes the same values for
-   * POST /ingest/api-metrics alone and otherwise follows ADMIN_CREDENTIAL_ACCEPT; the alerting
-   * routes never read it. Any STS mode on either needs STS_ENVIRONMENT `production` here.
-   */
   "vars": {
+    "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
-    // Keep this set in production. Unsetting it selects the staging-only analytics name.
-    // Production rollback: use worker-version-deploy.yml with o11y version
-    // 832be95f-c533-4559-932a-51f873bf7e35, which reads the canonical name.
-    "SECRETS_SOURCE": "sts",
   },
   /**
    * Alert deployment requirements:
    * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
    * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
-  /**
-   * Secrets Store
-   * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
-   * cleanup; they are not a rollback path for the production analytics lookup.
-   * A store secret itself goes only once its last consumer reads it through STS (design C.5):
-   * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET.
-   */
-  "secrets_store_secrets": [
-    {
-      "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-    },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-    },
-    {
-      "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-    },
-  ],
   "env": {
     // Local development only: the `dev` and `start` scripts run
     // `wrangler dev --env local --name o11y`; no deploy workflow targets this name. Bindings are
@@ -187,38 +137,13 @@
         "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
       },
       "vars": {
+        "O11Y_ENVIRONMENT": "local",
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
+        // The local run verifies STS tokens from the simulated broker bound below.
+        "STS_ENVIRONMENT": "staging",
+        "STS_ISSUER": "http://localhost:8825",
       },
-      // Canonical secret names (design 4.7) in a local placeholder store, never the production
-      // one. Nothing reads them: the local run reads sts-local. `pnpm dev:env` still seeds them.
-      "secrets_store_secrets": [
-        {
-          "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-        },
-        {
-          "binding": "O11Y_CF_AE_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_AE_API_TOKEN",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-        },
-        {
-          "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-        },
-      ],
     },
   },
 }

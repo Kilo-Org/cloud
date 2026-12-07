@@ -3,6 +3,7 @@ import {
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
+  UTS_EXCHANGE_POLICY,
   UTS_ORG_ROLES,
   UtsEnvironmentSchema,
   UtsScopeSchema,
@@ -34,6 +35,10 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  * - a privileged, step-up, staff-only or credential-changing scope is never delegable;
  * - a scope that only the broker exchange mints (`issuance: 'token_exchange'`) is delegable, not
  *   PAT-eligible, delegates to nothing, and is the `delegatesTo` target of exactly one scope;
+ * - a bot-mint-only scope requires an organization, allows no OAuth clients or delegation, and
+ *   cannot be carried by a PAT or require a session;
+ * - a runtime-lease scope allows no OAuth clients, is delegable, session-bound, not PAT-eligible,
+ *   delegates to nothing and lives at most 5 minutes;
  * - a `delegatesTo` source is a grant scope that is not delegable itself, and each target is a
  *   registered exchange scope;
  * - a scope has a consent line exactly when a third-party client can ask for it at `/authorize`
@@ -55,7 +60,35 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     ) {
       problem(`max lifetime must be 1 to ${maxLifetime} seconds`);
     }
-    if (entry.allowedClients.length === 0) problem('allows no client');
+    if (entry.issuance === 'bot_mint') {
+      if (
+        !entry.requiresOrgClaim ||
+        entry.allowedClients.length > 0 ||
+        entry.delegable ||
+        entry.patEligible ||
+        entry.requiresSession ||
+        entry.stepUp ||
+        entry.privileged
+      ) {
+        problem('bot mint scope is not restricted to organization-bound bot mint');
+      }
+    } else if (entry.issuance === 'runtime_lease') {
+      if (
+        entry.allowedClients.length > 0 ||
+        !entry.delegable ||
+        entry.patEligible ||
+        !entry.requiresSession ||
+        entry.requiresOrgClaim ||
+        entry.stepUp ||
+        entry.privileged ||
+        entry.delegatesTo.length > 0 ||
+        entry.maxLifetimeSeconds > 300
+      ) {
+        problem('runtime lease scope is not a short-lived, session-bound workload delegation');
+      }
+    } else if (entry.allowedClients.length === 0) {
+      problem('allows no client');
+    }
     if (new Set(entry.allowedClients).size !== entry.allowedClients.length) {
       problem('lists a client twice');
     }
@@ -105,14 +138,31 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
         problem('is minted by the exchange but not delegable, PAT-eligible or delegating');
       }
       const sources = Object.values(registry).filter(other => other.delegatesTo.includes(scope));
-      if (sources.length !== 1) problem('is the exchange target of other than exactly one scope');
+      const workSources = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope)
+      );
+      if (workSources ? sources.length !== 0 : sources.length !== 1) {
+        problem('is the exchange target of other than exactly one scope');
+      }
     }
     if (entry.delegatesTo.length > 0 && (entry.issuance !== 'grant' || entry.delegable)) {
       problem('delegates but is itself delegable or minted by the exchange');
     }
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
-      if (targetEntry?.issuance !== 'token_exchange') {
+      const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(
+          rule =>
+            rule.source === 'access_token' &&
+            rule.renewable &&
+            rule.targetScope === target &&
+            rule.subjectAudience === entry.audience
+        )
+      );
+      if (
+        targetEntry === undefined ||
+        (targetEntry.issuance !== 'token_exchange' && !runtimeTarget)
+      ) {
         problem(`delegates to ${target}, which is not a registered exchange scope`);
       }
     }

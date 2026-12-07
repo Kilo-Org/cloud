@@ -298,12 +298,19 @@ export function parseAgentPermissions(
 const kiloAction = z.enum(['allow', 'ask', 'deny']);
 
 export function parseKiloPermissions(text: string): Result<PermissionSet> {
-  const parsed = parseObject(text.replace(/^\uFEFF/, ''), true);
+  let parsed: ReturnType<typeof parseObject>;
+  try {
+    parsed = parseObject(text.replace(/^\uFEFF/, ''), true);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return { ok: false, error: 'The JSON document is nested too deeply.' };
+  }
   if (!parsed.ok) return parsed;
   const permission = parsed.value.children?.find(
     property => property.children?.[0]?.value === 'permission'
   )?.children?.[1];
-  if (!permission) return { ok: false, error: 'The file needs a top-level "permission" section.' };
+  if (!permission)
+    return { ok: false, error: 'The configuration needs a top-level "permission" section.' };
   if (permission.type !== 'object')
     return {
       ok: false,

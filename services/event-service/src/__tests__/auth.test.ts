@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  clearSecretCacheForTest,
-  EVENT_SERVICE_AUDIENCE,
-  signKiloToken,
-} from '@kilocode/worker-utils';
+import { EVENT_SERVICE_AUDIENCE, signKiloToken } from '@kilocode/worker-utils';
 import { type KiloUserPepperResult } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
@@ -109,9 +105,21 @@ async function signWithAudience(aud: unknown): Promise<string> {
 
 describe('authenticateToken', () => {
   beforeEach(() => {
-    clearSecretCacheForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
+  });
+
+  it('re-reads the signer for a rotated bundle instead of pinning the first value', async () => {
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+    await expect(authenticateTestToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
+
+    // The bundle rotates: the same token no longer verifies, so no isolate-lifetime cache may
+    // keep serving the first value.
+    const rotated = {
+      ...makeEnv(),
+      STS: stsServing('rotated-secret-that-is-long-enough-for-hs256'),
+    };
+    await expect(authenticateToken(token, rotated, { getUserPepper })).resolves.toBeNull();
   });
 
   it('authenticates a legacy one-hour kilo-chat token without an audience', async () => {
@@ -272,12 +280,68 @@ describe('authenticateToken', () => {
     await expect(
       authenticateToken(token, { ...makeEnv(), STS: STS_DENIED }, { getUserPepper })
     ).rejects.toBeInstanceOf(SecretUnavailableError);
-    clearSecretCacheForTest();
     await expect(
       authenticateToken(token, makeEnv(), {
         getUserPepper: async () => Promise.reject(new Error('lookup unavailable')),
       })
     ).rejects.toThrow('lookup unavailable');
+  });
+
+  it('accepts a token whose device session is active and returns the session id', async () => {
+    const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+    const { token } = await signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      audience: EVENT_SERVICE_AUDIENCE,
+      extra: { deviceSessionId },
+    });
+    const lookup = vi.fn(async () => true);
+
+    await expect(
+      authenticateToken(token, makeEnv(), { getUserPepper, getActiveDeviceSession: lookup })
+    ).resolves.toEqual({ userId: 'user-xyz-789', deviceSessionId });
+    expect(lookup).toHaveBeenCalledWith('postgres://test', deviceSessionId, 'user-xyz-789');
+  });
+
+  it('rejects a token whose device session is no longer active', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      audience: EVENT_SERVICE_AUDIENCE,
+      extra: { deviceSessionId: '11111111-1111-4111-8111-111111111111' },
+    });
+
+    await expect(
+      authenticateToken(token, makeEnv(), {
+        getUserPepper,
+        getActiveDeviceSession: async () => false,
+      })
+    ).resolves.toBeNull();
+  });
+
+  it('propagates a device-session lookup failure', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: 'production',
+      audience: EVENT_SERVICE_AUDIENCE,
+      extra: { deviceSessionId: '11111111-1111-4111-8111-111111111111' },
+    });
+
+    await expect(
+      authenticateToken(token, makeEnv(), {
+        getUserPepper,
+        getActiveDeviceSession: async () => Promise.reject(new Error('lookup unavailable')),
+      })
+    ).rejects.toThrow('Device session check failed');
   });
 });
 
@@ -293,22 +357,17 @@ describe('authenticateBearer', () => {
   const fixture = createUtsFixture('production');
 
   beforeEach(() => {
-    clearSecretCacheForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-uts-1', { pepper: null, blocked: false });
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
 
-  async function authenticate(
-    token: string | null,
-    mode = 'legacy-and-uts',
-    lookup: typeof getUserPepper = getUserPepper
-  ) {
+  async function authenticate(token: string | null, lookup: typeof getUserPepper = getUserPepper) {
     const { feed } = await fixture;
     const pending: Promise<unknown>[] = [];
     const result = await authenticateBearer(
       token,
-      { ...makeEnv(), USER_BEARER_ACCEPT: mode, UTS_FEED: feed },
+      { ...makeEnv(), UTS_FEED: feed },
       { getUserPepper: lookup, gate, ctx: { waitUntil: promise => void pending.push(promise) } }
     );
     await Promise.allSettled(pending);
@@ -330,25 +389,17 @@ describe('authenticateBearer', () => {
     });
   });
 
-  it('keeps the legacy token on the legacy path in every mode that accepts legacy', async () => {
+  it('keeps the legacy token on the legacy path', async () => {
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
-    for (const mode of ['legacy-only', 'legacy-and-uts']) {
-      await expect(authenticate(token, mode)).resolves.toEqual({
-        outcome: 'user',
-        userId: 'user-xyz-789',
-      });
-    }
-  });
-
-  it('sends a UTS token in legacy-only mode to the legacy verifier, which refuses it', async () => {
-    await expect(authenticate(await mint(), 'legacy-only')).resolves.toEqual({
-      outcome: 'unauthorized',
+    await expect(authenticate(token)).resolves.toEqual({
+      outcome: 'user',
+      userId: 'user-xyz-789',
     });
   });
 
   it('refuses a token for another audience with 403 insufficient_scope and reads no account', async () => {
     const lookup = vi.fn(getUserPepper);
-    const result = await authenticate(await mint({ aud: 'kilo-chat' }), 'legacy-and-uts', lookup);
+    const result = await authenticate(await mint({ aud: 'kilo-chat' }), lookup);
     expect(result.outcome === 'refused' && result.response.status).toBe(403);
     expect(
       result.outcome === 'refused' && result.response.headers.get('www-authenticate')
@@ -367,7 +418,7 @@ describe('authenticateBearer', () => {
     ['a token without a session', { sid: undefined }, 401],
   ])('refuses %s with the verifier response', async (_name, claims, status) => {
     const lookup = vi.fn(getUserPepper);
-    const result = await authenticate(await mint(claims), 'legacy-and-uts', lookup);
+    const result = await authenticate(await mint(claims), lookup);
     expect(result.outcome === 'refused' && result.response.status).toBe(status);
     expect(lookup).not.toHaveBeenCalled();
   });
@@ -379,14 +430,14 @@ describe('authenticateBearer', () => {
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);
-    const result = await authenticate(token, 'legacy-and-uts', lookup);
+    const result = await authenticate(token, lookup);
     expect(result.outcome === 'refused' && result.response.status).toBe(401);
     expect(lookup).not.toHaveBeenCalled();
   });
 
   it('refuses a PAT without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
-    const result = await authenticate(`kilo_pat_${'A'.repeat(49)}`, 'legacy-and-uts', lookup);
+    const result = await authenticate(`kilo_pat_${'A'.repeat(49)}`, lookup);
     expect(result.outcome === 'refused' && result.response.status).toBe(401);
     expect(lookup).not.toHaveBeenCalled();
   });
@@ -399,7 +450,7 @@ describe('authenticateBearer', () => {
   });
 
   it('answers 503 with Retry-After when the account check fails', async () => {
-    const result = await authenticate(await mint(), 'legacy-and-uts', async () =>
+    const result = await authenticate(await mint(), async () =>
       Promise.reject(new Error('lookup unavailable'))
     );
     expect(result.outcome === 'refused' && result.response.status).toBe(503);
@@ -428,7 +479,6 @@ describe('authenticateToken signer-read labels', () => {
   }
 
   beforeEach(() => {
-    clearSecretCacheForTest();
     resetStsReadMarkerForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });

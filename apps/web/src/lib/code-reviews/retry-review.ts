@@ -42,6 +42,7 @@ import {
   getValidGitLabToken,
 } from '@/lib/integrations/gitlab-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { ensureGitLabReviewInstance, gitLabReviewInstanceMatches } from './platform/gitlab-access';
 
 /**
  * Failure causes that cost one agent run to retry and nothing to diagnose,
@@ -124,6 +125,8 @@ export type RetryCodeReviewOutcome =
   | { outcome: 'retried' }
   /** Another caller already reset this review; nothing was dispatched. */
   | { outcome: 'already_in_flight' }
+  /** Another review already holds this pull request's active publisher slot. */
+  | { outcome: 'active_review' }
   /** Reset and dispatched, but dispatch marked the new attempt failed. */
   | { outcome: 'still_failed'; errorMessage: string | null }
   /** The reviewer configuration cannot run this review, so nothing was reset. */
@@ -134,6 +137,7 @@ export type CodeReviewRetryRefusalReason =
   | 'action_required'
   /** The owner switched Code Reviewer off. */
   | 'reviewer_disabled'
+  | 'gitlab_instance_unavailable'
   /** A manual Code Reviewer job runs only in local development. */
   | 'local_development_only'
   /** A newer push replaced this review; its head is not the pull request head. */
@@ -189,6 +193,11 @@ async function getRetryRefusal(
  * A zero-row reset can also mean a newer push superseded the review between
  * the caller's read and this write; the re-read below tells the two apart.
  *
+ * The reset can also be refused because another review already holds the pull
+ * request's one active provider-publishing slot. That is reported as
+ * `active_review`: the pull request is already being reviewed, so a person
+ * cannot start a second review over it.
+ *
  * A caller that already read the reviewer configuration for its own gate passes
  * it as `agentConfig`, so one restart reads the configuration once.
  */
@@ -198,17 +207,30 @@ export async function retryFailedCodeReview(params: {
   retryReason: string;
   agentConfig?: ReviewerConfigRow;
 }): Promise<RetryCodeReviewOutcome> {
-  const { review, owner, retryReason, agentConfig } = params;
+  let review = params.review;
+  const { owner, retryReason, agentConfig } = params;
 
   const refusal = await getRetryRefusal(review, owner, agentConfig);
   if (refusal !== null) {
     return { outcome: 'refused', reason: refusal };
   }
 
+  if (review.platform === PLATFORM.GITLAB && shouldPublishCodeReviewToProvider(review)) {
+    const integration = review.platform_integration_id
+      ? await getIntegrationById(review.platform_integration_id)
+      : null;
+    const instanceUrl = integration && (await ensureGitLabReviewInstance(integration, review));
+    if (!instanceUrl) return { outcome: 'refused', reason: 'gitlab_instance_unavailable' };
+    if (!review.gitlab_instance_url) review = { ...review, gitlab_instance_url: instanceUrl };
+  }
+
   const currentAttempt = await ensureCurrentCodeReviewAttemptFromReview(review);
 
-  const resetCount = await resetCodeReviewForRetry(review.id);
-  if (resetCount === 0) {
+  const reset = await resetCodeReviewForRetry(review.id);
+  if (reset.outcome === 'active_publisher_conflict') {
+    return { outcome: 'active_review' };
+  }
+  if (reset.count === 0) {
     // A zero-row reset races either a concurrent retrigger that already reset
     // the review or a newer push that superseded it. Re-read and report which,
     // so a person is not told a superseded review is merely in flight.
@@ -335,11 +357,15 @@ async function finalizeRetryGateCheck(
   }
 
   if (platform === PLATFORM.GITLAB) {
+    if (
+      !review.gitlab_instance_url ||
+      !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url)
+    )
+      return;
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = metadata?.gitlab_instance_url || 'https://gitlab.com';
+    const instanceUrl = review.gitlab_instance_url;
 
     await setCommitStatus(
       accessToken,
@@ -412,11 +438,15 @@ async function recreatePRGateCheck(review: CloudAgentCodeReview, actor: GitLabCr
   }
 
   if (platform === PLATFORM.GITLAB) {
+    if (
+      !review.gitlab_instance_url ||
+      !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url)
+    )
+      return;
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = metadata?.gitlab_instance_url || 'https://gitlab.com';
+    const instanceUrl = review.gitlab_instance_url;
 
     await setCommitStatus(
       accessToken,

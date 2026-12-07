@@ -225,15 +225,8 @@
   },
   "login": {
     "welcome": "Selamat datang",
-    "retrySignIn": "Coba masuk lagi",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Melanjutkan proses masuk.",
-    "signInCode": "Kode masukmu:",
-    "signInCodeAccessibility": "Kode masuk: {{code}}",
     "openSignInPageInBrowser": "Buka halaman masuk di peramban",
-    "copySignInLink": "Salin tautan masuk",
-    "cancelSignIn": "Batalkan proses masuk",
-    "startingSignIn": "Memulai proses masuk…",
     "organizationUsesSso": "Organisasimu menggunakan sistem masuk tunggal (SSO).",
     "continueWithSso": "Lanjutkan dengan SSO",
     "useDifferentEmail": "Gunakan email lain",
@@ -263,7 +256,6 @@
     "accessDenied": "Akses ditolak.",
     "codeSent": "Kode terkirim",
     "signInCodeField": "Kode masuk",
-    "accountCreated": "Akun dibuat. Selamat datang di Kilo.",
     "pleaseEnterEmail": "Masukkan alamat emailmu.",
     "or": "atau"
   },
@@ -1395,7 +1387,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Pasang aplikasi GitHub Kilo untuk menyinkronkan peringatan Dependabot secara otomatis dan mengelola temuan keamanan di semua repositorimu.",
-      "connectOwnerOnly": "Minta pemilik organisasi atau admin untuk menghubungkan {{platform}}.",
       "connectTitle": "Hubungkan GitHub untuk memulai",
       "couldNotLoad": "Tidak dapat memuat Agen keamanan.",
       "installApp": "Pasang aplikasi GitHub",
@@ -3840,12 +3831,8 @@
     "admissionRequired": "Perangkatmu tidak dapat diverifikasi. Gunakan '$t(login.moreSignInOptions)' untuk masuk di perangkat lain atau melalui web.",
     "default": "Terjadi kesalahan. Coba lagi.",
     "retryableAdmission": "Tidak dapat memverifikasi perangkat ini. Coba lagi.",
-    "startSignInFailed": "Gagal memulai proses masuk. Silakan coba lagi.",
     "couldNotOpenBrowser": "Tidak dapat membuka peramban. Coba lagi.",
     "signInTimedOut": "Waktu untuk masuk telah habis. Coba lagi.",
-    "networkError": "Kesalahan jaringan. Silakan coba lagi.",
-    "accessDeniedByUser": "Pengguna menolak akses.",
-    "codeExpired": "Kode sudah kedaluwarsa.",
     "tooManySignInAttempts": "Terlalu banyak percobaan masuk. Tunggu sebentar dan coba lagi."
   },
   "models": {
@@ -5089,7 +5076,6 @@
     "inputDescription": "Memindai setiap masukan dengan Enkrypt AI, termasuk hasil alat. Saat Enkrypt tidak tersedia, permintaan dikirim tanpa dipindai alih-alih ditolak.",
     "outputTitle": "Pagar pengaman keluaran",
     "outputDescription": "Memindai respons dengan Enkrypt AI sebelum anggota menerimanya. Nonaktif kecuali Anda mengaktifkannya.",
-    "outputUnavailable": "Kilo belum mengaktifkan pemindaian keluaran untuk organisasi ini, jadi respons tidak diperiksa dan tidak ada yang perlu diatur di sini. Hubungi {{supportEmail}} untuk memintanya.",
     "detectorsHint": "Blokir menolak permintaan yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda permintaan.",
     "detectorsHintOutput": "Blokir menggagalkan respons yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda respons.",
     "choiceLog": "Catat saja",

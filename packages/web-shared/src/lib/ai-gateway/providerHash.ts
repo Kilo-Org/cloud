@@ -40,7 +40,7 @@ export function generateOpenRouterUpstreamSafetyIdentifier(userId: string): stri
   const orgId = getEnvVariable('OPENROUTER_ORG_ID');
   if (!orgId) {
     console.error(
-      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please run vercel env pull'
+      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please set it in .env.local'
     );
     return null;
   }

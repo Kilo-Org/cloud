@@ -3,10 +3,6 @@ name: Promote Vercel Deployment
 on:
   workflow_call:
     inputs:
-      use_sts:
-        description: 'Read promotion credentials from STS instead of caller secrets'
-        required: true
-        type: boolean
       deployment_url:
         description: 'Vercel deployment URL to promote'
         required: true
@@ -29,64 +25,57 @@ on:
         description: 'SHA-256 of vercel-cli.tgz in that artifact, from the same install job'
         required: true
         type: string
-    secrets:
-      VERCEL_TOKEN:
-        description: 'Legacy source: Vercel token used to promote the deployment'
-        required: false
-      AXIOM_ANNOTATION_TOKEN:
-        description: 'Legacy source: optional Axiom token used to annotate the deployment'
-        required: false
 
 permissions:
   contents: read
 
 jobs:
-  # The caller selects the credential source before passing any secrets. The
-  # STS arm also checks main here and has no fallback. It promotes and
+  # The job exchanges its GitHub OIDC token for the Vercel token and reads the
+  # Axiom annotation token from STS; neither has a fallback. It promotes and
   # annotates with the verified CLI the caller installed. An annotation error
-  # never fails promotion. The secure proxy matches a separate team-token-only
-  # policy and cannot read the Axiom token.
+  # never fails promotion. The secure proxy matches a separate token-only policy
+  # and cannot read the Axiom token.
   promote:
     # Guard: this reusable workflow promotes a Vercel deployment to production
     # with a production credential. This is defense-in-depth: callers must guard
     # their own jobs, because a job-level `if:` turns an unguarded call on a fork
     # into a silently skipped promotion rather than an obvious failure.
-    if: github.repository == 'Kilo-Org/cloud'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
-    # The STS policy names this environment; its branch policy keeps it to main.
-    environment: ${{ inputs.use_sts && github.ref == 'refs/heads/main' && inputs.axiom_annotation_dataset == '' && 'production-vercel-promote-secure-proxy' || 'production' }}
+    # The Vercel OIDC policy names this environment; its branch policy keeps it
+    # to main.
+    environment: ${{ inputs.axiom_annotation_dataset == '' && 'production-vercel-promote-secure-proxy' || 'production' }}
     permissions:
       contents: read
       id-token: write
 
     steps:
-      # Only for the local sts-bundle action; nothing else is read from the tree.
-      - name: Checkout the STS action
-        if: inputs.use_sts && github.ref == 'refs/heads/main'
+      # Only for the two local actions; nothing else is read from the tree.
+      - name: Checkout the trusted actions
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         env:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/sts-bundle
+          sparse-checkout: |
+            .github/actions/sts-bundle
+            .github/actions/vercel-oidc-token
 
-      # Both reads come before the CLI reaches the runner: every step ahead of a
-      # read is trusted. This read has no continue-on-error, so a refused or
-      # failed read stops the job instead of falling back to the legacy secret.
-      - name: Read the Vercel token from STS
-        id: sts
-        if: inputs.use_sts && github.ref == 'refs/heads/main'
-        uses: ./.github/actions/sts-bundle
+      # The promotion token comes from the Vercel OIDC policy of this job's
+      # environment. This step has no continue-on-error, so a refused exchange
+      # stops the promotion; the CLI reaches the runner only afterwards.
+      - name: Exchange the GitHub OIDC token for a Vercel token
+        id: vercel_oidc
+        uses: ./.github/actions/vercel-oidc-token
         with:
-          workload: ${{ inputs.axiom_annotation_dataset == '' && 'ci-vercel-promote-secure-proxy' || 'ci-vercel-promote' }}
-          secrets: VERCEL_TOKEN
+          policy-id: ${{ inputs.axiom_annotation_dataset == '' && 'pol_416bcedb-4149-4b39-9db0-78d122ae21a5' || 'pol_a2e70474-851e-4673-89af-a79d064eda64' }}
 
       # Annotation is best-effort, so a failed read only skips it. A caller that
       # requests no dataset (the secure proxy) reads no Axiom token at all.
       - name: Read the Axiom annotation token from STS
         id: sts_axiom
-        if: inputs.use_sts && github.ref == 'refs/heads/main' && inputs.axiom_annotation_dataset != ''
+        if: inputs.axiom_annotation_dataset != ''
         continue-on-error: true
         uses: ./.github/actions/sts-bundle
         with:
@@ -115,7 +104,7 @@ jobs:
         env:
           DEPLOYMENT_URL: ${{ inputs.deployment_url }}
           VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
-          VERCEL_TOKEN: ${{ inputs.use_sts && steps.sts.outputs.VERCEL_TOKEN || !inputs.use_sts && secrets.VERCEL_TOKEN || '' }}
+          VERCEL_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [[ -z "$VERCEL_TOKEN" ]]; then
@@ -130,46 +119,68 @@ jobs:
         # a successful promotion because Axiom/Vercel is flaky or slow to update.
         continue-on-error: true
         env:
-          AXIOM_ANNOTATION_TOKEN: ${{ inputs.use_sts && steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN || !inputs.use_sts && secrets.AXIOM_ANNOTATION_TOKEN || '' }}
+          AXIOM_ANNOTATION_TOKEN: ${{ steps.sts_axiom.outputs.AXIOM_ANNOTATION_TOKEN }}
           AXIOM_DATASET: ${{ inputs.axiom_annotation_dataset }}
           AXIOM_ORG_ID: kilo-code-nvjh
           DEPLOYMENT_URL: ${{ inputs.deployment_url }}
           EXPECTED_PROJECT: ${{ inputs.axiom_expected_project }}
-          VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
-          VERCEL_TOKEN: ${{ inputs.use_sts && steps.sts.outputs.VERCEL_TOKEN || !inputs.use_sts && secrets.VERCEL_TOKEN || '' }}
+          VERCEL_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [ -z "$AXIOM_ANNOTATION_TOKEN" ]; then
             echo "::warning::Skipping deployment annotation because AXIOM_ANNOTATION_TOKEN is unavailable"
             exit 0
           fi
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::warning::Skipping deployment annotation because VERCEL_TOKEN is unavailable"
+            exit 0
+          fi
+
+          # The stage step prints one bare https origin. Validation keeps the
+          # hostname the only part of the input that reaches the request: a
+          # path, query, userinfo or trailing text is rejected, not interpreted.
+          if [[ ! "$DEPLOYMENT_URL" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?/?$ ]]; then
+            echo "::warning::Skipping annotation because DEPLOYMENT_URL is not a bare https origin"
+            exit 0
+          fi
+          deployment_host=${DEPLOYMENT_URL#https://}
+          deployment_host=${deployment_host%/}
 
           # Vercel's API can briefly lag behind a promotion, so retry until the
-          # deployment reports READY instead of failing on the first check.
+          # deployment reports READY instead of failing on the first check. The
+          # token reaches curl through its stdin config, never through argv, and
+          # a warning never carries the response body. `-q` comes first so a
+          # runner `.curlrc` cannot rewrite or trace the request.
           deployment=""
           for attempt in 1 2 3 4 5; do
-            inspection_error=$(mktemp)
-            if ! inspection=$("$VERCEL_BIN" inspect "$DEPLOYMENT_URL" --json --scope=kilocode --token="$VERCEL_TOKEN" 2>"$inspection_error"); then
-              echo "::warning::vercel inspect failed (attempt $attempt): $(<"$inspection_error")"
-              rm "$inspection_error"
+            if ! deployment=$(printf 'header = "Authorization: Bearer %s"\n' "$VERCEL_TOKEN" |
+              curl -q -fsS \
+                --config - \
+                --connect-timeout 10 \
+                --max-time 15 \
+                --proto '=https' \
+                --tlsv1.2 \
+                --no-location \
+                --max-filesize 1048576 \
+                --url "https://api.vercel.com/v13/deployments/${deployment_host}?teamId=team_ItxRShuUkJaEd9GmXMEEgunb" 2>/dev/null); then
+              echo "::warning::Vercel deployment lookup failed (attempt $attempt)"
+              deployment=""
               if [ "$attempt" != "5" ]; then
                 sleep 5
               fi
               continue
             fi
-            rm "$inspection_error"
 
-            deployment_id=$(jq -r '.id // empty' <<<"$inspection" 2>/dev/null || true)
+            deployment_id=$(jq -r '.id // empty' <<<"$deployment" 2>/dev/null || true)
             if [ -z "$deployment_id" ]; then
-              echo "::warning::vercel inspect did not return a deployment id (attempt $attempt): $inspection"
+              echo "::warning::Vercel deployment lookup returned no deployment id (attempt $attempt)"
               if [ "$attempt" != "5" ]; then
                 sleep 5
               fi
               continue
             fi
 
-            deployment=$("$VERCEL_BIN" api "/v13/deployments/$deployment_id" --raw --scope=kilocode --token="$VERCEL_TOKEN" 2>&1)
-            ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null)
+            ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null || true)
             if [ "$ready_state" = "READY" ]; then
               break
             fi
@@ -180,11 +191,15 @@ jobs:
             fi
           done
 
-          project=$(jq -r '.name // empty' <<<"$deployment" 2>/dev/null)
-          target=$(jq -r '.target // empty' <<<"$deployment" 2>/dev/null)
-          ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null)
+          project=$(jq -r '.name // empty' <<<"$deployment" 2>/dev/null || true)
+          target=$(jq -r '.target // empty' <<<"$deployment" 2>/dev/null || true)
+          ready_state=$(jq -r '.readyState // empty' <<<"$deployment" 2>/dev/null || true)
+          deployment_id=$(jq -r '.id // empty' <<<"$deployment" 2>/dev/null || true)
 
-          if [ "$project" != "$EXPECTED_PROJECT" ] || [ "$target" != "production" ] || [ "$ready_state" != "READY" ]; then
+          if [ "$project" != "$EXPECTED_PROJECT" ] ||
+            [ "$target" != "production" ] ||
+            [ "$ready_state" != "READY" ] ||
+            [[ ! "$deployment_id" =~ ^dpl_[A-Za-z0-9]+$ ]]; then
             echo "::warning::Skipping annotation for unexpected deployment: project=$project target=$target state=$ready_state"
             exit 0
           fi
@@ -207,7 +222,7 @@ jobs:
             '{datasets:[$dataset], type:$type, time:$time, title:$title, description:$description, url:$url}')
 
           for attempt in 1 2 3; do
-            if axiom_response=$(curl --fail-with-body --silent --show-error \
+            if axiom_response=$(curl -q --fail-with-body --silent --show-error \
               --connect-timeout 10 \
               --max-time 30 \
               --request POST \

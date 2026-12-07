@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { type Env, readConfig, type UtsConfig } from '../env';
 import { rotationManager } from '../manager/key-set';
@@ -6,7 +7,7 @@ import { HyperdriveClient } from '../rotation/hyperdrive';
 import { isDue, type RotationStore, type RunResult, runRotation } from '../rotation/job';
 import { alterLoginPassword } from '../rotation/postgres';
 import { newLoginPassword } from '../rotation/scram';
-import { switchToken } from '../rotation/secrets';
+import { rotationCredentials } from '../rotation/secrets';
 import { INITIAL_ROTATION, StoredRotationSchema } from '../rotation/state';
 import { createVaultKey, StoredVaultKeySchema, Vault } from '../rotation/vault';
 import { loginRotationObjectId } from './stubs';
@@ -33,6 +34,13 @@ export type LoginRotationRun =
  * the manager and the Cloudflare API.
  */
 export class UtsLoginRotationDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure read: `#store().load()` reads the stored state and writes nothing.
+    retryable(this.prototype.phase);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   readonly #config: UtsConfig;
   readonly #refusal: string | null;
   /** The one admission guard: set before the first await of a run, cleared when it settles. */
@@ -65,10 +73,11 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
       const manager = rotationManager(this.env, this.#config);
       if (manager === null) return { status: 'misconfigured', reason: 'no manager' };
       const vault = await this.#vault();
+      const credentials = rotationCredentials(settings.credentials, this.ctx);
       const hyperdrive = new HyperdriveClient({
         baseUrl: settings.cloudflare.baseUrl,
         accountId: settings.cloudflare.accountId,
-        token: () => switchToken(this.env, this.#config),
+        token: credentials.switchToken,
       });
       const { configIds } = settings.cloudflare;
       return await runRotation(
@@ -81,6 +90,7 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
             hyperdrive.switchLogin(configIds[pool], current, login, password),
           alter: alterLoginPassword,
           manager,
+          readLoginSeed: credentials.readLoginSeed,
           newPassword: newLoginPassword,
           seal: (login, password) => vault.seal(login, password),
           open: (login, sealed) => vault.open(login, sealed),

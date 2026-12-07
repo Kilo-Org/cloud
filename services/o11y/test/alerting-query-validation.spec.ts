@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { Hono, type Hono as HonoType } from 'hono';
 import {
   ModelIdSchema,
@@ -10,18 +10,31 @@ import { registerAlertingConfigRoutes } from '../src/alerting/config-routes';
 import type { AeQueryEnv } from '../src/alerting/query';
 import type { Env } from '../src/index';
 import { stsBundle } from './sts-bundle-fixture';
+import { STS_ENV, o11yBearer, stsJwks, stsOnlyFetch } from './sts-request-auth';
 
 function makeAeEnv(): AeQueryEnv {
   return {
+    ...STS_ENV,
     O11Y_CF_ACCOUNT_ID: 'test-account-id',
-    STS: stsBundle({ O11Y_CF_AE_API_TOKEN: 'test-ae-token' }),
+    STS: stsBundle({ CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token' }),
   };
 }
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 let lastSqlBody = '';
 
 function mockAeResponse(data: unknown[]): ReturnType<typeof vi.fn> {
-  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const jwks = await stsJwks(input as RequestInfo | URL);
+    if (jwks) return jwks;
     lastSqlBody = String(init?.body ?? '');
     return new Response(JSON.stringify({ data }), { status: 200 });
   });
@@ -105,10 +118,10 @@ describe('baseline route validation', () => {
 
   function makeRouteEnv(): Env {
     return {
+      ...STS_ENV,
       O11Y_CF_ACCOUNT_ID: 'test-account-id',
       STS: stsBundle({
-        O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-admin-token',
-        O11Y_CF_AE_API_TOKEN: 'test-ae-token',
+        CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       }),
     } as unknown as Env;
   }
@@ -118,7 +131,7 @@ describe('baseline route validation', () => {
     return app.request(
       url,
       {
-        headers: { 'X-O11Y-ADMIN-TOKEN': 'test-admin-token' },
+        headers: { authorization: `Bearer ${await o11yBearer('alertingRead')}` },
       },
       makeRouteEnv(),
       { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext

@@ -18,6 +18,7 @@ import { modelAccessModeLabels } from '@/components/organizations/groups/policie
 import {
   namedPolicyKindLabels,
   newNamedPolicy,
+  organizationLockChange,
   type NamedPolicyEditorValue,
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
@@ -225,11 +226,17 @@ export function GroupDetailsPanel({
         : modelMode === 'selected'
           ? selectedModelPolicy
           : modelPolicyForMode(modelMode);
+    const organizationLocksEnabled = namedPoliciesQuery.data?.organizationLocksEnabled === true;
     const namedPolicyDrafts = policyDrafts.map(
-      ({ isNew, id, kind, name, document }): NamedPolicyDraft =>
-        isNew
-          ? { type: 'create', id, kind, name, document }
-          : { type: 'update', id, name, document }
+      ({ isNew, id, kind, name, document, restrictToOrganization }): NamedPolicyDraft => {
+        const changes = {
+          id,
+          name,
+          document,
+          ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
+        };
+        return isNew ? { type: 'create', kind, ...changes } : { type: 'update', ...changes };
+      }
     );
     const details = {
       organizationId,

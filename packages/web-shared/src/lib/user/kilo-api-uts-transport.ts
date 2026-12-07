@@ -1,12 +1,5 @@
 import 'server-only';
-import {
-  MAX_AUTHORIZATION_LENGTH,
-  PAT_PREFIX,
-  createVerifier,
-  type Verifier,
-  type VerifyResult,
-  type WaitUntil,
-} from '@kilocode/verify';
+import { createVerifier, type Verifier, type VerifyResult, type WaitUntil } from '@kilocode/verify';
 import { resourceOriginOf, UTS_FEED_HTTPS_WORKLOADS } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -21,65 +14,18 @@ import {
 } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /**
- * The UTS side of the `kilo-api` bearer gate: the family check, the verifier and its transport.
- * `getUserFromAuth` imports this module only once the mode admits UTS, so the default
- * `legacy-only` mode never loads the verifier, the key set code or the STS client.
+ * The UTS verifier and its transport. The bearer-family classifier lives in
+ * `kilo-api-bearer-family`, which loads none of this. `getUserFromAuth` imports this module only
+ * once the mode admits UTS, so the default `legacy-only` mode never loads the verifier, the key
+ * set code or the STS client.
  */
 
-/** Longest encoded JWS header the family check reads; an access-token header is far shorter. */
-const MAX_ENCODED_HEADER_LENGTH = 512;
-
-function decodeSegment(segment: string): unknown {
-  try {
-    return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The family a presented bearer belongs to, read from its shape before any verification, so each
- * credential reaches exactly one verifier: a `kilo_pat_` PAT or a JWS whose header names `EdDSA`
- * and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies HS256 only, so no token
- * the legacy path accepts is ever UTS. Only the header segment is read, and at most
- * `MAX_ENCODED_HEADER_LENGTH` characters of it. A failure in one family never retries in the other.
- */
-export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX)) return 'uts';
-  const headerEnd = token.slice(0, MAX_ENCODED_HEADER_LENGTH + 1).indexOf('.');
-  if (headerEnd <= 0) return 'legacy';
-  const header = decodeSegment(token.slice(0, headerEnd));
-  return typeof header === 'object' &&
-    header !== null &&
-    'alg' in header &&
-    header.alg === 'EdDSA' &&
-    'typ' in header &&
-    header.typ === 'at+jwt'
-    ? 'uts'
-    : 'legacy';
-}
-
-/**
- * Whether verifying `token` warrants reading the feed token early: a compact UTS JWS within the
- * verifier's length bound whose unverified payload names no actor. A PAT, which this verifier
- * refuses, and a delegated token, which every route refuses, never start a read. This answer only
- * schedules work: verification ignores it and checks every claim itself.
- */
-export function prewarmsFeedToken(token: string): boolean {
-  if (token.length > MAX_AUTHORIZATION_LENGTH || token.startsWith(PAT_PREFIX)) return false;
-  const segments = token.split('.');
-  if (segments.length !== 3 || segments[1] === undefined) return false;
-  const payload = decodeSegment(segments[1]);
-  return typeof payload === 'object' && payload !== null && !('act' in payload);
-}
-
-/** A `kilo-api` user verifier: UTS issuer only, without PAT acceptance. */
+/** A UTS access-token verifier for the Kilo API. */
 export type KiloApiUserVerifier = Verifier<false>;
 
 /**
  * One verifier per instance for `kilo-api` user routes: UTS issuer only, so an STS token on a user
- * route fails its issuer check, and no PAT port until the authenticated PAT lookup exists, so a
- * PAT is refused with 401.
+ * route fails its issuer check. Only the Gateway accepts PATs.
  */
 export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloApiUserVerifier {
   return createVerifier({

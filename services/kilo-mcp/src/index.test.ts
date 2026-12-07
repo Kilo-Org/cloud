@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, {
-  apiHandler,
-  canUseProtectedActions,
-  clientRegistrationCallback,
-  createMcpHandler,
-} from './index';
+import worker, { apiHandler, canUseProtectedActions, createMcpHandler } from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { MAX_SEARCH_QUERY_LENGTH } from './search';
@@ -2310,43 +2305,6 @@ describe('api handler (props-based auth)', () => {
     const properties = rejected[0]!['properties'] as Record<string, unknown>;
     expect(properties).toMatchObject({ reason: 'auth_failure', $process_person_profile: false });
     expect(properties).not.toHaveProperty('userId');
-  });
-});
-
-/** DCR guard: untrusted metadata is validated and out-of-scope is refused. */
-describe('client registration metadata validation', () => {
-  const request = new Request('https://kilo-mcp.test/register');
-
-  it('accepts metadata with no scope and with only the mcp scope', () => {
-    expect(
-      clientRegistrationCallback({
-        clientMetadata: { redirect_uris: ['https://client.test/cb'] },
-        request,
-      })
-    ).toBeUndefined();
-    expect(
-      clientRegistrationCallback({
-        clientMetadata: { redirect_uris: ['https://client.test/cb'], scope: 'mcp' },
-        request,
-      })
-    ).toBeUndefined();
-  });
-
-  it('rejects a declared scope outside mcp instead of broadening', () => {
-    const result = clientRegistrationCallback({
-      clientMetadata: { redirect_uris: ['https://client.test/cb'], scope: 'mcp admin' },
-      request,
-    });
-    expect(result).toMatchObject({ code: 'invalid_client_metadata' });
-    expect(result?.description).toContain('admin');
-  });
-
-  it('rejects malformed metadata with the library invalid_client_metadata error', () => {
-    const result = clientRegistrationCallback({
-      clientMetadata: { redirect_uris: 'not-an-array' },
-      request,
-    });
-    expect(result).toMatchObject({ code: 'invalid_client_metadata' });
   });
 });
 

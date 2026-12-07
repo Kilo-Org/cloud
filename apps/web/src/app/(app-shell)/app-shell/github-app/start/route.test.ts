@@ -9,7 +9,7 @@ import { shellUser } from '@/tests/helpers/shell-user.helper';
 
 jest.mock('@/lib/app-shell/session', () => ({
   ...jest.requireActual<typeof SessionModule>('@/lib/app-shell/session'),
-  requireAppShellUser: jest.fn(),
+  readActiveAppShellSession: jest.fn(),
 }));
 jest.mock('@/lib/integrations/github/install-start', () => ({
   beginGitHubAppInstall: jest.fn(),
@@ -19,7 +19,7 @@ jest.mock('@/lib/integrations/github/install-start', () => ({
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { bindAppShellSession, requireAppShellUser } =
+const { bindAppShellSession, readActiveAppShellSession } =
   jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const { APP_SHELL_FLOW_COOKIE, verifyAppShellFlowToken } = jest.requireActual<
   typeof AppShellFlowModule
@@ -29,7 +29,7 @@ const { beginGitHubAppInstall, buildGitHubAppInstallUrl } = jest.requireMock<
 >('@/lib/integrations/github/install-start');
 const { GET } = jest.requireActual<typeof StartRouteModule>('./route');
 
-const mockRequireUser = jest.mocked(requireAppShellUser);
+const mockReadShell = jest.mocked(readActiveAppShellSession);
 const mockBeginInstall = jest.mocked(beginGitHubAppInstall);
 const mockBuildInstallUrl = jest.mocked(buildGitHubAppInstallUrl);
 
@@ -41,7 +41,10 @@ function startRequest(query = ''): NextRequest {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockRequireUser.mockResolvedValue(shellUser('user-1'));
+  mockReadShell.mockResolvedValue({
+    user: shellUser('user-1'),
+    session: bindAppShellSession('user-1', null),
+  });
   mockBeginInstall.mockResolvedValue({ token: 'install-state', appType: 'standard' });
   mockBuildInstallUrl.mockReturnValue(
     'https://github.com/apps/kilo/installations/new?state=install-state'
@@ -67,13 +70,18 @@ describe('GET /app-shell/github-app/start', () => {
       {
         organizationId: ORGANIZATION_ID,
         returnTo: `/app-shell/github-app?organizationId=${ORGANIZATION_ID}`,
+        flow: 'shell',
       }
     );
     expect(response.headers.get('location')).toContain('github.com/apps');
   });
 
-  test("binds the flow cookie to the shell user's web-session pepper", async () => {
-    mockRequireUser.mockResolvedValue({ ...shellUser('user-1'), web_session_pepper: 'pepper-1' });
+  test("carries the shell session's original UTS and pepper binding into the flow cookie", async () => {
+    const session = bindAppShellSession('user-1', 'pepper-1', 'uts-session-1');
+    mockReadShell.mockResolvedValue({
+      user: { ...shellUser('user-1'), web_session_pepper: 'pepper-1' },
+      session,
+    });
 
     const response = await GET(startRequest());
 
@@ -82,9 +90,7 @@ describe('GET /app-shell/github-app/start', () => {
     const callback = new NextRequest('http://localhost:3000/api/integrations/github/callback', {
       headers: { cookie: `${APP_SHELL_FLOW_COOKIE}=${flowCookie}` },
     });
-    expect(await verifyAppShellFlowToken(callback, 'install-state')).toEqual(
-      bindAppShellSession('user-1', 'pepper-1')
-    );
+    expect(await verifyAppShellFlowToken(callback, 'install-state')).toEqual(session);
   });
 
   test('keeps the organization context when the caller may not start the install', async () => {

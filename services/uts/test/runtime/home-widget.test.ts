@@ -63,8 +63,8 @@ async function call(request: Request, deps: OAuthDeps): Promise<Response> {
   return response;
 }
 
-const onDeps = (grants: { access: GrantsAccess }, overrides: Partial<OAuthDeps> = {}) =>
-  oauthDeps(grants.access, { homeWidget: { status: 'on' }, ...overrides });
+const widgetDeps = (grants: { access: GrantsAccess }, overrides: Partial<OAuthDeps> = {}) =>
+  oauthDeps(grants.access, overrides);
 
 /** The mobile app's refresh token of a grant with a random id. */
 const appRefreshToken = () => firstPartyRefreshToken(crypto.randomUUID(), randomCredential());
@@ -178,7 +178,7 @@ describe('home-widget exchange: issue', () => {
 
     const response = await call(
       await exchangeRequest(key, appToken),
-      onDeps(grants, { publish: publisher.publish })
+      widgetDeps(grants, { publish: publisher.publish })
     );
 
     expect(response.status).toBe(200);
@@ -241,7 +241,7 @@ describe('home-widget exchange: issue', () => {
         resource: 'urn:kilo:service:kilo-api',
         requested_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
       }),
-      onDeps(grants)
+      widgetDeps(grants)
     );
     expect(response.status).toBe(200);
     const body = HomeWidgetGrantResponseSchema.parse(await response.json());
@@ -272,7 +272,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
         { grant_type: 'refresh_token', client_id: 'kilo-mobile', refresh_token: widgetToken },
         { DPoP: await dpopProof(key) }
       ),
-      onDeps(grants)
+      widgetDeps(grants)
     );
     expect(response.status).toBe(200);
     const body = TokenResponseSchema.parse(await response.json());
@@ -292,7 +292,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
     const appToken = appRefreshToken();
     const first = fakeGrants({ exchangeHomeWidget: async input => issued(input) });
     const firstBody = HomeWidgetGrantResponseSchema.parse(
-      await (await call(await exchangeRequest(key, appToken), onDeps(first))).json()
+      await (await call(await exchangeRequest(key, appToken), widgetDeps(first))).json()
     );
     const replaced = grantIdOfFirstPartyRefreshToken(firstBody.refresh_token);
     if (replaced === null) throw new Error('no widget grant id');
@@ -301,7 +301,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
     const publisher = recordingPublisher();
     const response = await call(
       await exchangeRequest(key, appToken),
-      onDeps(second, { publish: publisher.publish })
+      widgetDeps(second, { publish: publisher.publish })
     );
     expect(response.status).toBe(200);
     const secondBody = HomeWidgetGrantResponseSchema.parse(await response.json());
@@ -334,7 +334,7 @@ describe('home-widget exchange: refresh and re-exchange', () => {
     });
     const response = await call(
       await exchangeRequest(key, appRefreshToken()),
-      onDeps(grants, { publish: recordingPublisher('unpublished').publish })
+      widgetDeps(grants, { publish: recordingPublisher('unpublished').publish })
     );
     expect(response.status).toBe(200);
   });
@@ -345,7 +345,7 @@ describe('home-widget exchange: revoke and audience', () => {
     const key = await dpopKey();
     const grants = fakeGrants({ exchangeHomeWidget: async input => issued(input) });
     const body = HomeWidgetGrantResponseSchema.parse(
-      await (await call(await exchangeRequest(key, appRefreshToken()), onDeps(grants))).json()
+      await (await call(await exchangeRequest(key, appRefreshToken()), widgetDeps(grants))).json()
     );
     const widgetGrantId = grantIdOfFirstPartyRefreshToken(body.refresh_token);
     if (widgetGrantId === null) throw new Error('no widget grant id');
@@ -356,7 +356,7 @@ describe('home-widget exchange: revoke and audience', () => {
     const publisher = recordingPublisher();
     const revoked = await call(
       formRequest('/revoke', { token: body.refresh_token, client_id: 'kilo-mobile' }),
-      onDeps(revoking, { publish: publisher.publish })
+      widgetDeps(revoking, { publish: publisher.publish })
     );
     expect(revoked.status).toBe(200);
     expect(Buffer.from((revoking.calls[0].input as RevokeInput).tokenHash)).toEqual(
@@ -374,7 +374,7 @@ describe('home-widget exchange: revoke and audience', () => {
     const key = await dpopKey();
     const grants = fakeGrants({ exchangeHomeWidget: async input => issued(input) });
     const body = HomeWidgetGrantResponseSchema.parse(
-      await (await call(await exchangeRequest(key, appRefreshToken()), onDeps(grants))).json()
+      await (await call(await exchangeRequest(key, appRefreshToken()), widgetDeps(grants))).json()
     );
     expect(
       await verifyAt(body.access_token, KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE)
@@ -386,17 +386,6 @@ describe('home-widget exchange: revoke and audience', () => {
 });
 
 describe('home-widget exchange: refusals before the statement', () => {
-  it('is not offered while the switch is off, and runs no statement', async () => {
-    const grants = fakeGrants();
-    const response = await call(
-      await exchangeRequest(await dpopKey(), appRefreshToken()),
-      oauthDeps(grants.access)
-    );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_request');
-    expect(grants.calls).toEqual([]);
-  });
-
   it.each([
     ['another first-party client', { client_id: 'kilo-cli' }, 400, 'unauthorized_client'],
     [
@@ -449,7 +438,7 @@ describe('home-widget exchange: refusals before the statement', () => {
     const grants = fakeGrants();
     const response = await call(
       await exchangeRequest(await dpopKey(), appRefreshToken(), extra),
-      onDeps(grants)
+      widgetDeps(grants)
     );
     expect(response.status).toBe(status);
     expect(await errorOf(response)).toBe(error);
@@ -465,7 +454,7 @@ describe('home-widget exchange: refusals before the statement', () => {
       subject_token_type: UTS_REFRESH_TOKEN_TYPE_URN,
       scope: KILO_API_HOME_WIDGET_SCOPE,
     });
-    const response = await call(request, onDeps(grants));
+    const response = await call(request, widgetDeps(grants));
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_dpop_proof');
     expect(grants.calls).toEqual([]);
@@ -483,7 +472,7 @@ describe('home-widget exchange: refusals before the statement', () => {
       },
       { DPoP: await dpopProof(await dpopKey()) }
     );
-    const response = await call(request, onDeps(grants));
+    const response = await call(request, widgetDeps(grants));
     expect(await errorOf(response)).toBe('invalid_scope');
     expect(grants.calls).toEqual([]);
   });
@@ -503,7 +492,7 @@ describe('home-widget exchange: statement outcomes', () => {
       const publisher = recordingPublisher();
       const response = await call(
         await exchangeRequest(await dpopKey(), appRefreshToken()),
-        onDeps(grants, { publish: publisher.publish })
+        widgetDeps(grants, { publish: publisher.publish })
       );
       expect(response.status).toBe(status);
       expect(await errorOf(response)).toBe(error);
@@ -517,7 +506,7 @@ describe('home-widget exchange: statement outcomes', () => {
     });
     const response = await call(
       await exchangeRequest(await dpopKey(), appRefreshToken()),
-      onDeps(grants)
+      widgetDeps(grants)
     );
     expect(response.status).toBe(429);
     expect(response.headers.get('Retry-After')).toBe('1234');
@@ -535,7 +524,7 @@ describe('home-widget exchange: statement outcomes', () => {
     });
     const response = await call(
       await exchangeRequest(await dpopKey(), appRefreshToken()),
-      onDeps(grants)
+      widgetDeps(grants)
     );
     expect(response.status).toBe(status);
     expect(await errorOf(response)).toBe(error);

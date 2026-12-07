@@ -35,14 +35,19 @@ describe('ActiveSessionsLiveSync — reconnect (onConnectionChange rising edge)'
     conn.__fireConnection(false);
     expect(queryFn).toHaveBeenCalledTimes(1);
     conn.__fireConnection(true);
+    // A rising edge during a read is served by the one replacement that read
+    // leaves, not by cancelling it and starting from scratch.
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    qc.__triggerFetchResolve({ sessions: [] });
+    await sync.getFetchCompletion();
     await sync.getFetchQueue();
     expect(queryFn).toHaveBeenCalledTimes(2);
     const query = qc.getQueryCache().find({ queryKey: QUERY_KEY, exact: true });
-    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(0);
+    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(1);
     qc.__triggerFetchResolve({ sessions: [] });
     await sync.getFetchCompletion();
     expect(sync.getPendingReasons()).toEqual(new Set());
-    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(1);
+    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(2);
   });
 
   it('release-then-retain still produces exactly one refresh per rising edge', async () => {

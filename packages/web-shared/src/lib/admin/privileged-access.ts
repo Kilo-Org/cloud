@@ -8,9 +8,9 @@
  */
 
 /**
- * Where a request's authority comes from. `session` is the NextAuth browser session, the only
- * credential staff authority accepts. `uts_session` is a UTS browser session of the `kilo-web` BFF
- * (design 5.5): it never carries staff authority until design 5.12 is built for it.
+ * Where a request's authority comes from. `session` is a NextAuth browser session and
+ * `uts_session` a UTS browser session of the `kilo-web` BFF (design 5.5). Staff authority accepts
+ * only these two browser sessions; a step-up proof binds to the session's own id.
  */
 export type PrivilegedCredentialKind =
   | 'session'
@@ -173,6 +173,13 @@ export function deriveCredentialKind(input: CredentialProvenanceInput): Privileg
     return 'delegated_workload';
   }
   return 'human_bearer';
+}
+
+/** True for the two browser sessions staff authority and step-up accept. */
+export function isBrowserSessionCredential(
+  credential: PrivilegedCredentialKind | undefined
+): credential is 'session' | 'uts_session' {
+  return credential === 'session' || credential === 'uts_session';
 }
 
 export function describePrivilegedAction(

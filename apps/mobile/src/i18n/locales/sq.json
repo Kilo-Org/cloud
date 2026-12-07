@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Mirë se erdhe",
-    "retrySignIn": "Riprovo hyrjen",
     "logo": "Logoja e Kilo",
-    "continuingSignIn": "Po vazhdon hyrja jote.",
-    "signInCode": "Kodi yt i hyrjes:",
-    "signInCodeAccessibility": "Kodi i hyrjes: {{code}}",
     "openSignInPageInBrowser": "Hap faqen e hyrjes në shfletues",
-    "copySignInLink": "Kopjo lidhjen e hyrjes",
-    "cancelSignIn": "Anulo hyrjen",
-    "startingSignIn": "Po fillon hyrja…",
     "organizationUsesSso": "Organizata jote përdor hyrjen e njësuar.",
     "continueWithSso": "Vazhdo me SSO",
     "useDifferentEmail": "Përdor një email tjetër",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Kodi yt i hyrjes ka skaduar. Provo përsëri.",
     "accessDenied": "Qasja u refuzua.",
     "codeSent": "Kodi u dërgua",
-    "accountCreated": "Llogaria u krijua. Mirë se erdhe në Kilo.",
     "pleaseEnterEmail": "Shkruaj adresën tënde të emailit.",
     "signInCodeField": "Kodi i hyrjes",
     "or": "ose"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalo aplikacionin Kilo për GitHub për të sinkronizuar automatikisht njoftimet e Dependabot dhe për të menaxhuar gjetjet e sigurisë në të gjitha depot e tua.",
-      "connectOwnerOnly": "Kërko një pronar ose administrator të organizatës që të lidhë {{platform}}.",
       "connectTitle": "Lidh GitHub për të filluar",
       "couldNotLoad": "Nuk u ngarkua agjenti i sigurisë.",
       "installApp": "Instalo aplikacionin GitHub",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Pajisja jote nuk mund të verifikohet. Përdor '$t(login.moreSignInOptions)' për të hyrë në një pajisje tjetër ose përmes uebit.",
     "default": "Diçka shkoi keq. Provo përsëri.",
     "retryableAdmission": "Nuk u arrit të verifikohej kjo pajisje. Provo përsëri.",
-    "startSignInFailed": "Nuk u nis procesi i hyrjes. Provo përsëri.",
     "couldNotOpenBrowser": "Nuk u arrit të hapej shfletuesi. Provo përsëri.",
     "signInTimedOut": "Koha për të hyrë ka mbaruar. Provo përsëri.",
-    "networkError": "Gabim rrjeti. Provo përsëri.",
-    "accessDeniedByUser": "Përdoruesi e refuzoi qasjen.",
-    "codeExpired": "Kodi ka skaduar.",
     "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Skanon çdo hyrje me Enkrypt AI, duke përfshirë rezultatet e mjeteve. Kur Enkrypt nuk është i disponueshëm, kërkesat dërgohen pa u skanuar në vend që të refuzohen.",
     "outputTitle": "Mbrojtëset e daljes",
     "outputDescription": "Skanon përgjigjet me Enkrypt AI përpara se anëtarët t'i marrin ato. Është e fikur nëse nuk e aktivizoni.",
-    "outputUnavailable": "Kilo nuk ka aktivizuar skanimin e daljes për këtë organizatë, prandaj përgjigjet nuk kontrollohen dhe këtu nuk ka asgjë për të vendosur. Kontakto {{supportEmail}} për ta kërkuar.",
     "detectorsHint": "Bllokimi e refuzon një kërkesë të sinjalizuar. Vetëm regjistrimi e shënon atë pa e vonuar kërkesën.",
     "detectorsHintOutput": "Bllokimi e dështon një përgjigje të sinjalizuar. Vetëm regjistrimi e shënon atë pa e vonuar përgjigjen.",
     "choiceLog": "Vetëm regjistro",

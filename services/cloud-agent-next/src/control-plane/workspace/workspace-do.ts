@@ -19,7 +19,11 @@ import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import {
+  SIDEBAR_GRANT_PATH,
+  SidebarGrantProofSchema,
+  SidebarOperationSchema,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
@@ -33,13 +37,16 @@ import {
   workspaceSessionIdForScope,
   workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
-  type WorkspaceAuthoritySeed,
   type WorkspaceSpawnContext,
   type WorkspaceChildEntry,
   type WorkspaceMcpBinding,
 } from '../../cloud-agent-authority.js';
 import { logger } from '../../logger.js';
-import { getSandboxSessionStub, type SessionStub } from '../../sandbox-session/session-stub.js';
+import {
+  readSessionMetadata,
+  readWorkspaceAuthoritySeed,
+} from '../../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import {
   issuedRuntimeTokens,
@@ -48,7 +55,7 @@ import {
 } from '../../session/runtime-authorization-persistence.js';
 import { sessionIdFromDoName } from '../../session-identity.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
@@ -146,7 +153,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     renewRuntimeToken({
       ...input,
       destination: 'kilo-api',
-      audienceMode: runtimeTokenAudienceMode(this.env),
+      audienceMode: runtimeTokenAudienceMode(),
     });
 
   /** Issues the workspace MCP credential, or nothing when the workspace cannot launch. */
@@ -188,6 +195,38 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   /** Checks a presented authority against the stored grant and the live owner and organization. */
   async assertAuthority(authority: unknown): Promise<void> {
     await this.liveAuthority(authority, checkRuntimeAuthorization);
+  }
+
+  async authorizeSidebar(input: {
+    authority: CloudAgentAuthority;
+    operation: unknown;
+    proof?: string;
+  }): Promise<{ proof: string } | { verified: true }> {
+    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    const parent = record.sidebarParent;
+    if (parent === undefined) throw denied();
+    const operation = SidebarOperationSchema.parse(input.operation);
+    if (operation.type === 'move') {
+      const child = await this.readChildMetadata(input.authority, operation.childSessionId);
+      if (
+        operation.childSessionId === record.workspaceSessionId ||
+        child?.workspace?.worktreeId !== operation.worktreeId
+      ) {
+        throw denied();
+      }
+    }
+    const response = await callWorkspaceUtsGrant(
+      this.env,
+      this.ctx,
+      SIDEBAR_GRANT_PATH,
+      input.proof === undefined
+        ? { action: 'derive', parent, operation }
+        : { action: 'verify', parent, operation, proof: input.proof }
+    );
+    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+    return input.proof === undefined
+      ? { proof: SidebarGrantProofSchema.parse(await response.json()).token }
+      : { verified: true };
   }
 
   /** Authority check for a launch, plus the workspace policy the child inherits. */
@@ -250,10 +289,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
-    const metadata = await withDORetry(
-      () => getSandboxSessionStub(this.env, authority.ownerId, childSessionId),
-      (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-      'getMetadata'
+    const metadata = await readSessionMetadata(
+      getSandboxSessionStub(this.env, authority.ownerId, childSessionId)
     );
     return metadata?.identity.sessionId === childSessionId &&
       metadata.identity.userId === authority.ownerId &&
@@ -351,7 +388,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (unavailable === 'stored_authorization_revoked') return { status: 'denied' };
     if (unavailable === undefined) return { status: 'not-needed' };
     if (current.authorization.id !== input.expectedAuthorizationId) return { status: 'retry' };
-    const next = WorkspaceAuthorityRecordSchema.parse({ ...current, authorization: fresh });
+    const next = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: fresh,
+      sidebarParent: undefined,
+    });
     await this.ctx.storage.put(RECORD_KEY, next);
     logger
       .withFields({ workspaceSessionId: current.workspaceSessionId })
@@ -489,7 +530,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         authorization: delegated,
         secret,
         connectionString: this.env.HYPERDRIVE.connectionString,
-        audienceMode: runtimeTokenAudienceMode(this.env),
+        audienceMode: runtimeTokenAudienceMode(),
         onBindingRejected: reason => this.diagnostic('binding_check', reason),
       }));
     } catch (error) {
@@ -560,10 +601,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (this.ownerId === null || this.workspaceSessionId === null) return undefined;
     const ownerId = this.ownerId;
     const workspaceSessionId = this.workspaceSessionId;
-    const seed = await withDORetry<SessionStub, WorkspaceAuthoritySeed | null>(
-      () => getSandboxSessionStub(this.env, ownerId, workspaceSessionId),
-      stub => stub.exportWorkspaceAuthoritySeed(),
-      'exportWorkspaceAuthoritySeed'
+    const seed = await readWorkspaceAuthoritySeed(
+      getSandboxSessionStub(this.env, ownerId, workspaceSessionId)
     );
     const record = seed === null ? undefined : workspaceAuthorityFromAnchor(seed, Date.now());
     if (

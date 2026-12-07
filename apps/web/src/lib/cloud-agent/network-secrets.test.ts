@@ -6,6 +6,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { cloud_agent_environment_vars } from '@kilocode/db/schema';
 import {
   createEnvironment,
+  deleteEnvironment,
+  networkSecretWrites,
   updateEnvironment,
   getEnvironment,
   loadEnvironmentForSession,
@@ -14,6 +16,8 @@ import {
   setVar,
   listVars,
   mergeProfileConfiguration,
+  type AwsNetworkSecretStore,
+  type NetworkSecretWrites,
 } from '@kilocode/cloud-agent-profile';
 import { z } from 'zod';
 
@@ -67,7 +71,7 @@ describe('network secret storage and configuration', () => {
           sandboxAllocation: 'vercel-small',
         })
       )
-    ).rejects.toThrow('Network secrets require a Cloudflare sandbox');
+    ).rejects.toThrow('Network secrets require a Cloudflare or AWS EC2 sandbox');
     await expect(
       db.transaction(tx =>
         updateEnvironment(tx, encryptionKey, {
@@ -76,7 +80,7 @@ describe('network secret storage and configuration', () => {
           sandboxAllocation: 'vercel-small',
         })
       )
-    ).rejects.toThrow('Network secrets require a Cloudflare sandbox');
+    ).rejects.toThrow('Network secrets require a Cloudflare or AWS EC2 sandbox');
     expect((await getEnvironment(db, id, owner)).networkSecrets).toHaveLength(1);
   });
   test('stores an envelope, returns only metadata, and keeps network values outside environment delivery', async () => {
@@ -106,8 +110,8 @@ describe('network secret storage and configuration', () => {
     if (resolution.status !== 'match') throw new Error('Expected environment');
     expect(resolution.environment.layer.encryptedSecrets).toEqual({});
     expect(resolution.environment.layer.envVars).toEqual({});
-    expect(resolution.environment.layer.networkSecrets?.SERVICE_TOKEN.envelope).toMatchObject({
-      algorithm: 'rsa-aes-256-gcm',
+    expect(resolution.environment.layer.networkSecrets?.SERVICE_TOKEN).toMatchObject({
+      envelope: { algorithm: 'rsa-aes-256-gcm' },
     });
   });
   test('preserves network secrets during ordinary edits and updates their revision on replacement or deletion', async () => {
@@ -256,5 +260,156 @@ describe('network secret storage and configuration', () => {
     });
     expect(inlineOverride.envVars?.SERVICE_TOKEN).toBe('inline-value');
     expect(inlineOverride.networkSecrets).toBeUndefined();
+  });
+});
+
+describe('EC2 network secrets', () => {
+  const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
+  /** An invented stack SSM: it keeps every version and records deletions. */
+  function fakeStack() {
+    const versions = new Map<string, string[]>();
+    const removed: string[] = [];
+    let created = 0;
+    const store: AwsNetworkSecretStore = {
+      async put(value, previous) {
+        const parameter =
+          previous?.parameter ??
+          `/kilo/${installation}/secrets/00000000-0000-4000-8000-${String(++created).padStart(12, '0')}`;
+        const history = [...(versions.get(parameter) ?? []), value];
+        versions.set(parameter, history);
+        return { installation, parameter, version: history.length };
+      },
+      async remove(parameters) {
+        removed.push(...parameters);
+      },
+    };
+    const save = <T>(write: (writes: NetworkSecretWrites) => Promise<T>) => {
+      const writes = networkSecretWrites(store);
+      return writes.settle(db, () => write(writes));
+    };
+    return { versions, removed, save };
+  }
+  async function ec2Fixture() {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    const stack = fakeStack();
+    const { id } = await stack.save(writes =>
+      db.transaction(tx =>
+        createEnvironment(
+          tx,
+          encryptionKey,
+          {
+            owner,
+            createdByUserId: user.id,
+            name: 'Synthetic EC2 network environment',
+            platform: 'github',
+            repoFullName: 'synthetic/ec2-repository',
+            networkSecrets: [secret],
+            sandboxAllocation: 'aws-ec2-8g',
+          },
+          writes
+        )
+      )
+    );
+    const row = async () => {
+      const [stored] = await db
+        .select()
+        .from(cloud_agent_environment_vars)
+        .where(eq(cloud_agent_environment_vars.environment_id, id));
+      return stored;
+    };
+    return { owner, id, stack, row };
+  }
+
+  test('keeps only a pinned SSM version in Postgres and a new version on replacement', async () => {
+    const { owner, id, stack, row } = await ec2Fixture();
+    const created = await row();
+    expect(created.value).not.toContain(secret.value);
+    const first = JSON.parse(created.value);
+    expect(first).toEqual({
+      aws: {
+        installation,
+        parameter: expect.stringMatching(`^/kilo/${installation}/secrets/`),
+        version: 1,
+      },
+    });
+    const resolution = await loadEnvironmentForSession(db, {
+      owner,
+      repository: { platform: 'github', repoFullName: 'synthetic/ec2-repository' },
+      environmentId: id,
+    });
+    if (resolution.status !== 'match') throw new Error('Expected environment');
+    expect(resolution.environment.layer.networkSecrets?.SERVICE_TOKEN).toEqual({
+      allowedHosts: secret.allowedHosts,
+      locations: ['header'],
+      aws: first.aws,
+    });
+
+    await stack.save(writes =>
+      db.transaction(tx =>
+        updateEnvironment(
+          tx,
+          encryptionKey,
+          { owner, environmentId: id, networkSecrets: [{ ...secret, value: 'synthetic-next' }] },
+          writes
+        )
+      )
+    );
+    expect(JSON.parse((await row()).value)).toEqual({ aws: { ...first.aws, version: 2 } });
+    expect(stack.versions.get(first.aws.parameter)).toEqual([secret.value, 'synthetic-next']);
+    expect(stack.removed).toEqual([]);
+
+    await stack.save(writes =>
+      db.transaction(tx =>
+        updateEnvironment(
+          tx,
+          encryptionKey,
+          { owner, environmentId: id, networkSecrets: [{ key: secret.key, delete: true }] },
+          writes
+        )
+      )
+    );
+    expect(stack.removed).toEqual([first.aws.parameter]);
+  });
+
+  test('removes a parameter whose transaction failed and refuses a move to Kilo compute', async () => {
+    const { owner, id, stack, row } = await ec2Fixture();
+    const { aws } = JSON.parse((await row()).value);
+    await expect(
+      stack.save(writes =>
+        db.transaction(async tx => {
+          await updateEnvironment(
+            tx,
+            encryptionKey,
+            {
+              owner,
+              environmentId: id,
+              networkSecrets: [{ ...secret, key: 'OTHER_TOKEN' }],
+            },
+            writes
+          );
+          throw new Error('synthetic failure after the write');
+        })
+      )
+    ).rejects.toThrow('synthetic failure after the write');
+    expect(stack.removed).toEqual([expect.not.stringMatching(aws.parameter)]);
+    expect((await getEnvironment(db, id, owner)).networkSecrets).toHaveLength(1);
+
+    await expect(
+      stack.save(writes =>
+        db.transaction(tx =>
+          updateEnvironment(
+            tx,
+            encryptionKey,
+            { owner, environmentId: id, sandboxAllocation: 'cloudflare-containers-standard-3' },
+            writes
+          )
+        )
+      )
+    ).rejects.toThrow('These network secrets are stored in your AWS account.');
+
+    stack.removed.length = 0;
+    await stack.save(writes => deleteEnvironment(db, id, owner, writes));
+    expect(stack.removed).toEqual([aws.parameter]);
   });
 });

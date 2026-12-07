@@ -11,7 +11,10 @@ import { createTRPCClient, type TRPCClient } from '@trpc/client';
 import { observable } from '@trpc/server/observable';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import {
+  useCloudAgentModelSelectorList,
+  useModelSelectorList,
+} from '@/lib/hooks/use-openrouter-models';
 import { TRPCProvider } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { useBuiltinAgentSettings } from './useCloudAgentSettings';
@@ -204,6 +207,52 @@ it('keeps personal, organization, model-audience, and profile caches separate', 
 it('preserves the default model cache policy outside Cloud Agent', () => {
   const options = readQueryOptions(() => useModelSelectorList('org-1'));
   expect(options.staleTime).toBe(60_000);
+});
+
+it('checks again when a chat opens or returns to a cached model', async () => {
+  const selectionOptions = (model: string, chatKey: string) =>
+    readQueryOptions(() =>
+      useCloudAgentModelSelectorList({
+        enabled: true,
+        model,
+        chatKey,
+        cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      })
+    );
+  const first = selectionOptions('test/first', 'session-1');
+  const otherModel = selectionOptions('test/other', 'session-1');
+  const otherChat = selectionOptions('test/first', 'session-2');
+  const request = jest
+    .fn(async () => ({ cloudAgentModelAvailable: false }))
+    .mockResolvedValueOnce({ cloudAgentModelAvailable: true })
+    .mockResolvedValueOnce({ cloudAgentModelAvailable: true });
+  const options = { ...first, queryFn: request };
+  queryClient.setQueryData(first.queryKey, { cloudAgentModelAvailable: true });
+  queryClient.setQueryData(otherModel.queryKey, { cloudAgentModelAvailable: true });
+  expect(queryClient.getQueryData(otherChat.queryKey)).toBeUndefined();
+
+  const observer = new QueryObserver(queryClient, options);
+  const unsubscribe = observer.subscribe(() => {});
+  expect(observer.getCurrentResult()).toMatchObject({
+    isFetching: true,
+    data: { cloudAgentModelAvailable: true },
+  });
+  await observer.refetch({ cancelRefetch: false });
+  expect(observer.getCurrentResult()).toMatchObject({
+    isFetching: false,
+    data: { cloudAgentModelAvailable: true },
+  });
+
+  observer.setOptions({ ...otherModel, queryFn: request });
+  observer.setOptions(options);
+  expect(observer.getCurrentResult()).toMatchObject({
+    isFetching: true,
+    data: { cloudAgentModelAvailable: true },
+  });
+  await observer.refetch({ cancelRefetch: false });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(observer.getCurrentResult().data).toEqual({ cloudAgentModelAvailable: false });
+  unsubscribe();
 });
 
 it.each(['personal', 'organization'] as const)(

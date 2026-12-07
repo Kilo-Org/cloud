@@ -80,16 +80,11 @@ export function benchmarkRefusalResponse(
   );
 }
 
-/**
- * Verify the signed assignment the Worker attached. Purpose-separated HMAC over every field
- * (so the payer and the usage id are bound to this one call), bounded TTL and encoding.
- * Nothing here reads a caller header other than the two the Worker sets.
- */
-export async function verifyBenchmarkAssignment(
+/** Parse a bounded, live assignment envelope after verifying the STS caller. */
+export function readBenchmarkAssignment(
   headers: Headers,
-  secret: string | undefined,
   now = Date.now()
-): Promise<BenchmarkAssignmentVerification> {
+): BenchmarkAssignmentVerification {
   // An unverifiable envelope proves nothing about the payer: nothing was dispatched, so the
   // account is never detached or charged for it.
   const invalid = (): BenchmarkAssignmentVerification => ({
@@ -97,13 +92,10 @@ export async function verifyBenchmarkAssignment(
     response: benchmarkRefusalResponse('assignment_invalid', false),
   });
   const encoded = headers.get(BENCHMARK_ASSIGNMENT_HEADER);
-  const authorization = headers.get('authorization');
   if (
-    !secret ||
     !encoded ||
     encoded.length > MAX_ENCODED_ASSIGNMENT_LENGTH ||
-    !/^[A-Za-z0-9_-]+$/.test(encoded) ||
-    !authorization?.startsWith('Bearer ')
+    !/^[A-Za-z0-9_-]+$/.test(encoded)
   )
     return invalid();
 
@@ -121,14 +113,31 @@ export async function verifyBenchmarkAssignment(
     now - assignment.startedAt >= BENCHMARK_ASSIGNMENT_TTL_MS
   )
     return invalid();
+  return { ok: true, assignment };
+}
+
+/** Verify the legacy assignment HMAC during the sender drain. */
+export async function verifyBenchmarkAssignment(
+  headers: Headers,
+  secret: string | undefined,
+  now = Date.now()
+): Promise<BenchmarkAssignmentVerification> {
+  const read = readBenchmarkAssignment(headers, now);
+  if (!read.ok) return read;
+  const authorization = headers.get('authorization');
+  if (!secret || !authorization?.startsWith('Bearer ')) {
+    return { ok: false, response: benchmarkRefusalResponse('assignment_invalid', false) };
+  }
   const authenticated = await verifyCallbackToken({
     secret,
     token: authorization.slice('Bearer '.length),
     scope: BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
-    resourceParts: benchmarkGatewayAssignmentParts(assignment),
+    resourceParts: benchmarkGatewayAssignmentParts(read.assignment),
     observation: { receiver: 'ai-gateway' },
   });
-  return authenticated ? { ok: true, assignment } : invalid();
+  return authenticated
+    ? read
+    : { ok: false, response: benchmarkRefusalResponse('assignment_invalid', false) };
 }
 
 async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | null> {
@@ -161,7 +170,8 @@ async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | n
  * Not one of the shared auto-routing senders: `/internal/case-admit` is the benchmark Worker's own
  * `caseAdmit` route family and this callback has its own switch,
  * `AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH` (ENVIRONMENT.md): `legacy` or unset sends the
- * internal secret, `sts` the `auto-routing-benchmark:case-inference` token.
+ * internal secret, `sts` the `auto-routing-benchmark:case-inference` token. Confirmed Vercel
+ * production pins `sts` (`config.server.ts`), because the Worker's route accepts only that token.
  */
 export async function requestBenchmarkAdmission(
   assignment: BenchmarkGatewayAssignment,

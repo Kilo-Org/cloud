@@ -8,7 +8,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "preview_urls": false,
   "upload_source_maps": true,
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
@@ -60,15 +60,14 @@
     // Deployment environment shared with the token minters' `env` claim
     // (`process.env.NODE_ENV` on the web app): admission refused on mismatch.
     "ENVIRONMENT": "production",
-    // Runtime token audiences: `per-destination` mints one token per service;
-    // `combined` keeps the earlier multi-audience token as the rollout fallback.
-    "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "GITHUB_APP_SLUG": "kiloconnect",
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
     "WORKER_URL": "https://cloud-agent-next.kilosessions.ai",
+    "CLOUD_AGENT_SENTRY_DSN": "https://df8ec0d2b1218b4445eabb7c18e14595@o4506633492365312.ingest.us.sentry.io/4512260752146432",
+    "R2_ENDPOINT": "https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com",
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
@@ -78,8 +77,6 @@
     // deployment of its own.
     "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
-    // SESSION_INGEST_CALLER_AUTH is unset (legacy, X-Internal-Secret): set `binding` only once
-    // Session Ingest authorizes the SESSION_INGEST binding's props.caller. src/session-ingest-caller-auth.ts.
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
@@ -88,16 +85,37 @@
     "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
     "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+    // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
+    // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
+    // same name in the same version.
+    "BYOC_AWS_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    // Where every runtime secret read goes: `secrets-store` (the Worker secret and Secrets Store
-    // binding below) or `sts` (the bundle over the `STS` binding). An absent value means
-    // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
-    // the legacy binding.
-    "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Stay on Worker-signed handles until STS grants the sandbox scopes and UTS serves the grant
+    // routes; flipping either here without those deployed breaks every user runtime prepare.
+    "RUNTIME_HANDLE_ISSUER": "legacy",
+    "SANDBOX_GRANT_ISSUER": "legacy",
+    // Inbound service credential (decision D59) of the tRPC internal guard and both balance
+    // bypasses: production takes only a scoped STS token. The development profile below keeps the
+    // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
+    // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
+    // metadata document answers only while a guard above admits STS.
+    "STS_ENVIRONMENT": "production",
+    "CALLBACK_SENDER_AUTH_WEB": "sts",
+    "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
+    // Code Review independently of the web switch: its receiver admits a dual credential and the
+    // code review orchestrator stamps every target it registers with the private attempt proof
+    // and `?attemptId=` that an STS callback must carry. Targets registered before that proof
+    // rolled out must have drained first. src/callbacks/callback-auth.ts.
+    "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
+    // The two web senders (BYOC lookup, hosted-workspace pull request refresh) are fixed to STS in
+    // production by `webSenderAuth` (src/web-internal-auth.ts), so they have no var here.
+    "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -134,8 +152,9 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
-      "binding": "WEBHOOK_AGENT_INGEST",
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
       "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
       "props": { "caller": "cloud-agent-next" },
     },
     {
@@ -161,8 +180,8 @@
     // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
     // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
     // Worker's top-level name; services/sts/policy/cloud-agent-next.yaml grants the names, the
-    // audiences and the scopes. Nothing reads the bundle while SECRETS_SOURCE is `secrets-store`,
-    // and nothing mints while every outbound switch (ENVIRONMENT.md) is unset.
+    // audiences and the scopes. Production reads every runtime secret from this bundle; nothing
+    // mints while every outbound switch (ENVIRONMENT.md) is unset.
     {
       "binding": "STS",
       "service": "sts",
@@ -175,12 +194,13 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "cloud-agent-next" },
     },
-  ],
-  "secrets_store_secrets": [
+    // UTS redeems this Worker's one-use stream and terminal tickets through its `TicketRedeemer`
+    // entrypoint, which authorizes `props.caller` for this Worker's audiences only.
     {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
+      "binding": "UTS_TICKET_REDEEMER",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
+      "props": { "caller": "cloud-agent-next" },
     },
   ],
   /**
@@ -278,6 +298,10 @@
         "class_name": "PreviewTunnel",
         "name": "PREVIEW_TUNNEL",
       },
+      {
+        "class_name": "AwsStackProxy",
+        "name": "AWS_STACK_PROXY",
+      },
     ],
   },
   "migrations": [
@@ -360,6 +384,10 @@
       "new_sqlite_classes": ["PreviewTunnel"],
       "tag": "v17",
     },
+    {
+      "new_sqlite_classes": ["AwsStackProxy"],
+      "tag": "v18",
+    },
   ],
   /**
    * Hyperdrive Bindings
@@ -430,7 +458,9 @@
       ],
       "vars": {
         "ENVIRONMENT": "development",
-        "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
+        "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+        "STS_ENVIRONMENT": "staging",
+        "STS_ISSUER": "http://localhost:8825",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
         "GITHUB_APP_SLUG": "kiloconnect-development",
@@ -444,10 +474,11 @@
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
         "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts-dev",
         "WS_ALLOWED_ORIGINS": "http://localhost:3000,http://host.docker.internal:3000",
-        "KILO_SESSION_INGEST_URL": "http://localhost:8800",
+        "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
         "WORKSPACE_SNAPSHOT_IDS": "",
+        "CLOUD_WAKEUP_ORG_IDS": "",
         "BYOC_VERCEL_IDS": "",
         "VERCEL_SANDBOX_RUNTIME": "node24",
         "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
@@ -475,6 +506,12 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+        },
+        {
+          "binding": "UTS_TICKET_REDEEMER",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "cloud-agent-next" },
         },
       ],
       "secrets_store_secrets": [
@@ -550,6 +587,10 @@
           {
             "class_name": "PreviewTunnel",
             "name": "PREVIEW_TUNNEL",
+          },
+          {
+            "class_name": "AwsStackProxy",
+            "name": "AWS_STACK_PROXY",
           },
         ],
       },

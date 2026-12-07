@@ -1,27 +1,12 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  createWorkerServiceTokens,
-  ServiceTokenError,
-  type MintBinding,
-  type ServiceTokenRequest,
-  type ServiceTokens,
-} from '@kilocode/service-token-client';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { readAutoRoutingSecret, type AutoRoutingSecretsEnv } from './secrets';
 
 // The lookup sits on the routing decision path, inside the caller's 5s deadline.
 export const INTERNAL_TOKEN_WAIT_MS = 2_000;
 
-type SenderEnv = AutoRoutingSecretsEnv & { STS?: MintBinding };
-
-let tokens: ServiceTokens | undefined;
-let latestBinding: MintBinding | undefined;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  latestBinding = binding;
-  return (tokens ??= createWorkerServiceTokens({
-    mintTokens: request => (latestBinding ?? binding).mintTokens(request),
-  }));
-}
+type SenderEnv = AutoRoutingSecretsEnv;
 
 export async function internalAuthorization(
   env: SenderEnv,
@@ -39,23 +24,14 @@ export async function internalAuthorization(
     return new Error(`internal request not sent: ${reason}`);
   };
   if (auth !== 'sts') throw refused('auth_misconfigured');
-  if (env.STS === undefined) throw refused('sts_binding_missing');
-  const attempt = tokensFor(env.STS).get(target, ctx);
-  const expired = Promise.withResolvers<'deadline'>();
-  const timer = setTimeout(() => expired.resolve('deadline'), waitMs);
-  try {
-    const outcome = await Promise.race([attempt, expired.promise]);
-    if (outcome !== 'deadline') return `Bearer ${outcome}`;
-    // Let the isolate's in-flight mint serve the next request, not this one.
-    const abandoned = attempt.catch(() => {});
-    ctx?.waitUntil(abandoned);
-    throw refused('token_deadline');
-  } catch (error) {
-    if (!(error instanceof ServiceTokenError)) throw error;
-    throw error.reason === 'denied'
-      ? refused('token_denied', { denied_reason: error.deniedReason ?? 'unknown' })
-      : refused('token_unavailable');
-  } finally {
-    clearTimeout(timer);
+  const signal = AbortSignal.timeout(waitMs);
+  const read = await readStsToken(env.STS, target, ctx, { signal });
+  if (read.kind === 'token') return `Bearer ${read.token}`;
+  if (read.reason === 'sts_binding_missing') throw refused('sts_binding_missing');
+  if (read.reason === 'token_denied') {
+    throw refused('token_denied', { denied_reason: read.deniedReason ?? 'unknown' });
   }
+  // The client aborts its read at the deadline; that failure is this request's timeout, not a
+  // mint that failed on its own.
+  throw refused(signal.aborted ? 'token_deadline' : 'token_unavailable');
 }

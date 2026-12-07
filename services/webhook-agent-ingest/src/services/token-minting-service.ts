@@ -15,7 +15,7 @@ import { readSecret, type WebhookSecretsSelection } from '../secrets.js';
 
 export type TokenMintingEnv = WebhookSecretsSelection & {
   HYPERDRIVE: { connectionString: string };
-  NEXTAUTH_SECRET: SecretsStoreSecret | string; // Same secret used by kilocode-backend
+  NEXTAUTH_SECRET?: SecretsStoreSecret | string; // Same secret used by kilocode-backend
   ENVIRONMENT: string;
   SHARED_RESOURCE_TOKENS_ENABLED?: string | boolean;
 };

@@ -16,8 +16,7 @@ import {
  * Frankfurt-local sink for usage writes against the PostgreSQL primary.
  *
  * `writer_caller` comes from `x-usage-write-source`: `queue` (the usage-ingest
- * consumer), `queue_vercel` (the retired staging Vercel queue consumer in older deployments),
- * `region_handoff` (an SFO `kilocode-ai-gateway` handoff through
+ * consumer), `region_handoff` (an SFO `kilocode-ai-gateway` handoff through
  * `recordUsageInPrimaryRegion`), or `unknown` when that header is missing or
  * any other value. Executing the write here collapses the row-lock hold on
  * `kilocode_users` / `organizations` / `organization_user_usage` from hundreds
@@ -104,7 +103,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     parsed.data;
   const source = request.headers.get('x-usage-write-source');
   const admission =
-    source === 'queue' || source === 'queue_vercel'
+    source === 'queue'
       ? await queueWriterAdmission.acquire(source, core.id, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
@@ -131,10 +130,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       bouncer_usage_event ?? null,
       {
         entrypoint: 'writer_endpoint',
-        writer_caller:
-          source === 'queue' || source === 'queue_vercel' || source === 'region_handoff'
-            ? source
-            : 'unknown',
+        writer_caller: source === 'queue' || source === 'region_handoff' ? source : 'unknown',
       }
     );
   } finally {

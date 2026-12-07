@@ -38,6 +38,7 @@ export const INTERNAL_CALLER_HEADER = 'x-kilo-caller';
  * It is a credential: `redactSensitiveHeaders` always redacts it.
  */
 export const INTERNAL_SERVICE_AUTHORIZATION_HEADER = 'x-kilo-service-authorization';
+export const GIT_TOKEN_USER_ASSERTION_HEADER = 'x-kilo-git-user-assertion';
 /**
  * The header that carries a second STS service token (`Bearer <jwt>`) whose only privilege is to
  * skip a balance check, so one request never needs one token for two actions. A credential:
@@ -122,6 +123,8 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'kilo-mcp',
   'kiloclaw',
   'model-eval-ingest',
+  'models-health-check',
+  'web-health-check',
   'notifications',
   'o11y',
   'pages',

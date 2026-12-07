@@ -4,7 +4,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
-import { withDORetry } from '@kilocode/worker-utils';
+import { readCommittedSessionRetirement } from './session-creation-fence';
 
 export type AccessibleKiloSession = {
   kiloSessionId: string;
@@ -17,6 +17,7 @@ type ResolveAccessibleKiloSessionParams = {
   kiloSessionId: string;
   expectedCloudAgentSessionScopeId?: string;
   personalOnly?: boolean;
+  expectedOrganizationId?: string | null;
 };
 
 export async function resolveAccessibleKiloSession(
@@ -49,26 +50,32 @@ export async function resolveAccessibleKiloSession(
       .limit(1);
     return row ?? null;
   }
-
-  try {
-    const cached = await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      sessionCache => sessionCache.getAccess(params.kiloSessionId),
-      'SessionAccessCacheDO.getAccess'
+  if (params.expectedOrganizationId !== undefined) {
+    return queryAccessibleKiloSessionWithSessionScope(
+      getWorkerDb(env.HYPERDRIVE.connectionString),
+      params
     );
-    if (
-      cached &&
-      (params.expectedCloudAgentSessionScopeId === undefined ||
-        cached.cloudAgentSessionScopeId === params.expectedCloudAgentSessionScopeId)
-    ) {
-      return {
-        kiloSessionId: cached.sessionId,
-        organizationId: cached.organizationId,
-        cloudAgentSessionScopeId: cached.cloudAgentSessionScopeId,
-      };
+  }
+
+  const cached = await getSessionAccessCacheDO(env, {
+    kiloUserId: params.kiloUserId,
+  })
+    .getAccess(params.kiloSessionId)
+    .catch(() => null);
+  if (
+    cached &&
+    (params.expectedCloudAgentSessionScopeId === undefined ||
+      cached.cloudAgentSessionScopeId === params.expectedCloudAgentSessionScopeId)
+  ) {
+    // SQL commits retirement before cleanup reaches the access cache or transcript.
+    if (await readCommittedSessionRetirement(env, params.kiloUserId, params.kiloSessionId)) {
+      return null;
     }
-  } catch {
-    // Cache availability must not decide authorization.
+    return {
+      kiloSessionId: cached.sessionId,
+      organizationId: cached.organizationId,
+      cloudAgentSessionScopeId: cached.cloudAgentSessionScopeId,
+    };
   }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
@@ -82,16 +89,11 @@ export async function resolveAccessibleKiloSession(
   };
 
   try {
-    await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      sessionCache =>
-        sessionCache.putValidated({
-          sessionId: normalizedSession.kiloSessionId,
-          organizationId: normalizedSession.organizationId,
-          cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
-        }),
-      'SessionAccessCacheDO.putValidated'
-    );
+    await getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }).putValidated({
+      sessionId: normalizedSession.kiloSessionId,
+      organizationId: normalizedSession.organizationId,
+      cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
+    });
   } catch {
     // A failed cache write does not invalidate the authoritative database result.
   }

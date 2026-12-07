@@ -22,16 +22,14 @@ afterEach(() => {
 
 it('bounds simultaneous queue work even before any pool gauge changes, and reuses slots', () => {
   const gate = createQueueWriterAdmission(pool());
-  const held = Array.from({ length: 8 }, (_, index) =>
-    gate.tryAcquire(index % 2 ? 'queue' : 'queue_vercel', 'usage-id')
-  );
+  const held = Array.from({ length: 8 }, () => gate.tryAcquire('queue', 'usage-id'));
   expect(held.every(slot => slot.admitted)).toBe(true);
   expect(gate.tryAcquire('queue', 'usage-id')).toEqual({ admitted: false, reason: 'queue_limit' });
   const first = held[0];
   if (!first.admitted) throw new Error('expected admitted slot');
   first.release();
   first.release();
-  const replacement = gate.tryAcquire('queue_vercel', 'usage-id');
+  const replacement = gate.tryAcquire('queue', 'usage-id');
   expect(replacement.admitted).toBe(true);
   // Double release must not create an extra slot.
   expect(gate.tryAcquire('queue', 'usage-id')).toEqual({ admitted: false, reason: 'queue_limit' });
@@ -74,10 +72,10 @@ it('samples admission and always reports rejection using only bounded fields and
   gate.tryAcquire('queue', 'usage-id');
   expect(console.info).not.toHaveBeenCalled();
   jest.mocked(Math.random).mockReturnValue(0);
-  gate.tryAcquire('queue_vercel', 'usage-id');
+  gate.tryAcquire('queue', 'usage-id');
   expect(JSON.parse(jest.mocked(console.info).mock.calls[0][0])).toEqual({
     event: 'usage_writer_admission',
-    writer_caller: 'queue_vercel',
+    writer_caller: 'queue',
     writer_class: 'queue',
     outcome: 'admitted',
     reason: null,
@@ -118,7 +116,7 @@ it.each(['random', 'info', 'warn'] as const)(
     else jest.mocked(console[failure]).mockImplementation(fail);
     const first = gate.tryAcquire('queue', 'usage-id');
     expect(first.admitted).toBe(true);
-    expect(gate.tryAcquire('queue_vercel', 'usage-id')).toEqual({
+    expect(gate.tryAcquire('queue', 'usage-id')).toEqual({
       admitted: false,
       reason: 'queue_limit',
     });
@@ -165,14 +163,14 @@ describe('acquire', () => {
     const gate = createQueueWriterAdmission(pool(3));
     const [held] = hold(gate, 1);
     jest.mocked(Math.random).mockReturnValue(0);
-    const pending = gate.acquire('queue_vercel', 'waiting-id', { maxWaitMs: 250 });
+    const pending = gate.acquire('queue', 'waiting-id', { maxWaitMs: 250 });
     jest.advanceTimersByTime(100);
     release(held);
     const admission = await pending;
     expect(admission.admitted).toBe(true);
     expect(logs('info').at(-1)).toEqual({
       event: 'usage_writer_admission',
-      writer_caller: 'queue_vercel',
+      writer_caller: 'queue',
       writer_class: 'queue',
       outcome: 'admitted',
       reason: null,

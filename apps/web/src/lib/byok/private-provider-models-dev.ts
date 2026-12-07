@@ -1,4 +1,7 @@
 import {
+  BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH,
+  BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH,
   ByokPrivateModelIdSchema,
   ByokPrivateModelSchema,
   ByokPrivateProviderReasoningFormatSchema,
@@ -35,11 +38,9 @@ import {
   mapModelsDevModelsToCatalogIds,
 } from '@/lib/providers/direct-byok/sync-direct-byok';
 import { parseGcpVertexModelsDevModels } from '@/lib/byok/private-provider-vertex-models';
-import {
-  MAX_LISTED_MODELS,
-  toByokPrivateModelId,
-  uniqueModelId,
-} from '@/lib/byok/private-provider-models';
+import { MAX_LISTED_MODELS } from '@/lib/byok/private-provider-models';
+import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
+import { CLIENT_PROVIDER_OF_API_KIND, sameApiKinds } from '@/lib/byok/private-provider-form';
 import { listModelsDevPlaceholders } from '@/lib/byok/private-provider-models-dev-placeholders';
 import type {
   ByokPrivateProviderModelsDevProposal,
@@ -47,10 +48,6 @@ import type {
   ImportedModelGuess,
   ModelsDevProviderSummary,
 } from '@/lib/byok/types';
-
-const MAX_INTERNAL_ID_LENGTH = 500;
-const MAX_NAME_LENGTH = 200;
-const MAX_PROVIDER_NAME_LENGTH = 100;
 
 const AMAZON_BEDROCK_ID = 'amazon-bedrock';
 const GOOGLE_VERTEX_ID = 'google-vertex';
@@ -146,19 +143,49 @@ const SDK_DEFAULT_BASE_URLS: Readonly<Record<string, string>> = {
   '@ai-sdk/perplexity': 'https://api.perplexity.ai',
 };
 
+/**
+ * The default API root of Azure OpenAI's AI SDK package, under the resource name placeholder that
+ * the provider's per-model API roots use too.
+ */
+function azureDefaultBaseUrl(provider: ModelsDevProvider) {
+  const resourceName = provider.env?.find(name => name.endsWith('_RESOURCE_NAME'));
+  return `https://\${${resourceName ?? 'AZURE_RESOURCE_NAME'}}.openai.azure.com/openai/v1`;
+}
+
+function sdkDefaultBaseUrl(npm: string | undefined, provider: ModelsDevProvider) {
+  if (npm === '@ai-sdk/azure') return azureDefaultBaseUrl(provider);
+  return npm ? SDK_DEFAULT_BASE_URLS[npm] : undefined;
+}
+
+/**
+ * Upstreams that speak OpenRouter's reasoning shape, or another than the `reasoning_content` that
+ * most OpenAI-compatible upstreams use. `reasoning-details` sends OpenRouter's `reasoning` object
+ * as is, which strict upstreams such as OpenAI's and Azure's reject.
+ */
 const SDK_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderReasoningFormat>> = {
   '@openrouter/ai-sdk-provider': 'reasoning-details',
-  '@ai-sdk/deepseek': 'reasoning-content',
-  '@ai-sdk/xai': 'reasoning-content',
+  '@ai-sdk/gateway': 'reasoning-details',
   '@ai-sdk/groq': 'reasoning',
 };
 
 const PROVIDER_REASONING_FORMATS: Readonly<Record<string, ByokPrivateProviderReasoningFormat>> = {
   openrouter: 'reasoning-details',
-  deepseek: 'reasoning-content',
-  xai: 'reasoning-content',
   groq: 'reasoning',
 };
+
+/**
+ * Mistral's reasoning models need its thinking transform. It turns reasoning on, which Mistral's
+ * other models reject, so they and the provider default use `reasoning_content`.
+ */
+function sdkReasoningFormat(
+  npm: string,
+  model: ModelsDevProvider['models'][string] | undefined
+): ByokPrivateProviderReasoningFormat | undefined {
+  if (npm === '@ai-sdk/mistral') {
+    return model?.reasoning ? 'mistral-thinking' : 'reasoning-content';
+  }
+  return SDK_REASONING_FORMATS[npm];
+}
 
 function stripTrailingSlashes(url: string) {
   return url.replace(/\/+$/, '');
@@ -183,13 +210,13 @@ function resolveGenericRoute(
   const reasoning_format =
     apis.client_provider === 'anthropic'
       ? 'reasoning-details'
-      : (npm && SDK_REASONING_FORMATS[npm]) ||
+      : (npm && sdkReasoningFormat(npm, model)) ||
         (!modelNpm || modelNpm === provider.npm
           ? PROVIDER_REASONING_FORMATS[providerId]
           : undefined) ||
-        'reasoning-details';
+        'reasoning-content';
   return {
-    base_url: stripTrailingSlashes(api ?? (npm && SDK_DEFAULT_BASE_URLS[npm]) ?? ''),
+    base_url: stripTrailingSlashes(api ?? sdkDefaultBaseUrl(npm, provider) ?? ''),
     ...apis,
     reasoning_format,
     request_format: 'standard',
@@ -201,12 +228,6 @@ function toReasoningFormat(transform: string | null): ByokPrivateProviderReasoni
   const format = ByokPrivateProviderReasoningFormatSchema.safeParse(transform);
   return format.success ? format.data : 'reasoning-details';
 }
-
-const CLIENT_PROVIDER_OF_API = {
-  chat_completions: 'openrouter',
-  messages: 'anthropic',
-  responses: 'openai',
-} as const satisfies Record<CustomLlmApiKind, CustomLlmProvider>;
 
 function routeKey(route: Route) {
   return JSON.stringify([
@@ -246,7 +267,7 @@ function selectBedrockCandidates(provider: ModelsDevProvider): Candidate[] {
         route: {
           base_url: url('${AWS_REGION}'),
           api_kinds: [api],
-          client_provider: CLIENT_PROVIDER_OF_API[api],
+          client_provider: CLIENT_PROVIDER_OF_API_KIND[api],
           reasoning_format: toReasoningFormat(
             getAwsBedrockResponseTransforms(endpoint.data, raw.id)
           ),
@@ -349,7 +370,7 @@ function collectCandidates(
     const { internalId } = candidate;
     if (
       internalIds.has(internalId) ||
-      internalId.length > MAX_INTERNAL_ID_LENGTH ||
+      internalId.length > BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH ||
       !toByokPrivateModelId(internalId)
     ) {
       continue;
@@ -418,20 +439,18 @@ function toRouteOverrides(
   ByokPrivateModel,
   'base_url' | 'request_format' | 'api_kinds' | 'client_provider' | 'reasoning_format'
 > {
-  const sameApiKinds =
-    route.api_kinds.length === providerRoute.api_kinds.length &&
-    route.api_kinds.every(kind => providerRoute.api_kinds.includes(kind));
   return {
     ...(route.base_url !== providerRoute.base_url && { base_url: route.base_url }),
     ...(route.request_format !== providerRoute.request_format && {
       request_format: route.request_format,
     }),
-    ...(!sameApiKinds && { api_kinds: route.api_kinds }),
+    ...(!sameApiKinds(route.api_kinds, providerRoute.api_kinds) && { api_kinds: route.api_kinds }),
     ...(route.client_provider !== providerRoute.client_provider && {
       client_provider: route.client_provider,
     }),
-    // A Vertex AI request format does not use the reasoning format.
+    // Only Chat Completions on a standard request format use the reasoning format.
     ...(route.request_format === 'standard' &&
+      route.api_kinds.includes('chat_completions') &&
       route.reasoning_format !== providerRoute.reasoning_format && {
         reasoning_format: route.reasoning_format,
       }),
@@ -534,7 +553,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
       ...(contextLength === undefined ? (['context_length'] as const) : []),
       ...(maxCompletionTokens === undefined ? (['max_completion_tokens'] as const) : []),
     ];
-    const name = normalized.name.trim().slice(0, MAX_NAME_LENGTH);
+    const name = normalized.name.trim().slice(0, BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH);
     return {
       id: ids[index],
       internal_id: internalId,
@@ -552,7 +571,7 @@ export async function proposeByokPrivateProviderFromModelsDev(
   return {
     credentials_type: suggestCredentialsType(providerId, provider),
     definition: {
-      name: (provider.name?.trim() || providerId).slice(0, MAX_PROVIDER_NAME_LENGTH),
+      name: (provider.name?.trim() || providerId).slice(0, BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
       base_url: providerRoute.base_url,
       ...(providerRoute.request_format !== 'standard' && {
         request_format: providerRoute.request_format,

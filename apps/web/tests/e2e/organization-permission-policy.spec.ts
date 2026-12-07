@@ -1,6 +1,12 @@
 import { expect, test } from '@chromatic-com/playwright';
 import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
+import { createDrizzleClient } from '@kilocode/db/client';
+import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { and, eq } from 'drizzle-orm';
+import jwt from 'jsonwebtoken';
 import type { PermissionPolicyExecutionOs } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { permissionPolicyTest } from './organization-permission-policy-fixture';
 
@@ -17,6 +23,17 @@ test.describe('organization permission policy API', () => {
     expect(response.status()).toBe(401);
     expect(response.headers()['cache-control']).toBe('private, no-store');
     expect(response.headers().etag).toBeUndefined();
+  });
+});
+
+test.describe('profile client context API', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test('requires authentication for opt-in client context', async ({ request }) => {
+    const response = await request.get('/api/profile?client_context=v1', { maxRedirects: 0 });
+
+    expect(response.status()).toBe(401);
+    expect(response.headers()['cache-control']).toBe('private, no-store');
   });
 });
 
@@ -192,11 +209,67 @@ async function expectPolicyAttachments(
     .toEqual(attachmentKeys(expected));
 }
 
+type PolicyRequestOptions = { etag?: string; encoding?: 'identity' | 'br' };
+
 type MemberPolicyClient = {
   context: BrowserContext;
   contextPage: Page;
-  getPolicy: (os?: PermissionPolicyExecutionOs, etag?: string) => Promise<Response>;
+  getPolicy: (
+    os?: PermissionPolicyExecutionOs,
+    options?: PolicyRequestOptions
+  ) => Promise<Response>;
 };
+
+/**
+ * The legacy organization bearer the permission-policy receiver admits, signed here because the
+ * Web app's organization-user-token route now mints UTS scopes instead.
+ */
+async function legacyOrganizationBearer(email: string, organizationId: string): Promise<string> {
+  const secret = process.env.NEXTAUTH_SECRET;
+  if (!secret) throw new Error('NEXTAUTH_SECRET is required to sign an e2e organization bearer');
+  const connectionString = process.env.POSTGRES_URL;
+  if (!connectionString)
+    throw new Error('POSTGRES_URL is required to sign an e2e organization bearer');
+  const { db, pool } = createDrizzleClient({
+    connectionString,
+    poolConfig: { max: 1 },
+  });
+  let user: { id: string; pepper: string | null; role: string } | undefined;
+  try {
+    const rows = await db
+      .select({
+        id: kilocode_users.id,
+        pepper: kilocode_users.api_token_pepper,
+        role: organization_memberships.role,
+      })
+      .from(kilocode_users)
+      .innerJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.kilo_user_id, kilocode_users.id),
+          eq(organization_memberships.organization_id, organizationId)
+        )
+      )
+      .where(eq(kilocode_users.google_user_email, email))
+      .limit(1);
+    user = rows[0];
+  } finally {
+    await pool.end();
+  }
+  if (!user) throw new Error(`No organization member found for ${email}`);
+  return jwt.sign(
+    {
+      kiloUserId: user.id,
+      apiTokenPepper: user.pepper,
+      env: 'development',
+      version: KILO_TOKEN_VERSION,
+      organizationId,
+      organizationRole: user.role,
+    },
+    secret,
+    { algorithm: 'HS256', expiresIn: 900 }
+  );
+}
 
 async function createMemberPolicyClient(params: {
   browser: Browser;
@@ -213,23 +286,17 @@ async function createMemberPolicyClient(params: {
   await expect(contextPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
 
   const organizationApi = new URL(`/api/organizations/${params.organization.id}/`, baseURL);
-  const tokenUrl = new URL('user-tokens', organizationApi);
-  const cookies = await context.cookies(tokenUrl.href);
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
-  // Keep the short-lived bearer out of Playwright's HTTP traces.
-  const credential = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
-  expect(credential.status).toBe(200);
-  const { token } = z.object({ token: z.string().min(1) }).parse(await credential.json());
+  // The Web app no longer mints a legacy organization bearer, and the permission-policy
+  // receiver still admits one, so this fixture signs that exact token locally.
+  const token = await legacyOrganizationBearer(params.email, params.organization.id);
 
-  function getPolicy(os?: PermissionPolicyExecutionOs, etag?: string) {
+  function getPolicy(
+    os?: PermissionPolicyExecutionOs,
+    { etag, encoding = 'br' }: PolicyRequestOptions = {}
+  ) {
     const url = new URL('policy/permission', organizationApi);
     if (os) url.searchParams.set('os', os);
-    const headers = new Headers({ Authorization: `Bearer ${token}` });
+    const headers = new Headers({ Authorization: `Bearer ${token}`, 'Accept-Encoding': encoding });
     if (etag) headers.set('If-None-Match', etag);
     return fetch(url, {
       headers,
@@ -241,6 +308,44 @@ async function createMemberPolicyClient(params: {
   return { context, contextPage, getPolicy };
 }
 
+function expectPolicyResponseHeaders(response: Response) {
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store, no-transform');
+  expect(response.headers.get('content-type')).toBe('application/vnd.kilo.permission-policy+json');
+  expect(response.headers.get('content-encoding')).toBeNull();
+  return z
+    .string()
+    .regex(/^"[^"]+"$/)
+    .parse(response.headers.get('etag'));
+}
+
+async function expectPolicyNotModified(response: Response, etag: string) {
+  expect(response.status).toBe(304);
+  expect(response.headers.get('etag')).toBe(etag);
+  expect(response.headers.get('cache-control')).toBe('private, no-store, no-transform');
+  expect(response.headers.get('content-encoding')).toBeNull();
+  expect((await response.arrayBuffer()).byteLength).toBe(0);
+}
+
+async function expectPolicyRevalidation(client: MemberPolicyClient, brEtag: string) {
+  const identity = await client.getPolicy('linux', { encoding: 'identity' });
+  expect(expectPolicyResponseHeaders(identity)).toBe(brEtag);
+  await identity.arrayBuffer();
+
+  for (const encoding of ['identity', 'br'] as const) {
+    await expectPolicyNotModified(
+      await client.getPolicy('linux', { etag: brEtag, encoding }),
+      brEtag
+    );
+  }
+
+  for (const etag of [`W/${brEtag}`, '"different-permission-policy"']) {
+    const response = await client.getPolicy('linux', { etag, encoding: 'br' });
+    expect(expectPolicyResponseHeaders(response)).toBe(brEtag);
+    await response.arrayBuffer();
+  }
+}
+
 async function expectMemberPolicyResponse(params: {
   response: Response;
   organization: { id: string };
@@ -248,8 +353,7 @@ async function expectMemberPolicyResponse(params: {
   layers: unknown[];
   clientConfiguration?: unknown;
 }) {
-  expect(params.response.status).toBe(200);
-  expect(params.response.headers.get('cache-control')).toBe('private, no-store');
+  const etag = expectPolicyResponseHeaders(params.response);
   const body = await params.response.json();
   expect(body).toMatchObject({
     schema_version: 1,
@@ -267,14 +371,123 @@ async function expectMemberPolicyResponse(params: {
   } else {
     expect(body.policy).not.toHaveProperty('client_configuration');
   }
-  return {
-    body,
-    etag: z
-      .string()
-      .regex(/^"[^"]+"$/)
-      .parse(params.response.headers.get('etag')),
-  };
+  return { body, etag };
 }
+
+permissionPolicyTest.describe('Enterprise organization lock API', () => {
+  permissionPolicyTest.use({ storageState: { cookies: [], origins: [] } });
+  permissionPolicyTest.skip(
+    process.env.E2E_ORGANIZATION_PERMISSION_POLICY !== 'true',
+    'Requires the isolated Enterprise permission policy E2E invocation.'
+  );
+
+  permissionPolicyTest(
+    'reports organization locks only for opted-in profiles and recovers after clearing a lock',
+    { tag: '@permission-policy-write' },
+    async ({ baseURL, permissionFixture }) => {
+      permissionPolicyTest.setTimeout(90_000);
+      if (!baseURL) throw new Error('Playwright baseURL is required.');
+      const { member, managed, disabled } = permissionFixture;
+
+      // Keep the device code and bearer out of Playwright's HTTP traces.
+      const deviceCode = await permissionFixture.seedApprovedMemberDeviceCode();
+      const exchange = await fetch(new URL('/api/device-auth/token', baseURL), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceCode }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      expect(exchange.status).toBe(200);
+      const credential = z
+        .object({ token: z.string().min(1), status: z.literal('approved') })
+        .safeParse(await exchange.json());
+      if (!credential.success) throw new Error('Expected an approved device bearer');
+
+      const getProfile = (path: string) =>
+        fetch(new URL(path, baseURL), {
+          headers: { Authorization: `Bearer ${credential.data.token}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(30_000),
+        });
+      async function readPlainProfile(): Promise<unknown> {
+        const response = await getProfile('/api/profile');
+        expect(response.status).toBe(200);
+        return response.json();
+      }
+      const plainProfile = await readPlainProfile();
+      expect(plainProfile).toHaveProperty('user.id', member.id);
+      expect(plainProfile).toHaveProperty('hasPersonalAccount', true);
+      expect(plainProfile).not.toHaveProperty('clientContext');
+
+      const optedInProfileSchema = z.looseObject({
+        clientContext: z.strictObject({
+          status: z.literal('available'),
+          lockedOrganizationId: z.uuid().nullable(),
+          lockedOrganization: z
+            .strictObject({ name: z.string(), status: z.enum(['available', 'access_blocked']) })
+            .optional(),
+          organizations: z.array(z.strictObject({ id: z.uuid(), managed: z.boolean() })),
+        }),
+      });
+      async function expectClientContext(
+        lockedOrganization: typeof managed | null,
+        bothManaged: boolean
+      ) {
+        const response = await getProfile('/api/profile?client_context=v1');
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('private, no-store');
+        const { clientContext, ...profile } = optedInProfileSchema.parse(await response.json());
+        expect(
+          isDeepStrictEqual(profile, plainProfile),
+          'legacy profile fields are unchanged'
+        ).toBe(true);
+        expect(clientContext.lockedOrganizationId).toBe(lockedOrganization?.id ?? null);
+        if (lockedOrganization) {
+          expect(clientContext.lockedOrganization).toEqual({
+            name: lockedOrganization.name,
+            status: 'available',
+          });
+        } else {
+          expect(clientContext).not.toHaveProperty('lockedOrganization');
+        }
+        expect(clientContext.organizations).toHaveLength(2);
+        expect(clientContext.organizations).toEqual(
+          expect.arrayContaining([
+            { id: managed.id, managed: true },
+            { id: disabled.id, managed: bothManaged },
+          ])
+        );
+      }
+
+      const clearManagedLock = await permissionFixture.attachOrganizationLock(managed.id);
+      const clearSecondLock = await permissionFixture.attachOrganizationLock(disabled.id);
+      await expectClientContext(managed, false);
+      expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
+
+      await permissionFixture.allowPermissionPolicyForDisabledOrganization();
+      const conflict = await getProfile('/api/profile?client_context=v1');
+      expect(conflict.status).toBe(409);
+      expect(conflict.headers.get('cache-control')).toBe('private, no-store');
+      const conflictingOrganizations = z
+        .strictObject({
+          code: z.literal('ORGANIZATION_LOCK_CONFLICT'),
+          error: z.literal(
+            'More than one organization restricts this account to exclusive use. Ask an administrator of one of those organizations to remove the restriction or arrange your removal from the organization.'
+          ),
+          organizations: z.array(z.strictObject({ id: z.uuid(), name: z.string() })).length(2),
+        })
+        .parse(await conflict.json()).organizations;
+      expect(conflictingOrganizations).toEqual(expect.arrayContaining([managed, disabled]));
+      expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
+
+      await clearSecondLock();
+      await expectClientContext(managed, true);
+      await clearManagedLock();
+      await expectClientContext(null, true);
+    }
+  );
+});
 
 permissionPolicyTest.describe('Enterprise named permission policy editor', () => {
   permissionPolicyTest.use({ storageState: { cookies: [], origins: [] } });
@@ -364,6 +577,69 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   });
 
   permissionPolicyTest(
+    'pastes a Kilo configuration through the permissions import review',
+    { tag: '@permission-policy-write' },
+    async ({ page, permissionFixture }) => {
+      permissionPolicyTest.setTimeout(90_000);
+      const { owner, managed } = permissionFixture;
+      await signInAs(page, owner.email, groupsPath(managed));
+      const editor = await openPolicyCreator(page, 'agent_permissions');
+      const json = await openPolicyJson(editor);
+      const original = await json.inputValue();
+      const importButton = button(editor, 'Import permissions');
+      const dialog = page.getByRole('dialog', { name: 'Paste from clipboard' });
+      const text = dialog.getByRole('textbox', { name: 'Kilo configuration' });
+      const submit = button(dialog, 'Import');
+      const openPaste = async () => {
+        await importButton.click();
+        await page.getByRole('button', { name: /^Paste from clipboard/ }).click();
+        await expect(text).toBeFocused();
+      };
+
+      await openPaste();
+      await expect(submit).toBeDisabled();
+      await text.fill('{"permission":');
+      await submit.click();
+      await expect(dialog.getByRole('alert')).toHaveText(/Invalid JSON/);
+      await expect(text).toHaveValue('{"permission":');
+      await button(dialog, 'Cancel').click();
+      await expect(importButton).toBeFocused();
+      await expect(json).toHaveValue(original);
+      await expect(button(editor, 'Add rules')).toHaveCount(0);
+
+      await openPaste();
+      await expect(text).toHaveValue('');
+      await text.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(importButton).toBeFocused();
+
+      await openPaste();
+      await text.fill('{\n  // Pasted config\n  "permission": { "glob": "deny", },\n}');
+      await submit.click();
+      await expect(dialog).toBeHidden();
+      await expect(json).toHaveValue(original);
+      const reviewHeading = editor.getByRole('heading', { name: 'Import into All OS' });
+      await expect(reviewHeading).toBeFocused();
+
+      await openPaste();
+      await button(dialog, 'Cancel').click();
+      await expect(importButton).toBeFocused();
+      await expect(reviewHeading).toBeVisible();
+
+      const destination = editor.getByRole('combobox', { name: 'Import destination' });
+      await destination.click();
+      await page.getByRole('option', { name: 'Windows', exact: true }).click();
+      await button(editor, 'Add rules').click();
+      await expect(editor.getByRole('status')).toContainText('Imported into Windows');
+      const originalDocument = JSON.parse(original);
+      expect(JSON.parse(await json.inputValue())).toEqual({
+        ...originalDocument,
+        by_os: { ...originalDocument.by_os, windows: { tools: { glob: 'deny' } } },
+      });
+    }
+  );
+
+  permissionPolicyTest(
     'edits and imports Windows rules without persisting the draft automatically',
     { tag: '@permission-policy-write' },
     async ({ page, permissionFixture }, testInfo) => {
@@ -417,11 +693,18 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       const secondPattern = editPattern(2);
       const thirdPattern = editPattern(3);
       const stageImport = async (contents: string) => {
-        await editor.getByLabel('Kilo configuration file', { exact: true }).setInputFiles({
+        await button(editor, 'Import permissions').click();
+        const [picker] = await Promise.all([
+          page.waitForEvent('filechooser'),
+          page.getByRole('button', { name: /^Upload file/ }).click(),
+        ]);
+        await picker.setFiles({
           name: 'kilo.jsonc',
           mimeType: 'application/json',
           buffer: Buffer.from(contents),
         });
+        const reviewHeading = editor.getByRole('heading', { name: /^Import into / });
+        await expect(reviewHeading).toBeFocused();
         const destination = editor.getByRole('combobox', {
           name: 'Import destination',
           exact: true,
@@ -909,6 +1192,16 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
     async ({ browser, page, permissionFixture }) => {
       permissionPolicyTest.setTimeout(180_000);
       const { admin, billingManager, member, managed, model } = permissionFixture;
+      const lockCheckbox = (scope: Locator) =>
+        scope.getByRole('checkbox', {
+          name: 'Block other organizations and personal profiles',
+          exact: true,
+        });
+      const readClientConfiguration = async () =>
+        (await permissionFixture.readNamedPolicies()).find(
+          policy => policy.name === 'Client configuration'
+        );
+
       await signInAs(page, admin.email, groupsPath(managed));
       await expect(
         page.getByRole('link', { name: 'Groups / Policies', exact: true })
@@ -941,27 +1234,31 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         drawer.getByRole('checkbox', { name: /^Disable client BYOK/ })
       ).not.toBeChecked();
+      await expect(lockCheckbox(drawer)).not.toBeChecked();
       await expect(drawer.getByText(/usage and diagnostic telemetry/)).toBeVisible();
       await expect(
         drawer.getByText(/cannot loosen the enforced permission settings/)
       ).toBeVisible();
       await drawer.getByRole('checkbox', { name: /^Hide session costs/ }).check();
+      await lockCheckbox(drawer).check();
       await button(drawer, 'Cancel').click();
       await expect(drawer).toHaveCount(0);
-      expect(
-        (await permissionFixture.readNamedPolicies()).find(
-          policy => policy.name === 'Client configuration'
-        )?.document
-      ).toEqual({ disable_auto_approve: true, disable_telemetry: true });
+      const unchanged = await readClientConfiguration();
+      expect(unchanged?.document).toEqual({ disable_auto_approve: true, disable_telemetry: true });
+      expect(unchanged?.restrict_to_organization).toBe(false);
       await button(page, 'Edit Client configuration').click();
       await drawer.getByRole('checkbox', { name: /^Hide session costs/ }).check();
       await drawer.getByRole('checkbox', { name: /^Disable client BYOK/ }).check();
+      await lockCheckbox(drawer).check();
       await saveGroup(page);
-      expect(
-        (await permissionFixture.readNamedPolicies()).find(
-          policy => policy.name === 'Client configuration'
-        )?.document
-      ).toEqual({ disable_auto_approve: true, ...privacyDocument });
+      const updated = await readClientConfiguration();
+      expect(updated?.document).toEqual({ disable_auto_approve: true, ...privacyDocument });
+      expect(updated?.restrict_to_organization).toBe(true);
+      await button(page, 'Edit Client configuration').click();
+      await expect(lockCheckbox(drawer)).toBeChecked();
+      await lockCheckbox(drawer).uncheck();
+      await saveGroup(page);
+      expect((await readClientConfiguration())?.restrict_to_organization).toBe(false);
 
       const groupName = 'Draft and save group';
       const revision = await permissionFixture.readRevision();
@@ -1097,6 +1394,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await (await openPolicyJson(editor)).fill(JSON.stringify(browserDocument));
         } else {
           await editor.getByRole('checkbox', { name: /^Disable telemetry/ }).check();
+          await lockCheckbox(editor).check();
           await editor.getByLabel('Name', { exact: true }).fill('Client configuration');
         }
         await button(editor, 'Apply').click();
@@ -1139,18 +1437,21 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await button(groupDrawer, 'Configure client configuration policy').click();
       const config = activeDrawer(page);
       await expect(config.getByRole('checkbox', { name: /^Disable telemetry/ })).toBeChecked();
+      await expect(lockCheckbox(config)).toBeChecked();
       await config.getByLabel('Name', { exact: true }).fill('Client configuration 2');
       await button(config, 'Apply').click();
       await saveGroup(page);
       const savedPolicies = await permissionFixture.readNamedPolicies();
-      for (const [name, document] of [
-        ['Agent permissions 2', browserDocument],
-        ['Client configuration 2', telemetryDocument],
+      for (const [name, document, restrictToOrganization] of [
+        ['Agent permissions 2', browserDocument, false],
+        ['Client configuration 2', telemetryDocument, true],
       ] as const) {
         await expectPolicyAttachments(permissionFixture, name, [
           { type: 'group', groupId: saved.id },
         ]);
-        expect(savedPolicies.find(policy => policy.name === name)?.document).toEqual(document);
+        const policy = savedPolicies.find(policy => policy.name === name);
+        expect(policy?.document).toEqual(document);
+        expect(policy?.restrict_to_organization).toBe(restrictToOrganization);
       }
       expect(await permissionFixture.readRevision()).toBe(beforeDraftRevision + 1);
 
@@ -1505,7 +1806,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             });
             const linux = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
-              response: await client.getPolicy('linux'),
+              response: await client.getPolicy('linux', { encoding: 'br' }),
             });
             const other = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
@@ -1519,19 +1820,15 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             expect(linux.body.policy).toEqual(omitted.body.policy);
             expect(windows.etag).not.toBe(linux.etag);
 
-            const linuxAgain = await client.getPolicy('linux', linux.etag);
-            expect(linuxAgain.status).toBe(304);
-            expect(linuxAgain.headers.get('etag')).toBe(linux.etag);
-            expect(linuxAgain.headers.get('cache-control')).toBe('private, no-store');
-            expect(await linuxAgain.text()).toBe('');
-
-            const windowsAgain = await client.getPolicy('windows', windows.etag);
-            expect(windowsAgain.status).toBe(304);
-            expect(windowsAgain.headers.get('etag')).toBe(windows.etag);
+            await expectPolicyRevalidation(client, linux.etag);
+            await expectPolicyNotModified(
+              await client.getPolicy('windows', { etag: windows.etag }),
+              windows.etag
+            );
 
             const linuxFromWindowsEtag = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
-              response: await client.getPolicy('linux', windows.etag),
+              response: await client.getPolicy('linux', { etag: windows.etag }),
             });
             expect(linuxFromWindowsEtag.etag).toBe(linux.etag);
 
@@ -1540,7 +1837,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             await button(drawer, 'Configure client configuration policy').click();
             await drawer.getByRole('checkbox', { name: /^Disable client BYOK/ }).uncheck();
             await button(drawer, 'Apply').click();
-            expect((await client.getPolicy('linux', linux.etag)).status).toBe(304);
+            expect((await client.getPolicy('linux', { etag: linux.etag })).status).toBe(304);
 
             await saveGroup(page);
             const cleared = await expectMemberPolicyResponse({
@@ -1548,10 +1845,34 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
               revision: revision + 1,
               layers: [browserAskLayer, browserAllowLayer],
               clientConfiguration: combinedClientFlags,
-              response: await client.getPolicy('linux', linux.etag),
+              response: await client.getPolicy('linux', { etag: linux.etag }),
             });
             expect(cleared.etag).not.toBe(linux.etag);
-            expect((await client.getPolicy('linux', cleared.etag)).status).toBe(304);
+            expect((await client.getPolicy('linux', { etag: cleared.etag })).status).toBe(304);
+          } finally {
+            await client.context.close();
+          }
+        }
+      );
+
+      await permissionPolicyTest.step(
+        'Verify unlisted organization ETags across encodings',
+        async () => {
+          const client = await createMemberPolicyClient({
+            browser,
+            baseURL,
+            email: member.email,
+            pagePath: groupsPath(disabled),
+            organization: disabled,
+          });
+          try {
+            const response = await client.getPolicy('linux', { encoding: 'br' });
+            const etag = expectPolicyResponseHeaders(response);
+            const { organization_id } = z
+              .object({ organization_id: z.uuid(), managed: z.literal(false) })
+              .parse(await response.json());
+            expect(organization_id).toBe(disabled.id);
+            await expectPolicyRevalidation(client, etag);
           } finally {
             await client.context.close();
           }

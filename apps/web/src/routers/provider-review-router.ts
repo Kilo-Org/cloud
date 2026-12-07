@@ -18,6 +18,7 @@
  */
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
@@ -908,261 +909,291 @@ async function reconcileMergeProviderRow<T extends Record<string, unknown>>(
 // ----- router ------------------------------------------------------------------
 
 export const providerReviewRouter = createTRPCRouter({
-  getPullRequest: baseProcedure.input(GetPullRequestInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  getPullRequest: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetPullRequestInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() =>
+          gitlabRead.getMergeRequest(owner, input.projectPath, input.mrIid, input.instanceHint)
+        );
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return providerCall(() =>
-        gitlabRead.getMergeRequest(owner, input.projectPath, input.mrIid, input.instanceHint)
+        bitbucketRead.getPullRequest(owner, input.workspace, input.repoSlug, input.prId)
       );
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() =>
-      bitbucketRead.getPullRequest(owner, input.workspace, input.repoSlug, input.prId)
-    );
-  }),
+    }),
 
-  listChecks: baseProcedure.input(ListChecksInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  listChecks: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListChecksInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() =>
+          gitlabRead.listChecks(owner, input.projectPath, input.mrIid, input.instanceHint)
+        );
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return providerCall(() =>
-        gitlabRead.listChecks(owner, input.projectPath, input.mrIid, input.instanceHint)
+        bitbucketRead.listChecks(owner, input.workspace, input.repoSlug, input.prId)
       );
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() =>
-      bitbucketRead.listChecks(owner, input.workspace, input.repoSlug, input.prId)
-    );
-  }),
+    }),
 
-  listFiles: baseProcedure.input(ListFilesInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  listFiles: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListFilesInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() =>
+          gitlabRead.listChangedFiles(
+            owner,
+            input.projectPath,
+            input.mrIid,
+            input.cursor,
+            input.instanceHint
+          )
+        );
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return providerCall(() =>
-        gitlabRead.listChangedFiles(
+        bitbucketRead.listChangedFiles(
           owner,
-          input.projectPath,
-          input.mrIid,
-          input.cursor,
-          input.instanceHint
+          input.workspace,
+          input.repoSlug,
+          input.prId,
+          input.cursor
         )
       );
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() =>
-      bitbucketRead.listChangedFiles(
-        owner,
-        input.workspace,
-        input.repoSlug,
-        input.prId,
-        input.cursor
-      )
-    );
-  }),
+    }),
 
-  getFileLines: baseProcedure.input(GetFileLinesInput).query(async ({ ctx, input }) => {
-    if (input.endLine < input.startLine) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'endLine must be >= startLine',
-      });
-    }
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  getFileLines: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetFileLinesInput)
+    .query(async ({ ctx, input }) => {
+      if (input.endLine < input.startLine) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'endLine must be >= startLine',
+        });
+      }
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() =>
+          gitlabRead.getFileLines(
+            owner,
+            input.projectPath,
+            input.ref,
+            input.path,
+            input.startLine,
+            input.endLine,
+            input.instanceHint
+          )
+        );
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return providerCall(() =>
-        gitlabRead.getFileLines(
+        bitbucketRead.getFileLines(
           owner,
-          input.projectPath,
+          input.workspace,
+          input.repoSlug,
           input.ref,
           input.path,
           input.startLine,
-          input.endLine,
-          input.instanceHint
+          input.endLine
         )
       );
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() =>
-      bitbucketRead.getFileLines(
-        owner,
-        input.workspace,
-        input.repoSlug,
-        input.ref,
-        input.path,
-        input.startLine,
-        input.endLine
-      )
-    );
-  }),
+    }),
 
-  listDiscussions: baseProcedure.input(ListDiscussionsInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  listDiscussions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListDiscussionsInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() =>
+          gitlabRead.listDiscussions(
+            owner,
+            input.projectPath,
+            input.mrIid,
+            input.cursor,
+            input.instanceHint
+          )
+        );
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return providerCall(() =>
-        gitlabRead.listDiscussions(
+        bitbucketRead.listDiscussions(
           owner,
-          input.projectPath,
-          input.mrIid,
-          input.cursor,
-          input.instanceHint
+          input.workspace,
+          input.repoSlug,
+          input.prId,
+          input.cursor
         )
       );
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() =>
-      bitbucketRead.listDiscussions(
-        owner,
-        input.workspace,
-        input.repoSlug,
-        input.prId,
-        input.cursor
-      )
-    );
-  }),
+    }),
 
   /**
    * The authorized review inbox: open MRs/PRs requesting the caller's
    * review. Every item carries its provider ref, so the list can never
    * navigate into a different provider's repo. Read-only — no ledger.
    */
-  listInbox: baseProcedure.input(ListInboxInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
-      return providerCall(() => gitlabRead.listInbox(owner, input.cursor, input.instanceHint));
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() => bitbucketRead.listInbox(owner, input.cursor));
-  }),
+  listInbox: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(ListInboxInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() => gitlabRead.listInbox(owner, input.cursor, input.instanceHint));
+      }
+      const owner = await bitbucketOwner(ctx, input);
+      return providerCall(() => bitbucketRead.listInbox(owner, input.cursor));
+    }),
 
   /**
    * The provider-correct capability list. GitLab answers with the MR list
    * (no `request_changes` event — the provider has none), Bitbucket with the
    * shared s1 constant (auto-merge and reactions carry their reason strings).
    */
-  getCapabilities: baseProcedure.input(GetCapabilitiesInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      await gitlabOwner(ctx, input);
-      return GITLAB_MR_REVIEW_CAPABILITIES;
-    }
-    await bitbucketOwner(ctx, input);
-    return BITBUCKET_PR_REVIEW_CAPABILITIES;
-  }),
+  getCapabilities: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetCapabilitiesInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        await gitlabOwner(ctx, input);
+        return GITLAB_MR_REVIEW_CAPABILITIES;
+      }
+      await bitbucketOwner(ctx, input);
+      return BITBUCKET_PR_REVIEW_CAPABILITIES;
+    }),
 
-  getMergeState: baseProcedure.input(GetMergeStateInput).query(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  getMergeState: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
+    .input(GetMergeStateInput)
+    .query(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return providerCall(() =>
+          gitlabRead.getMergeState(owner, input.projectPath, input.mrIid, input.instanceHint)
+        );
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return providerCall(() =>
-        gitlabRead.getMergeState(owner, input.projectPath, input.mrIid, input.instanceHint)
+        bitbucketRead.getMergeRestrictions(owner, input.workspace, input.repoSlug, input.prId)
       );
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return providerCall(() =>
-      bitbucketRead.getMergeRestrictions(owner, input.workspace, input.repoSlug, input.prId)
-    );
-  }),
+    }),
 
   /** Post a comment. With an `anchor` it becomes a real inline discussion. */
-  addComment: baseProcedure.input(AddCommentInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    const anchorFields = {
-      path: input.anchor?.path,
-      line: input.anchor?.line,
-      side: input.anchor?.side,
-      startLine: input.anchor?.startLine,
-    };
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  addComment: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(AddCommentInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      const anchorFields = {
+        path: input.anchor?.path,
+        line: input.anchor?.line,
+        side: input.anchor?.side,
+        startLine: input.anchor?.startLine,
+      };
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return runProviderMutation({
+          ctx,
+          ref: providerRef(input),
+          intent: 'create_review_comment',
+          fingerprintInput: gitlabFingerprintInput(input, {
+            body: input.body,
+            ...anchorFields,
+          }),
+          operationKey: input.operationKey,
+          write: () =>
+            gitlabAddComment({
+              owner,
+              projectPath: input.projectPath,
+              mrIid: input.mrIid,
+              instanceHint: input.instanceHint,
+              body: input.body,
+              ...(input.anchor ? { anchor: input.anchor } : {}),
+            }),
+          reconcileAmbiguous: true,
+        });
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
         ref: providerRef(input),
         intent: 'create_review_comment',
-        fingerprintInput: gitlabFingerprintInput(input, {
+        fingerprintInput: bitbucketFingerprintInput(input, {
           body: input.body,
           ...anchorFields,
         }),
         operationKey: input.operationKey,
         write: () =>
-          gitlabAddComment({
+          bitbucketAddComment({
             owner,
-            projectPath: input.projectPath,
-            mrIid: input.mrIid,
-            instanceHint: input.instanceHint,
+            workspace: input.workspace,
+            repoSlug: input.repoSlug,
+            prId: input.prId,
             body: input.body,
             ...(input.anchor ? { anchor: input.anchor } : {}),
           }),
         reconcileAmbiguous: true,
       });
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'create_review_comment',
-      fingerprintInput: bitbucketFingerprintInput(input, {
-        body: input.body,
-        ...anchorFields,
-      }),
-      operationKey: input.operationKey,
-      write: () =>
-        bitbucketAddComment({
-          owner,
-          workspace: input.workspace,
-          repoSlug: input.repoSlug,
-          prId: input.prId,
-          body: input.body,
-          ...(input.anchor ? { anchor: input.anchor } : {}),
-        }),
-      reconcileAmbiguous: true,
-    });
-  }),
+    }),
 
   /** Reply inside an existing thread (GitLab discussion / Bitbucket comment). */
-  replyToComment: baseProcedure.input(ReplyToCommentInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  replyToComment: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ReplyToCommentInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return runProviderMutation({
+          ctx,
+          ref: providerRef(input),
+          intent: 'reply_comment',
+          fingerprintInput: gitlabFingerprintInput(input, {
+            commentId: input.discussionId,
+            body: input.body,
+          }),
+          operationKey: input.operationKey,
+          write: () =>
+            gitlabReplyToComment({
+              owner,
+              projectPath: input.projectPath,
+              mrIid: input.mrIid,
+              instanceHint: input.instanceHint,
+              discussionId: input.discussionId,
+              body: input.body,
+            }),
+          reconcileAmbiguous: true,
+        });
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
         ref: providerRef(input),
         intent: 'reply_comment',
-        fingerprintInput: gitlabFingerprintInput(input, {
-          commentId: input.discussionId,
+        fingerprintInput: bitbucketFingerprintInput(input, {
+          commentId: input.commentId,
           body: input.body,
         }),
         operationKey: input.operationKey,
         write: () =>
-          gitlabReplyToComment({
+          bitbucketReplyToComment({
             owner,
-            projectPath: input.projectPath,
-            mrIid: input.mrIid,
-            instanceHint: input.instanceHint,
-            discussionId: input.discussionId,
+            workspace: input.workspace,
+            repoSlug: input.repoSlug,
+            prId: input.prId,
+            commentId: input.commentId,
             body: input.body,
           }),
         reconcileAmbiguous: true,
       });
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'reply_comment',
-      fingerprintInput: bitbucketFingerprintInput(input, {
-        commentId: input.commentId,
-        body: input.body,
-      }),
-      operationKey: input.operationKey,
-      write: () =>
-        bitbucketReplyToComment({
-          owner,
-          workspace: input.workspace,
-          repoSlug: input.repoSlug,
-          prId: input.prId,
-          commentId: input.commentId,
-          body: input.body,
-        }),
-      reconcileAmbiguous: true,
-    });
-  }),
+    }),
 
   /**
    * Submit a review. GitLab has no request-changes event: the write layer
@@ -1170,145 +1201,154 @@ export const providerReviewRouter = createTRPCRouter({
    * An optional `comments` batch lands as real inline discussions before the
    * review state/summary note.
    */
-  submitReview: baseProcedure.input(SubmitReviewInput).mutation(async ({ ctx, input }) => {
-    await assertTermsAccepted(ctx.user.id);
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  submitReview: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(SubmitReviewInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertTermsAccepted(ctx.user.id);
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return runProviderMutation({
+          ctx,
+          ref: providerRef(input),
+          intent: 'submit_review',
+          fingerprintInput: gitlabFingerprintInput(input, {
+            event: input.event,
+            body: input.body,
+            comments: input.comments,
+          }),
+          operationKey: input.operationKey,
+          write: () =>
+            gitlabSubmitReview({
+              owner,
+              projectPath: input.projectPath,
+              mrIid: input.mrIid,
+              instanceHint: input.instanceHint,
+              event: input.event,
+              body: input.body,
+              ...(input.comments ? { comments: input.comments } : {}),
+            }),
+          reconcileAmbiguous: true,
+        });
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
         ref: providerRef(input),
         intent: 'submit_review',
-        fingerprintInput: gitlabFingerprintInput(input, {
+        fingerprintInput: bitbucketFingerprintInput(input, {
           event: input.event,
           body: input.body,
           comments: input.comments,
         }),
         operationKey: input.operationKey,
         write: () =>
-          gitlabSubmitReview({
+          bitbucketSubmitReview({
             owner,
-            projectPath: input.projectPath,
-            mrIid: input.mrIid,
-            instanceHint: input.instanceHint,
+            workspace: input.workspace,
+            repoSlug: input.repoSlug,
+            prId: input.prId,
             event: input.event,
             body: input.body,
             ...(input.comments ? { comments: input.comments } : {}),
           }),
         reconcileAmbiguous: true,
       });
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'submit_review',
-      fingerprintInput: bitbucketFingerprintInput(input, {
-        event: input.event,
-        body: input.body,
-        comments: input.comments,
-      }),
-      operationKey: input.operationKey,
-      write: () =>
-        bitbucketSubmitReview({
-          owner,
-          workspace: input.workspace,
-          repoSlug: input.repoSlug,
-          prId: input.prId,
-          event: input.event,
-          body: input.body,
-          ...(input.comments ? { comments: input.comments } : {}),
-        }),
-      reconcileAmbiguous: true,
-    });
-  }),
+    }),
 
-  resolveThread: baseProcedure.input(ResolveThreadInput).mutation(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  resolveThread: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ResolveThreadInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return runProviderMutation({
+          ctx,
+          ref: providerRef(input),
+          intent: 'resolve_thread',
+          fingerprintInput: gitlabFingerprintInput(input, {
+            threadId: input.discussionId,
+          }),
+          operationKey: input.operationKey,
+          write: () =>
+            gitlabResolveThread({
+              owner,
+              projectPath: input.projectPath,
+              mrIid: input.mrIid,
+              instanceHint: input.instanceHint,
+              discussionId: input.discussionId,
+            }),
+          // Resolving is idempotent at the provider layer (already-resolved
+          // reports `replayed`), so a same-key retry may re-execute safely.
+          reconcileAmbiguous: false,
+        });
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
         ref: providerRef(input),
         intent: 'resolve_thread',
-        fingerprintInput: gitlabFingerprintInput(input, {
-          threadId: input.discussionId,
+        fingerprintInput: bitbucketFingerprintInput(input, {
+          threadId: input.threadId,
         }),
         operationKey: input.operationKey,
         write: () =>
-          gitlabResolveThread({
+          bitbucketResolveThread({
             owner,
-            projectPath: input.projectPath,
-            mrIid: input.mrIid,
-            instanceHint: input.instanceHint,
-            discussionId: input.discussionId,
+            workspace: input.workspace,
+            repoSlug: input.repoSlug,
+            prId: input.prId,
+            threadId: input.threadId,
           }),
-        // Resolving is idempotent at the provider layer (already-resolved
-        // reports `replayed`), so a same-key retry may re-execute safely.
         reconcileAmbiguous: false,
       });
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'resolve_thread',
-      fingerprintInput: bitbucketFingerprintInput(input, {
-        threadId: input.threadId,
-      }),
-      operationKey: input.operationKey,
-      write: () =>
-        bitbucketResolveThread({
-          owner,
-          workspace: input.workspace,
-          repoSlug: input.repoSlug,
-          prId: input.prId,
-          threadId: input.threadId,
-        }),
-      reconcileAmbiguous: false,
-    });
-  }),
+    }),
 
-  unresolveThread: baseProcedure.input(ResolveThreadInput).mutation(async ({ ctx, input }) => {
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+  unresolveThread: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
+    .input(ResolveThreadInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        return runProviderMutation({
+          ctx,
+          ref: providerRef(input),
+          intent: 'unresolve_thread',
+          fingerprintInput: gitlabFingerprintInput(input, {
+            threadId: input.discussionId,
+          }),
+          operationKey: input.operationKey,
+          write: () =>
+            gitlabUnresolveThread({
+              owner,
+              projectPath: input.projectPath,
+              mrIid: input.mrIid,
+              instanceHint: input.instanceHint,
+              discussionId: input.discussionId,
+            }),
+          reconcileAmbiguous: false,
+        });
+      }
+      const owner = await bitbucketOwner(ctx, input);
       return runProviderMutation({
         ctx,
         ref: providerRef(input),
         intent: 'unresolve_thread',
-        fingerprintInput: gitlabFingerprintInput(input, {
-          threadId: input.discussionId,
+        fingerprintInput: bitbucketFingerprintInput(input, {
+          threadId: input.threadId,
         }),
         operationKey: input.operationKey,
         write: () =>
-          gitlabUnresolveThread({
+          bitbucketUnresolveThread({
             owner,
-            projectPath: input.projectPath,
-            mrIid: input.mrIid,
-            instanceHint: input.instanceHint,
-            discussionId: input.discussionId,
+            workspace: input.workspace,
+            repoSlug: input.repoSlug,
+            prId: input.prId,
+            threadId: input.threadId,
           }),
         reconcileAmbiguous: false,
       });
-    }
-    const owner = await bitbucketOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'unresolve_thread',
-      fingerprintInput: bitbucketFingerprintInput(input, {
-        threadId: input.threadId,
-      }),
-      operationKey: input.operationKey,
-      write: () =>
-        bitbucketUnresolveThread({
-          owner,
-          workspace: input.workspace,
-          repoSlug: input.repoSlug,
-          prId: input.prId,
-          threadId: input.threadId,
-        }),
-      reconcileAmbiguous: false,
-    });
-  }),
+    }),
 
   /**
    * Merge a PR/MR. `expectedHeadSha` is the optimistic-concurrency fence: the
@@ -1319,50 +1359,91 @@ export const providerReviewRouter = createTRPCRouter({
    * preflight and Bitbucket's own ref re-validation (409 → stale_head) is the
    * merge-time check.
    */
-  mergePullRequest: baseProcedure.input(MergePullRequestInput).mutation(async ({ ctx, input }) => {
-    const ref = providerRef(input);
-    const base: ProviderLedgerBase = {
-      userId: ctx.user.id,
-      distinctId: ctx.user.google_user_email ?? ctx.user.id,
-      intent: 'merge',
-      startedAt: Date.now(),
-      platform: input.platform,
-    };
-    const mergeFields = {
-      expectedHeadSha: input.expectedHeadSha,
-      deleteBranch: input.deleteBranch,
-      commitMessage: input.commitMessage,
-      commitTitle: input.platform === 'gitlab' ? input.commitTitle : undefined,
-      squash: input.platform === 'gitlab' ? input.squash : undefined,
-    };
-    const fingerprintInput =
-      input.platform === 'gitlab'
-        ? gitlabFingerprintInput(input, {
-            method: input.squash ? 'squash' : 'merge',
-            commitTitle: input.commitTitle,
-            commitMessage: input.commitMessage,
-            deleteBranch: input.deleteBranch,
-            expectedHeadSha: input.expectedHeadSha,
-          })
-        : bitbucketFingerprintInput(input, {
-            method: 'merge',
-            commitMessage: input.commitMessage,
-            deleteBranch: input.deleteBranch,
-            expectedHeadSha: input.expectedHeadSha,
-          });
+  mergePullRequest: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(MergePullRequestInput)
+    .mutation(async ({ ctx, input }) => {
+      const ref = providerRef(input);
+      const base: ProviderLedgerBase = {
+        userId: ctx.user.id,
+        distinctId: ctx.user.google_user_email ?? ctx.user.id,
+        intent: 'merge',
+        startedAt: Date.now(),
+        platform: input.platform,
+      };
+      const mergeFields = {
+        expectedHeadSha: input.expectedHeadSha,
+        deleteBranch: input.deleteBranch,
+        commitMessage: input.commitMessage,
+        commitTitle: input.platform === 'gitlab' ? input.commitTitle : undefined,
+        squash: input.platform === 'gitlab' ? input.squash : undefined,
+      };
+      const fingerprintInput =
+        input.platform === 'gitlab'
+          ? gitlabFingerprintInput(input, {
+              method: input.squash ? 'squash' : 'merge',
+              commitTitle: input.commitTitle,
+              commitMessage: input.commitMessage,
+              deleteBranch: input.deleteBranch,
+              expectedHeadSha: input.expectedHeadSha,
+            })
+          : bitbucketFingerprintInput(input, {
+              method: 'merge',
+              commitMessage: input.commitMessage,
+              deleteBranch: input.deleteBranch,
+              expectedHeadSha: input.expectedHeadSha,
+            });
 
-    if (input.platform === 'gitlab') {
-      const owner = await gitlabOwner(ctx, input);
+      if (input.platform === 'gitlab') {
+        const owner = await gitlabOwner(ctx, input);
+        const write = () =>
+          gitlabMerge({
+            owner,
+            projectPath: input.projectPath,
+            mrIid: input.mrIid,
+            instanceHint: input.instanceHint,
+            expectedHeadSha: mergeFields.expectedHeadSha,
+            squash: mergeFields.squash,
+            shouldRemoveSourceBranch: mergeFields.deleteBranch,
+            commitTitle: mergeFields.commitTitle,
+            commitMessage: mergeFields.commitMessage,
+          });
+        if (input.operationKey === undefined) {
+          return providerCall(write);
+        }
+        const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, write);
+        return runProviderLedgerMutation({
+          ...base,
+          operationKey: input.operationKey,
+          resourceKey: providerLedgerResourceKey('merge', ref, fingerprintInput),
+          execute,
+          reconcile: row =>
+            reconcileMergeProviderRow(base, row, {
+              expectedHeadSha: input.expectedHeadSha,
+              // The authoritative read runs through the SAME owner-bound
+              // authorization as the write — a client hint can never steer
+              // the reconcile to another instance or project.
+              readSummary: () =>
+                gitlabRead.getMergeRequest(
+                  owner,
+                  input.projectPath,
+                  input.mrIid,
+                  input.instanceHint
+                ),
+              execute: write,
+            }),
+        });
+      }
+
+      const owner = await bitbucketOwner(ctx, input);
       const write = () =>
-        gitlabMerge({
+        bitbucketMerge({
           owner,
-          projectPath: input.projectPath,
-          mrIid: input.mrIid,
-          instanceHint: input.instanceHint,
+          workspace: input.workspace,
+          repoSlug: input.repoSlug,
+          prId: input.prId,
           expectedHeadSha: mergeFields.expectedHeadSha,
-          squash: mergeFields.squash,
-          shouldRemoveSourceBranch: mergeFields.deleteBranch,
-          commitTitle: mergeFields.commitTitle,
+          closeSourceBranch: mergeFields.deleteBranch,
           commitMessage: mergeFields.commitMessage,
         });
       if (input.operationKey === undefined) {
@@ -1377,46 +1458,13 @@ export const providerReviewRouter = createTRPCRouter({
         reconcile: row =>
           reconcileMergeProviderRow(base, row, {
             expectedHeadSha: input.expectedHeadSha,
-            // The authoritative read runs through the SAME owner-bound
-            // authorization as the write — a client hint can never steer
-            // the reconcile to another instance or project.
+            // Owner-bound authoritative read — same identity as the write.
             readSummary: () =>
-              gitlabRead.getMergeRequest(owner, input.projectPath, input.mrIid, input.instanceHint),
+              bitbucketRead.getPullRequest(owner, input.workspace, input.repoSlug, input.prId),
             execute: write,
           }),
       });
-    }
-
-    const owner = await bitbucketOwner(ctx, input);
-    const write = () =>
-      bitbucketMerge({
-        owner,
-        workspace: input.workspace,
-        repoSlug: input.repoSlug,
-        prId: input.prId,
-        expectedHeadSha: mergeFields.expectedHeadSha,
-        closeSourceBranch: mergeFields.deleteBranch,
-        commitMessage: mergeFields.commitMessage,
-      });
-    if (input.operationKey === undefined) {
-      return providerCall(write);
-    }
-    const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, write);
-    return runProviderLedgerMutation({
-      ...base,
-      operationKey: input.operationKey,
-      resourceKey: providerLedgerResourceKey('merge', ref, fingerprintInput),
-      execute,
-      reconcile: row =>
-        reconcileMergeProviderRow(base, row, {
-          expectedHeadSha: input.expectedHeadSha,
-          // Owner-bound authoritative read — same identity as the write.
-          readSummary: () =>
-            bitbucketRead.getPullRequest(owner, input.workspace, input.repoSlug, input.prId),
-          execute: write,
-        }),
-    });
-  }),
+    }),
 
   /**
    * Enable auto-merge. GitLab: merge-when-pipeline-succeeds, fenced on the
@@ -1424,70 +1472,76 @@ export const providerReviewRouter = createTRPCRouter({
    * exposes no auto-merge API: the procedure returns the capability reason
    * (no effect, no ledger row) so the UI shows why instead of failing.
    */
-  enableAutoMerge: baseProcedure.input(EnableAutoMergeInput).mutation(async ({ ctx, input }) => {
-    if (input.platform === 'bitbucket') {
-      await bitbucketOwner(ctx, input);
-      return {
-        supported: false as const,
-        reason: BITBUCKET_AUTO_MERGE_UNSUPPORTED_REASON,
-        done: false,
-        replayed: false,
-      };
-    }
-    const owner = await gitlabOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'enable_auto_merge',
-      fingerprintInput: gitlabFingerprintInput(input, {
-        expectedHeadSha: input.expectedHeadSha,
-      }),
-      operationKey: input.operationKey,
-      write: async () => {
-        const result = await gitlabEnableAutoMerge({
-          owner,
-          projectPath: input.projectPath,
-          mrIid: input.mrIid,
-          instanceHint: input.instanceHint,
+  enableAutoMerge: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(EnableAutoMergeInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input.platform === 'bitbucket') {
+        await bitbucketOwner(ctx, input);
+        return {
+          supported: false as const,
+          reason: BITBUCKET_AUTO_MERGE_UNSUPPORTED_REASON,
+          done: false,
+          replayed: false,
+        };
+      }
+      const owner = await gitlabOwner(ctx, input);
+      return runProviderMutation({
+        ctx,
+        ref: providerRef(input),
+        intent: 'enable_auto_merge',
+        fingerprintInput: gitlabFingerprintInput(input, {
           expectedHeadSha: input.expectedHeadSha,
-        });
-        return { supported: true as const, reason: '', ...result };
-      },
-      reconcileAmbiguous: false,
-    });
-  }),
+        }),
+        operationKey: input.operationKey,
+        write: async () => {
+          const result = await gitlabEnableAutoMerge({
+            owner,
+            projectPath: input.projectPath,
+            mrIid: input.mrIid,
+            instanceHint: input.instanceHint,
+            expectedHeadSha: input.expectedHeadSha,
+          });
+          return { supported: true as const, reason: '', ...result };
+        },
+        reconcileAmbiguous: false,
+      });
+    }),
 
   /** Disable auto-merge. Bitbucket returns the capability reason — see enableAutoMerge. */
-  disableAutoMerge: baseProcedure.input(DisableAutoMergeInput).mutation(async ({ ctx, input }) => {
-    if (input.platform === 'bitbucket') {
-      await bitbucketOwner(ctx, input);
-      return {
-        supported: false as const,
-        reason: BITBUCKET_AUTO_MERGE_UNSUPPORTED_REASON,
-        done: false,
-        replayed: false,
-      };
-    }
-    const owner = await gitlabOwner(ctx, input);
-    return runProviderMutation({
-      ctx,
-      ref: providerRef(input),
-      intent: 'disable_auto_merge',
-      fingerprintInput: gitlabFingerprintInput(input, {
-        expectedHeadSha: input.expectedHeadSha,
-      }),
-      operationKey: input.operationKey,
-      write: async () => {
-        const result = await gitlabDisableAutoMerge({
-          owner,
-          projectPath: input.projectPath,
-          mrIid: input.mrIid,
-          instanceHint: input.instanceHint,
+  disableAutoMerge: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
+    .input(DisableAutoMergeInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input.platform === 'bitbucket') {
+        await bitbucketOwner(ctx, input);
+        return {
+          supported: false as const,
+          reason: BITBUCKET_AUTO_MERGE_UNSUPPORTED_REASON,
+          done: false,
+          replayed: false,
+        };
+      }
+      const owner = await gitlabOwner(ctx, input);
+      return runProviderMutation({
+        ctx,
+        ref: providerRef(input),
+        intent: 'disable_auto_merge',
+        fingerprintInput: gitlabFingerprintInput(input, {
           expectedHeadSha: input.expectedHeadSha,
-        });
-        return { supported: true as const, reason: '', ...result };
-      },
-      reconcileAmbiguous: false,
-    });
-  }),
+        }),
+        operationKey: input.operationKey,
+        write: async () => {
+          const result = await gitlabDisableAutoMerge({
+            owner,
+            projectPath: input.projectPath,
+            mrIid: input.mrIid,
+            instanceHint: input.instanceHint,
+            expectedHeadSha: input.expectedHeadSha,
+          });
+          return { supported: true as const, reason: '', ...result };
+        },
+        reconcileAmbiguous: false,
+      });
+    }),
 });

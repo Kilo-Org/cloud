@@ -1,27 +1,31 @@
 import type * as WebAuthn from '@simplewebauthn/server';
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
-import type * as WebAuthnHelpers from '@simplewebauthn/server/helpers';
+import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import { aaguidOrNull } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
+import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
 import { sessionCookie, sessionCookieValue } from '../session';
-import type { PasskeyDescriptor, SignInStore, StoredPasskey } from '../store';
 import type { SignInDeps } from '../deps';
+import type { PasskeyDescriptor, SignInStore } from '../store';
+import {
+  AuthenticationResponseSchema,
+  challengeHashOf,
+  signInWithPasskeyAssertion,
+  verifyAssertion,
+} from './assertion';
 
 /**
  * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
  * start, so the token, refresh and ticket paths of the same Worker never pay for them.
  */
 let library: Promise<typeof WebAuthn> | null = null;
-let helpers: Promise<typeof WebAuthnHelpers> | null = null;
 const webauthn = () => (library ??= import('@simplewebauthn/server'));
-const webauthnHelpers = () => (helpers ??= import('@simplewebauthn/server/helpers'));
 
 /**
  * The WebAuthn ceremonies of the sign-in pages (design 5.14), through `@simplewebauthn/server`:
@@ -50,20 +54,6 @@ const Base64Url = z
   .max(8192);
 const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
 
-const AuthenticationResponseSchema = z.strictObject({
-  id: Base64Url,
-  rawId: Base64Url,
-  type: z.literal('public-key'),
-  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
-  clientExtensionResults: z.looseObject({}),
-  response: z.strictObject({
-    clientDataJSON: Base64Url,
-    authenticatorData: Base64Url,
-    signature: Base64Url,
-    userHandle: Base64Url.optional(),
-  }),
-});
-
 const RegistrationResponseSchema = z.strictObject({
   id: Base64Url,
   rawId: Base64Url,
@@ -86,9 +76,16 @@ const PasskeyNameSchema = z
   .trim()
   .regex(/^[^\p{Cc}\p{Cf}]{1,100}$/u);
 
-const OptionsRequestSchema = z.strictObject({
-  ceremony: z.enum(['sign_in', 'registration', 'step_up']),
-});
+/**
+ * The options request: `autofill` marks the passkey page's conditional request, which asks for a
+ * challenge on every sign-in page view and so counts in a smaller window than the passkey button
+ * (src/signin/limits.ts). Only the sign-in ceremony has one.
+ */
+const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
+  z.strictObject({ ceremony: z.literal('sign_in'), autofill: z.boolean().optional() }),
+  z.strictObject({ ceremony: z.literal('registration') }),
+  z.strictObject({ ceremony: z.literal('step_up') }),
+]);
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
@@ -112,6 +109,7 @@ type Refusal =
   | 'limit_reached'
   | 'no_passkey'
   | 'account_inactive'
+  | 'account_managed_by_web'
   | 'sso_required';
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
@@ -125,6 +123,7 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   limit_reached: 409,
   no_passkey: 409,
   account_inactive: 403,
+  account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
   sso_required: 403,
 };
@@ -146,20 +145,6 @@ async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: U
   return { value, hash: await sha256(base64url(value)) };
 }
 
-/** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
-async function challengeHashOf(
-  clientDataJSON: string
-): Promise<{ challenge: string; hash: Uint8Array } | null> {
-  let challenge: string;
-  try {
-    challenge = (await webauthnHelpers()).decodeClientDataJSON(clientDataJSON).challenge;
-  } catch {
-    return null;
-  }
-  if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return null;
-  return { challenge, hash: await sha256(challenge) };
-}
-
 async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
   const value = sessionCookieValue(request);
   return value === null ? null : await sha256(value);
@@ -174,7 +159,11 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
   if (ceremony === 'sign_in') {
     const address = requestNetwork(request).clientIp;
-    const limited = anonymousWriteRefusal(address, 'passkey_sign_in_challenge');
+    const autofill = 'autofill' in body && body.autofill === true;
+    const limited = anonymousWriteRefusal(
+      address,
+      autofill ? 'passkey_autofill_challenge' : 'passkey_sign_in_challenge'
+    );
     if (limited !== null) return limited;
   }
   const challenge = await newChallenge();
@@ -221,48 +210,6 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   }
 }
 
-/**
- * Verifies an assertion against the stored passkey. A discoverable sign-in must name the user
- * handle the passkey was created under (WebAuthn section 7.2, step 6).
- */
-async function verifyAssertion(
-  response: z.output<typeof AuthenticationResponseSchema>,
-  challenge: string,
-  passkey: StoredPasskey,
-  deps: SignInDeps,
-  ceremony: 'sign_in' | 'step_up'
-): Promise<{ newCount: bigint; backedUp: boolean } | null> {
-  if (ceremony === 'sign_in') {
-    const handle = response.response.userHandle;
-    if (handle === undefined || handle !== base64url(passkey.userHandle)) return null;
-  }
-  const json: AuthenticationResponseJSON = { ...response, clientExtensionResults: {} };
-  try {
-    const { verifyAuthenticationResponse } = await webauthn();
-    const verified = await verifyAuthenticationResponse({
-      response: json,
-      expectedChallenge: challenge,
-      expectedOrigin: [...deps.config.relyingParty.origins],
-      expectedRPID: deps.config.relyingParty.rpId,
-      credential: {
-        // The passkey was found by this id.
-        id: response.rawId,
-        publicKey: new Uint8Array(passkey.publicKey),
-        counter: Number(passkey.signCount),
-        transports: passkey.transports,
-      },
-      requireUserVerification: true,
-    });
-    if (!verified.verified) return null;
-    return {
-      newCount: BigInt(verified.authenticationInfo.newCounter),
-      backedUp: verified.authenticationInfo.credentialBackedUp,
-    };
-  } catch {
-    return null;
-  }
-}
-
 type Verified = z.output<typeof VerifyRequestSchema>;
 
 async function verifySignIn(
@@ -271,68 +218,68 @@ async function verifySignIn(
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
+  if (body.ceremony === 'sign_in') {
+    const sessionToken = randomCredential();
+    const result = await signInWithPasskeyAssertion(
+      body.response,
+      deps,
+      store,
+      requestNetwork(request),
+      await sha256(sessionToken)
+    );
+    if (result.outcome === 'temporarily_unavailable') {
+      return jsonResponse({ error: 'temporarily_unavailable' }, 503);
+    }
+    // The assertion verified, so the page may name the address its organization requires; every
+    // refusal before that point answers with its reason alone.
+    if (result.outcome === 'sso_required') {
+      return jsonResponse({ error: 'sso_required', email: result.email }, 403);
+    }
+    if (result.outcome !== 'signed_in') return refused(result.outcome);
+    const response = jsonResponse({ outcome: 'signed_in' }, 200, {
+      'Set-Cookie': sessionCookie(sessionToken),
+    });
+    response.headers.append('Set-Cookie', lastMethodCookie('passkey'));
+    return response;
+  }
+
+  const sessionTokenHash = await sessionHashOf(request);
+  if (sessionTokenHash === null) return refused('no_session');
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return refused('unknown_challenge');
-  const sessionTokenHash = body.ceremony === 'step_up' ? await sessionHashOf(request) : null;
-  if (body.ceremony === 'step_up' && sessionTokenHash === null) return refused('no_session');
-  const read = await store.readAssertion({
-    ceremony: body.ceremony,
+  const local = await store.readAssertion({
+    ceremony: 'step_up',
     challengeHash: challenge.hash,
     credentialId: Buffer.from(body.response.rawId, 'base64url'),
     sessionTokenHash,
   });
-  if (read.outcome !== 'ok') return refused(read.outcome);
-  const result = await verifyAssertion(
-    body.response,
-    challenge.challenge,
-    read,
-    deps,
-    body.ceremony
-  );
+  if (local.outcome !== 'ok') return refused(local.outcome);
+  const result = await verifyAssertion(body.response, challenge.challenge, local, deps, 'step_up');
   if (result === null) {
     await store.recordPasskeyFailure(
       deps.config.environment,
-      read.passkeyId,
-      body.ceremony,
+      local.passkeyId,
+      'step_up',
       'assertion invalid'
     );
     return refused('passkey_refused');
   }
-  const use = {
+  const stepUp = await store.completeStepUp({
     challengeHash: challenge.hash,
-    passkeyId: read.passkeyId,
-    previousCount: read.signCount,
+    passkeyId: local.passkeyId,
+    previousCount: local.signCount,
     newCount: result.newCount,
     backedUp: result.backedUp,
-  };
-
-  if (body.ceremony === 'step_up') {
-    if (sessionTokenHash === null) return refused('no_session');
-    const stepUp = await store.completeStepUp({
-      ...use,
-      environment: deps.config.environment,
-      sessionTokenHash,
-    });
-    if (stepUp.outcome !== 'completed') {
-      return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
-    }
-    return jsonResponse(
-      { outcome: 'step_up_completed', expires_at: stepUp.expiresAt.toISOString() },
-      200
-    );
-  }
-
-  const sessionToken = randomCredential();
-  const signedIn = await store.completeSignIn({
-    ...use,
     environment: deps.config.environment,
-    sessionTokenHash: await sha256(sessionToken),
-    network: requestNetwork(request),
+    sessionTokenHash,
   });
-  if (signedIn.outcome !== 'signed_in') {
-    return refused(signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome);
+  if (stepUp.outcome !== 'completed') {
+    return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
   }
-  return jsonResponse({ outcome: 'signed_in' }, 200, { 'Set-Cookie': sessionCookie(sessionToken) });
+  return jsonResponse(
+    { outcome: 'step_up_completed', expires_at: stepUp.expiresAt.toISOString() },
+    200
+  );
 }
 
 async function verifyRegistration(

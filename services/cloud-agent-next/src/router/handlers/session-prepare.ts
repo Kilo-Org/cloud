@@ -19,12 +19,12 @@ import {
   parseWorkspaceSessionCallbackTarget,
   WORKSPACE_SESSION_CALLBACK_PREFIX,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { SIDEBAR_PARENT_ADMISSION_HEADER } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -36,12 +36,15 @@ import {
   UpdateSessionOutput,
 } from '../schemas.js';
 import {
+  automationRepositoryIdentity,
   registerNewSession,
   startNewSession,
   createSessionWithLedger,
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
+import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
+import { authorizeBotExecution } from './session-execution.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -56,11 +59,7 @@ async function loadCallbackSession(
   userId: string,
   sessionId: string
 ): Promise<SessionMetadata | null> {
-  return withDORetry(
-    () => getSandboxSessionStub(ctx.env, userId, sessionId),
-    stub => stub.getMetadata(),
-    'getMetadata'
-  );
+  return getSandboxSessionStub(ctx.env, userId, sessionId).getMetadata();
 }
 
 /**
@@ -91,11 +90,7 @@ async function validateCallbackTarget(
   const sessionId = targetSessionId ?? target.launchingSessionId;
   const [targetSession, workspace] = await Promise.all([
     sessionId === undefined ? null : loadCallbackSession(ctx, authority.ownerId, sessionId),
-    withDORetry(
-      () => getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId),
-      stub => stub.describe(),
-      'describe'
-    ),
+    getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId).describe(),
   ]);
   if (targetSessionId === null && workspace.worktreeId === null) {
     throw new TRPCError({
@@ -155,6 +150,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       repo: input.githubRepo,
       githubAccessPurpose: input.githubAccessPurpose ?? 'workflow',
       ...(input.githubIntegrationId ? { githubIntegrationId: input.githubIntegrationId } : {}),
+      ...(input.githubRepositoryId !== undefined
+        ? { githubRepositoryId: input.githubRepositoryId }
+        : {}),
       ...(input.allowUserAuthorization === undefined
         ? {}
         : { allowUserAuthorization: input.allowUserAuthorization }),
@@ -174,6 +172,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       repository = {
         type: 'gitlab',
         url: gitUrl,
+        ...(input.gitlabMergeRequestIid === undefined
+          ? {}
+          : { mergeRequestIid: input.gitlabMergeRequestIid }),
         branch: input.upstreamBranch,
       };
     } else if (
@@ -187,6 +188,15 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
         workspaceUuid: input.bitbucketWorkspaceUuid,
         repositoryUuid: input.bitbucketRepositoryUuid,
         bitbucketIntegrationId: input.bitbucketIntegrationId,
+        ...(input.bitbucketPullRequestId !== undefined &&
+        input.bitbucketExpectedHeadSha !== undefined
+          ? {
+              reviewTarget: {
+                pullRequestId: input.bitbucketPullRequestId,
+                expectedHeadSha: input.bitbucketExpectedHeadSha,
+              },
+            }
+          : {}),
         branch: input.upstreamBranch,
       };
     } else {
@@ -304,8 +314,54 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      const utsPrepareBearer = ctx.utsPrepareBearer;
+      if (
+        utsPrepareBearer !== undefined &&
+        ctx.utsSessionReaderOrganizationId !== input.kilocodeOrganizationId
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+      if (
+        ctx.botWorkGrant &&
+        (input.autoInitiate === true ||
+          (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
+          (input.createdOnPlatform !== undefined &&
+            input.createdOnPlatform !== ctx.botWorkGrant.platform))
+      )
+        throw botGrantDenied();
+      const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
+      if (
+        sidebarAdmission !== null &&
+        (ctx.cloudAgentAuthority !== undefined ||
+          ctx.botId !== undefined ||
+          ctx.botWorkGrant !== undefined ||
+          sidebarAdmission.length === 0 ||
+          sidebarAdmission.length > 8192)
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+      }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
-      const request = prepareInputToSessionCreateRequest({ ...input, callbackTarget });
+      const request = prepareInputToSessionCreateRequest({
+        ...input,
+        callbackTarget,
+        createdOnPlatform: ctx.botWorkGrant?.platform ?? input.createdOnPlatform,
+      });
+      const grant = ctx.botWorkGrant;
+      if (grant && 'scope' in grant.binding) {
+        if (!grant.launch || request.clone || request.options?.kiloSessionId !== undefined)
+          throw botGrantDenied();
+        await authorizeBotSession({
+          env: ctx.env,
+          ctx: ctx.executionCtx,
+          binding: grant.binding,
+          sessionId: grant.launch.sessionId,
+          phase: 'prepare',
+          repository: automationRepositoryIdentity(request.repository),
+        });
+      }
       if (ctx.cloudAgentAuthority) {
         request.parentCloudAgentSessionId = ctx.cloudAgentAuthority.parentSessionId;
         if (request.options?.operationKey === undefined) {
@@ -334,10 +390,14 @@ const prepareSessionHandler = internalApiProtectedProcedure
       const registrationContext = {
         env: ctx.env,
         executionCtx: ctx.executionCtx,
+        signal: ctx.request.signal,
         userId: ctx.userId,
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        utsPrepareBearer,
+        botWorkGrant: ctx.botWorkGrant,
+        ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };
       const billingOrigin = {
         billingOrigin: ctx.cloudAgentAuthority
@@ -356,7 +416,17 @@ const prepareSessionHandler = internalApiProtectedProcedure
             })
           : input.autoInitiate === true
             ? await startNewSession(requestWithProfile, registrationContext, billingOrigin)
-            : await registerNewSession(requestWithProfile, registrationContext, billingOrigin);
+            : await registerNewSession(requestWithProfile, registrationContext, {
+                ...billingOrigin,
+                signal: ctx.request.signal,
+              });
+      if (sidebarAdmission !== null && 'replayed' in result && result.replayed === true) {
+        await getSandboxSessionStub(
+          ctx.env,
+          ctx.userId,
+          result.cloudAgentSessionId
+        ).assertRegisteredSidebarParent(sidebarAdmission);
+      }
 
       const response = {
         cloudAgentSessionId: result.cloudAgentSessionId,
@@ -400,6 +470,7 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
+      await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);
       const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
 
       const result = await stub.tryUpdate({ callbackTarget: input.callbackTarget });

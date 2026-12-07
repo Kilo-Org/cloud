@@ -230,15 +230,8 @@
   },
   "login": {
     "welcome": "مرحبًا بك",
-    "retrySignIn": "إعادة محاولة تسجيل الدخول",
     "logo": "شعار Kilo",
-    "continuingSignIn": "جارٍ متابعة تسجيل الدخول.",
-    "signInCode": "رمز تسجيل الدخول الخاص بك:",
-    "signInCodeAccessibility": "رمز تسجيل الدخول: {{code}}",
     "openSignInPageInBrowser": "فتح صفحة تسجيل الدخول في المتصفح",
-    "copySignInLink": "نسخ رابط تسجيل الدخول",
-    "cancelSignIn": "إلغاء تسجيل الدخول",
-    "startingSignIn": "جارٍ بدء تسجيل الدخول…",
     "organizationUsesSso": "تستخدم مؤسستك تسجيل الدخول الموحّد.",
     "continueWithSso": "المتابعة بتسجيل الدخول الموحّد (SSO)",
     "useDifferentEmail": "استخدام بريد إلكتروني مختلف",
@@ -268,7 +261,6 @@
     "accessDenied": "تم رفض الوصول.",
     "codeSent": "تم إرسال الرمز",
     "signInCodeField": "رمز تسجيل الدخول",
-    "accountCreated": "تم إنشاء الحساب. مرحبًا بك في Kilo.",
     "pleaseEnterEmail": "أدخل عنوان بريدك الإلكتروني.",
     "or": "أو"
   },
@@ -1479,7 +1471,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ثبّت تطبيق Kilo على GitHub لمزامنة تنبيهات Dependabot تلقائيًا وإدارة النتائج الأمنية في مستودعاتك.",
-      "connectOwnerOnly": "اطلب من مالك المؤسسة أو المشرف ربط {{platform}}.",
       "connectTitle": "اربط GitHub للبدء",
       "couldNotLoad": "تعذّر تحميل وكيل الأمان.",
       "installApp": "تثبيت تطبيق GitHub",
@@ -4180,12 +4171,8 @@
     "admissionRequired": "لا يمكن التحقق من جهازك. استخدم \"$t(login.moreSignInOptions)\" لتسجيل الدخول على جهاز آخر أو عبر الويب.",
     "default": "حدث خطأ ما. حاول مرة أخرى.",
     "retryableAdmission": "تعذّر التحقق من هذا الجهاز. حاول مرة أخرى.",
-    "startSignInFailed": "تعذّر بدء تسجيل الدخول. حاول مرة أخرى.",
     "couldNotOpenBrowser": "تعذّر فتح المتصفح. حاول مرة أخرى.",
     "signInTimedOut": "انتهت مهلة تسجيل الدخول. حاول مرة أخرى.",
-    "networkError": "حدث خطأ في الشبكة. حاول مرة أخرى.",
-    "accessDeniedByUser": "رفض المستخدم منح صلاحية الوصول.",
-    "codeExpired": "انتهت صلاحية الرمز.",
     "tooManySignInAttempts": "تجاوزت الحد المسموح لمحاولات تسجيل الدخول. انتظر قليلًا وحاول مرة أخرى."
   },
   "models": {
@@ -5549,7 +5536,6 @@
     "inputDescription": "يفحص كل المدخلات باستخدام Enkrypt AI، بما فيها نتائج الأدوات. عندما تكون Enkrypt غير متاحة، تُرسَل الطلبات دون فحص بدلًا من رفضها.",
     "outputTitle": "ضوابط حماية المخرجات",
     "outputDescription": "يفحص الردود باستخدام Enkrypt AI قبل أن يتلقاها الأعضاء. يبقى معطّلًا ما لم تفعّله.",
-    "outputUnavailable": "لم تفعّل Kilo فحص المخرجات لهذه المؤسسة، لذا لا تُفحص الردود ولا يوجد شيء يمكن ضبطه هنا. تواصل مع {{supportEmail}} لطلب ذلك.",
     "detectorsHint": "يرفض خيار «حظر» الطلب المُبلَّغ عنه. أما «تسجيل فقط» فيسجّله دون تأخير الطلب.",
     "detectorsHintOutput": "يُفشل خيار «حظر» الرد المُبلَّغ عنه. أما «تسجيل فقط» فيسجّله دون تأخير الرد.",
     "choiceLog": "تسجيل فقط",

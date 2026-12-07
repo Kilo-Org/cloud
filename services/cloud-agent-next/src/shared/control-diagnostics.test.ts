@@ -1,15 +1,72 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   controlLogBatchSchema,
   controlUploadFailureStartsEpisode,
   createControlDiagnosticProjector,
   createControlDiagnosticRecord,
   diagnosticDetail,
+  isAgentBoardStartupDiagnostic,
   isProjectableControlDiagnostic,
   nativeConnectionPhases,
 } from './control-diagnostics.js';
 
 describe('control diagnostic schema compatibility', () => {
+  it('accepts only the closed board outcomes and does not change native stderr projection', () => {
+    const outcomes = [
+      ['initial_discriminator_aborted', 'failed'],
+      ['startup_retry', 'retry_scheduled'],
+      ['recovered', 'completed'],
+      ['unsupported', 'completed'],
+      ['readiness_failed', 'failed'],
+      ['retry_failed', 'failed'],
+    ] as const;
+    const batch = {
+      version: 1,
+      sequence: 1,
+      droppedRecords: 0,
+      records: outcomes.map(([boardRead, phase]) => ({
+        timestamp: 1,
+        event: 'control.request',
+        fields: { phase, boardRead },
+      })),
+    };
+    expect(
+      controlLogBatchSchema.parse(batch).records.filter(isAgentBoardStartupDiagnostic)
+    ).toEqual(batch.records);
+    const record = batch.records[0];
+    expect(record).toBeDefined();
+    for (const fields of [
+      { phase: 'failed', boardRead: 'unknown' },
+      { ...record?.fields, rawBody: 'synthetic' },
+    ]) {
+      expect(
+        controlLogBatchSchema.safeParse({ ...batch, records: [{ ...record, fields }] }).success
+      ).toBe(false);
+    }
+    const write = vi.fn();
+    const projector = createControlDiagnosticProjector({ enabled: true, write });
+    for (const entry of batch.records) projector(entry.event, entry.fields);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('accepts only fixed terminal failure fields and valid HTTP status values', () => {
+    const fields = { terminalFailureCode: 'snapshot_failed', statusCode: 503 };
+    expect(createControlDiagnosticRecord('control.terminal', fields, 20)).toEqual({
+      timestamp: 20,
+      event: 'control.terminal',
+      fields,
+    });
+    expect(
+      createControlDiagnosticRecord('control.terminal', { ...fields, sessionId: 'session-1' }, 20)
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord('control.terminal', { ...fields, statusCode: 600 }, 20)
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord('control.terminal', { terminalFailureCode: 'arbitrary' }, 20)
+    ).toBeUndefined();
+  });
+
   it('retains no-progress tool and workload counters without accepting tool content', () => {
     const deadline = createControlDiagnosticRecord(
       'session.execution',

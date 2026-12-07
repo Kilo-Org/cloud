@@ -10,9 +10,11 @@ import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/ver
  * across call sites.
  */
 import {
+  getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { AWS_EC2_INSTANCE_TYPE } from '@kilocode/worker-utils/aws-ec2';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { ControlPlaneSandboxSelection } from '../control-plane/session/sandbox-selection.js';
 import type {
@@ -189,7 +191,7 @@ export function buildControlPlaneSandboxSelection(
   const sandboxKind = metadata.workspace?.sandboxKind;
   const binding = metadata.workspace?.sandboxProviderBinding;
   const byoc =
-    (binding?.kind === 'vercel' || binding?.kind === 'aws') && binding.source.kind === 'byoc'
+    binding && 'source' in binding && binding.source.kind === 'byoc'
       ? { ...byocVercelOwnerFields(binding.source), credentialId: binding.source.credentialId }
       : undefined;
   const egress = {
@@ -214,11 +216,17 @@ export function buildControlPlaneSandboxSelection(
       ...egress,
     };
   }
-  if (provider === 'aws') {
+  if (provider === 'aws-ec2') {
     if (!byoc) throw new ControlPlaneRegistrationError('AWS requires a customer connection');
+    const instanceType = getAwsEc2AllocationInstanceType(allocation);
+    // The legacy size is the launch template default. Omitting it keeps a stored
+    // selection and a retry after a rolling deploy on the same registration intent.
     return {
       provider,
-      configuration: { provider },
+      configuration:
+        instanceType === undefined || instanceType === AWS_EC2_INSTANCE_TYPE
+          ? { provider }
+          : { provider, instanceType },
       byoc,
       ...(sandboxKind ? { sandboxKind } : {}),
       ...egress,

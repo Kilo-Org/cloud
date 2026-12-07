@@ -2,13 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   isWebSessionCurrent,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  advanceUserAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -23,6 +28,7 @@ import {
   completedBrowserEnd,
   consumeBrowserContinuation,
   deletedBrowserCookies,
+  endInitialBrowserSession,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   markBrowserEndRotation,
@@ -35,6 +41,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('prepare'), revokeAllBrowsers: z.boolean() }),
@@ -60,7 +67,8 @@ async function revokeCurrentWebSessions(
   pepper: string | null,
   scoped?: { authority: BrowserAuthority; receipt: string }
 ): Promise<boolean> {
-  return db.transaction(async tx => {
+  const copy = webAccountCopyEnabled();
+  const rotate = async (tx: DrizzleTransaction) => {
     const [user] = await tx
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
@@ -70,8 +78,10 @@ async function revokeCurrentWebSessions(
     if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx)))
       return false;
     await revokeWebSessions(userId, tx);
+    if (copy) await advanceUserAuthorityVersion(tx, userId, { invalidates: true });
     return true;
-  });
+  };
+  return copy ? withWebAuthorityWriter(rotate) : db.transaction(rotate);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -136,7 +146,8 @@ export async function POST(request: Request): Promise<Response> {
     if (selected.kind === 'unavailable') return retry();
     if (selected.kind === 'unbound' || selected.kind === 'initial') {
       if (body.data.action !== 'prepare' || tagged) return refused();
-      if (scoped && browserSessionSetup() === null) return refused();
+      const rollback = scoped && browserSessionSetup() === null;
+      if (rollback && selected.kind !== 'initial') return refused();
       const setCookies = retiredNextAuthSessionCookies(cookieHeader);
       if (setCookies.length === 0 || cookieValues(cookieHeader, setup.cookies.session).length !== 0)
         return refused();
@@ -151,11 +162,26 @@ export async function POST(request: Request): Promise<Response> {
         return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
       if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
         return refused();
-      if (
-        body.data.revokeAllBrowsers &&
-        !(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))
-      )
-        return retry();
+      if (rollback && selected.kind === 'initial') {
+        if (
+          !(await endInitialBrowserSession(
+            cookieHeader,
+            secure,
+            selected.authority,
+            auth.user.id,
+            auth.webSessionPepper,
+            body.data.revokeAllBrowsers
+          ))
+        )
+          return retry();
+      } else if (body.data.revokeAllBrowsers) {
+        // No UTS handle here: UTS ends the account's other browser sessions by subject, and
+        // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
+        const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+        if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
+          return retry();
+        if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
+      }
       await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
         action: 'auth.sign_out',
         outcome: 'success',
@@ -166,13 +192,17 @@ export async function POST(request: Request): Promise<Response> {
     const { authority } = selected;
     originalBinding = authority.binding_hash;
     const reservation = browserReservation(authority);
+    // A sign-out everywhere is never narrowed to this browser. In production one that already
+    // rotated the account pepper has not been confirmed by UTS until it retires the browser, so any
+    // new sign-out here continues it as one.
+    const production = setup.environment === 'production';
+    const rotatedAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
+    const pendingAll = production && rotatedAll;
     if (body.data.action === 'prepare') {
-      // If the original operation already rotated the account pepper, finish only its browser end.
-      const revokeAll =
-        body.data.revokeAllBrowsers &&
-        !(reservation.kind === 'end_all' && reservation.phase === 'retire');
+      const revokeAll = pendingAll || body.data.revokeAllBrowsers;
       if (
-        (selected.kind !== 'current' && (selected.kind !== 'recoverable' || revokeAll)) ||
+        (selected.kind !== 'current' &&
+          (selected.kind !== 'recoverable' || (revokeAll && !pendingAll))) ||
         authority.user_id === null ||
         browserReservationIsLive(authority) ||
         (revokeAll && reservation.kind === 'end')
@@ -214,14 +244,14 @@ export async function POST(request: Request): Promise<Response> {
       const scope = scopeSchema.safeParse(proof.facts);
       if (!scope.success) return refused();
       action = scope.data;
+      if (action === 'end' && pendingAll) return settledAfterLoss(refused);
       if (!(await consumeBrowserContinuation(receipt, authority, 'sign_out', action)))
         return settledAfterLoss(refused);
     }
 
-    const rotatedEarlier = reservation.kind === 'end_all' && reservation.phase === 'retire';
-    if (action === 'end_all' && selected.kind !== 'current' && !rotatedEarlier)
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
       return settledAfterLoss(refused);
-    if (action === 'end_all' && !rotatedEarlier) {
+    if (action === 'end_all' && !rotatedAll) {
       const auth = await getUserFromAuth({
         adminOnly: false,
         allowRefusedAccountSelfCleanup: true,
@@ -244,23 +274,46 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
-    if (authority.family === 'uts' && selected.kind === 'current') {
-      const outcome = await endBrowserSession(
-        setup,
-        `${setup.cookies.session}=${selected.credential}`,
-        true
-      );
-      if (outcome.kind === 'retry') {
-        const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
-        if (settled.status === 200) return settled;
-        await recordAuthEvent(audit, {
-          action: 'auth.sign_out',
-          outcome: 'failure',
-          method: 'uts',
-          failureReason: outcome.reason,
-        });
-        return settled;
+    // In production every sign-out everywhere ends the account's UTS browser sessions by subject,
+    // under one operation id for this authority generation, so a retry or a fresh sign-out
+    // everywhere replays the same UTS batch until UTS confirms it (a subject UTS does not hold, or
+    // one without browser sessions, confirms as a no-op). Outside production the Web workload has
+    // no grant for that call: a UTS browser ends the others only through its own handle, and
+    // succeeds only once that end-all ends them. A bridge browser there asks UTS by subject while
+    // UTS_BROWSER_SESSIONS is on, or once its sign-out everywhere has rotated the pepper.
+    const bySubject =
+      action === 'end_all' &&
+      (production ||
+        (authority.family !== 'uts' && (browserSessionSetup() !== null || rotatedAll)));
+    if (authority.family === 'uts' && !bySubject) {
+      if (selected.kind !== 'current') {
+        if (action === 'end_all') return settledAfterLoss(retry);
+      } else {
+        const outcome = await endBrowserSession(
+          setup,
+          `${setup.cookies.session}=${selected.credential}`,
+          true,
+          action === 'end_all' ? 'all' : 'this'
+        );
+        if (outcome.kind === 'retry') {
+          const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
+          if (settled.status === 200) return settled;
+          await recordAuthEvent(audit, {
+            action: 'auth.sign_out',
+            outcome: 'failure',
+            method: 'uts',
+            failureReason: outcome.reason,
+          });
+          return settled;
+        }
+        if (!outcome.othersEnded) return settledAfterLoss(retry);
       }
+    }
+    if (
+      bySubject &&
+      !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
+    ) {
+      return settledAfterLoss(retry);
     }
     const setCookies = await retireBrowserAuthority(
       authority,

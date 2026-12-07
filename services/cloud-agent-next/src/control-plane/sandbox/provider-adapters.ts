@@ -18,8 +18,8 @@ import type { VercelProviderLocator } from '../../sandbox-control/vercel-provide
 import type { SandboxKind } from '../../sandbox-placement.js';
 import type { AgentSandboxProvider, Env } from '../../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { createByocAwsProviderAdapter } from '../../byoc/aws-provider.js';
-import { awsOperationStorage } from './aws-operation-storage.js';
+import { createByocAwsEc2ProviderAdapter } from '../../byoc/aws-ec2-provider.js';
+import { awsEc2WorkspaceStorage } from './aws-ec2-storage.js';
 
 /**
  * The provider registry for adapter construction. Provider facts are in
@@ -40,6 +40,8 @@ export type StoredProviderPin = {
   sandboxKind?: SandboxKind;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  /** EC2 only: the hosts whose TLS the stack proxy terminates to replace network secrets. */
+  networkSecretHosts?: string[];
 };
 
 /** What an adapter needs from the Sandbox DO that owns the pin. */
@@ -52,7 +54,7 @@ export type ProviderAdapterDeps = {
   readContainedGrants: () => Promise<readonly SessionCredentialGrant[]>;
   readAcceptedRuntimeProxyHandles: () => Promise<ReadonlyMap<string, readonly string[]>>;
   getSandboxContainer: (id: string) => DurableObjectStub<SandboxContainers>;
-  operationStorage: Parameters<typeof awsOperationStorage>[0];
+  operationStorage: Parameters<typeof awsEc2WorkspaceStorage>[0];
 };
 
 export function createProviderAdapter(
@@ -61,14 +63,22 @@ export function createProviderAdapter(
 ): ProviderAdapter {
   const allocationName = pin.allocationName ?? deps.sandboxId;
   switch (pin.provider) {
-    case 'aws': {
+    case 'aws-ec2': {
       if (!pin.byoc) throw new ProviderCreationError('invalid_configuration');
-      return createByocAwsProviderAdapter({
+      return createByocAwsEc2ProviderAdapter({
         env: deps.env,
         ctx: deps.ctx,
         source: pin.byoc,
         sandboxId: deps.sandboxId,
-        storage: awsOperationStorage(deps.operationStorage),
+        ...(pin.configuration?.provider === 'aws-ec2' && pin.configuration.instanceType
+          ? { instanceType: pin.configuration.instanceType }
+          : {}),
+        storage: awsEc2WorkspaceStorage(deps.operationStorage),
+        egress: {
+          ...(pin.egressAllowlist === undefined ? {} : { allowlist: pin.egressAllowlist }),
+          audit: pin.egressAudit === true,
+          ...(pin.networkSecretHosts ? { networkSecretHosts: pin.networkSecretHosts } : {}),
+        },
       });
     }
     case 'vercel': {

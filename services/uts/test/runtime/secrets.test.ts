@@ -23,7 +23,8 @@ const STAGING = { environment: 'staging' } as const;
 function okBundle(
   secrets: Record<string, string>,
   missing: string[] = [],
-  stale = false
+  stale = false,
+  fetchedAt = '2026-11-27T00:00:00.000Z'
 ): BundleResult {
   return {
     status: 'ok',
@@ -32,7 +33,7 @@ function okBundle(
     // A new version per bundle, so each test sees its own `uts.secrets.read` line.
     etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
     stale,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
+    fetchedAt,
     secrets: Object.fromEntries(
       Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
     ),
@@ -145,7 +146,9 @@ describe('readUtsSecrets', () => {
 
   it('keeps reading a copy STS reports stale', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }, [], true));
+    const sts = stsBinding(
+      okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }, [], true, new Date().toISOString())
+    );
     const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
     expect(read).toMatchObject({
       status: 'read',

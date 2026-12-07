@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Byenvini",
-    "retrySignIn": "Eseye konekte ankò",
     "logo": "Logo Kilo a",
-    "continuingSignIn": "N ap kontinye pwosesis koneksyon ou a.",
-    "signInCode": "Kòd koneksyon ou:",
-    "signInCodeAccessibility": "Kòd koneksyon: {{code}}",
     "openSignInPageInBrowser": "Louvri paj koneksyon an nan navigatè a",
-    "copySignInLink": "Kopye lyen koneksyon an",
-    "cancelSignIn": "Anile koneksyon",
-    "startingSignIn": "Ap kòmanse koneksyon…",
     "organizationUsesSso": "Òganizasyon ou an itilize otantifikasyon inik.",
     "continueWithSso": "Kontinye ak SSO",
     "useDifferentEmail": "Sèvi ak yon lòt adrès imèl",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Kòd koneksyon ou a ekspire. Tanpri eseye ankò.",
     "accessDenied": "Yo refize aksè a.",
     "codeSent": "Kòd voye",
-    "accountCreated": "Kont ou a kreye. Byenvini nan Kilo.",
     "pleaseEnterEmail": "Tanpri antre adrès imèl ou.",
     "signInCodeField": "Kòd koneksyon",
     "or": "oswa"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Enstale aplikasyon GitHub Kilo a pou senkronize alèt Dependabot yo otomatikman epi jere konsta sekirite nan tout depo ou yo.",
-      "connectOwnerOnly": "Mande yon pwopriyetè òganizasyon oswa yon administratè pou konekte {{platform}}.",
       "connectTitle": "Konekte GitHub pou kòmanse",
       "couldNotLoad": "Nou pa t ka chaje Ajan sekirite a.",
       "installApp": "Enstale aplikasyon GitHub la",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Pa ka verifye aparèy ou a. Itilize '$t(login.moreSignInOptions)' pou konekte sou yon lòt aparèy oswa sou sit entènèt la.",
     "default": "Gen yon pwoblèm. Tanpri eseye ankò.",
     "retryableAdmission": "Pa t kapab verifye aparèy sa a. Eseye ankò.",
-    "startSignInFailed": "Pa t ka kòmanse koneksyon an. Tanpri eseye ankò.",
     "couldNotOpenBrowser": "Pa t ka louvri navigatè a. Tanpri eseye ankò.",
     "signInTimedOut": "Tan pou konekte a fini. Tanpri eseye ankò.",
-    "networkError": "Erè rezo. Tanpri eseye ankò.",
-    "accessDeniedByUser": "Itilizatè a refize aksè a.",
-    "codeExpired": "Kòd la ekspire.",
     "tooManySignInAttempts": "Twòp tantativ koneksyon. Tanpri tann epi eseye ankò."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Li eskane chak antre ak Enkrypt AI, ansanm ak rezilta zouti yo. Lè Enkrypt pa disponib, yo voye demann yo san eskane yo olye yo rejte yo.",
     "outputTitle": "Gadriy sòti",
     "outputDescription": "Li eskane repons yo ak Enkrypt AI anvan manm yo resevwa yo. Dezaktive sof si ou aktive l.",
-    "outputUnavailable": "Kilo pa aktive eskane sòti pou òganizasyon sa a, kidonk repons yo pa tcheke epi pa gen anyen pou regle la. Kontakte {{supportEmail}} pou mande sa.",
     "detectorsHint": "Blokaj rejte yon demann ki make. Anrejistre sèlman anrejistre l san retade demann lan.",
     "detectorsHintOutput": "Blokaj fè yon repons ki make echwe. Anrejistre sèlman anrejistre l san retade repons lan.",
     "choiceLog": "Anrejistre sèlman",

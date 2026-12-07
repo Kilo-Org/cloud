@@ -37,6 +37,24 @@ export function reportFirewallRateLimitIssue(
 }
 
 /**
+ * Extracts only the routing headers `@vercel/firewall` needs (`host`,
+ * `x-real-ip`, `x-forwarded-for`). Passing a full `Request` copies every
+ * header as `x-rr-*`, which would forward credentials such as `authorization`
+ * or `cookie` to the firewall endpoint.
+ */
+export function firewallRateLimitHeaders(request: Request): {
+  host: string;
+  'x-real-ip': string;
+  'x-forwarded-for': string;
+} {
+  return {
+    host: request.headers.get('host') || new URL(request.url).host,
+    'x-real-ip': request.headers.get('x-real-ip') ?? '',
+    'x-forwarded-for': request.headers.get('x-forwarded-for') ?? '',
+  };
+}
+
+/**
  * The result of a firewall rate-limit check. `unavailable` means the limiter
  * itself could not be consulted, so the caller returns a refusal instead of
  * proceeding.
@@ -54,6 +72,10 @@ type CheckOptions = {
   rateLimitKey?: string;
   /** Replaces the report text for a blocked answer when the caller refuses on it. */
   blockedMessage?: string;
+  /** Catches SDK or network throws, reports to Sentry, and returns `'unavailable'`. */
+  unavailableOnThrow?: boolean;
+  /** Returns `'unavailable'` on `error === 'blocked'` even when `rateLimited` is true. */
+  unavailableOnBlocked?: boolean;
 };
 
 /**
@@ -68,9 +90,30 @@ type CheckOptions = {
  */
 export async function checkFirewallRateLimit(
   rateLimitId: string,
-  { source, blockedMessage, ...options }: CheckOptions
+  {
+    source,
+    blockedMessage,
+    unavailableOnThrow = false,
+    unavailableOnBlocked = false,
+    ...options
+  }: CheckOptions
 ): Promise<FirewallRateLimitResult> {
-  const { rateLimited, error } = await checkRateLimit(rateLimitId, options);
+  let result: Awaited<ReturnType<typeof checkRateLimit>>;
+  try {
+    result = await checkRateLimit(rateLimitId, options);
+  } catch (error) {
+    if (!unavailableOnThrow) {
+      throw error;
+    }
+    reportFirewallRateLimitIssue(
+      rateLimitId,
+      source,
+      `Firewall rate limit '${rateLimitId}' request failed`
+    );
+    return 'unavailable';
+  }
+
+  const { rateLimited, error } = result;
 
   if (error === 'not-found') {
     reportFirewallRateLimitIssue(
@@ -84,6 +127,9 @@ export async function checkFirewallRateLimit(
       source,
       blockedMessage ?? `Firewall rate limit '${rateLimitId}' could not be evaluated`
     );
+    if (unavailableOnBlocked) {
+      return 'unavailable';
+    }
   }
 
   if (rateLimited) {

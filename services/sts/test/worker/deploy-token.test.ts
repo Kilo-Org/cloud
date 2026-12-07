@@ -4,6 +4,7 @@ import {
   CloudflareDeployTokenRevokeResultSchema,
   type CloudflareDeployTokenResult,
 } from '@kilocode/sts-contracts';
+import { decodeJwt } from 'jose';
 import {
   afterAll,
   afterEach,
@@ -207,6 +208,8 @@ type FakeCloudflare = {
   holdDeletes: () => () => void;
   setListStatus: (status: number) => void;
   setScriptsStatus: (status: number) => void;
+  /** Answers every route list with this status. */
+  setRoutesStatus: (status: number) => void;
   /** Adds this permission group (named) to every token the fake makes. */
   addGroup: (group: { id: string; name: string } | null) => void;
   /** Changes the policies of every token the fake makes, as Cloudflare would return them. */
@@ -214,7 +217,7 @@ type FakeCloudflare = {
   setExpirySkewMs: (ms: number) => void;
   /** The next answers to a create leave out `expires_on`. */
   setOmitExpiry: (on: boolean) => void;
-  manager: { reads: URL[]; removeCredential: () => void };
+  manager: { reads: URL[]; loginBodies: unknown[]; removeCredential: () => void };
 };
 
 /**
@@ -228,10 +231,12 @@ function installFakes(github: TestProvider): FakeCloudflare {
   const scripts: FakeScript[] = [];
   const routes = new Map<string, FakeRoute[]>();
   const reads: URL[] = [];
+  const loginBodies: unknown[] = [];
   let createStatus = 200;
   let deleteStatus = 200;
   let listStatus = 200;
   let scriptsStatus = 200;
+  let routesStatus = 200;
   let extraGroup: { id: string; name: string } | null = null;
   let editPolicies: ((policies: FakePolicy[]) => void) | null = null;
   let expirySkewMs = 0;
@@ -247,6 +252,8 @@ function installFakes(github: TestProvider): FakeCloudflare {
     );
     if (url.origin === 'https://manager.sts-test.invalid') {
       if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        const raw = init?.body;
+        loginBodies.push(typeof raw === 'string' ? JSON.parse(raw) : null);
         return Response.json({ accessToken: 'manager-access-token', expiresIn: 600 });
       }
       if (url.pathname === '/api/v4/secrets') {
@@ -371,6 +378,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
     }
     const routesPath = /^\/zones\/([0-9a-f]{32})\/workers\/routes$/.exec(path);
     if (method === 'GET' && routesPath !== null) {
+      if (routesStatus !== 200) return new Response('refused', { status: routesStatus });
       return Response.json({
         success: true,
         errors: [],
@@ -411,6 +419,9 @@ function installFakes(github: TestProvider): FakeCloudflare {
     setScriptsStatus: status => {
       scriptsStatus = status;
     },
+    setRoutesStatus: status => {
+      routesStatus = status;
+    },
     addGroup: group => {
       extraGroup = group;
     },
@@ -425,6 +436,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
     },
     manager: {
       reads,
+      loginBodies,
       removeCredential: () => {
         credentialPresent = false;
       },
@@ -741,6 +753,19 @@ describe('mint', () => {
     expect(cloudflare.manager.reads[0].searchParams.get('secretPath')).toBe(MINTING_FOLDER);
     expect(cloudflare.manager.reads[0].searchParams.get('recursive')).toBe('false');
 
+    // That read logs in as the dedicated minting identity, not the refresher.
+    expect(cloudflare.manager.loginBodies).toHaveLength(1);
+    const login = cloudflare.manager.loginBodies[0];
+    if (typeof login !== 'object' || login === null || !('jwt' in login)) {
+      throw new Error('login body did not carry a JWT');
+    }
+    expect(login).toMatchObject({ identityId: 'test-minting-identity-id' });
+    expect(decodeJwt(String(login.jwt))).toMatchObject({
+      iss: `${config.issuer}/manager-auth`,
+      aud: 'https://manager.sts-test.invalid/identities/test-minting-identity-id',
+      sub: 'sts:staging:minting',
+    });
+
     const events = await tokenEvents();
     expect(events.map(event => event.type)).toEqual(['ai.kilo.sts.deploy_token.minted']);
     expect(events[0].data.attributes).toEqual({
@@ -886,10 +911,10 @@ describe('mint', () => {
     );
   });
 
-  it('recovers a lost manager assertion response on a fresh stub in the original deploy mint', async () => {
+  it('does not replay a lost manager assertion response in the original deploy mint', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
+    const { namespace, attempts, signedAssertions } = failManagerSigning(
       Object.assign(new Error('signer reply lost'), { retryable: true }),
       { failures: 1, timing: 'after-signing' }
     );
@@ -902,22 +927,18 @@ describe('mint', () => {
       })
     );
 
-    expect(result).toMatchObject({ status: 'minted' });
-    expect(attempts).toHaveLength(2);
-    expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
-    expect(attempts[1]?.identity).toEqual(attempts[0]?.identity);
-    expect(signedAssertions).toHaveLength(2);
-    expect(legacySign).not.toHaveBeenCalled();
-    expect(cloudflare.creates()).toHaveLength(1);
-    expect((await tokenEvents()).map(event => event.type)).toEqual([
-      'ai.kilo.sts.deploy_token.minted',
-    ]);
+    // One application attempt: the runtime owns retrying, so the lost reply fails the mint closed.
+    expect(result).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
+    });
+    expect(attempts).toHaveLength(1);
+    expect(signedAssertions).toHaveLength(1);
+    expect(cloudflare.creates()).toHaveLength(0);
+    expect(await tokenEvents()).toEqual([]);
   });
 
-  it.each([
-    { failure: 'signer retries are exhausted', overloaded: false, tries: 3 },
-    { failure: 'the signer is overloaded', overloaded: true, tries: 1 },
-  ])('gives back a run slot when $failure before create', async ({ overloaded, tries }) => {
+  it('gives back a run slot when the signer fails before create', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -927,9 +948,9 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(2);
     const grant = authority.policies.get('staging', 'ci-deploy-runs')?.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no run grant');
-    const { namespace, attempts, signedAssertions, legacySign } = failManagerSigning(
-      Object.assign(new Error('signer failed'), { retryable: true, overloaded }),
-      { failures: tries, timing: 'before-dispatch' }
+    const { namespace, attempts, signedAssertions } = failManagerSigning(
+      Object.assign(new Error('signer failed'), { retryable: true, overloaded: true }),
+      { failures: 1, timing: 'before-dispatch' }
     );
     // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
     const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
@@ -944,17 +965,13 @@ describe('mint', () => {
         requestedAt: Date.now(),
       })
     );
+    // One application attempt, failed closed: an overloaded object is never retried.
     expect(failed).toEqual({
       status: 'unavailable',
       retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
     });
-    expect(attempts).toHaveLength(tries);
-    expect(new Set(attempts.map(({ stub }) => stub)).size).toBe(tries);
-    for (const { identity } of attempts.slice(1)) {
-      expect(identity).toEqual(attempts[0]?.identity);
-    }
+    expect(attempts).toHaveLength(1);
     expect(signedAssertions).toHaveLength(0);
-    expect(legacySign).not.toHaveBeenCalled();
     expect(cloudflare.creates()).toHaveLength(2);
     // The reservation was given back: the failed attempt left no row for the run.
     expect(
@@ -1427,8 +1444,9 @@ describe('revoke', () => {
     );
   });
 
-  it('recovers a lost revoke reply with a fresh stub without deleting or auditing twice', async () => {
+  it('does not replay a lost revoke reply and leaves the one deletion in place', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const cloudflare = installFakes(github);
     const token = issued((await mint()).result);
     let loseFirstReply = true;
@@ -1453,16 +1471,29 @@ describe('revoke', () => {
         return property === 'getByName' ? getByName : Reflect.get(target, property);
       },
     });
-    const response = await post(
-      '/v1/ci/cloudflare-deploy-token/revoke',
-      JSON.stringify({ tokenId: token.tokenId }),
-      await signToken(github, JOB_CLAIMS),
-      { ...env, STS_DEPLOY_TOKEN_DO: namespace }
-    );
+    const sendRevoke = async () => {
+      const response = await post(
+        '/v1/ci/cloudflare-deploy-token/revoke',
+        JSON.stringify({ tokenId: token.tokenId }),
+        await signToken(github, JOB_CLAIMS),
+        { ...env, STS_DEPLOY_TOKEN_DO: namespace }
+      );
+      return { status: response.status, body: await response.json() };
+    };
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'revoked', tokenId: token.tokenId });
-    expect(getByName.mock.calls).toEqual([[config.environment], [config.environment]]);
+    // One application attempt: the ambiguous failure is reported, never replayed.
+    expect(await sendRevoke()).toEqual({
+      status: 503,
+      body: { status: 'unavailable', retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS },
+    });
+    expect(getByName.mock.calls.map(([name]) => name)).toEqual([config.environment]);
+    expect(cloudflare.deletes()).toHaveLength(1);
+
+    // The caller's own next revoke finds the token already gone: no second deletion or event.
+    expect(await sendRevoke()).toEqual({
+      status: 200,
+      body: { status: 'revoked', tokenId: token.tokenId },
+    });
     expect(cloudflare.deletes()).toHaveLength(1);
     expect(
       (await tokenEvents()).filter(event => event.type === 'ai.kilo.sts.deploy_token.revoked')
@@ -1931,6 +1962,7 @@ describe('window check', () => {
         environment: 'staging',
         provider: 'cloudflare',
         script: 'evil-worker',
+        scriptEnvironment: 'production',
         modifiedAt: expect.any(String),
         tokenIds: [token.tokenId],
         workloads: ['ci-deploy-bouncer'],
@@ -2234,6 +2266,49 @@ describe('window check', () => {
     await alarmNow();
     expect(cloudflare.scriptLists()).toHaveLength(3);
   });
+
+  it('names the refused zone in a failed route list', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect((await revoke(token.tokenId)).status).toBe(200);
+    cloudflare.setRoutesStatus(403);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    advanceClock(2 * DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    const failed = await deployTokenEvents('script_check_failed');
+    expect(failed.map(event => event.data.attributes.reason)).toEqual([
+      `cloudflare route list for zone ${ZONE_ID} failed with status 403`,
+    ]);
+  });
+
+  it('audits a staging Worker and labels its rows', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect((await revoke(token.tokenId)).status).toBe(200);
+    const modifiedAt = Date.now();
+    cloudflare.scripts.push(
+      { id: 'notifications-staging', modified_on: cloudflareIso(modifiedAt) },
+      { id: 'notifications', modified_on: cloudflareIso(modifiedAt) }
+    );
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    // A staging Worker shares the account, so it is still audited: only its label separates it.
+    const flagged = (await deployTokenEvents('unexpected_script'))
+      .map(event => ({
+        script: String(event.data.attributes.script),
+        scriptEnvironment: String(event.data.attributes.scriptEnvironment),
+      }))
+      .sort((left, right) => left.script.localeCompare(right.script));
+    expect(flagged).toEqual([
+      { script: 'notifications', scriptEnvironment: 'production' },
+      { script: 'notifications-staging', scriptEnvironment: 'staging' },
+    ]);
+  });
 });
 
 describe('returned grant check', () => {
@@ -2297,7 +2372,7 @@ dynamic:${value.grant}
     const grant = index.get('production', 'ci-deploy-x')?.dynamic[0];
     expect(grant).toMatchObject({ grant: 'cloudflare-deploy', ttlSeconds: 3600, zones: [] });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa:',
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::["x"]:[]`,
     ]);
   });
 
@@ -2314,7 +2389,7 @@ dynamic:${value.grant}
       intendedScripts: [],
     });
     expect(index.snapshot('production')[0].dynamic).toEqual([
-      'cloudflare-deploy:x-deploy:3600:1:2:aaaaaaaa::run40',
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::[]:[]:run40`,
     ]);
   });
 

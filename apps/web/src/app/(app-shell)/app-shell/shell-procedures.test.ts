@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from '@jest/globals';
 import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router';
 import { rootRouter } from '@/routers/root-router';
+import { privilegedGuardTiers } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 
 /**
  * Every shell page reads and writes through `/app-shell/api/trpc`, whose whole
@@ -88,6 +89,14 @@ function namedProcedures(source: string): string[] {
   return named;
 }
 
+/**
+ * Admin procedures a rendered shell component names but the shell must not
+ * mount. `SSOSignupCard` renders its admin portal link only for a platform
+ * admin in the web app; the shell credential must never carry an admin action,
+ * so the procedure stays on the web router alone.
+ */
+const WEB_ONLY_ADMIN_PROCEDURES = new Set(['organizations.sso.generateAdminPortalLink']);
+
 /** Billing and purchase namespaces, which exist on the web API and not here. */
 const BILLING_NAMESPACES = [
   'credits.',
@@ -97,6 +106,7 @@ const BILLING_NAMESPACES = [
   'claudeBilling.',
   'organizations.funds.',
   'organizations.invoices',
+  'organizations.billingDetails.',
   'organizations.subscription.updateSeatCount',
   'organizations.subscription.getCustomerPortalUrl',
 ];
@@ -140,10 +150,9 @@ describe('the shell tRPC entry point', () => {
 
   it('mounts every procedure the shell pages and the components they render name', () => {
     const named = new Set(
-      [
-        ...sourceFiles(SHELL_ROOT),
-        ...RENDERED_COMPONENT_FILES.map(file => join(WEB_SRC, file)),
-      ].flatMap(file => namedProcedures(readFileSync(file, 'utf8')))
+      [...sourceFiles(SHELL_ROOT), ...RENDERED_COMPONENT_FILES.map(file => join(WEB_SRC, file))]
+        .flatMap(file => namedProcedures(readFileSync(file, 'utf8')))
+        .filter(procedurePath => !WEB_ONLY_ADMIN_PROCEDURES.has(procedurePath))
     );
 
     // A scan that stops finding call sites would pass every absence check, so
@@ -154,6 +163,20 @@ describe('the shell tRPC entry point', () => {
 
     const shell = new Set(shellPaths);
     expect([...named].filter(path => !shell.has(path)).sort()).toEqual([]);
+  });
+
+  it('keeps web-only admin procedures off the shell credential', () => {
+    const procedures = rootRouter._def.procedures as Record<
+      string,
+      { _def?: { middlewares?: readonly unknown[] } } | undefined
+    >;
+
+    for (const procedurePath of WEB_ONLY_ADMIN_PROCEDURES) {
+      expect(shellPaths).not.toContain(procedurePath);
+      expect(privilegedGuardTiers(procedures[procedurePath]?._def?.middlewares ?? [])).toContain(
+        'admin'
+      );
+    }
   });
 
   it('publishes no billing or purchase procedure', () => {

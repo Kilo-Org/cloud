@@ -9,23 +9,8 @@ let admin: User;
 let nonAdmin: User;
 
 const config: CustomPricingConfig = {
-  models: [
-    {
-      model: 'vendor/model-a',
-      discountPercentage: 20,
-      pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million: 0.8,
-            completion_per_million: 4,
-            input_cache_read_per_million: 0.08,
-            input_cache_write_per_million: null,
-          },
-        },
-      ],
-    },
-  ],
+  free_models: ['vendor/model-a', 'vendor/model-b:free'],
+  expensive_models: ['vendor/model-pro'],
 };
 
 beforeEach(async () => {
@@ -66,8 +51,11 @@ describe('adminCustomPricingRouter', () => {
     await caller.admin.customPricing.set({ config });
     expect((await caller.admin.customPricing.get()).config).toEqual(config);
 
-    await caller.admin.customPricing.set({ config: { models: [] } });
-    expect((await caller.admin.customPricing.get()).config).toEqual({ models: [] });
+    await caller.admin.customPricing.set({ config: { free_models: [] } });
+    expect((await caller.admin.customPricing.get()).config).toEqual({
+      free_models: [],
+      expensive_models: [],
+    });
 
     await caller.admin.customPricing.set({ config: null });
     expect((await caller.admin.customPricing.get()).config).toBeNull();
@@ -82,27 +70,13 @@ describe('adminCustomPricingRouter', () => {
 
   it('rejects an invalid config without writing', async () => {
     const caller = await createSessionCallerForUser(admin.id);
-    const [entry] = config.models;
     await expect(
       caller.admin.customPricing.set({
-        config: {
-          models: [{ ...entry, pricing: [{ ...entry.pricing[0], start_context_length: 1 }] }],
-        },
-      })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(await db.select().from(ai_gateway_config)).toEqual([]);
-  });
-
-  it('rejects an entry for a latest alias without writing', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
-    const [entry] = config.models;
-    await expect(
-      caller.admin.customPricing.set({
-        config: { models: [entry, { ...entry, model: '~vendor/model-latest' }] },
+        config: { free_models: ['vendor/model-a', 'vendor/model-a'] },
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: expect.stringContaining('is a latest alias'),
+      message: expect.stringContaining('Duplicate model'),
     });
     expect(await db.select().from(ai_gateway_config)).toEqual([]);
   });

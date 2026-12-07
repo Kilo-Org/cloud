@@ -20,6 +20,7 @@ describe('production ingress timing', () => {
       ? vi.fn().mockRejectedValue(new Error('secret'))
       : vi.fn().mockResolvedValue(undefined);
     const env = {
+      STS_ENVIRONMENT: 'staging',
       USAGE_INGEST_PUBLISH_SECRET: 'secret',
       USAGE_INGEST_QUEUE: { send },
     } as unknown as Env;
@@ -74,6 +75,7 @@ describe('production ingress timing', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const send = vi.fn().mockResolvedValue(undefined);
       const env = {
+        STS_ENVIRONMENT: 'staging',
         USAGE_INGEST_PUBLISH_SECRET: 'secret',
         USAGE_INGEST_QUEUE: { send },
       } as unknown as Env;
@@ -110,6 +112,7 @@ describe('production ingress timing', () => {
       ? vi.fn().mockRejectedValue(new Error('queue'))
       : vi.fn().mockResolvedValue(undefined);
     const env = {
+      STS_ENVIRONMENT: 'staging',
       USAGE_INGEST_PUBLISH_SECRET: 'secret',
       USAGE_INGEST_QUEUE: { send },
     } as unknown as Env;

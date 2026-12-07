@@ -16,7 +16,7 @@ import {
   uploadApiRequestLogBlob,
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
-import { GET } from './route';
+import { GET, maxDuration } from './route';
 
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server');
@@ -932,7 +932,7 @@ describe('GET /admin/api/api-request-log/download', () => {
       const send = fakeR2.send.bind(fakeR2);
       jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
         if (command instanceof GetObjectCommand && command.input.Key === firstKey) {
-          offsetMs = 800_000;
+          offsetMs = maxDuration * 1000;
         }
         return send(command);
       });

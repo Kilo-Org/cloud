@@ -4,22 +4,6 @@ import { usage } from './usage.test-fixture';
 
 afterEach(() => vi.restoreAllMocks());
 
-type Deferred = {
-  promise: Promise<undefined>;
-  resolve: () => void;
-  reject: (reason: unknown) => void;
-};
-
-function deferred(): Deferred {
-  let resolve!: () => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<undefined>((res, rej) => {
-    resolve = () => res(undefined);
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 function executionContext() {
   const pending: Promise<unknown>[] = [];
   return {
@@ -53,10 +37,16 @@ function postRequest() {
 }
 
 function envWith(send: ReturnType<typeof vi.fn>): Env {
-  return { USAGE_INGEST_PUBLISH_SECRET: 'secret', USAGE_INGEST_QUEUE: { send } } as unknown as Env;
+  return {
+    STS_ENVIRONMENT: 'staging',
+    USAGE_INGEST_PUBLISH_SECRET: 'secret',
+    USAGE_INGEST_QUEUE: { send },
+  } as unknown as Env;
 }
 
-const completionEvents = ['usage_ingest_enqueue_observed'];
+function acceptedLogs(records: Record<string, unknown>[]) {
+  return records.filter(record => record.outcome === 'accepted');
+}
 
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
@@ -73,39 +63,51 @@ async function state(promise: Promise<unknown>): Promise<'pending' | 'fulfilled'
 }
 
 describe('enqueue completion observed while the send is still pending', () => {
-  it('observes the same single pending send after the response path stops waiting', async () => {
-    vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValueOnce(12_500);
+  it('logs exactly one enriched acceptance from the registered pending send', async () => {
+    const wallClock = vi.spyOn(Date, 'now').mockReturnValue(20_000);
+    const monotonicClock = vi.spyOn(performance, 'now').mockReturnValue(0);
     const logs = captureLogs();
-    const send = deferred();
+    const send = Promise.withResolvers<unknown>();
     const { ctx, pending } = executionContext();
     const env = envWith(vi.fn().mockReturnValue(send.promise));
 
     const handler = handleFetch(postRequest(), env, ctx);
     await flushMicrotasks();
     expect(pending).toHaveLength(1);
-
     expect(await state(handler)).toBe('pending');
-    send.resolve();
-    await expect(pending[0]).resolves.toBeUndefined();
+    expect(acceptedLogs(logs.records())).toEqual([]);
+
+    wallClock.mockReturnValue(19_500);
+    monotonicClock.mockReturnValue(12_500);
+    send.resolve({
+      metadata: {
+        metrics: { backlogCount: 7, backlogBytes: 120, oldestMessageTimestamp: new Date(500) },
+      },
+    });
+    await pending[0];
     await expect(handler).resolves.toHaveProperty('status', 202);
 
     expect(env.USAGE_INGEST_QUEUE.send).toHaveBeenCalledTimes(1);
-    const observed = logs
-      .records()
-      .filter(record => completionEvents.includes(record.event as string));
-    expect(observed).toHaveLength(1);
-    expect(observed[0]).toEqual({
-      level: 'info',
-      event: 'usage_ingest_enqueue_observed',
-      usage_id: usage.core.id,
-      outcome: 'accepted',
-      send_duration_ms: 12_500,
-    });
+    expect(acceptedLogs(logs.records())).toEqual([
+      {
+        level: 'info',
+        event: 'usage_ingest_enqueue',
+        usage_id: usage.core.id,
+        outcome: 'accepted',
+        publisher_entry_at_ms: 20_000,
+        before_send_at_ms: 20_000,
+        after_send_at_ms: 19_500,
+        send_duration_ms: 12_500,
+        queue_backlog_count: 7,
+        queue_backlog_bytes: 120,
+        queue_oldest_message_at_ms: 500,
+      },
+    ]);
   });
 
   it('records a failed pending send as unavailable without suppressing the original failure', async () => {
     const logs = captureLogs();
-    const send = deferred();
+    const send = Promise.withResolvers<undefined>();
     const { ctx, pending } = executionContext();
     const env = envWith(vi.fn().mockReturnValue(send.promise));
 
@@ -115,13 +117,13 @@ describe('enqueue completion observed while the send is still pending', () => {
 
     expect(await state(handler)).toBe('pending');
     send.reject(new Error('secret queue failure'));
-    await expect(pending[0]).resolves.toBeUndefined();
+    await pending[0];
     await expect(handler).resolves.toHaveProperty('status', 503);
 
     expect(env.USAGE_INGEST_QUEUE.send).toHaveBeenCalledTimes(1);
     const observed = logs
       .records()
-      .filter(record => completionEvents.includes(record.event as string));
+      .filter(record => record.event === 'usage_ingest_enqueue_observed');
     expect(observed).toHaveLength(1);
     expect(observed[0]).toMatchObject({
       level: 'warn',
@@ -134,7 +136,7 @@ describe('enqueue completion observed while the send is still pending', () => {
 
   it('registers the observation before awaiting the send', async () => {
     captureLogs();
-    const send = deferred();
+    const send = Promise.withResolvers<undefined>();
     const registered: string[] = [];
     const ctx = {
       waitUntil: vi.fn(() => {
@@ -147,50 +149,16 @@ describe('enqueue completion observed while the send is still pending', () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(registered).toEqual(['waitUntil']);
 
-    send.resolve();
+    send.resolve(undefined);
     await handler;
     expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps one send and one observation for a normal accepted send', async () => {
-    const logs = captureLogs();
-    const send = vi.fn().mockResolvedValue(undefined);
-    const { ctx, pending } = executionContext();
-
-    const response = await handleFetch(postRequest(), envWith(send), ctx);
-    expect(response.status).toBe(202);
-    await Promise.all(pending);
-
-    expect(send).toHaveBeenCalledTimes(1);
-    const observed = logs
-      .records()
-      .filter(record => completionEvents.includes(record.event as string));
-    expect(observed).toHaveLength(1);
-    expect(observed[0]).toMatchObject({ outcome: 'accepted' });
-  });
-
-  it('keeps one send, the 503 response and one observation for a normal failed send', async () => {
-    const logs = captureLogs();
-    const send = vi.fn().mockRejectedValue(new Error('queue'));
-    const { ctx, pending } = executionContext();
-
-    const response = await handleFetch(postRequest(), envWith(send), ctx);
-    expect(response.status).toBe(503);
-    await Promise.all(pending);
-
-    expect(send).toHaveBeenCalledTimes(1);
-    const observed = logs
-      .records()
-      .filter(record => completionEvents.includes(record.event as string));
-    expect(observed).toHaveLength(1);
-    expect(observed[0]).toMatchObject({ outcome: 'unavailable' });
-  });
-
-  it('does not change the accepted response when the observation log sink throws', async () => {
-    const observationAttempts = vi.fn();
+  it('does not change the accepted response when the settlement log sink throws', async () => {
+    const successLogAttempts = vi.fn();
     vi.spyOn(console, 'info').mockImplementation(line => {
-      if (String(line).includes('usage_ingest_enqueue_observed')) {
-        observationAttempts();
+      if (JSON.parse(String(line)).outcome === 'accepted') {
+        successLogAttempts();
         throw new Error('sink');
       }
     });
@@ -199,38 +167,56 @@ describe('enqueue completion observed while the send is still pending', () => {
 
     const response = await handleFetch(postRequest(), envWith(send), ctx);
     expect(response.status).toBe(202);
-    await expect(Promise.all(pending)).resolves.toEqual([undefined]);
+    await Promise.all(pending);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(observationAttempts).toHaveBeenCalledTimes(1);
+    expect(successLogAttempts).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the original 503 and logs when waitUntil registration throws', async () => {
-    const logs = captureLogs();
-    const ctx = {
-      waitUntil: vi.fn(() => {
+  it.each(['accept', 'reject'] as const)(
+    'keeps the send result when registration throws and the send later %ss',
+    async result => {
+      const logs = captureLogs();
+      const { ctx, pending } = executionContext();
+      vi.mocked(ctx.waitUntil).mockImplementation(promise => {
+        pending.push(promise);
         throw new Error('secret registration failure');
-      }),
-      passThroughOnException: vi.fn(),
-    } as unknown as ExecutionContext;
-    const send = vi.fn().mockRejectedValue(new Error('queue'));
-    const env = envWith(send);
-
-    const response = await handleFetch(postRequest(), env, ctx);
-    expect(response.status).toBe(503);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
-    const unregistered = logs
-      .records()
-      .filter(record => record.event === 'usage_ingest_enqueue_observation_unregistered');
-    expect(unregistered).toEqual([
-      {
+      });
+      const send = Promise.withResolvers<undefined>();
+      const queueSend = vi.fn().mockReturnValue(send.promise);
+      const handler = handleFetch(postRequest(), envWith(queueSend), ctx);
+      await flushMicrotasks();
+      expect(pending).toHaveLength(1);
+      expect(await state(handler)).toBe('pending');
+      expect(logs.records()).toContainEqual({
         level: 'warn',
         event: 'usage_ingest_enqueue_observation_unregistered',
         usage_id: usage.core.id,
-      },
-    ]);
-    expect(JSON.stringify(logs.records())).not.toContain('secret registration failure');
-  });
+      });
+
+      if (result === 'accept') send.resolve(undefined);
+      else send.reject(new Error('secret queue failure'));
+      await pending[0];
+      await expect(handler).resolves.toHaveProperty('status', result === 'accept' ? 202 : 503);
+
+      expect(queueSend).toHaveBeenCalledTimes(1);
+      const settlements = logs.records().filter(record => record.outcome !== undefined);
+      if (result === 'accept') {
+        expect(settlements).toMatchObject([
+          {
+            event: 'usage_ingest_enqueue',
+            outcome: 'accepted',
+            after_send_at_ms: expect.any(Number),
+          },
+        ]);
+      } else {
+        expect(settlements).toMatchObject([
+          { event: 'usage_ingest_enqueue_observed', outcome: 'unavailable' },
+          { event: 'usage_ingest_enqueue', outcome: 'unavailable' },
+        ]);
+      }
+      expect(JSON.stringify(logs.records())).not.toContain('secret');
+    }
+  );
 
   it('does not read the body, register observation or send for an unauthorized request', async () => {
     const send = vi.fn().mockResolvedValue(undefined);

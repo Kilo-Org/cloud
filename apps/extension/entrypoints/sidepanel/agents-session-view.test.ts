@@ -7,7 +7,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { StandalonePermission, StandaloneQuestion } from '@kilocode/cloud-agent-sdk';
-import type { StoredAuth } from '@/src/shared/auth';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { AgentsBlockingCards } from './agents-blocking-cards';
 import { AgentsComposer } from './agents-composer';
@@ -579,7 +578,7 @@ const mockUserWebConnection = {
   retryConnection: vi.fn(),
 };
 
-/* The view reads stored auth and the gateway catalog through react-query. */
+/* The view reads the account credential and the gateway catalog through react-query. */
 const withQueryClient = (node: ReactElement): ReactElement =>
   h(
     QueryClientProvider,
@@ -587,7 +586,6 @@ const withQueryClient = (node: ReactElement): ReactElement =>
     node
   );
 
-let storedAuth: StoredAuth | null = null;
 let storedModelOptions: KiloGatewayModelOption[] = [];
 
 let storedAtomValues: Record<string, unknown> = {};
@@ -601,9 +599,8 @@ function resolved<Value>(value?: Value): Promise<Value | undefined> {
 }
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
-vi.mock('@/src/shared/auth', () => ({
+vi.mock('@/src/shared/kilo-api-url', () => ({
   getKiloApiBaseUrl: () => mockGetKiloApiBaseUrl(),
-  loadStoredAuth: () => resolved(storedAuth),
 }));
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
@@ -625,6 +622,15 @@ vi.mock('./use-model-preferences', () => ({
     status: 'ready',
     toggleError: false,
     toggleFavorite: () => {},
+  }),
+}));
+
+// eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    apiBaseUrl: 'https://app.kilo.test',
+    identity: 'test-account',
+    tokenFor: () => Promise.resolve('test-token'),
   }),
 }));
 
@@ -682,7 +688,6 @@ describe('agents session view integration', () => {
       remoteModelOverride: null,
       cloudAgentModelOverride: null,
     };
-    storedAuth = null;
     storedModelOptions = [];
     /* eslint-disable unicorn/no-useless-undefined -- void-returning mock placValue */
     mockManager.switchSession.mockResolvedValue(undefined);
@@ -1636,7 +1641,6 @@ describe('agents session view integration', () => {
   async function renderWithPicker(sessionType: string, protocol: string) {
     // Jsdom has no scrollIntoView; the picker scrolls its selected row into view.
     Element.prototype.scrollIntoView = () => {};
-    storedAuth = { token: 'token-1', userEmail: undefined };
     storedModelOptions = [gatewayModel, { ...gatewayModel, id: 'c/d', name: 'C D' }];
     storedAtomValues['activeSessionType'] = sessionType;
     storedAtomValues['remoteModelState'] = {
@@ -1707,16 +1711,19 @@ describe('agents session view integration', () => {
     expect(mockManager.setCloudAgentModelOverride).not.toHaveBeenCalled();
   });
 
-  it('omits the picker for a remote session whose CLI owns the catalog', async () => {
+  it('waits for the catalog of a remote session whose CLI owns the picker', async () => {
     const { container } = await renderWithPicker('remote', 'v1');
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Send message');
     });
-    expect(container.querySelector('[aria-label="Model"]')).toBeNull();
+    const picker = container.querySelector('[aria-label="Model"]');
+    expect(picker).not.toBeNull();
+    expect(picker?.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Loading models...');
   });
 
-  it('omits the picker until stored auth resolves', async () => {
+  it('renders the picker without a stored legacy session', async () => {
     storedAtomValues['activeSessionType'] = 'cloud-agent';
     storedAtomValues['canSend'] = true;
     const { container } = await renderView();
@@ -1724,6 +1731,6 @@ describe('agents session view integration', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Send message');
     });
-    expect(container.querySelector('[aria-label="Model"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
   });
 });

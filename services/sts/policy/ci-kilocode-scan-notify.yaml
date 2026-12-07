@@ -18,5 +18,12 @@ identity:
     - schedule
     - workflow_dispatch
 secrets:
-  - KILOCODE_MAINTAINER_APP_KEY
   - KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      secret_scanning_alerts: read
+    maxPerHour: 4

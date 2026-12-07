@@ -7,7 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createR2ClientReader } from '@kilocode/web-shared/lib/r2/create-client-reader';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 const enkryptRequestLogSchema = z.object({
   guardrail: z.enum(['input', 'output']),
@@ -58,14 +58,17 @@ function requireEnvVariable(name: string): string {
 }
 
 async function apiRequestLogCredentials() {
-  const secretAccessKey = await readServerSecret('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY');
+  const [accessKeyId, secretAccessKey] = await readServerSecrets([
+    'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
+    'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
+  ]);
+  if (!accessKeyId) {
+    throw new Error('R2_API_REQUEST_LOG_ACCESS_KEY_ID environment variable is required');
+  }
   if (!secretAccessKey) {
     throw new Error('R2_API_REQUEST_LOG_SECRET_ACCESS_KEY environment variable is required');
   }
-  return {
-    accessKeyId: requireEnvVariable('R2_API_REQUEST_LOG_ACCESS_KEY_ID'),
-    secretAccessKey,
-  };
+  return { accessKeyId, secretAccessKey };
 }
 
 const getRequestLogClient = createR2ClientReader(apiRequestLogCredentials);

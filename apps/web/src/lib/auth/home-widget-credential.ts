@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
+
 import {
   device_refresh_tokens,
   device_sessions,
@@ -10,11 +11,13 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
+import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -35,7 +38,6 @@ const claimsSchema = z
   })
   .strict();
 type WidgetClaims = z.infer<typeof claimsSchema>;
-export type HomeWidgetPrincipal = { userId: string; organizationId: string | null };
 
 function unauthorized(): never {
   throw new TRPCError({
@@ -93,7 +95,6 @@ async function assertCurrentPrincipal(
   }
 }
 
-/** Only native device sessions receive this long-lived read credential; each read rechecks that session. */
 export async function issueHomeWidgetCredential(
   user: User,
   organizationId: string | null,
@@ -139,8 +140,14 @@ export async function issueHomeWidgetCredential(
 export async function authenticateHomeWidget(
   requestHeaders: Headers
 ): Promise<HomeWidgetPrincipal> {
-  const bearer = requestHeaders.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!bearer) unauthorized();
+  const authorization = requestHeaders.get('authorization');
+  const bearer = authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!authorization || !bearer) unauthorized();
+  if (kiloApiBearerFamily(bearer) === 'uts') {
+    const principal = await authenticateUtsHomeWidget(authorization, bearer);
+    if (principal !== null) return principal;
+    unauthorized();
+  }
   let claims: WidgetClaims;
   try {
     claims = claimsSchema.parse(
@@ -163,5 +170,11 @@ export async function authenticateHomeWidget(
     unauthorized();
   }
   await assertCurrentPrincipal(claims);
-  return { userId: claims.widgetUserId, organizationId: claims.organizationId };
+  return {
+    userId: claims.widgetUserId,
+    organizationId: claims.organizationId,
+    grantId: null,
+    grantRevision: null,
+    grantExpiresAt: null,
+  };
 }

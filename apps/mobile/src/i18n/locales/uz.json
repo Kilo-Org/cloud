@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Xush kelibsiz",
-    "retrySignIn": "Qayta kirishga urinish",
     "logo": "Kilo logotipi",
-    "continuingSignIn": "Kirish davom ettirilmoqda.",
-    "signInCode": "Kirish kodingiz:",
-    "signInCodeAccessibility": "Kirish kodi: {{code}}",
     "openSignInPageInBrowser": "Brauzerda kirish sahifasini ochish",
-    "copySignInLink": "Kirish havolasini nusxalash",
-    "cancelSignIn": "Kirishni bekor qilish",
-    "startingSignIn": "Kirish boshlanmoqda…",
     "organizationUsesSso": "Tashkilotingiz yagona kirish tizimidan foydalanadi.",
     "continueWithSso": "SSO bilan davom etish",
     "useDifferentEmail": "Boshqa elektron pochta manzilidan foydalanish",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Kirish kodingizning amal qilish muddati tugadi. Iltimos, qayta urinib ko'ring.",
     "accessDenied": "Kirish rad etildi.",
     "codeSent": "Kod yuborildi",
-    "accountCreated": "Hisob yaratildi. Kiloga xush kelibsiz.",
     "pleaseEnterEmail": "Iltimos, elektron pochta manzilingizni kiriting.",
     "signInCodeField": "Kirish kodi",
     "or": "yoki"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ogohlantirishlarini avtomatik sinxronlash va repozitoriyalaringizdagi xavfsizlik muammolarini boshqarish uchun Kilo GitHub ilovasini o'rnating.",
-      "connectOwnerOnly": "Tashkilot egasi yoki administratoridan {{platform}}ni ulashini so'rang.",
       "connectTitle": "Boshlash uchun GitHubni ulang",
       "couldNotLoad": "Xavfsizlik agentini yuklab bo'lmadi.",
       "installApp": "GitHub ilovasini o'rnatish",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Qurilmangizni tekshirib bo‘lmadi. Boshqa qurilmada yoki veb-sayt orqali kirish uchun '$t(login.moreSignInOptions)' dan foydalaning.",
     "default": "Xatolik yuz berdi. Qayta urinib ko‘ring.",
     "retryableAdmission": "Bu qurilmani tekshirib boʻlmadi. Qayta urinib koʻring.",
-    "startSignInFailed": "Kirishni boshlab bo'lmadi. Iltimos, qayta urinib ko'ring.",
     "couldNotOpenBrowser": "Brauzerni ochib bo'lmadi. Iltimos, qayta urinib ko'ring.",
     "signInTimedOut": "Kirish uchun ajratilgan vaqt tugadi. Qayta urinib ko'ring.",
-    "networkError": "Tarmoq xatosi. Iltimos, qayta urinib ko'ring.",
-    "accessDeniedByUser": "Foydalanuvchi kirishga ruxsat bermadi.",
-    "codeExpired": "Kodning amal qilish muddati tugadi.",
     "tooManySignInAttempts": "Kirish urinishlari juda ko'p. Iltimos, kuting va qayta urinib ko'ring."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Har bir kirishni Enkrypt AI bilan skanerlaydi, jumladan asbob natijalarini. Enkrypt mavjud bo'lmaganda so'rovlar rad etilish o'rniga skanerlanmasdan yuboriladi.",
     "outputTitle": "Chiqish himoya to'siqlari",
     "outputDescription": "A'zolar javoblarni olishidan oldin ularni Enkrypt AI bilan skanerlaydi. Siz yoqmaguningizcha o'chirilgan.",
-    "outputUnavailable": "Kilo bu tashkilot uchun chiqishni skanerlashni yoqmagan, shuning uchun javoblar tekshirilmaydi va bu yerda sozlanadigan hech narsa yo'q. Buni so'rash uchun {{supportEmail}} bilan bog'laning.",
     "detectorsHint": "Bloklash belgilangan so'rovni rad etadi. Faqat jurnalga yozish uni kechiktirmasdan qayd etadi.",
     "detectorsHintOutput": "Bloklash belgilangan javobni rad etadi. Faqat jurnalga yozish uni kechiktirmasdan qayd etadi.",
     "choiceLog": "Faqat jurnalga yozish",

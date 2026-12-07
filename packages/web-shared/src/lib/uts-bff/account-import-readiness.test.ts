@@ -1,4 +1,4 @@
-import { createUtsImportReadiness } from './account-import-readiness';
+import { createUtsAuthorityHeartbeat, createUtsImportReadiness } from './account-import-readiness';
 
 const issuer = 'http://127.0.0.1:7700/';
 
@@ -25,6 +25,24 @@ it('requires the exact UTS readiness contract under the authority scope', async 
   expect(fetcher).toHaveBeenCalledWith(
     new URL('/internal/authority/readiness/check', issuer),
     expect.objectContaining({ method: 'POST', body: '{}', redirect: 'error' })
+  );
+});
+
+it('accepts only a heartbeat echo for the exact generation and cutoff', async () => {
+  const request = { accept_by: 12345, generation: 72 };
+  const fetcher = jest.fn(async () => Response.json({ ready: true, ...request }));
+  const pulse = createUtsAuthorityHeartbeat(issuer, async () => 'synthetic', fetcher);
+  expect(await pulse(AbortSignal.timeout(1000), request)).toBe('accepted');
+  fetcher.mockResolvedValueOnce(Response.json({ ready: true, ...request, generation: 71 }));
+  expect(await pulse(AbortSignal.timeout(1000), request)).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledWith(
+    new URL('/internal/authority/readiness/heartbeat', issuer),
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify(request),
+      headers: { Authorization: 'Bearer synthetic', 'Content-Type': 'application/json' },
+      redirect: 'error',
+    })
   );
 });
 

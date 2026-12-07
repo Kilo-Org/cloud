@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { getBot, getBotState, restoreBotThread, type PlatformBot } from '@/lib/bot';
+import { getBot, restoreBotThread, type PlatformBot } from '@/lib/bot';
+import { getBotState } from '@/lib/bot/state';
 import { consumeLinkAccountContext, verifyLinkToken, linkKiloUser } from '@/lib/bot-identity';
 import type { PlatformIdentity } from '@/lib/bot-identity';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -27,12 +28,14 @@ jest.mock('next/server', () => {
     after: (fn: () => Promise<void> | void) => mockedAfter(fn),
   };
 });
-jest.mock('@/lib/bot', () => {
+jest.mock('@/lib/bot/state', () => {
   const state = { kind: 'state', connect: jest.fn(async () => undefined) };
+  return { getBotState: jest.fn(() => state) };
+});
+jest.mock('@/lib/bot', () => {
   const bot = { initialize: jest.fn(async () => undefined) };
   return {
     getBot: jest.fn(async () => bot),
-    getBotState: jest.fn(() => state),
     restoreBotThread: jest.fn((_bot, thread: SerializedThread) => ({
       ...thread,
       adapter: { name: thread.adapterName },
@@ -48,6 +51,7 @@ jest.mock('@/lib/bot-identity', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/bot/platform-helpers');
 jest.mock('@/lib/bot/platforms', () => ({ getBotPlatform: jest.fn() }));
+jest.mock('@/lib/bot-grants', () => ({ enrollBotGrant: jest.fn(async () => 'linked') }));
 jest.mock('@kilocode/worker-utils/account-access', () => ({
   ...jest.requireActual('@kilocode/worker-utils/account-access'),
   isOrganizationMember: jest.fn(async () => true),
@@ -91,6 +95,7 @@ function verifiedToken(identity: PlatformIdentity = slackIdentity) {
   return {
     contextKey: 'context-key',
     identity,
+    installation: { id: 'integration-1', organizationId: null },
     thread: {
       _type: 'chat:Thread' as const,
       adapterName: 'slack',
@@ -157,6 +162,7 @@ beforeEach(() => {
     authFailedResponse: null,
   } as never);
   mockedGetPlatformIntegration.mockResolvedValue({
+    id: 'integration-1',
     owned_by_user_id: 'kilo-user-id',
     owned_by_organization_id: null,
   } as never);

@@ -62,6 +62,7 @@ const GUARDRAIL_OPTIONS = (['input', 'output'] as const).map(guardrail => ({
 const COLUMNS = [
   { label: 'Time' },
   { label: 'User' },
+  { label: 'Model' },
   { label: 'Guardrail' },
   { label: 'Decision' },
   { label: 'Detectors fired' },
@@ -122,6 +123,11 @@ function EnkryptUsageTableRow({
           {userLabel(row.user)}
         </div>
       </TableCell>
+      <TableCell className="max-w-56">
+        <div className="truncate" title={row.requested_model ?? undefined}>
+          {row.requested_model ?? ABSENT_CELL}
+        </div>
+      </TableCell>
       <TableCell>{GUARDRAIL_LABELS[row.guardrail]}</TableCell>
       <TableCell>
         <ToneBadge tone={outcome.tone}>{outcome.label}</ToneBadge>
@@ -135,7 +141,7 @@ function EnkryptUsageTableRow({
         {formatMicrodollarsAsUsd(row.charged_microdollars)}
       </TableCell>
       <TableCell className="text-right whitespace-nowrap tabular-nums">
-        {formatDurationMs(row.added_latency_ms)}
+        {formatDurationMs(row.latency_ms)}
       </TableCell>
       <TableCell className="max-w-56">
         <div className="truncate font-mono text-xs" title={row.session_id ?? undefined}>

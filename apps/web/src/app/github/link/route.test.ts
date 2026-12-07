@@ -110,10 +110,20 @@ describe('GET /github/link', () => {
   });
 
   test('redirects authenticated users to GitHub OAuth with signed state', async () => {
-    const { GET } = await import('./route');
-    const response = await GET(makeRequest('/github/link?token=signed-token') as never);
+    const { GET, POST } = await import('./route');
+    const consent = await GET(makeRequest('/github/link?token=signed-token') as never);
+    expect(consent.status).toBe(200);
+    await expect(consent.text()).resolves.toContain('Link Kilo to GitHub');
+    expect(mockedGetGitHubAppCredentials).not.toHaveBeenCalled();
 
-    expect(response.status).toBe(307);
+    const response = await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
+      }) as never
+    );
+
+    expect(response.status).toBe(303);
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const redirectUrl = new URL(location ?? '');
@@ -147,8 +157,13 @@ describe('GET /github/link', () => {
       platform_installation_id: INSTALLATION_ID,
     } as never);
 
-    const { GET } = await import('./route');
-    await GET(makeRequest('/github/link?token=signed-token') as never);
+    const { POST } = await import('./route');
+    await POST(
+      new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
+      }) as never
+    );
 
     expect(mockedGetGitHubAppCredentials).toHaveBeenCalledWith('lite');
   });

@@ -6,9 +6,12 @@
 # @override
 WORKER_ENV=development
 
-# Keep the production-only internal receiver mode off in local development.
+# Use scoped STS auth for internal routes in local development.
 # @override
-INTERNAL_CREDENTIAL_ACCEPT=legacy-only
+INTERNAL_CREDENTIAL_ACCEPT=sts-only
+
+# @override
+GLANCEABLE_SNAPSHOT_SENDER_AUTH=sts
 
 # Opt-in local dev / E2E push sink mode. When set to "log", the
 # NotificationChannelDO records outgoing agent-push payloads (token

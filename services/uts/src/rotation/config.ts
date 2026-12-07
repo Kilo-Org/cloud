@@ -1,6 +1,8 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { Env, UtsConfig } from '../env';
 import { type ManagerConfig, managerConfig } from '../manager/config';
+import { rotationSecretBinding } from './secrets';
 
 /**
  * The identity-store login rotation (design 5.2). Each pool is one Hyperdrive config with two
@@ -54,6 +56,12 @@ export const HYPERDRIVE_CONFIG_IDS: Readonly<
     reader: 'uts-local-identity-store-replica',
   },
 };
+
+// The single import login is provisioned separately and is not switched by the rotation job.
+export const IMPORT_HYPERDRIVE_CONFIG_IDS = {
+  production: '2aae2941dad84879ba75a7a03057c718',
+  staging: '2b1c37643b6e46089d30464b5cd8c9b2',
+} as const;
 
 /**
  * The origin each pool's config must hold before the job sends it a password: the primary's direct
@@ -152,6 +160,7 @@ export type RotationSettings =
       status: 'on';
       timing: RotationTiming;
       manager: ManagerConfig;
+      credentials: BundleBinding;
       cloudflare: {
         baseUrl: string;
         accountId: string;
@@ -174,22 +183,28 @@ export function rotationSettings(env: Env, config: UtsConfig): RotationSettings 
   const manager = managerConfig(config);
   if (manager === null) missing.push('MANAGER_BASE_URL');
   const development = config.environment === 'development';
-  // The switch token's source, as `bundleBinding` picks it: `STS` wherever it is bound, else in
-  // development the local bundle, which holds no switch token while `UTS_LOCAL_SECRETS` is unset.
-  if (env.STS === undefined && (!development || env.UTS_LOCAL_SECRETS === undefined)) {
-    missing.push(development ? 'UTS_LOCAL_SECRETS' : 'STS');
+  const credentials = rotationSecretBinding(env, config.environment);
+  if (credentials === undefined) {
+    missing.push(development ? 'UTS_LOCAL_ROTATION_SECRETS' : 'STS_ROTATION');
   }
   const baseUrl = development ? config.loginRotation.cloudflareBaseUrl : CLOUDFLARE_API;
   if (baseUrl === null) missing.push('CLOUDFLARE_API_BASE_URL');
   const pins = ORIGIN_PINS[config.environment];
   if (pins === null) missing.push('ORIGIN_PINS');
-  if (manager === null || baseUrl === null || pins === null || missing.length > 0) {
+  if (
+    manager === null ||
+    credentials === undefined ||
+    baseUrl === null ||
+    pins === null ||
+    missing.length > 0
+  ) {
     return { status: 'misconfigured', missing };
   }
   return {
     status: 'on',
     timing: development ? developmentTiming(config.loginRotation.periodMs) : DEPLOYED_TIMING,
     manager,
+    credentials,
     cloudflare: {
       baseUrl,
       accountId: CLOUDFLARE_ACCOUNT_ID,

@@ -10,10 +10,11 @@ import {
   type MouseEvent,
 } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { ChatWakeup } from './ChatWakeup';
 import { toast } from 'sonner';
 import { ArrowDown, MessageSquare, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -21,6 +22,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { Skeleton } from '@/components/ui/skeleton';
 import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useCloudAgent, useManager } from './CloudAgentProvider';
 import { useWorktreeChatCreation, useWorktreeChatTabs } from './CloudSidebarLayout';
 import { MobileSidebarToggle } from './MobileSidebarToggle';
@@ -78,7 +80,10 @@ import { PreparationDrawer } from './PreparationDrawer';
 import { WorkspaceSnapshotRecovery } from './WorkspaceSnapshotRecovery';
 import { EnvironmentBuildRecovery } from './EnvironmentBuildRecovery';
 import { environmentBuildRecoveryOffered } from './environment-build-recovery';
-import { workspaceSnapshotRecoveryOffered } from './workspace-snapshot-recovery';
+import {
+  workspaceSnapshotRecoveryHint,
+  workspaceSnapshotRecoveryOffered,
+} from './workspace-snapshot-recovery';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
 import { QuestionContextProvider } from './QuestionContext';
@@ -120,6 +125,7 @@ import {
   openFileTab,
   selectWorkspaceTab,
   setFileTabMode,
+  setTerminalTabPty,
   terminalIdFromTabId,
   terminalTabId,
 } from './workspace-tabs';
@@ -189,18 +195,26 @@ function TerminalPaneSlot({
   terminalId,
   active,
   sessionId,
+  ptyId,
   organizationId,
   onStatusChange,
+  onPtyIdChange,
 }: {
   terminalId: string;
   active: boolean;
   sessionId: string | null | undefined;
+  ptyId: string | undefined;
   organizationId?: string;
   onStatusChange: (terminalId: string, status: TerminalStatusSummary) => void;
+  onPtyIdChange: (terminalId: string, ptyId: string | null) => void;
 }) {
   const handleStatusChange = useCallback(
     (status: TerminalStatusSummary) => onStatusChange(terminalId, status),
     [onStatusChange, terminalId]
+  );
+  const handlePtyIdChange = useCallback(
+    (nextPtyId: string | null) => onPtyIdChange(terminalId, nextPtyId),
+    [onPtyIdChange, terminalId]
   );
 
   return (
@@ -210,7 +224,9 @@ function TerminalPaneSlot({
           cloudAgentSessionId={sessionId}
           organizationId={organizationId}
           active={active}
+          restoredPtyId={ptyId}
           onStatusChange={handleStatusChange}
+          onPtyIdChange={handlePtyIdChange}
         />
       )}
     </div>
@@ -243,6 +259,10 @@ export default function CloudChatPage({
     discardLocalChat,
   } = useWorktreeChatTabs();
   const searchParams = useSearchParams();
+  const pathname = usePathname();
+  // A re-authentication returns to the same chat, including its workspace query.
+  const search = searchParams?.toString() ?? '';
+  const signInCallbackPath = search ? `${pathname}?${search}` : pathname;
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
@@ -638,8 +658,16 @@ export default function CloudChatPage({
     if (target?.isConnected) target.focus({ preventScroll: true });
   }, [changesViewOpen]);
 
-  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
-  const requestModelCatalog = useCallback(() => setModelCatalogRequested(true), []);
+  const selectedMode = modeControlValue(composerSettings?.mode);
+  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
+    agent => agent.slug === (selectedMode ?? 'code')
+  );
+  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
+  const agentVariantOverride = agentModelOverride
+    ? selectedRuntimeAgent?.variant?.trim() || undefined
+    : undefined;
+  const modelPickerLocked =
+    (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
 
   const sessionModels = useSessionModels({
     activeSessionType,
@@ -658,9 +686,25 @@ export default function CloudChatPage({
     sessionIdFromParams,
     knownModels,
     currentUserId,
-    loadGatewayCatalog: modelCatalogRequested,
+    pinnedGatewayModel: modelPickerLocked ? agentModelOverride : undefined,
   });
-  const { modelOptions, isLoadingModels } = sessionModels;
+  const {
+    modelOptions,
+    isLoadingModels,
+    gatewaySelectionAvailability,
+    refreshGatewayCatalog,
+    invalidateGatewayCatalog,
+  } = sessionModels;
+  const modelCheck = activeSessionType === 'cloud-agent' ? gatewaySelectionAvailability : undefined;
+  const modelBlocksSend = modelCheck !== undefined && modelCheck !== 'available';
+  const modelError =
+    modelCheck === 'unavailable'
+      ? modelPickerLocked
+        ? 'This agent’s model is no longer available. Select a different agent.'
+        : 'This model is no longer available. Select a different model.'
+      : modelCheck === 'catalog-error'
+        ? 'The model list did not load. Retry to check the selected model.'
+        : null;
 
   useEffect(() => {
     if (sessionModels.source !== 'remote-legacy-gateway' || isLoadingModels) return;
@@ -765,6 +809,7 @@ export default function CloudChatPage({
 
   const handleSendMessage = useCallback(
     async (prompt: string, attachments?: CloudAgentAttachments, onOptimisticSend?: () => void) => {
+      if (modelBlocksSend) return false;
       // Sending takes the position over only once the send is accepted: end a
       // resume that is still looking for its anchor, or its effect re-pauses
       // follow and cancels this scroll when the message lands. A rejected send
@@ -785,6 +830,7 @@ export default function CloudChatPage({
         },
         attachments: supportsAttachments ? attachments : undefined,
         onOptimisticSend,
+        onModelUnavailable: invalidateGatewayCatalog,
       });
       // Pins the tail when the list already follows. While a resume has the
       // follow off this is a no-op, so a refused send never moves the reader
@@ -805,6 +851,8 @@ export default function CloudChatPage({
     },
     [
       manager,
+      invalidateGatewayCatalog,
+      modelBlocksSend,
       scheduleScrollToBottom,
       sessionConfig,
       sessionModels.selectedValue,
@@ -840,6 +888,7 @@ export default function CloudChatPage({
 
   const handleSendSlashCommand = useCallback(
     async (command: string, args: string, attachments?: CloudAgentAttachments) => {
+      if (modelBlocksSend) return false;
       // A command send takes the position over exactly as a message send does,
       // and only once it is accepted: end a resume still looking for its anchor,
       // or the effect re-pauses follow and cancels the scroll for this
@@ -859,6 +908,7 @@ export default function CloudChatPage({
           ...(selection.variant ? { variant: selection.variant } : {}),
         },
         attachments: supportsAttachments ? attachments : undefined,
+        onModelUnavailable: invalidateGatewayCatalog,
       });
       // Pins the tail when the list already follows; a no-op under a resume.
       scheduleScrollToBottom();
@@ -874,6 +924,8 @@ export default function CloudChatPage({
     },
     [
       manager,
+      invalidateGatewayCatalog,
+      modelBlocksSend,
       scheduleScrollToBottom,
       sessionConfig,
       sessionModels.selectedValue,
@@ -1169,6 +1221,13 @@ export default function CloudChatPage({
     []
   );
 
+  const handleTerminalPtyIdChange = useCallback(
+    (terminalId: string, ptyId: string | null) => {
+      setWorkspaceTabs(state => setTerminalTabPty(state, terminalId, ptyId));
+    },
+    [setWorkspaceTabs]
+  );
+
   const terminalPaneMap = workspaceTabs.terminals.map(tab => {
     const active = terminalTabId(tab.id) === workspaceTabs.activeTabId;
     return (
@@ -1177,8 +1236,10 @@ export default function CloudChatPage({
         terminalId={tab.id}
         active={active}
         sessionId={tab.cloudAgentSessionId}
+        ptyId={tab.ptyId}
         organizationId={organizationId}
         onStatusChange={handleTerminalStatusChange}
+        onPtyIdChange={handleTerminalPtyIdChange}
       />
     );
   });
@@ -1342,15 +1403,6 @@ export default function CloudChatPage({
   // reflect + lock that value. The agent's `variant` is only meaningful when
   // it also pins a model (variants are model-specific, validated at write
   // time in AgentConfigSchema), so we surface it alongside the locked model.
-  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
-    a => a.slug === composerSettings?.mode
-  );
-  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
-  const agentVariantOverride = agentModelOverride
-    ? selectedRuntimeAgent?.variant?.trim() || undefined
-    : undefined;
-  const modelPickerLocked =
-    (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
   const displayModel = modelPickerLocked ? agentModelOverride : sessionModels.selectedValue;
   const lockTooltip = modelPickerLocked
     ? `Locked by agent "${selectedRuntimeAgent?.name}"`
@@ -1520,11 +1572,14 @@ export default function CloudChatPage({
       : null;
 
   const sessionErrorMessage =
-    transcriptPhase !== 'opening' && !billingFailure && statusIndicator?.type === 'error'
+    transcriptPhase !== 'opening' &&
+    !billingFailure &&
+    statusIndicator?.type === 'error' &&
+    !(modelError && statusIndicator.code === 'selected-model-unavailable')
       ? readableSessionError(statusIndicator.message)
       : null;
   const failedMessageRetry =
-    sessionErrorMessage !== null && !isReadOnly && canSend
+    sessionErrorMessage !== null && !isReadOnly && canSend && !modelBlocksSend
       ? failedMessageRetryTarget(shownMessages, shownTranscript.pendingMessages)
       : null;
   const failedPreparationAttemptId =
@@ -1615,6 +1670,7 @@ export default function CloudChatPage({
       gitUrl={headerGitUrl}
       model={workspaceControlSession?.model ?? displayModel}
       modelDisplayName={workspaceControlSession ? undefined : modelDisplayName}
+      signInCallbackPath={signInCallbackPath}
       getSessionCostBreakdown={
         !workspaceControlSession && isCurrentSession && fetchedSessionData
           ? getCurrentSessionCostBreakdown
@@ -1967,6 +2023,16 @@ export default function CloudChatPage({
                           </div>
 
                           <div hidden={!chatTabActive} className={chatTabActive ? '' : 'hidden'}>
+                            {chatTabActive &&
+                              isCurrentSession &&
+                              selectedWorktreeId &&
+                              fetchedSessionData?.cloudAgentSessionId && (
+                                <ChatWakeup
+                                  sessionId={fetchedSessionData.cloudAgentSessionId}
+                                  organizationId={organizationId}
+                                  readOnly={isReadOnly}
+                                />
+                              )}
                             {transcriptPhase !== 'opening' && (
                               <div className="flex min-w-0 items-center gap-3 px-[max(1rem,calc(50%_-_27rem))] has-[button]:mb-1">
                                 <CurrentTaskList
@@ -2061,9 +2127,10 @@ export default function CloudChatPage({
                                       message={sessionErrorMessage}
                                       hint={
                                         workspaceSnapshotRecoveryState !== null
-                                          ? failedMessageRetry !== null
-                                            ? 'Retry usually fixes this. Start fresh discards the snapshot.'
-                                            : 'Send your message again to retry. Start fresh discards the snapshot.'
+                                          ? workspaceSnapshotRecoveryHint(
+                                              workspaceSnapshotRecoveryState,
+                                              failedMessageRetry !== null
+                                            )
                                           : environmentBuildRecoveryId !== null
                                             ? 'Send your message again once the environment snapshot is ready.'
                                             : undefined
@@ -2126,6 +2193,24 @@ export default function CloudChatPage({
                                     />
                                   </div>
                                 )}
+                                {modelError && !isReadOnly && transcriptPhase !== 'opening' && (
+                                  <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
+                                    <SessionErrorNotice
+                                      message={modelError}
+                                      actions={
+                                        modelCheck === 'catalog-error' ? (
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            onClick={() => void refreshGatewayCatalog()}
+                                          >
+                                            Retry
+                                          </Button>
+                                        ) : undefined
+                                      }
+                                    />
+                                  </div>
+                                )}
                                 <CloudComposer
                                   inputRef={composerInputRef}
                                   onSend={handleSendMessage}
@@ -2135,9 +2220,14 @@ export default function CloudChatPage({
                                   }
                                   onStop={handleStopExecution}
                                   canInterrupt={canInterrupt}
+                                  canRetryStop={
+                                    canInterrupt &&
+                                    statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
+                                  }
                                   conversationKey={sessionIdFromParams ?? 'new'}
                                   disabled={
                                     !canSend ||
+                                    modelBlocksSend ||
                                     isLoading ||
                                     transcriptPhase === 'opening' ||
                                     activeSessionType === null
@@ -2149,10 +2239,15 @@ export default function CloudChatPage({
                                         : 'Creating session…'
                                       : chatOpening
                                         ? 'Loading session…'
-                                        : undefined
+                                        : (modelError ??
+                                          (modelCheck === 'checking'
+                                            ? 'Checking model availability…'
+                                            : undefined))
                                   }
                                   textareaDisabled={composerTextareaDisabled}
-                                  toolbarDisabled={localComposer ? isReadOnly : undefined}
+                                  toolbarDisabled={
+                                    localComposer || modelBlocksSend ? isReadOnly : undefined
+                                  }
                                   isStreaming={
                                     (isStreaming || activity.type === 'retrying') &&
                                     !activeSuggestion
@@ -2160,11 +2255,10 @@ export default function CloudChatPage({
                                   isPreparing={cloudStatus?.type === 'preparing'}
                                   placeholder="Ask anything…"
                                   slashCommands={availableCommands}
-                                  mode={modeControlValue(composerSettings?.mode ?? null)}
+                                  mode={selectedMode}
                                   model={displayModel}
                                   modelOptions={modelOptions}
                                   isLoadingModels={isLoadingModels}
-                                  onModelPickerIntent={requestModelCatalog}
                                   onModeChange={handleModeChange}
                                   onModelChange={handleModelChange}
                                   variant={displayVariant}

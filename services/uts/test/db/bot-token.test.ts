@@ -4,13 +4,23 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  gatewayCiBotAccountId,
+  KILO_API_AUDIENCE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_WATCH_CATALOG_SCOPE,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+} from '@kilocode/uts-contracts';
+import { ensureInternalBotAccount } from '../../src/bot-token/ci-account';
+import {
   type BotTokenInput,
   type BotTokenStore,
   identityStoreBotTokens,
 } from '../../src/bot-token/store';
 import { IdentityStore } from '../../src/db/client';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase } from './harness';
 
 /**
  * The bot-token mint's statement (migration 0026, `uts.mint_bot_token`) through the Worker's own
@@ -36,8 +46,8 @@ const ORG = randomUUID();
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 
 /** A bot account, an active member of `ORG` in `role` unless `role` is null. */
-async function insertBot(role: string | null = 'member'): Promise<string> {
-  const id = `bot-internal-test-${randomBytes(6).toString('hex')}`;
+async function insertBot(role: string | null = 'member', accountId?: string): Promise<string> {
+  const id = accountId ?? `bot-internal-test-${randomBytes(6).toString('hex')}`;
   await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
     id,
     `${randomBytes(4).toString('hex')}-internal-bot@example.com`,
@@ -75,6 +85,50 @@ function input(accountId: string, overrides: Partial<BotTokenInput> = {}): BotTo
 }
 
 describe('uts.mint_bot_token', () => {
+  it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
+    const org = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+    const id = gatewayCiBotAccountId('ci-kilocode-docs-sync');
+    if (id === undefined) throw new Error('registered CI bot');
+    const ensure = () =>
+      ensureInternalBotAccount(
+        db.url('uts_app_a'),
+        { waitUntil: () => undefined },
+        'development',
+        'ci-kilocode-docs-sync'
+      );
+    expect(await ensure()).toMatchObject({ outcome: 'ensured' });
+    expect(await ensure()).toMatchObject({ outcome: 'ensured' });
+    const ciInput = input(id, {
+      orgId: org,
+      workload: 'ci-kilocode-docs-sync',
+      lifetimeSeconds: 600,
+    });
+    expect((await store.mint(ciInput)).outcome).toBe('issued');
+    // Another CI workload may not mint as this job's bot, and no other organization may pay.
+    expect((await store.mint({ ...ciInput, workload: 'ci-kilo-bench-eval' })).outcome).toBe(
+      'membership_denied'
+    );
+    expect((await store.mint({ ...ciInput, orgId: randomUUID() })).outcome).toBe(
+      'membership_denied'
+    );
+    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
+      'owner',
+      id,
+    ]);
+    expect(await ensure()).toBeNull();
+    expect((await store.mint(ciInput)).outcome).toBe('membership_denied');
+    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
+      'member',
+      id,
+    ]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
+      [id]
+    );
+    expect(await ensure()).toBeNull();
+    expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
+  });
+
   it('issues for an active owner or member and writes bot_token.issued with the workload as actor', async () => {
     for (const role of ['member', 'owner']) {
       const accountId = await insertBot(role);
@@ -100,6 +154,41 @@ describe('uts.mint_bot_token', () => {
         },
       });
     }
+  });
+
+  it.each([
+    ['auto-routing-benchmark', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+    ['auto-routing-benchmark', KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+    ['bouncer-watch', KILO_API_AUDIENCE, KILO_API_WATCH_CATALOG_SCOPE],
+  ])(
+    'mints the %s catalog scope only for owners and members',
+    async (workload, audience, scope) => {
+      for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
+        const accountId = await insertBot(role);
+        const result = await store.mint(
+          input(accountId, { workload, scope, lifetimeSeconds: 600 })
+        );
+        if (role === 'owner' || role === 'member') {
+          expect(result.outcome).toBe('issued');
+          const [row] = await auditRows(accountId);
+          expect(row.event.data.attributes).toMatchObject({
+            orgRole: role,
+            scopes: [scope],
+            audiences: [audience],
+          });
+        } else {
+          expect(result).toEqual({ outcome: 'membership_denied' });
+        }
+      }
+    }
+  );
+
+  it('issues for a per-organization product bot account as the webhook ingest creates it', async () => {
+    const accountId = await insertBot('member', `bot-webhook-${randomUUID()}`);
+    const result = await store.mint(input(accountId));
+    if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
+    const rows = await auditRows(accountId);
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
   });
 
   it('refuses a blocked or missing account and writes bot_token.denied', async () => {
@@ -175,29 +264,5 @@ describe('uts.mint_bot_token', () => {
       accountId,
     ]);
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
-  });
-
-  it('raises for a bad lifetime, scope, account id or workload and a missing input, and writes nothing', async () => {
-    const accountId = await insertBot();
-    const statement = 'SELECT * FROM uts.mint_bot_token($1, $2, $3, $4, $5, $6)';
-    const call = (overrides: Record<number, unknown>) => async () => {
-      const values: unknown[] = [
-        'development',
-        'bouncer-watch',
-        accountId,
-        ORG,
-        'kilo-gateway:inference',
-        3600,
-      ];
-      for (const [index, value] of Object.entries(overrides)) values[Number(index)] = value;
-      return await owner.query(statement, values);
-    };
-    expect(await sqlStateOf(call({ 5: 3601 }))).toBe('22023');
-    expect(await sqlStateOf(call({ 5: 59 }))).toBe('22023');
-    expect(await sqlStateOf(call({ 4: 'Not A Scope' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 1: 'Bouncer Watch' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 2: 'oauth/test-human' }))).toBe('22023');
-    expect(await sqlStateOf(call({ 3: null }))).toBe('22004');
-    expect(await auditRows(accountId)).toEqual([]);
   });
 });

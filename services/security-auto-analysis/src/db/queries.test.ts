@@ -19,6 +19,7 @@ describe('reconcileStaleAnalysisQueueRows', () => {
     const execute = vi
       .fn()
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 'pending-row' }] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 'running-row' }, { id: 'running-row-2' }] });
@@ -27,12 +28,13 @@ describe('reconcileStaleAnalysisQueueRows', () => {
       requeuedPendingCount: 1,
       failedRunningCount: 2,
     });
-    expect(execute).toHaveBeenCalledTimes(4);
+    expect(execute).toHaveBeenCalledTimes(5);
   });
 
   it('leaves fresh rows untouched when reconciliation queries return no stale rows', async () => {
     const execute = vi
       .fn()
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })

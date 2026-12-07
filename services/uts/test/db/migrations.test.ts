@@ -1,15 +1,17 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  DRIZZLE_DIR,
+  MIGRATIONS_DIR,
   MigrationStateError,
   type Migration,
   applyMigrations,
   loadMigrations,
 } from '../../scripts/migrator';
 import { IDENTITY_STORE_TABLES } from '../../src/db/rows';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 describe('identity-store migrations', () => {
   let db: TestDatabase;
@@ -111,6 +113,113 @@ describe('identity-store migrations', () => {
       await writeFile(path.join(dir, 'roles.sql'), 'SELECT 1');
       await expect(loadMigrations(dir)).rejects.toThrow(/does not match/);
     } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  it('rejects two files with the same migration number', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'uts-migrations-'));
+    try {
+      await writeFile(path.join(dir, '0045_first.sql'), 'SELECT 1');
+      await writeFile(path.join(dir, '0045_second.sql'), 'SELECT 2');
+      await expect(loadMigrations(dir)).rejects.toThrow(/More than one migration uses number 0045/);
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+});
+
+describe('one ledger across the Drizzle baseline', () => {
+  it('upgrades populated legacy data, applies a journal entry, and rolls back only the failing file', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'uts-drizzle-rehearsal-'));
+    const db = await TestDatabase.create('empty');
+    try {
+      await mkdir(path.join(dir, 'meta'));
+      for (const file of ['0000_baseline.sql', 'meta/0000_snapshot.json']) {
+        await copyFile(path.join(DRIZZLE_DIR, file), path.join(dir, file));
+      }
+      const entries = ['0000_baseline', '0001_fixture', '0002_failure'].map((tag, idx) => ({
+        tag,
+        idx,
+        when: idx + 1,
+        version: '7',
+        breakpoints: true,
+      }));
+      await writeFile(
+        path.join(dir, 'meta', '_journal.json'),
+        JSON.stringify({
+          version: '7',
+          dialect: 'postgresql',
+          entries,
+        })
+      );
+      await writeFile(
+        path.join(dir, '0001_fixture.sql'),
+        `
+        CREATE TABLE uts.drizzle_rehearsal (id integer PRIMARY KEY);--> statement-breakpoint
+        GRANT SELECT ON uts.drizzle_rehearsal TO uts_app;
+      `
+      );
+      const failing = path.join(dir, '0002_failure.sql');
+      await writeFile(
+        failing,
+        `
+        ALTER TABLE uts.drizzle_rehearsal ADD COLUMN partial integer;
+        --> statement-breakpoint
+        SELECT 1 / 0;
+      `
+      );
+      const manifest = await loadMigrations(MIGRATIONS_DIR, dir);
+      const baseline = manifest.findIndex(({ name }) => name.endsWith('_drizzle_baseline.sql'));
+      expect(baseline).toBeGreaterThan(0);
+      const legacy = manifest.slice(0, baseline);
+      const admin = await db.connect();
+      await applyMigrations(admin, legacy);
+      const owner = await db.connectAsOwner();
+      const account = await insertAccount(owner);
+      await expect(applyMigrations(admin, manifest)).rejects.toThrow('division by zero');
+      const { rows } = await admin.query(`
+        SELECT name FROM uts_migrations.applied WHERE name LIKE 'drizzle/%' ORDER BY name
+      `);
+      expect(rows).toEqual([{ name: 'drizzle/0001_fixture.sql' }]);
+      await expect(applyMigrations(admin, manifest.slice(0, baseline + 1))).rejects.toThrow(
+        'Applied migration drizzle/0001_fixture.sql has no file'
+      );
+      await writeFile(
+        failing,
+        `
+        ALTER TABLE uts.drizzle_rehearsal ADD COLUMN partial integer;
+        --> statement-breakpoint
+        /* outer /* nested */ comment */ ; COMMIT;
+      `
+      );
+      await expect(
+        applyMigrations(admin, await loadMigrations(MIGRATIONS_DIR, dir))
+      ).rejects.toThrow('Drizzle migrations may not control transactions');
+      const app = await db.connect('uts_app_a');
+      expect(
+        (await app.query('SELECT id FROM uts.accounts WHERE id = $1', [account])).rows
+      ).toEqual([{ id: account }]);
+      expect((await app.query('SELECT id FROM uts.drizzle_rehearsal')).rows).toEqual([]);
+      expect(await sqlStateOf(() => app.query('SELECT partial FROM uts.drizzle_rehearsal'))).toBe(
+        '42703'
+      );
+      expect(
+        await sqlStateOf(() => app.query('INSERT INTO uts.drizzle_rehearsal VALUES (1)'))
+      ).toBe('42501');
+      expect(
+        (
+          await owner.query(`
+        SELECT relowner::regrole::text AS owner FROM pg_class WHERE oid = 'uts.drizzle_rehearsal'::regclass
+      `)
+        ).rows
+      ).toEqual([{ owner: 'uts_owner' }]);
+      await writeFile(path.join(dir, '0000_baseline.sql'), 'SELECT 1;');
+      await expect(loadMigrations(MIGRATIONS_DIR, dir)).rejects.toThrow(
+        'The Drizzle baseline artifact does not match its marker'
+      );
+    } finally {
+      await db.drop();
       await rm(dir, { recursive: true });
     }
   });

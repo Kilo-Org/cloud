@@ -201,7 +201,7 @@ describe('generateOpenRouterUpstreamSafetyIdentifier', () => {
     expect(generateOpenRouterUpstreamSafetyIdentifier(userId)).toBeNull();
     expect(consoleError).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
-      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please run vercel env pull'
+      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please set it in .env.local'
     );
   });
 });

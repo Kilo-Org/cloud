@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "ښه راغلاست",
-    "retrySignIn": "د ننوتلو بیا هڅه وکړئ",
     "logo": "د Kilo نښه",
-    "continuingSignIn": "ستاسو د ننوتلو بهیر دوام لري.",
-    "signInCode": "ستاسو د ننوتلو کوډ:",
-    "signInCodeAccessibility": "د ننوتلو کوډ: {{code}}",
     "openSignInPageInBrowser": "د ننوتلو پاڼه په براوزر کې پرانیزئ",
-    "copySignInLink": "د ننوتلو لینک کاپي کړئ",
-    "cancelSignIn": "ننوتل لغوه کړئ",
-    "startingSignIn": "ننوتل پیلېږي…",
     "organizationUsesSso": "ستاسو سازمان د یو ځل ننوتلو سیستم کاروي.",
     "continueWithSso": "د SSO له لارې دوام ورکړئ",
     "useDifferentEmail": "بل برېښنالیک وکاروئ",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "ستاسو د ننوتلو د کوډ موده پای ته رسېدلې ده. مهرباني وکړئ بیا هڅه وکړئ.",
     "accessDenied": "لاسرسی رد شو.",
     "codeSent": "کوډ ولېږل شو",
-    "accountCreated": "حساب جوړ شو. Kilo ته ښه راغلاست.",
     "pleaseEnterEmail": "مهرباني وکړئ د خپل برېښنالیک پته ولیکئ.",
     "signInCodeField": "د ننوتلو کوډ",
     "or": "یا"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "د Kilo د GitHub اپ نصب کړئ، څو د Dependabot خبرتیاوې په اتوماتیک ډول همغږي او په خپلو ټولو زېرمتونونو کې امنیتي موندنې مدیریت کړئ.",
-      "connectOwnerOnly": "له یو د سازمان مالک یا مدیر څخه وغواړئ چې {{platform}} ونښلوي.",
       "connectTitle": "د پیل لپاره GitHub ونښلوئ",
       "couldNotLoad": "امنیتي اجنټ بار نه شو.",
       "installApp": "د GitHub اپ نصب کړئ",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "ستاسو وسیله نه شي تاییدېدای. په بله وسیله یا د وېب له لارې د ننوتلو لپاره '$t(login.moreSignInOptions)' وکاروئ.",
     "default": "تېروتنه وشوه. مهرباني وکړئ بیا هڅه وکړئ.",
     "retryableAdmission": "دا وسیله تایید نشوه. بیا هڅه وکړئ.",
-    "startSignInFailed": "د ننوتلو پیل ناکام شو. مهرباني وکړئ بیا هڅه وکړئ.",
     "couldNotOpenBrowser": "براوزر پرانیستل نه شو. مهرباني وکړئ بیا هڅه وکړئ.",
     "signInTimedOut": "د ننوتلو مهلت پای ته ورسېد. مهرباني وکړئ بیا هڅه وکړئ.",
-    "networkError": "په شبکه کې تېروتنه وشوه. مهرباني وکړئ بیا هڅه وکړئ.",
-    "accessDeniedByUser": "کارن لاسرسی رد کړ.",
-    "codeExpired": "د کوډ اعتبار پای ته رسېدلی دی.",
     "tooManySignInAttempts": "د ننوتلو ډېرې هڅې وشوې. مهرباني وکړئ انتظار وکړئ او بیا هڅه وکړئ."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "هر ننوتل د Enkrypt AI سره څېړي، چې د وسیلې پایلې هم شاملې دي. کله چې Enkrypt شته نه وي، غوښتنې د ردولو پر ځای بې له څېړنې لیږل کېږي.",
     "outputTitle": "د وتلو ساتونکي",
     "outputDescription": "د Enkrypt AI سره ځوابونه څېړي مخکې لدې چې غړي یې ترلاسه کړي. بند دي تر څو چې تاسو یې فعال نه کړئ.",
-    "outputUnavailable": "Kilo دې سازمان لپاره د وتلو سکننګ نه دی فعال کړی، نو ځوابونه نه څېړل کیږي او دلته د تنظیمولو څه نشته. د دې غوښتنې لپاره له {{supportEmail}} سره اړیکه ونیسئ.",
     "detectorsHint": "بندول یوه نښه شوې غوښتنه ردوي. یوازې ثبت یې کوي پرته له دې چې غوښتنه وځنډوي.",
     "detectorsHintOutput": "بندول یو نښه شوی ځواب ناکاموي. یوازې ثبت یې کوي پرته له دې چې ځواب وځنډوي.",
     "choiceLog": "یوازې ثبت",

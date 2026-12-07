@@ -27,14 +27,16 @@ import {
   github_app_installations,
   github_connection_attempts,
   github_installation_webhook_receipts,
+  github_review_repository_assignments,
   kilocode_users,
   operation_ledgers,
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { assertGitHubAutomationCanBeEnabled } from '../github/sharing-compatibility';
+import { disconnectLeavingFamilyReviewLinks } from '../github/review-family-cleanup';
 import {
   createCodeReview,
   createCodeReviewAttempt,
@@ -62,7 +64,7 @@ import {
   type GitHubInstallationBackfillResult,
 } from './github-installations-backfill';
 import { assertGitHubInstallationRuntimeAuthorized } from '../github/runtime-authorization';
-import { upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
+import { setAgentEnabledForOwner, upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import { getPlatformIntegration } from '../../bot/platform-helpers';
 import {
   findIntegrationByInstallationId,
@@ -1086,6 +1088,116 @@ describe('GitHub installation persistence', () => {
       .where(eq(platform_integrations.platform_installation_id, '123456'));
     expect(associations).toHaveLength(1);
     expect(associations[0]?.id).toBe(first.ok ? first.integrationId : undefined);
+  });
+
+  test('admits an organization in the workflow holder family without the allowlist', async () => {
+    const parent = await createTestOrganization('Family GitHub parent', ownerId, 0);
+    const holder = await createTestOrganization('Family GitHub holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Family GitHub sibling', otherOwnerId, 0);
+    const outsider = await createTestOrganization('Family GitHub outsider', otherOwnerId, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, sibling.id]));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data())
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: sibling.id },
+        { ...data(), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: outsider.id },
+        { ...data(), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toEqual({ ok: false, reason: 'shared_installation_disabled' });
+  });
+
+  test('allows a delegated sub-organization to enable its Code Review config only', async () => {
+    const parent = await createTestOrganization('Delegated config parent', ownerId, 0);
+    const holder = await createTestOrganization('Delegated config holder', otherOwnerId, 0);
+    const child = await createTestOrganization('Delegated config child', otherOwnerId, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, child.id]));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data())
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: child.id },
+        { ...data(), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    const workflow = await findIntegrationByInstallationId('github', '123456', 'standard');
+    if (!workflow?.github_installation_id) throw new Error('Expected a workflow installation');
+    await db.insert(github_review_repository_assignments).values({
+      github_installation_id: workflow.github_installation_id,
+      repository_id: 1,
+      organization_id: child.id,
+      created_by: ownerId,
+    });
+
+    await expect(
+      upsertAgentConfig({
+        organizationId: child.id,
+        agentType: 'code_review',
+        platform: 'github',
+        config: {},
+        isEnabled: true,
+        createdBy: ownerId,
+      })
+    ).resolves.toBeDefined();
+    await expect(
+      setAgentEnabledForOwner({ type: 'org', id: child.id }, 'code_review', 'github', true)
+    ).resolves.toBeDefined();
+    await expect(
+      assertGitHubAutomationCanBeEnabled({ type: 'org', id: child.id }, undefined, 'security_agent')
+    ).rejects.toThrow('Agent access connections support Slack and Cloud Agent only');
+  });
+
+  test('disconnects family-admitted links when the organization leaves the family', async () => {
+    const parent = await createTestOrganization('Leaving family parent', ownerId, 0);
+    const holder = await createTestOrganization('Leaving family holder', otherOwnerId, 0);
+    const child = await createTestOrganization('Leaving family child', otherOwnerId, 0);
+    const approvedChild = await createTestOrganization('Leaving family approved', ownerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = approvedChild.id;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, child.id, approvedChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data());
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: child.id },
+      { ...data(), kiloUserId: otherOwnerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: approvedChild.id },
+      { ...data(), kiloUserId: ownerId }
+    );
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: child.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [childLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, child.id));
+    expect(childLink?.disconnectedAt).not.toBeNull();
+    const [approvedLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, approvedChild.id));
+    expect(approvedLink?.disconnectedAt).toBeNull();
   });
 
   test('admits a secondary without changing an incumbent automation workflow', async () => {

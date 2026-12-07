@@ -32,6 +32,8 @@ import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 jest.mock('next/server', () => {
@@ -92,6 +94,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
     countAndStoreTranscriptionUsage: jest.fn(),
   };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: jest.fn(),
+}));
 
 const mockedCaptureException = jest.mocked(captureException);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -174,7 +179,10 @@ function setOrganizationMemberAuth(eligibleProviderRoutes: ReadonlySet<string>) 
 function storeKeys(...keys: Pick<ByokKeyState, 'providerId' | 'isEnabled'>[]) {
   mockedGetStoredByokKeys.mockResolvedValue({
     keys: keys.map(key => ({ ...key, serveCatalogModels: false })),
-    decrypt: async providerId => ({ providerId, decryptedAPIKey: `sk-${providerId}` }),
+    decrypt: async providerId => ({
+      kind: 'decrypted',
+      credential: { providerId, decryptedAPIKey: `sk-${providerId}` },
+    }),
   });
 }
 
@@ -204,8 +212,9 @@ async function transcribe() {
 describe('POST /api/gateway/v1/audio/transcriptions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     globalThis.fetch = mockedFetch;
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     storeKeys();
@@ -246,7 +255,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
   it('limits signed-in callers of a free model per account before proxying', async () => {
     setUserAuth();
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -480,7 +489,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
     it('is not used for a free model', async () => {
       setUserAuth();
-      mockedIsFreeModel.mockReturnValue(true);
+      mockedIsFreeModel.mockResolvedValue(true);
       storeKeys({ providerId: 'openrouter', isEnabled: true });
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
@@ -537,6 +546,21 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     } finally {
       await deleteCustomLlmForTest('acme/transcribe-custom-model');
     }
+  });
+
+  it('fails with a retryable 503 instead of using Kilo’s account when the OpenRouter key cannot be decrypted', async () => {
+    setUserAuth();
+    mockedGetStoredByokKeys.mockResolvedValue({
+      keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+      decrypt: async () => ({ kind: 'unreadable' }),
+    });
+
+    const response = await transcribe();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(await response.json()).toMatchObject({ error_type: 'temporarily_unavailable' });
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 
   it('proxies transcription requests to OpenRouter', async () => {
@@ -623,7 +647,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
   it('reports no cost for a free model', async () => {
     setUserAuth();
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     mockedFetch.mockResolvedValue(
       makeUpstreamResponse({
         text: 'hello world',
@@ -1018,7 +1042,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -1041,7 +1065,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
     const response = await handleAudioTranscriptionsRequest(
@@ -1062,7 +1086,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(true);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');

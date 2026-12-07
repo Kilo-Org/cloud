@@ -1,5 +1,9 @@
 import type { UtsEnvironment, UtsFirstPartyClient } from '@kilocode/uts-contracts';
-import { KILO_EXTENSION_CLIENT_ID, isKiloExtensionReleaseRedirect } from '@kilocode/uts-contracts';
+import {
+  KILO_EXTENSION_CLIENT_ID,
+  isKiloExtensionReleaseRedirect,
+  isKiloWebLoopbackRedirect,
+} from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
@@ -53,6 +57,17 @@ export const FIRST_PARTY_CLIENTS: ReadonlyMap<string, FirstPartyClient> = new Ma
     {
       clientId: 'kilo-cli',
       name: 'Kilo CLI',
+      clientClass: 'desktop',
+      redirect: { kind: 'loopback', path: '/callback' },
+      deviceGrant: true,
+      attestation: 'none',
+    },
+  ],
+  [
+    'kilo-pi',
+    {
+      clientId: 'kilo-pi',
+      name: 'Kilo Pi',
       clientClass: 'desktop',
       redirect: { kind: 'loopback', path: '/callback' },
       deviceGrant: true,
@@ -168,7 +183,7 @@ function isLoopbackRedirect(path: string, redirectUri: string): boolean {
 export function isRegisteredRedirect(
   client: FirstPartyClient,
   redirectUri: string,
-  config?: Pick<UtsConfig, 'environment' | 'extensionRedirectUris' | 'extensionReleaseClient'>
+  config?: Pick<UtsConfig, 'environment' | 'extensionRedirectUris'>
 ): boolean {
   switch (client.redirect.kind) {
     case 'loopback':
@@ -177,27 +192,30 @@ export function isRegisteredRedirect(
       return matchesPrivateUseRedirect(client.redirect.uri, redirectUri);
     case 'https':
       if (client.clientId !== KILO_EXTENSION_CLIENT_ID || config === undefined) return false;
-      // A development run proves the local opt-in build's own identity; the released builds are
-      // registered only where that environment pins them, behind the default-off switch.
+      // A development run proves the local opt-in build's own identity; production registers the
+      // two released builds' pinned callbacks (design 5.5). Staging has no extension identity.
       if (config.environment === 'development') {
         return (
           config.extensionRedirectUris?.includes(redirectUri) === true &&
           !isKiloExtensionReleaseRedirect(redirectUri)
         );
       }
-      return (
-        config.environment === 'production' &&
-        config.extensionReleaseClient === true &&
-        isKiloExtensionReleaseRedirect(redirectUri)
-      );
+      return config.environment === 'production' && isKiloExtensionReleaseRedirect(redirectUri);
   }
 }
 
-/** True when `redirectUri` is one of the exact URIs the web client registered for `environment`. */
+/**
+ * True when `redirectUri` is one of the exact URIs the web client registered for `environment`.
+ * In development the Web app may move with a port offset (`APP_URL_OVERRIDE`, `PORT`), so its
+ * exact callback path is accepted on any HTTP `localhost` or `127.0.0.1` origin. Every deployed
+ * environment keeps the registered URI, and the app itself still requires the exact origin it
+ * derived.
+ */
 export function isRegisteredWebRedirect(
   client: Extract<UtsFirstPartyClient, { kind: 'confidential_web' }>,
   environment: UtsEnvironment,
   redirectUri: string
 ): boolean {
-  return client.redirectUris[environment].includes(redirectUri);
+  if (client.redirectUris[environment].includes(redirectUri)) return true;
+  return environment === 'development' && isKiloWebLoopbackRedirect(redirectUri);
 }

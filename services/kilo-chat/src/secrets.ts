@@ -1,176 +1,93 @@
-import { timingSafeEqual } from '@kilocode/encryption';
 import {
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 /**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` and
- * `INTERNAL_API_SECRET` resolve from `/shared`; the R2 media credentials keep their binding names
- * and resolve from `/workloads/kilo-chat`. services/sts/policy/kilo-chat.yaml grants them all.
+ * Every secret this Worker reads over STS, by its STS bundle name (design 4.7: canonical names,
+ * no environment suffix) mapped to the binding the raw local profile reads. `NEXTAUTH_SECRET`
+ * resolves from `/shared`; the R2 media credentials resolve from `/workloads/kilo-chat`.
+ * services/sts/policy/kilo-chat.yaml grants them all.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   GATEWAY_TOKEN_SECRET: 'GATEWAY_TOKEN_SECRET',
   R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
   R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
 } as const;
 
 export type KiloChatSecretName = keyof typeof BINDINGS;
 
-type BindingName = (typeof BINDINGS)[KiloChatSecretName];
+type LocalSecretBinding = string | { get(): Promise<string> };
 
-/** A Secrets Store binding, or the plain Worker secret, which arrives as its own string. */
-type LegacySecretValue = string | { get(): Promise<string> };
-
-/**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the deployment
- * holds today, `sts` reads the bundle over the `STS` service binding. An absent value means
- * `secrets-store`, so merging this path changes nothing until secrets-cutover flips the variable.
- * The `sts` source never falls back to the legacy binding: a failed bundle read fails the read.
- */
-export type KiloChatSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
-  SECRETS_SOURCE?: string;
+export type KiloChatSecretsEnv = Partial<Record<KiloChatSecretName, LocalSecretBinding>> & {
+  /** The pre-STS shared secret of the legacy internal profile; no STS bundle grants it. */
+  INTERNAL_API_SECRET?: LocalSecretBinding;
+  KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
   STS?: BundleBinding;
 };
 
-export type SecretsSource = 'secrets-store' | 'sts';
-
-/** Fails closed: an unrecognised value refuses every read instead of guessing a source. */
-export function secretsSource(env: Pick<KiloChatSecretsEnv, 'SECRETS_SOURCE'>): SecretsSource {
-  const source = env.SECRETS_SOURCE ?? 'secrets-store';
-  if (source !== 'secrets-store' && source !== 'sts') {
-    throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
-  }
-  return source;
-}
-
-/** One client per binding keeps one bundle per isolate across requests. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
-
 /**
- * Reads one secret from the selected source and returns it as stored, empty included, so every
- * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
- * Worker request or Durable Object): a bundle revalidation it starts runs under that invocation's
- * `waitUntil`.
+ * The raw local profile uses its existing bindings. Every other profile reads STS and never
+ * falls back. `ctx` belongs to the invocation doing the read: revalidation uses its `waitUntil`.
  */
 export async function readKiloChatSecret(
   env: KiloChatSecretsEnv,
   name: KiloChatSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  return secretsSource(env) === 'sts'
-    ? readBundleSecret(env.STS, name, ctx)
-    : readLegacySecret(env, name);
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true') {
+    const binding = BINDINGS[name];
+    const value = env[binding];
+    if (value === undefined) throw new Error(`${binding} is not configured`);
+    return typeof value === 'string' ? value : value.get();
+  }
+
+  const binding = env.STS;
+  return workerSecretsFor(binding).get(name, ctx);
 }
 
-function readBundleSecret(
-  binding: BundleBinding | undefined,
-  name: KiloChatSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  if (binding === undefined) {
-    throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
-  }
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client.get(name, ctx);
-}
-
-async function readLegacySecret(
+/**
+ * Reads several secrets from one bundle version. Rotation must not pair one version's key ID with
+ * another's signing secret, so callers that use the values together read them in one call.
+ */
+export async function readKiloChatSecrets<T extends KiloChatSecretName>(
   env: KiloChatSecretsEnv,
-  name: KiloChatSecretName
-): Promise<string> {
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
+  names: readonly T[],
+  ctx?: SecretsExecutionContext
+): Promise<Partial<Record<T, string>>> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true') {
+    const values: Partial<Record<T, string>> = {};
+    for (const name of names) {
+      const binding = BINDINGS[name];
+      const value = env[binding];
+      if (value === undefined) throw new Error(`${binding} is not configured`);
+      values[name] = typeof value === 'string' ? value : await value.get();
+    }
+    return values;
   }
+
+  const binding = env.STS;
+  const { values } = await workerSecretsFor(binding).getMany(names, ctx);
+  const found: Partial<Record<T, string>> = {};
+  for (const name of names) {
+    const value = values[name];
+    if (value !== undefined) found[name] = value;
+  }
+  return found;
+}
+
+/**
+ * The legacy shared secret of `POST /internal/v1/post-message-as-user`. Production pins the route
+ * to STS, so no STS bundle grants it (services/sts/policy/kilo-chat.yaml); only the raw local
+ * profile serves it, and every other profile refuses the read.
+ */
+export async function readKiloChatInternalApiSecret(env: KiloChatSecretsEnv): Promise<string> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS !== 'true') {
+    throw new Error('INTERNAL_API_SECRET is only served by the local secret profile');
+  }
+  const value = env.INTERNAL_API_SECRET;
+  if (value === undefined) throw new Error('INTERNAL_API_SECRET is not configured');
   return typeof value === 'string' ? value : value.get();
-}
-
-type SecretsCompareEnv = KiloChatSecretsEnv & { SECRETS_COMPARE_ENABLED?: string };
-type Comparison = 'match' | 'mismatch' | 'unproven';
-
-export const SECRETS_COMPARE_EVENT = 'kilo_chat_secrets_compare';
-const SECRETS_COMPARE_DEADLINE_MS = 25_000;
-const COMPARED_NAMES = Object.keys(BINDINGS) as KiloChatSecretName[];
-
-// One deadline-bounded comparison per isolate, admitted only by trusted application paths.
-export function createSecretsComparison() {
-  let started = false;
-  return {
-    shouldCompare(env: SecretsCompareEnv): boolean {
-      return !started && env.SECRETS_COMPARE_ENABLED === 'true';
-    },
-    admitted(
-      env: SecretsCompareEnv,
-      ctx: SecretsExecutionContext | undefined,
-      route: 'authenticated-chat' | 'attachment-fallback'
-    ): void {
-      if (started || env.SECRETS_COMPARE_ENABLED !== 'true' || ctx === undefined) return;
-      let source: SecretsSource;
-      try {
-        source = secretsSource(env);
-      } catch {
-        return;
-      }
-
-      // Do not start any comparator reads unless the invocation accepted the lifetime work.
-      const gate = Promise.withResolvers<boolean>();
-      const work = gate.promise.then(async registered => {
-        if (!registered) return;
-        for (const line of await compareAll(env, source, route)) {
-          console.log(SECRETS_COMPARE_EVENT, line);
-        }
-      });
-      try {
-        ctx.waitUntil(work);
-      } catch {
-        gate.resolve(false);
-        return;
-      }
-      started = true;
-      gate.resolve(true);
-    },
-  };
-}
-
-export const secretsComparison = createSecretsComparison();
-
-async function compareAll(env: SecretsCompareEnv, source: SecretsSource, route: string) {
-  const deadline = Promise.withResolvers<Comparison>();
-  const handle = setTimeout(() => deadline.resolve('unproven'), SECRETS_COMPARE_DEADLINE_MS);
-  try {
-    return await Promise.all(
-      COMPARED_NAMES.map(async secret => {
-        const result = await Promise.race([compareName(env, secret), deadline.promise]);
-        return { route, secret, source, result };
-      })
-    );
-  } finally {
-    clearTimeout(handle);
-  }
-}
-
-async function compareName(env: SecretsCompareEnv, name: KiloChatSecretName): Promise<Comparison> {
-  try {
-    if (env.STS === undefined) return 'unproven';
-    // The comparator already owns the invocation lifetime; avoid a second waitUntil.
-    const [stored, bundled] = await Promise.all([
-      readLegacySecret(env, name),
-      readBundleSecret(env.STS, name),
-    ]);
-    if (!stored || !bundled) return 'unproven';
-    return timingSafeEqual(stored, bundled) ? 'match' : 'mismatch';
-  } catch {
-    return 'unproven';
-  }
 }

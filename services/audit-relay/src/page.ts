@@ -30,7 +30,7 @@ export async function pageArchiveHole(
   const send = async () => {
     try {
       const secret =
-        env.AUDIT_ENVIRONMENT === 'production' && env.SECRETS_SOURCE === 'sts'
+        env.AUDIT_ENVIRONMENT === 'production'
           ? 'O11Y_SLACK_WEBHOOK_PAGE'
           : 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE';
       const webhook = await secretsFor(env).get(secret, ctx);

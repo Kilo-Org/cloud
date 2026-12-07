@@ -1,12 +1,14 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { clearDenialBuffers } from '../../src/audit/denials';
 import { SecretsBroker } from '../../src/broker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { BundleDO } from '../../src/dos/BundleDO';
-import { getBundleStub } from '../../src/dos/stubs';
-import { workloadPolicyHash } from '../../src/policy';
+import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
+import { policyIndex } from '../../src/policy';
 import { stubOfflineNetwork } from './manager';
-import { resetBundleObject } from './reset';
+import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
 
 beforeEach(async () => {
@@ -53,13 +55,14 @@ function bindingContext(caller: string): ExecutionContext {
 
 describe('SecretsBroker', () => {
   it('answers a plain copy and disposes the bundle object result', async () => {
-    await getBundleStub(env, config, 'o11y').putBundle({
+    await getBundleStub(env, config, 'o11y').putBundleV2({
       workload: 'o11y',
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await workloadPolicyHash('staging', 'o11y'),
+      policyHash: await policyIndex.workloadHash('staging', 'o11y'),
       stale: false,
+      generation: 1,
     });
 
     // Wraps the real stub so the test sees the real RPC result and its workerd disposer.
@@ -117,6 +120,87 @@ describe('SecretsBroker', () => {
     const dispose = vi.fn();
     pending.resolve(Object.defineProperty({ ...OK_BUNDLE }, Symbol.dispose, { value: dispose }));
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+  });
+
+  it('logs the hop channel, elapsed time and one bounded error line', async () => {
+    standInBundleObject(() => {
+      throw Object.assign(new Error('rpc failed\n with internal detail'), { name: 'RpcError' });
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({});
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    });
+    expect(errors).toHaveBeenCalledWith('sts: bundle object call failed', {
+      workload: 'o11y',
+      channel: 'worker_rpc',
+      reason: 'RpcError',
+      detail: 'rpc failed with internal detail',
+      elapsedMs: expect.any(Number),
+    });
+  });
+
+  it('refuses malformed Worker RPC input before the bundle hop', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+
+    // A Worker binding's request crosses RPC unchecked: the entry point parses it itself.
+    const result = await new SecretsBroker(bindingContext('o11y'), env).getBundle({
+      ifNoneMatch: 'not-an-etag',
+    });
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    });
+    expect(getByName).not.toHaveBeenCalled();
+    expect(warns).toHaveBeenCalledWith('sts: bundle request refused: it is not a bundle request', {
+      caller: 'o11y',
+    });
+    expect(errors).not.toHaveBeenCalledWith('sts: bundle object call failed', expect.anything());
+  });
+
+  it('denies and audits an unauthorized caller before reading its malformed body', async () => {
+    clearDenialBuffers();
+    await resetDenialObject(getDenialStub(env, config));
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+    const hops: Promise<unknown>[] = [];
+    const ctx = {
+      props: { caller: 'not-a-workload' },
+      waitUntil: (hop: Promise<unknown>) => hops.push(hop),
+      passThroughOnException: () => undefined,
+    } as unknown as ExecutionContext;
+
+    // The policy refusal comes first, so the malformed body is never read and still costs no hop.
+    const result = await new SecretsBroker(ctx, env).getBundle({ ifNoneMatch: 'not-an-etag' });
+    await Promise.all(hops);
+
+    expect(result).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(getByName).not.toHaveBeenCalled();
+    expect(warns).not.toHaveBeenCalledWith(
+      'sts: bundle request refused: it is not a bundle request',
+      expect.anything()
+    );
+    const rows = await runInDurableObject(getDenialStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ denial: string }>('SELECT denial FROM denial_window')
+        .toArray()
+        .map(row => JSON.parse(row.denial))
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        channel: 'worker-binding',
+        reason: 'unknown_workload',
+        actor: 'not-a-workload',
+        claims: {},
+      })
+    );
   });
 
   it('clears the deadline timer when the bundle object answers in time', async () => {

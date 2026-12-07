@@ -75,7 +75,9 @@ export async function getBalanceAndOrgSettings(
   organizationId: string | undefined,
   user: User,
   fromDb: typeof db = db,
-  funding?: 'usage'
+  funding?: 'usage',
+  /** An organization bot key pays from the organization balance, never a member's allowance. */
+  organizationBot = false
 ): Promise<BalanceAndOrgSettings> {
   const balanceSpan = startInactiveSpan({ name: 'balance-check' });
   let result: BalanceAndOrgSettings;
@@ -83,6 +85,7 @@ export async function getBalanceAndOrgSettings(
     result = await getBalanceForOrganizationUser(organizationId, user.id, {
       fromDb,
       funding,
+      ...(organizationBot && { ignoreUserAllowance: true }),
     });
   } else {
     const { balance, microdollars_used, total_microdollars_acquired } =
@@ -123,6 +126,8 @@ export async function getBalanceForOrganizationUser(
     now?: Date;
     /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
     expiryJitterHours?: number;
+    /** Read the organization balance alone: a member's daily/monthly allowance does not apply. */
+    ignoreUserAllowance?: boolean;
   } = {}
 ): Promise<BalanceAndOrgSettings> {
   const {
@@ -131,6 +136,7 @@ export async function getBalanceForOrganizationUser(
     funding,
     now = new Date(),
     expiryJitterHours = 0,
+    ignoreUserAllowance = false,
   } = options;
   const startTime = performance.now();
   logExceptInTest(
@@ -175,7 +181,10 @@ export async function getBalanceForOrganizationUser(
   if (
     funding === 'usage' &&
     auto_top_up_enabled &&
-    (require_seats || microdollar_limit == null || microdollar_limit > (microdollar_usage || 0))
+    (require_seats ||
+      ignoreUserAllowance ||
+      microdollar_limit == null ||
+      microdollar_limit > (microdollar_usage || 0))
   ) {
     after(() =>
       maybePerformOrganizationAutoTopUp({
@@ -226,10 +235,12 @@ export async function getBalanceForOrganizationUser(
   );
 
   return {
-    balance: fromMicrodollars(balanceMicrodollars),
+    // An organization bot key pays from the organization balance: the account balance, not the
+    // member allowance, and the allowance flag stays false so no retry rule reads it.
+    balance: fromMicrodollars(ignoreUserAllowance ? organization_balance : balanceMicrodollars),
     settings,
     plan,
-    balanceLimitedByUserAllowance: limitedByUserAllowance,
+    balanceLimitedByUserAllowance: ignoreUserAllowance ? false : limitedByUserAllowance,
     payer,
   };
 }
@@ -377,11 +388,45 @@ export async function updateOrganizationUserLimit(
 }
 
 /**
+ * Insert a user's limit only when none exists yet, in one atomic statement: a concurrent
+ * insert or an established cap always wins, never a read-then-write race. Returns whether this
+ * call inserted the limit (`false` means an existing cap was preserved untouched).
+ */
+export async function insertOrganizationUserLimitIfAbsent(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  dailyUsageLimitUsd: number,
+  limitType: OrganizationUserLimitType = 'daily',
+  txn?: DrizzleTransaction
+): Promise<boolean> {
+  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > MAX_DAILY_LIMIT_USD) {
+    throw new Error(`Daily usage limit must be between $0 and $${MAX_DAILY_LIMIT_USD}`);
+  }
+  const [inserted] = await (txn || db)
+    .insert(organization_user_limits)
+    .values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      limit_type: limitType,
+      microdollar_limit: toMicrodollars(dailyUsageLimitUsd),
+    })
+    .onConflictDoNothing({
+      target: [
+        organization_user_limits.organization_id,
+        organization_user_limits.kilo_user_id,
+        organization_user_limits.limit_type,
+      ],
+    })
+    .returning({ id: organization_user_limits.id });
+  return inserted !== undefined;
+}
+
+/**
  * The same members `getOrganizationMembers` reports as active: a membership of the organization
  * held by a non-bot user. Written as a semi-join so the per-day reads need no member id list;
  * the organization filter alone does not exclude former members' usage rows.
  */
-function isActiveHumanMemberOf(
+export function isActiveHumanMemberOf(
   organizationId: Organization['id'],
   userId: AnyColumn,
   fromDb: DrizzleConnection
@@ -402,7 +447,7 @@ function isActiveHumanMemberOf(
 }
 
 /**
- * Fetch agent interactions (non-autocomplete usage) per day for the organization's active members
+ * Fetch agent interactions (non-autocomplete usage) per UTC day for the organization's active members
  * @param fromDb - Database instance to use (defaults to primary db, pass a replica connection for reads that tolerate lag)
  */
 export async function getAgentInteractionsPerDay(
@@ -411,10 +456,11 @@ export async function getAgentInteractionsPerDay(
   endDate: string,
   fromDb: DrizzleConnection = db
 ) {
+  const utcDate = sql<string>`DATE(${microdollar_usage.created_at} AT TIME ZONE 'UTC')`;
   return await fromDb
     .select({
       userId: microdollar_usage.kilo_user_id,
-      date: sql<string>`DATE(${microdollar_usage.created_at})`.as('date'),
+      date: utcDate.as('date'),
       requestCount: count(microdollar_usage.id),
     })
     .from(microdollar_usage)
@@ -427,7 +473,7 @@ export async function getAgentInteractionsPerDay(
         isActiveHumanMemberOf(organizationId, microdollar_usage.kilo_user_id, fromDb)
       )
     )
-    .groupBy(microdollar_usage.kilo_user_id, sql`DATE(${microdollar_usage.created_at})`);
+    .groupBy(microdollar_usage.kilo_user_id, utcDate);
 }
 
 /**

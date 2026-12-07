@@ -3,51 +3,17 @@ import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users } from '@kilocode/db/schema';
-import type { Client as PgClient } from 'pg';
 import { and, eq } from 'drizzle-orm';
 
-import { resetCodeReviewConfigForOwner } from './agent-configs';
-
-/**
- * Counts backends waiting on a lock for a statement that touches `agent_configs`.
- * The observation runs on its own connection, and `pg_backend_pid()` keeps the
- * counter from matching the observation statement itself.
- */
-const AGENT_CONFIG_LOCK_WAITERS = `
-  SELECT count(*)::int AS blocked
-  FROM pg_stat_activity
-  WHERE datname = current_database()
-    AND pid <> pg_backend_pid()
-    AND state = 'active'
-    AND wait_event_type = 'Lock'
-    AND query ILIKE '%agent_configs%'
-`;
-
-/**
- * Poll pacing for the lock wait below. The awaited condition is the Postgres lock,
- * which no fake timer can drive; 50 ms only bounds how often the monitor looks.
- */
-async function pollDelay(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 50);
-  return promise;
-}
-
-/**
- * Waits until the reset is queued behind the held row lock. The wait is a Postgres
- * lock, not a timer, so it is polled on a connection of its own.
- */
-async function waitForAgentConfigLockWaiters(monitor: PgClient): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    const { rows } = await monitor.query<{ blocked: number }>(AGENT_CONFIG_LOCK_WAITERS);
-    if ((rows[0]?.blocked ?? 0) > 0) {
-      return;
-    }
-    await pollDelay();
-  }
-  throw new Error('expected the reset to wait on the held agent_configs row lock');
-}
+import {
+  resetCodeReviewConfigForOwner,
+  setAgentEnabledForOwner,
+  upsertAgentConfigForOwner,
+} from './agent-configs';
+import {
+  runWithConcurrentAgentConfigWrite,
+  waitForAgentConfigLockWaiters,
+} from './agent-config-lock-waiter';
 
 async function seedConfig(userId: string, platform: string, config: Record<string, unknown>) {
   await db.insert(agent_configs).values({
@@ -190,4 +156,131 @@ describe('resetCodeReviewConfigForOwner', () => {
       custom_instructions: 'concurrent save',
     });
   });
+});
+
+describe('upsertAgentConfigForOwner code-review exclusion preservation', () => {
+  afterEach(async () => {
+    await db.delete(agent_configs);
+    await db.delete(kilocode_users);
+  });
+
+  it('keeps a concurrently written list the new config omits and replaces the explicit empty list', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await seedConfig(user.id, 'github', {
+      review_style: 'balanced',
+      focus_areas: [],
+      model_slug: 'test-model',
+      excluded_base_branches: ['seed-global'],
+      repository_excluded_base_branches: [
+        { repository_id: 1, repo_full_name: 'acme/seed', branches: ['seed-repo'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner,
+      platform: 'github',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent-repo'] },
+        ],
+      },
+      settingsCall: () =>
+        upsertAgentConfigForOwner({
+          owner,
+          agentType: 'code_review',
+          platform: 'github',
+          config: {
+            review_style: 'balanced',
+            focus_areas: [],
+            model_slug: 'test-model',
+            // The global list is explicitly cleared; the repository list is omitted.
+            excluded_base_branches: [],
+          },
+          preserveCodeReviewFeatureSettings: true,
+          createdBy: user.id,
+        }),
+    });
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: [],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent-repo'] },
+        ],
+      })
+    );
+  });
+
+  it('keeps both concurrent lists when the new config omits both', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+    await seedConfig(user.id, 'github', {
+      review_style: 'balanced',
+      focus_areas: [],
+      model_slug: 'test-model',
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner,
+      platform: 'github',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent-repo'] },
+        ],
+      },
+      settingsCall: () =>
+        upsertAgentConfigForOwner({
+          owner,
+          agentType: 'code_review',
+          platform: 'github',
+          config: { review_style: 'strict', focus_areas: [], model_slug: 'test-model' },
+          preserveCodeReviewFeatureSettings: true,
+          createdBy: user.id,
+        }),
+    });
+
+    const row = await readConfig(user.id, 'github');
+    expect(row?.config).toEqual(
+      expect.objectContaining({
+        review_style: 'strict',
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent-repo'] },
+        ],
+      })
+    );
+  });
+});
+
+it('cannot reuse a GitLab project grant revision after removing a project or turning reviews off', async () => {
+  const user = await insertTestUser();
+  const owner = { type: 'user', id: user.id } as const;
+  const selection = { repository_selection_mode: 'selected', selected_repository_ids: [42] };
+  await seedConfig(user.id, 'gitlab', selection);
+  const save = (config: Record<string, unknown>) =>
+    upsertAgentConfigForOwner({
+      owner,
+      agentType: 'code_review',
+      platform: 'gitlab',
+      config,
+      createdBy: user.id,
+    });
+  const before = await readConfig(user.id, 'gitlab');
+  await save({ ...selection, focus_areas: ['security'] });
+  expect((await readConfig(user.id, 'gitlab'))?.config_revision).toBe(before?.config_revision);
+  await save({ ...selection, selected_repository_ids: [] });
+  await save(selection);
+  const reselected = await readConfig(user.id, 'gitlab');
+  expect(reselected?.config_revision).not.toBe(before?.config_revision);
+  expect(reselected?.config).toMatchObject(selection);
+
+  await setAgentEnabledForOwner(owner, 'code_review', 'gitlab', false);
+  await setAgentEnabledForOwner(owner, 'code_review', 'gitlab', true);
+  const reenabled = await readConfig(user.id, 'gitlab');
+  expect(reenabled?.is_enabled).toBe(true);
+  expect(reenabled?.config_revision).not.toBe(reselected?.config_revision);
 });

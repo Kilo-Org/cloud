@@ -27,7 +27,7 @@ import {
   type EnkryptOutputScan,
 } from './output-guardrail';
 
-const mockedFlushCalls = jest.fn(async () => {});
+const mockedWrittenCalls = jest.fn(async () => {});
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
@@ -49,13 +49,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter', () => ({
   countEnkryptCalls: () => ({
     fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
-    flush: mockedFlushCalls,
+    written: mockedWrittenCalls,
   }),
   enkryptCallRateLimiter: { tryAcquire: jest.fn(() => true) },
 }));
 
 const mockedAfter = jest.mocked(after);
-const mockedFlush = jest.mocked(mockedFlushCalls);
+const mockedWritten = jest.mocked(mockedWrittenCalls);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
 
 const KINDS = ['chat_completions', 'messages', 'responses'] as const;
@@ -203,6 +203,9 @@ const blockingPiiWithLogOnlyToxicity = detectors({
 function request(apiKind: GatewayChatApiKind = 'chat_completions') {
   return {
     sessionId: 'ses_output',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000005',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'https://github.com/Kilo-Org/cloud.git',
     organizationId: 'org-1',
     kiloUserId: 'oauth/google:123',
     apiKind,
@@ -224,10 +227,11 @@ function usageRecord(overrides: Record<string, unknown>) {
     organizationId: 'org-1',
     kiloUserId: 'oauth/google:123',
     sessionId: 'ses_output',
-    apiKind: 'chat_completions',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000005',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'https://github.com/Kilo-Org/cloud.git',
     guardrail: 'output',
     scannedCharacters: MODEL_OUTPUT.length,
-    totalCharacters: MODEL_OUTPUT.length,
     ...overrides,
   };
 }
@@ -395,7 +399,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
-  mockedFlush.mockClear();
+  mockedWritten.mockClear();
   jest.spyOn(console, 'debug').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -577,7 +581,6 @@ describe('guardEnkryptOutput', () => {
       expect(mockedRecordUsage.mock.calls).toEqual([
         [
           usageRecord({
-            apiKind: 'messages',
             decision: 'allowed',
             creditsCost: 2,
             addedLatencyMs: expect.any(Number),
@@ -1230,7 +1233,7 @@ describe('guardEnkryptOutput', () => {
         await new Promise(resolve => setImmediate(resolve));
 
         expect(mockedRecordUsage).toHaveBeenCalled();
-        expect(mockedFlush).toHaveBeenCalledTimes(1);
+        expect(mockedWritten).toHaveBeenCalledTimes(1);
       }
     );
 
@@ -1286,7 +1289,6 @@ describe('guardEnkryptOutput', () => {
       expect(mockedRecordUsage.mock.calls).toEqual([
         [
           usageRecord({
-            apiKind: 'responses',
             decision: 'blocked',
             creditsCost: 2,
             addedLatencyMs: expect.any(Number),

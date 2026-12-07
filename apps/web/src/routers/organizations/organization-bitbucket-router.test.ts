@@ -28,7 +28,10 @@ import type {
 } from '@/routers/test-utils';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { BitbucketRepositoryListResult } from '@/lib/integrations/platforms/bitbucket/token-service-client';
+import type {
+  BitbucketRepositoryListOutcome,
+  BitbucketRepositoryListResult,
+} from '@/lib/integrations/platforms/bitbucket/token-service-client';
 import type * as TokenServiceClientModule from '@/lib/integrations/platforms/bitbucket/token-service-client';
 import type * as BitbucketRepositoryCacheModule from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import {
@@ -37,9 +40,15 @@ import {
   updateCodeReviewStatus,
 } from '@/lib/code-reviews/db/code-reviews';
 import { generateBotUserId } from '@/lib/bot-users/types';
+import { BitbucketWorkspaceGrantRetirementError } from '@/lib/integrations/platforms/git-forge-grants';
 
 const mockFetchBitbucketRepositoriesFromTokenService =
-  jest.fn<(kiloUserId: string, organizationId: string) => Promise<BitbucketRepositoryListResult>>();
+  jest.fn<
+    (
+      kiloUserId: string,
+      organizationId: string
+    ) => Promise<BitbucketRepositoryListResult | BitbucketRepositoryListOutcome>
+  >();
 const mockDeleteBitbucketWorkspaceWebhooksFromTokenService =
   jest.fn<(input: unknown) => Promise<unknown>>();
 const mockScheduleBitbucketRepositoryCachePrime =
@@ -57,7 +66,7 @@ jest.mock('@/lib/integrations/platforms/bitbucket/token-service-client', () => (
   ).BitbucketRepositorySchema,
   deleteBitbucketWorkspaceWebhooksFromTokenService:
     mockDeleteBitbucketWorkspaceWebhooksFromTokenService,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService:
+  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome:
     mockFetchBitbucketRepositoriesFromTokenService,
 }));
 
@@ -331,7 +340,9 @@ describe('organization Bitbucket router', () => {
       },
       { organization_id: organization.id, kilo_user_id: member.id, role: 'member' },
     ]);
-  });
+    // The first dynamic import of the app router compiles its whole module graph, which
+    // exceeds the default hook budget beside other suites in a full run.
+  }, 20_000);
 
   afterEach(async () => {
     jest.clearAllMocks();
@@ -579,6 +590,7 @@ describe('organization Bitbucket router', () => {
       integrationId: integration.id,
       authority: 'member',
       beforeDisconnect: expect.any(Function),
+      retireWorkflowGrant: expect.any(Function),
     });
   });
 
@@ -677,6 +689,26 @@ describe('organization Bitbucket router', () => {
     ).resolves.toEqual([]);
   });
 
+  it('answers a retryable failure when the forge grant cannot be retired', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    mockDisconnect.mockRejectedValueOnce(new BitbucketWorkspaceGrantRetirementError());
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    await expect(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id))
+    ).resolves.toEqual([{ id: integration.id }]);
+  });
+
   it('rejects every integration mutation for an ordinary member', async () => {
     const integration = await insertStaticIntegration(organization.id, owner.id);
     const caller = await createCallerForUser(member.id);
@@ -761,16 +793,19 @@ describe('organization Bitbucket router', () => {
         .delete(organization_memberships)
         .where(eq(organization_memberships.kilo_user_id, refreshManager.id));
       return {
-        status: 'available',
-        repositories: [
-          {
-            id: '33333333-3333-4333-8333-333333333333',
-            workspaceUuid: WORKSPACE_UUID,
-            name: 'Web',
-            fullName: 'acme/web',
-            private: false,
-          },
-        ],
+        result: {
+          status: 'available',
+          repositories: [
+            {
+              id: '33333333-3333-4333-8333-333333333333',
+              workspaceUuid: WORKSPACE_UUID,
+              name: 'Web',
+              fullName: 'acme/web',
+              private: false,
+            },
+          ],
+        },
+        refusal: false,
       };
     });
     const caller = await createCallerForUser(refreshManager.id);
@@ -828,6 +863,8 @@ describe('organization Bitbucket router', () => {
       organizationId: organization.id,
       actorUserId: billingManager.id,
       accessToken: 'ATCT-manager-secret',
+      createWorkflowGrant: expect.any(Function),
+      retireWorkflowGrant: expect.any(Function),
     });
   });
 });

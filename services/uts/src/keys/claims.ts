@@ -1,4 +1,14 @@
-import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  BotRuntimeClaimFields,
+  isPersonalRuntimeControlScope,
+  isValidBotRuntimeBinding,
+  isValidSessionIngestRuntimeClaims,
+  SessionIngestRootSessionIdSchema,
+  UtsEnvironmentSchema,
+  UtsProcedureTargetSchema,
+  UtsWorkGrantTargetSchema,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -14,8 +24,8 @@ export const UTS_TOKEN_ALG = 'EdDSA';
 export const UTS_TOKEN_TYPE = 'at+jwt';
 
 /**
- * The longest lifetime any UTS-signed token has: the CI token, the bot token and the sandbox
- * fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
+ * The longest lifetime any UTS-signed token has: the bench CI bot token, the bot token and the
+ * sandbox fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
  * minutes after it stopped signing, so the signer refuses any claim set that would outlive it.
  */
 export const UTS_MAX_TOKEN_LIFETIME_SECONDS = 60 * 60;
@@ -53,14 +63,79 @@ export const SignableClaimsSchema = z
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.string().min(1).optional(),
+    /** Home-widget provenance: the grant's deadline and immutable creation time. */
+    grant_exp: NumericDateSchema.optional(),
+    grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    cloud_session: z.string().min(1).max(255).optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).optional(),
     env: UtsEnvironmentSchema,
     /** Design 5.3: `true` on a bot token, absent on every other token. */
     bot_user: z.literal(true).optional(),
+    sandbox_grant: z.literal(true).optional(),
+    /** The root session of a runtime Session Ingest token, and of no other token. */
+    root_session_id: SessionIngestRootSessionIdSchema.optional(),
+    workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
+    workflow_source: z.uuid().optional(),
+    automation_runtime: z.literal(true).optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
+  .refine(
+    claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
+    'personal runtime controls must name a Cloud Agent session'
+  )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
+  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
+  .refine(
+    claims =>
+      claims.target === undefined ||
+      (claims.scope === KILO_API_MCP_CALL_SCOPE &&
+        claims.workflow_grant === undefined &&
+        UtsProcedureTargetSchema.safeParse(claims.target).success &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300) ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300),
+    'a bound target requires a short-lived work grant or MCP call and a single requesting actor'
+  )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.target !== undefined && claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct bound child'
+  )
+  .refine(claims => {
+    if (claims.automation_runtime !== true) return claims.workflow_source === undefined;
+    return (
+      claims.client_id === 'kilo-web' &&
+      claims.aud === 'kilo-gateway' &&
+      claims.scope === 'kilo-gateway:inference' &&
+      claims.act?.sub === 'cloud-agent-next' &&
+      claims.req === 'cloud-agent-next' &&
+      claims.workflow_grant === true &&
+      claims.workflow_root !== undefined &&
+      claims.sid !== undefined &&
+      claims.target === `workspace_${claims.sid}` &&
+      claims.workflow_source !== claims.workflow_root &&
+      claims.workflow_source !== claims.sid &&
+      claims.bot_purpose === undefined &&
+      claims.bot_provider === undefined &&
+      (claims.bot_user === undefined ||
+        (claims.workflow_source === undefined &&
+          claims.org !== undefined &&
+          claims.sub === `bot-webhook-${claims.org}`))
+    );
+  }, 'an automation lease requires one bound workspace and requesting worker')
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
     'lifetime over the UTS maximum'

@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "Dobro došao",
-    "retrySignIn": "Ponovo se prijavi",
     "logo": "Kilo logotip",
-    "continuingSignIn": "Prijava se nastavlja.",
-    "signInCode": "Tvoj kod za prijavu:",
-    "signInCodeAccessibility": "Kod za prijavu: {{code}}",
     "openSignInPageInBrowser": "Otvori stranicu za prijavu u pregledniku",
-    "copySignInLink": "Kopiraj link za prijavu",
-    "cancelSignIn": "Otkaži prijavu",
-    "startingSignIn": "Pokreće se prijava…",
     "organizationUsesSso": "Tvoja organizacija koristi jedinstvenu prijavu.",
     "continueWithSso": "Nastavi sa SSO",
     "useDifferentEmail": "Koristi drugu adresu e-pošte",
@@ -264,7 +257,6 @@
     "signInCodeExpired": "Tvoj kod za prijavu je istekao. Pokušaj ponovo.",
     "accessDenied": "Pristup je odbijen.",
     "codeSent": "Kod poslan",
-    "accountCreated": "Račun je kreiran. Dobro došao u Kilo.",
     "pleaseEnterEmail": "Unesi svoju adresu e-pošte.",
     "signInCodeField": "Kod za prijavu",
     "or": "ili"
@@ -2060,7 +2052,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instaliraj Kilo GitHub aplikaciju za automatsku sinhronizaciju upozorenja iz Dependabota i upravljanje sigurnosnim nalazima u svojim repozitorijima.",
-      "connectOwnerOnly": "Zamolite vlasnika organizacije ili administratora da poveže {{platform}}.",
       "connectTitle": "Poveži GitHub za početak",
       "couldNotLoad": "Nije moguće učitati sigurnosnog agenta.",
       "installApp": "Instaliraj GitHub aplikaciju",
@@ -3970,12 +3961,8 @@
     "admissionRequired": "Nije moguće potvrditi tvoj uređaj. Odaberi „$t(login.moreSignInOptions)“ da se prijaviš na drugom uređaju ili putem weba.",
     "default": "Došlo je do greške. Pokušaj ponovo.",
     "retryableAdmission": "Nije bilo moguće potvrditi ovaj uređaj. Pokušaj ponovo.",
-    "startSignInFailed": "Pokretanje prijave nije uspjelo. Pokušaj ponovo.",
     "couldNotOpenBrowser": "Otvaranje preglednika nije uspjelo. Pokušaj ponovo.",
     "signInTimedOut": "Vrijeme za prijavu je isteklo. Pokušaj ponovo.",
-    "networkError": "Greška u mreži. Pokušaj ponovo.",
-    "accessDeniedByUser": "Korisnik je odbio pristup.",
-    "codeExpired": "Kod je istekao.",
     "tooManySignInAttempts": "Previše pokušaja prijave. Sačekaj pa pokušaj ponovo."
   },
   "models": {
@@ -5267,7 +5254,6 @@
     "inputDescription": "Skenira svaki ulaz pomoću Enkrypt AI, uključujući rezultate alata. Kada Enkrypt nije dostupan, zahtjevi se šalju bez skeniranja umjesto da budu odbijeni.",
     "outputTitle": "Zaštitna ograničenja izlaza",
     "outputDescription": "Skenira odgovore pomoću Enkrypt AI prije nego što ih članovi prime. Isključeno dok to ne uključite.",
-    "outputUnavailable": "Kilo nije omogućio skeniranje izlaza za ovu organizaciju, pa se odgovori ne provjeravaju i ovdje nema šta podesiti. Kontaktirajte {{supportEmail}} da to zatražite.",
     "detectorsHint": "„Blokiraj“ odbija označeni zahtjev. „Samo evidentiraj“ ga bilježi bez odgađanja zahtjeva.",
     "detectorsHintOutput": "„Blokiraj“ odbacuje označeni odgovor. „Samo evidentiraj“ ga bilježi bez odgađanja odgovora.",
     "choiceLog": "Samo evidentiraj",

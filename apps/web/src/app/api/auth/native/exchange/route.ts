@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -79,6 +80,9 @@ async function exchangeForDeviceSession(
   request: Request,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   // Counted first, so the admission gate and attestation verification run
   // inside the caller's address budget. Both native credential endpoints
   // count this rule at this point. Only a rule that answered `allowed`

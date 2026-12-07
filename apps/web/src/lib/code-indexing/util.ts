@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { CODE_INDEXING_ENABLED_USER_IDS } from '@kilocode/web-shared/lib/config.server';
 import { staffRefusalKind } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { StaffRequestRefusal } from '@kilocode/web-shared/routers/organizations/utils';
 import type { User } from '@kilocode/db/schema';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -38,7 +39,9 @@ export function personalIndexingNeedsStaffAuthority(
   organizationId: string | null | undefined
 ): boolean {
   return (
-    !organizationId && isStaffPersonalIndexingCandidate(ctx.user) && ctx.credential === 'session'
+    !organizationId &&
+    isStaffPersonalIndexingCandidate(ctx.user) &&
+    isBrowserSessionCredential(ctx.credential)
   );
 }
 

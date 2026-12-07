@@ -48,13 +48,6 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   sealRuntimeAuthorization: vi.fn(async () => 'runtime-seal'),
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ) => operation(getStub()),
-}));
-
 import { preflightRuntimeAuthorizationRecovery } from './queue-message.js';
 
 // A decodable token so the preflight treats the request as a delegated grant.
@@ -142,6 +135,20 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
   });
 
+  it('does not renew an expired runtime delegation from a UTS write grant', async () => {
+    createRuntimeAuthorizationMock.mockClear();
+    getRuntimeAuthorizationStatus.mockResolvedValue({ state: 'expired', id: 'authorization-1' });
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: ctx.env,
+        userId: ctx.userId,
+        utsWrite: true,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
+    expect(createRuntimeAuthorizationMock).not.toHaveBeenCalled();
+    expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
+  });
+
   it('mints and commits a fresh authorization when the delegation expired', async () => {
     getRuntimeAuthorizationStatus.mockResolvedValue({
       state: 'expired',
@@ -149,7 +156,7 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     });
     await preflightRuntimeAuthorizationRecovery('workspace_a', ctx);
     expect(createRuntimeAuthorizationMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ audienceMode: 'combined' })
+      expect.objectContaining({ audienceMode: 'per-destination' })
     );
     expect(recoverExpiredRuntimeAuthorization).toHaveBeenCalledWith({
       ownerId: 'usr_1',

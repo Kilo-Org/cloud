@@ -6,14 +6,20 @@ import { readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
+import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
-import { WEB_HOSTED_WORKSPACE_PR_REFRESH, webInternalCredential } from '../../web-internal-auth.js';
+import {
+  WEB_HOSTED_WORKSPACE_PR_REFRESH,
+  webInternalCredential,
+  webSenderAuth,
+} from '../../web-internal-auth.js';
 import { protectedProcedure } from '../auth.js';
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
@@ -59,7 +65,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
   .input(refreshHostedWorkspacePullRequestInput)
   .output(refreshHostedWorkspacePullRequestOutput)
   .mutation(async ({ input, ctx }) => {
-    const workspace = await ctx.env.SESSION_INGEST.getCloudAgentWorkspace({
+    const workspace = await getCloudAgentWorkspace(ctx, {
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       sessionLimit: 1,
@@ -88,9 +94,9 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
     );
     const summaries = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: [{ workspaceId: input.workspaceId }],
+      workspaces: [workspace],
     });
-    const pullRequest = summaries.get(input.workspaceId) ?? null;
+    const pullRequest = summaries.get(workspacePullRequestKey(workspace)) ?? null;
 
     return {
       workspaceId: input.workspaceId,
@@ -109,8 +115,10 @@ async function requestWorkspacePullRequestRefresh(
     .replace(/\/+$/, '');
   const url = `${backendUrl}${REFRESH_PATH}`;
   const credential = await webInternalCredential({
-    auth: env.PR_REFRESH_SENDER_AUTH,
+    auth: webSenderAuth(env, 'PR_REFRESH_SENDER_AUTH'),
     sts: env.STS,
+    stsIssuer: env.STS_ISSUER,
+    production: env.ENVIRONMENT === 'production',
     url,
     token: WEB_HOSTED_WORKSPACE_PR_REFRESH,
     legacySecret: () => readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx),
@@ -120,7 +128,6 @@ async function requestWorkspacePullRequestRefresh(
     logger
       .withFields({
         credentialReason: credential.reason,
-        ...(credential.deniedReason === undefined ? {} : { deniedReason: credential.deniedReason }),
       })
       .error('hosted workspace PR refresh unavailable: no credential for the web app');
     return { status: 'unavailable', retryAt: null };

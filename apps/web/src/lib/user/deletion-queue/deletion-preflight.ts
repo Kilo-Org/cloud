@@ -1,10 +1,18 @@
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/schema';
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
+import { accountDeletedAuthorityEvent } from './deletion-access';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { classifyCloudSubject } from '@/lib/user/deletion-queue/deletion-enqueue';
 import {
   deletionAdvisoryLockKey,
@@ -56,37 +64,107 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     resolvedTicketEmail = resolved.email;
   }
 
-  return db.transaction(async tx => {
+  let accessDisabledUserId: string | undefined;
+  const result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
+    async tx => {
+      const [request] = await tx
+        .select()
+        .from(user_deletion_requests)
+        .where(eq(user_deletion_requests.id, requestId))
+        .for('update');
+      if (!request) return { kind: 'skipped', reason: 'not_found' };
+
+      if (
+        resolvedTicketEmail &&
+        request.status === UserDeletionRequestStatus.Pending &&
+        !request.target_email
+      ) {
+        const applied = await applyResolvedTicketEmail(tx, request, resolvedTicketEmail);
+        if (applied.kind !== 'applied') {
+          const persisted = await persistPreflightOutcomeTx(tx, request, applied);
+          return toPreflightResult(persisted.kind === 'skipped' ? persisted : applied);
+        }
+      }
+
+      const [fresh] = await tx
+        .select()
+        .from(user_deletion_requests)
+        .where(eq(user_deletion_requests.id, requestId))
+        .for('update');
+      if (!fresh) return { kind: 'skipped', reason: 'not_found' };
+
+      const outcome = await evaluateDeletionPreflight(tx, fresh);
+      if (
+        outcome.kind === 'promoted' &&
+        outcome.adoptedUserId &&
+        (await requiresWebAuthorityHold(outcome.adoptedUserId, tx))
+      ) {
+        return { kind: 'hold', subject: outcome.adoptedUserId } as const;
+      }
+      const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
+      if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
+      return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
+    }
+  );
+  if (result.kind !== 'hold') {
+    if (accessDisabledUserId)
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
+    return result;
+  }
+
+  const { subject } = result;
+  const nowIso = new Date().toISOString();
+  const load = async (tx: DrizzleTransaction) => {
     const [request] = await tx
       .select()
       .from(user_deletion_requests)
       .where(eq(user_deletion_requests.id, requestId))
       .for('update');
-    if (!request) return { kind: 'skipped', reason: 'not_found' };
-
-    if (
-      resolvedTicketEmail &&
-      request.status === UserDeletionRequestStatus.Pending &&
-      !request.target_email
-    ) {
-      const applied = await applyResolvedTicketEmail(tx, request, resolvedTicketEmail);
-      if (applied.kind !== 'applied') {
-        const persisted = await persistPreflightOutcomeTx(tx, request, applied);
-        return toPreflightResult(persisted.kind === 'skipped' ? persisted : applied);
-      }
-    }
-
-    const [fresh] = await tx
-      .select()
-      .from(user_deletion_requests)
-      .where(eq(user_deletion_requests.id, requestId))
-      .for('update');
-    if (!fresh) return { kind: 'skipped', reason: 'not_found' };
-
-    const outcome = await evaluateDeletionPreflight(tx, fresh);
-    const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
-    return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
-  });
+    if (!request) return null;
+    const outcome = await evaluateDeletionPreflight(tx, request);
+    if (outcome.kind !== 'promoted' || outcome.adoptedUserId !== subject) return null;
+    return {
+      request,
+      outcome,
+      effects: [accountDeletedAuthorityEvent(request.requested_by_kilo_user_id)],
+    };
+  };
+  try {
+    const heldResult =
+      (await runHeldWebAuthorityMutation({
+        subject,
+        async plan(tx) {
+          const current = await load(tx);
+          if (!current) return null;
+          return {
+            mutation: [
+              'deletion-preflight',
+              requestId,
+              subject,
+              current.request.target_email_hmac,
+              nowIso,
+            ],
+            effects: current.effects,
+          };
+        },
+        async apply(tx) {
+          const current = await load(tx);
+          if (!current) throw new WebAuthorityHoldUnavailable();
+          const persisted = await persistPreflightOutcomeTx(tx, current.request, current.outcome, {
+            subject,
+            nowIso,
+          });
+          if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
+          return { value: toPreflightResult(current.outcome), effects: current.effects };
+        },
+      })) ?? ({ kind: 'skipped', reason: 'retryable' } as const);
+    if (accessDisabledUserId)
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
+    return heldResult;
+  } catch (error) {
+    if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    return { kind: 'skipped', reason: 'retryable' };
+  }
 }
 
 async function persistOutcome(

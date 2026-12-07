@@ -1,10 +1,10 @@
 import type { NextRequest } from 'next/server';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   APP_SHELL_ACCOUNT_UNAVAILABLE_PATH,
   APP_SHELL_EXPIRED_PATH,
-  isAppShellPath,
 } from '@/lib/app-shell/shell-paths';
 import { loadAppShellUser } from '@/lib/app-shell/session';
 import { oauthCallbackRedirectPath } from '@/lib/integrations/oauth/common';
@@ -46,16 +46,14 @@ import type {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
+import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { linkKiloUser } from '@/lib/bot-identity';
 import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
-  checkInstallState,
   consumeInstallState,
-  consumeInstallStateWithoutSession,
   type InstallStateRejectionReason,
 } from '@/lib/integrations/github/install-state';
 import { verifyAppShellFlowToken } from '@/lib/integrations/oauth/app-shell-flow';
@@ -97,7 +95,8 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: string }) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
-  const state = await verifyGitHubBotLinkState(searchParams.get('state'));
+  const rawState = searchParams.get('state');
+  const state = await verifyGitHubBotLinkState(rawState);
 
   if (!code || !state) {
     return htmlPage(
@@ -146,11 +145,37 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
     return htmlPage('Link Failed', 'You are not the owner of this GitHub integration.', 403);
   }
 
+  if (
+    state.platformIntegrationId !== integration.id ||
+    !rawState ||
+    !(await consumeGitHubBotConsent(rawState, integration.owned_by_organization_id))
+  ) {
+    return htmlPage('Link Failed', 'Request a fresh GitHub account link.', 400);
+  }
+
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
   const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();
+  {
+    const enrolled = await enrollBotGrant(request, {
+      platform: 'github',
+      integrationId: integration.id,
+      providerInstallationId: state.installationId,
+      providerAccountId: githubUser.id,
+      organizationId: integration.owned_by_organization_id,
+      subject: user.id,
+    });
+    if (enrolled !== 'linked') {
+      return htmlPage(
+        'Link Failed',
+        'Kilo could not authorize this link. Request a fresh GitHub account link.',
+        enrolled === 'denied' ? 403 : 503
+      );
+    }
+  }
+
   await linkKiloUser(
     bot.getState(),
     {
@@ -180,43 +205,25 @@ export async function GET(request: NextRequest) {
     const installationId = searchParams.get('installation_id') ?? '';
     const setupAction = searchParams.get('setup_action');
     const rawState = searchParams.get('state');
+    if (
+      request.nextUrl.origin === 'https://app.kilocode.ai' &&
+      request.nextUrl.origin !== new URL(APP_URL).origin &&
+      searchParams.has('code') &&
+      (await verifyGitHubBotLinkState(rawState)) !== null
+    ) {
+      return NextResponse.redirect(
+        new URL(`/api/integrations/github/callback${request.nextUrl.search}`, APP_URL),
+        { headers: { 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } }
+      );
+    }
     let rejectionReason: InstallStateRejectionReason | 'missing' = 'missing';
 
-    // 2. Identify the caller. An in-app-browser install has no web session: its
-    // identity is the single-use install state the app shell minted, which is
-    // bound to one user and carries the shell page as its return path. The
-    // install state is a bearer token, so it is not enough by itself — the
-    // callback also requires the flow cookie the shell's start route set for
-    // this exact state, which no other browser holds. Every other signed-out
-    // visitor keeps the existing redirect.
-    const { user: sessionUser } = await getUserFromAuth({ adminOnly: false });
-    let user = sessionUser;
-    let consumedByShell: GitHubInstallState | null = null;
-    if (!user) {
-      const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
-      if (!rawState || !flow) {
-        // A browser that still carries the shell's flow cookie is in the app, so
-        // it gets the shell's terminal page instead of the full web app.
-        return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
-      }
-      // Preflight first so a tampered pair never burns the user's token.
-      const preflight = await checkInstallState(rawState, flow.userId);
-      if (preflight.status !== 'valid') {
-        return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
-      }
-      const consumed = await consumeInstallStateWithoutSession(rawState);
-      if (
-        consumed.status !== 'success' ||
-        consumed.state.kilo_user_id !== flow.userId ||
-        !consumed.state.return_to ||
-        !isAppShellPath(consumed.state.return_to)
-      ) {
-        return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
-      }
-      // The row names the user; the account gates the web session path applies,
-      // and the session binding the flow cookie carries, still decide whether
-      // that id becomes a user.
-      const lookup = await loadAppShellUser(flow);
+    // A flow cookie for this state selects shell authority. The state consume
+    // also checks the flow family, so a web session alone cannot spend shell state.
+    const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
+    let user;
+    if (flow) {
+      const lookup = await loadAppShellUser(flow, { cookieHeader: request.headers.get('cookie') });
       if (lookup.status === 'restricted') {
         return NextResponse.redirect(new URL(APP_SHELL_ACCOUNT_UNAVAILABLE_PATH, APP_URL));
       }
@@ -224,18 +231,24 @@ export async function GET(request: NextRequest) {
         return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
       }
       user = lookup.user;
-      consumedByShell = consumed.state;
+    } else {
+      ({ user } = await getUserFromAuth({ adminOnly: false }));
+      if (!user) {
+        return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
+      }
     }
 
     // 3. Atomically consume a database-backed install state before attempting
     // bot-link parsing. Database tokens are opaque and unambiguous once found.
     if (rawState) {
-      const result =
-        consumedByShell !== null
-          ? ({ status: 'success', state: consumedByShell } as const)
-          : await consumeInstallState(rawState, user.id);
+      const result = flow
+        ? await consumeInstallState(rawState, user.id, 'shell')
+        : await consumeInstallState(rawState, user.id);
       if (result.status === 'success') {
         return await handleNewInstallFlow(request, user, result.state, installationId, setupAction);
+      }
+      if (flow || (result.status === 'unusable' && result.reason === 'shell_required')) {
+        return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
       }
       if (result.status === 'user_mismatch') {
         captureMessage('GitHub install state presented by different user', {

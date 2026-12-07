@@ -33,6 +33,15 @@ describe('policy files', () => {
       expect(policyFileProblems(parsed.data), file).toEqual([]);
     }
   });
+
+  it('allows the Cloud Agent runtime grant only in production', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    expect(policies.get('staging', 'cloud-agent-next')).toBeNull();
+    expect(policies.get('production', 'cloud-agent-next')).toMatchObject({
+      audiences: expect.arrayContaining(['uts']),
+      scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
+    });
+  });
 });
 
 describe('registration files', () => {

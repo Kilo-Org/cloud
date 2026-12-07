@@ -426,6 +426,12 @@ describe('extractTickerLines', () => {
 });
 
 describe('preparationFailureText', () => {
+  it('shows readable copy when the sandbox does not answer', () => {
+    expect(preparationFailureText('sandbox_unreachable')).toBe(
+      'The sandbox service did not respond. Try again.'
+    );
+  });
+
   it('replaces the cancellation reason with user copy', () => {
     expect(preparationFailureText('preparation_cancelled')).toBe(
       'Environment preparation was stopped'

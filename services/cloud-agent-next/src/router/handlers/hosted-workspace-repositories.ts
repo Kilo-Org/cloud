@@ -2,6 +2,7 @@ import { isSafeRepositoryLeaf, repositoryLeaf } from '@kilocode/cloud-agent-prof
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { hostedGitHubRepositoriesSchema } from '../../persistence/hosted-github-repositories.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import type { HostedGitHubRepositoryFailureReason, TRPCContext } from '../../types.js';
@@ -71,6 +72,7 @@ export const listHostedWorkspaceRepositories = protectedProcedure
   .output(listHostedWorkspaceRepositoriesOutput)
   .query(async ({ ctx, input }) => {
     assertHostedWorkspaceUser(ctx);
+    assertHostedTenant(ctx.hostedTenant, input.organizationId);
     await assertOrganizationMembership(getPgDb(ctx.env), ctx.userId, input.organizationId);
     const broker = ctx.env.GIT_TOKEN_SERVICE;
     const page = input.page ?? 1;

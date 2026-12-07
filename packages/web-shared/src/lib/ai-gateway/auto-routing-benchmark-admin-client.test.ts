@@ -1,5 +1,6 @@
 import {
   getBenchmarkConfig,
+  getPaidBenchmarkProgress,
   updateBenchmarkConfig,
   listBenchmarkRuns,
   getBenchmarkRunSummaries,
@@ -7,8 +8,10 @@ import {
   getBenchmarkRoutingTable,
   getBenchmarkRegistry,
   requeueBenchmarkRegistry,
+  readmitBenchmarkProfile,
   registerOwnerBenchmarkProfiles,
 } from './auto-routing-benchmark-admin-client';
+import { installAutoRoutingSender } from './auto-routing-sender';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark-worker.example.com',
@@ -51,14 +54,16 @@ const runsResponse = {
 
 describe('auto routing benchmark admin client', () => {
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      INTERNAL_API_SECRET: 'test-internal-secret',
-    });
+    // The receiver admits only its scoped STS token, so the sender supplies one.
+    installAutoRoutingSender(async () => ({
+      kind: 'sts',
+      authorization: 'Bearer admin-test-sts',
+    }));
     mockFetch.mockReset();
   });
 
   afterEach(() => {
+    globalThis.__kilocodeAutoRoutingSender = undefined;
     jest.restoreAllMocks();
   });
 
@@ -89,8 +94,9 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'PUT',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
           'x-updated-by': 'admin@kilocode.ai',
         },
@@ -128,8 +134,9 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'GET',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
         },
       }
     );
@@ -221,8 +228,9 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'POST',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
         },
         body: JSON.stringify({
@@ -258,8 +266,9 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'POST',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
           'content-type': 'application/json',
         },
         body: JSON.stringify({ kind: 'decider', force: false, queue: 'both', router: 'efficient' }),
@@ -271,6 +280,121 @@ describe('auto routing benchmark admin client', () => {
         { runId: 'user-1', purpose: 'user', entryCount: 3 },
       ],
     });
+  });
+
+  it('requeues a queue without asking the worker to ignore the backoff', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ requeued: 2 }),
+    });
+
+    await expect(requeueBenchmarkRegistry('platform', 'frontier')).resolves.toEqual({
+      status: 200,
+      body: { requeued: 2 },
+    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://benchmark-worker.example.com/admin/registry/requeue?router=frontier',
+      {
+        method: 'POST',
+        signal: expect.any(AbortSignal),
+        redirect: 'error',
+        headers: {
+          authorization: 'Bearer admin-test-sts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ scope: 'platform', router: 'frontier' }),
+      }
+    );
+  });
+
+  it('asks the worker to ignore the retry backoff on the immediate route', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ requeued: 4 }),
+    });
+
+    await expect(
+      requeueBenchmarkRegistry('platform', 'frontier', { ignoreBackoff: true })
+    ).resolves.toEqual({ status: 200, body: { requeued: 4 } });
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://benchmark-worker.example.com/admin/registry/requeue-immediate?router=frontier',
+      {
+        method: 'POST',
+        signal: expect.any(AbortSignal),
+        redirect: 'error',
+        headers: {
+          authorization: 'Bearer admin-test-sts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ scope: 'platform', router: 'frontier' }),
+      }
+    );
+  });
+
+  it('re-admits one pair through the dedicated readmit route', async () => {
+    mockFetch.mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: () => Promise.resolve({ refreshed: [], unavailable: [], skipped: [] }),
+    });
+
+    await readmitBenchmarkProfile({ model: 'vendor/model', variant: null }, 'frontier');
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://benchmark-worker.example.com/admin/registry/readmit?router=frontier');
+    expect(JSON.parse(init.body as string)).toEqual({
+      router: 'frontier',
+      mode: 'readmit',
+      entries: [{ model: 'vendor/model', variant: null }],
+    });
+  });
+
+  it('falls back once to the legacy refresh route when readmit is missing', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        status: 404,
+        ok: false,
+        json: () => Promise.resolve({ error: 'not found' }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: () => Promise.resolve({ refreshed: [], unavailable: [], skipped: [] }),
+      });
+
+    await expect(
+      readmitBenchmarkProfile({ model: 'vendor/model', variant: null }, 'frontier')
+    ).resolves.toEqual({ status: 200, body: { refreshed: [], unavailable: [], skipped: [] } });
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://benchmark-worker.example.com/admin/registry/readmit?router=frontier',
+      'https://benchmark-worker.example.com/admin/registry/refresh?router=frontier',
+    ]);
+    const [, fallback] = mockFetch.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(fallback.body as string)).toEqual({
+      router: 'frontier',
+      mode: 'refresh',
+      entries: [{ model: 'vendor/model', variant: null }],
+      failedOnly: true,
+    });
+  });
+
+  it.each([
+    { status: 409, error: 'Selected profiles are running.' },
+    { status: 400, error: 'Invalid profile refresh request' },
+    { status: 503, error: 'D1 unavailable' },
+  ])('does not fall back on a $status from the readmit route', async ({ status, error }) => {
+    mockFetch.mockResolvedValue({
+      status,
+      ok: false,
+      json: () => Promise.resolve({ error }),
+    });
+
+    await expect(
+      readmitBenchmarkProfile({ model: 'vendor/model', variant: null })
+    ).resolves.toEqual({ status, body: { error } });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toContain('/admin/registry/readmit?router=efficient');
   });
 
   it('gets the benchmark routing table', async () => {
@@ -290,8 +414,9 @@ describe('auto routing benchmark admin client', () => {
       {
         method: 'GET',
         signal: expect.any(AbortSignal),
+        redirect: 'error',
         headers: {
-          authorization: 'Bearer test-internal-secret',
+          authorization: 'Bearer admin-test-sts',
         },
       }
     );
@@ -521,5 +646,31 @@ describe('auto routing benchmark admin client', () => {
       error: { error: 'Request failed: 200' },
     });
     expect(mockFetch.mock.calls[0]?.[1].signal).toBe(controller.signal);
+  });
+
+  it('carries the Retry-After of an overloaded paid-benchmark reply', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      headers: new Headers({ 'retry-after': '7' }),
+      json: async () => ({
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      }),
+    });
+
+    await expect(
+      getPaidBenchmarkProgress({
+        action: 'progress',
+        ownerType: 'user',
+        ownerId: 'user-1',
+        routerId: 'router-1',
+      })
+    ).resolves.toMatchObject({
+      ok: false,
+      status: 503,
+      error: { message: 'Benchmark database is temporarily overloaded; retry shortly.' },
+      retryAfterSeconds: 7,
+    });
   });
 });

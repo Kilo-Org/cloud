@@ -1,6 +1,8 @@
 import { describe, expect, it, beforeEach } from '@jest/globals';
-import { TRPCError } from '@trpc/server';
+import { initTRPC, TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { trpcErrorFormatter } from '@kilocode/web-shared/lib/trpc/transport';
 import { GitLabBranchesFetchError } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
@@ -16,6 +18,7 @@ const mockListGitHubBranches = jest.fn();
 const mockGetGitHubIntegrationById = jest.fn();
 const mockFetchGitHubBranchHead = jest.fn();
 const mockFetchGitLabBranchHead = jest.fn();
+const mockLogExceptInTest = jest.fn();
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationForOwner: (...args: unknown[]) => mockGetIntegrationForOwner(...args),
@@ -42,7 +45,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  logExceptInTest: () => {},
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
   warnExceptInTest: () => {},
 }));
 
@@ -104,6 +107,9 @@ describe('listProviderRepositoryBranches (gitlab)', () => {
 function githubRefusal(status: number, message = 'GitHub refused the request') {
   return Object.assign(new Error(message), { status });
 }
+
+const githubIpAllowListResponse =
+  'The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.';
 
 /** What `githubAppsService.listBranches` throws once its pagination budget trips. */
 function githubListingBudgetTrpcError() {
@@ -688,6 +694,60 @@ describe('getProviderBranchHead', () => {
     });
   });
 
+  it('reports a GitHub organization IP allow-list denial on the exact integration', async () => {
+    mockGetGitHubIntegrationById.mockResolvedValue(githubIntegration);
+    mockFetchGitHubBranchHead.mockRejectedValue(githubRefusal(403, githubIpAllowListResponse));
+    const t = initTRPC.create({ errorFormatter: trpcErrorFormatter });
+    const response = await fetchRequestHandler({
+      endpoint: '/trpc',
+      req: new Request('http://example.com/trpc/branchHead'),
+      router: t.router({
+        branchHead: t.procedure.query(() =>
+          getProviderBranchHead({
+            platform: 'github',
+            userId: 'user_1',
+            organizationId: 'org_1',
+            repositoryFullName: 'o/r',
+            branch: 'feat',
+            githubIntegrationId: githubIntegration.id,
+          })
+        ),
+      }),
+    });
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        message:
+          'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.',
+        data: { code: 'FORBIDDEN', upstreamCode: 'github_ip_allow_list' },
+      },
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"cloud_agent.github_branch_head_denied","reason":"github_ip_allow_list"}'],
+    ]);
+  });
+
+  it.each([
+    [403, 'Resource not accessible by integration'],
+    [500, githubIpAllowListResponse],
+  ])('leaves an unrelated GitHub error (%s) unchanged', async (status, message) => {
+    mockGetGitHubIntegrationById.mockResolvedValue(githubIntegration);
+    const failure = githubRefusal(status, message);
+    mockFetchGitHubBranchHead.mockRejectedValue(failure);
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'o/r',
+        branch: 'feat',
+        githubIntegrationId: githubIntegration.id,
+      })
+    ).rejects.toBe(failure);
+  });
+
   it('maps a refused credential on a personal connection to the reconnect state', async () => {
     mockGetIntegrationForOwner.mockResolvedValue(githubIntegration);
     mockFetchGitHubBranchHead.mockRejectedValue(githubRefusal(401, 'Bad credentials'));
@@ -829,5 +889,84 @@ describe('getProviderBranchHead (organization github installations)', () => {
     ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
 
     expect(mockFetchGitHubBranchHead).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps trying installations after an IP allow-list denial', async () => {
+    mockFetchGitHubBranchHead
+      .mockRejectedValueOnce(githubRefusal(403, githubIpAllowListResponse))
+      .mockResolvedValueOnce({ sha: 'b'.repeat(40) });
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'o/r',
+        branch: 'feat',
+      })
+    ).resolves.toEqual({ sha: 'b'.repeat(40) });
+  });
+
+  it('reports the IP allow-list denial when the fallback installation gets a 404', async () => {
+    mockFetchGitHubBranchHead
+      .mockRejectedValueOnce(githubRefusal(403, githubIpAllowListResponse))
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+        branch: 'feat',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.',
+    });
+    expect(mockFetchGitHubBranchHead).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ installationId: 'install_first' })
+    );
+    expect(mockFetchGitHubBranchHead).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ installationId: 'install_second' })
+    );
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"cloud_agent.github_branch_head_denied","reason":"github_ip_allow_list"}'],
+    ]);
+  });
+
+  it('reports a missing branch without an IP allow-list denial', async () => {
+    mockFetchGitHubBranchHead.mockResolvedValueOnce(null);
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+        branch: 'feat',
+      })
+    ).resolves.toEqual({ missing: true });
+    expect(mockFetchGitHubBranchHead).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
+  });
+
+  it('reports an IP allow-list denial when no installation can read the repository', async () => {
+    mockFetchGitHubBranchHead
+      .mockRejectedValueOnce(githubRefusal(403, githubIpAllowListResponse))
+      .mockRejectedValueOnce(githubRefusal(403, 'Resource not accessible by integration'));
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'o/r',
+        branch: 'feat',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', cause: { upstreamCode: 'github_ip_allow_list' } });
   });
 });

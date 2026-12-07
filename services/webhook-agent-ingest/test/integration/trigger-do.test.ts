@@ -6,6 +6,12 @@ import { requests, triggerConfig } from '../../src/db/sqlite-schema';
 import type { TriggerDO } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
+import { ACTIVE_RUN_STALE_AFTER_SECONDS, MAX_REQUESTS } from '../../src/util/constants';
+import {
+  requestHistoryRow,
+  seedTerminalRequestHistory,
+  webhookRequest,
+} from './request-history-fixtures';
 
 async function expectSandboxAllocation(
   stub: DurableObjectStub<TriggerDO>,
@@ -14,8 +20,6 @@ async function expectSandboxAllocation(
   expect((await stub.getConfig())?.sandboxAllocation).toBe(sandboxAllocation);
   expect((await stub.getConfigForResponse())?.sandboxAllocation).toBe(sandboxAllocation);
   await runInDurableObject(stub, async (_instance, state) => {
-    const config = await state.storage.get<{ sandboxAllocation?: SandboxAllocation }>('config');
-    expect(config?.sandboxAllocation).toBe(sandboxAllocation);
     const row = drizzle(state.storage)
       .select({ sandboxAllocation: triggerConfig.sandbox_allocation })
       .from(triggerConfig)
@@ -31,8 +35,6 @@ async function expectEnvironmentId(
   expect((await stub.getConfig())?.environmentId).toBe(environmentId);
   expect((await stub.getConfigForResponse())?.environmentId).toBe(environmentId);
   await runInDurableObject(stub, async (_instance, state) => {
-    const config = await state.storage.get<{ environmentId?: string | null }>('config');
-    expect(config?.environmentId).toBe(environmentId);
     const row = drizzle(state.storage)
       .select({ environmentId: triggerConfig.environment_id })
       .from(triggerConfig)
@@ -47,6 +49,100 @@ describe('TriggerDO', () => {
   const testTriggerId = 'test-trigger';
   const testUserNamespace = `user/${testUserId}`;
   const testOrgNamespace = `org/${testOrgId}`;
+
+  it('uses the replacement work grant only for deliveries captured after reconfiguration', async () => {
+    const triggerId = 'replace-work-grant';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));
+    const config = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Run now',
+    };
+    const firstGrantId = '00000000-0000-4000-8000-000000000001';
+    const replacementGrantId = '00000000-0000-4000-8000-000000000002';
+    await stub.configure(testUserNamespace, triggerId, { ...config, utsWorkGrantId: firstGrantId });
+    const first = await stub.captureRequest(webhookRequest);
+    if (!first.success) throw new Error('Expected request capture to succeed');
+
+    await stub.configure(testUserNamespace, triggerId, {
+      ...config,
+      utsWorkGrantId: replacementGrantId,
+    });
+    await stub.configure(testUserNamespace, triggerId, config);
+    const second = await stub.captureRequest(webhookRequest);
+    if (!second.success) throw new Error('Expected request capture to succeed');
+
+    const claim = {
+      capabilityExpiresAt: Date.now() + 60_000,
+      capabilityHash: 'a'.repeat(64),
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+      startedAt: new Date().toISOString(),
+    };
+    expect(
+      await stub.claimDispatch(first.requestId, { ...claim, workGrantId: firstGrantId })
+    ).toMatchObject({ outcome: 'lost' });
+    expect(
+      await stub.claimDispatch(first.requestId, { ...claim, workGrantId: replacementGrantId })
+    ).toMatchObject({ outcome: 'lost' });
+    expect(
+      await stub.claimDispatch(second.requestId, { ...claim, workGrantId: replacementGrantId })
+    ).toEqual({ outcome: 'claimed' });
+  });
+
+  it.each(['webhook', 'scheduled'] as const)(
+    'retains active requests and the newest terminal rows during %s capture',
+    async activationMode => {
+      const triggerId = `prune-${activationMode}`;
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Run now',
+        activationMode,
+        ...(activationMode === 'scheduled' ? { cronExpression: '* * * * *' } : {}),
+      });
+      await runInDurableObject(stub, (_instance, state) => {
+        drizzle(state.storage)
+          .insert(requests)
+          .values([
+            requestHistoryRow('old-captured', 1, 'captured'),
+            requestHistoryRow('old-inprogress', 2, 'inprogress'),
+          ])
+          .run();
+        seedTerminalRequestHistory(state.storage);
+      });
+
+      const capture = await (activationMode === 'scheduled'
+        ? stub.invokeScheduled()
+        : stub.captureRequest(webhookRequest));
+      if (!capture.success) throw new Error('Expected request capture to succeed');
+
+      await runInDurableObject(stub, (_instance, state) => {
+        const rows = drizzle(state.storage).select().from(requests).all();
+        const active = rows.filter(
+          row => row.process_status === 'captured' || row.process_status === 'inprogress'
+        );
+        expect(active.map(row => [row.id, row.process_status])).toEqual(
+          expect.arrayContaining([
+            ['old-captured', 'captured'],
+            ['old-inprogress', 'inprogress'],
+            [capture.requestId, 'captured'],
+          ])
+        );
+        expect(active).toHaveLength(3);
+        const terminal = rows.filter(
+          row => row.process_status === 'success' || row.process_status === 'failed'
+        );
+        expect(terminal).toHaveLength(MAX_REQUESTS);
+        expect(terminal.map(row => row.id)).not.toContain('terminal-1');
+        expect(terminal.map(row => row.id)).not.toContain('terminal-0');
+      });
+    }
+  );
 
   describe('configure', () => {
     it.each(['webhook', 'scheduled'] as const)(
@@ -71,15 +167,12 @@ describe('TriggerDO', () => {
         await stub.updateConfig({ promptTemplate: 'Updated {{body}}' });
         expect((await stub.getConfigForResponse())?.executionUserId).toBe('oauth/creator');
         await runInDurableObject(stub, async (instance, state) => {
-          const cached = await state.storage.get<{ executionUserId?: string }>('config');
-          expect(cached?.executionUserId).toBe('oauth/creator');
           expect(
             drizzle(state.storage)
               .select({ executionUserId: triggerConfig.execution_user_id })
               .from(triggerConfig)
               .get()?.executionUserId
           ).toBe('oauth/creator');
-          await state.storage.delete('config');
           expect((await instance.getConfig())?.executionUserId).toBe('oauth/creator');
           await expect(
             instance.configure(testOrgNamespace, triggerId, {
@@ -126,7 +219,7 @@ describe('TriggerDO', () => {
 
     it('rejects personal, KiloClaw and unauthenticated creator configs without writes', async () => {
       const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('invalid-creator'));
-      await runInDurableObject(stub, async (instance, state) => {
+      await runInDurableObject(stub, async instance => {
         const input = {
           executionUserId: 'creator',
           promptTemplate: 'test',
@@ -148,7 +241,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Webhook auth is required');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
     });
 
@@ -189,7 +281,7 @@ describe('TriggerDO', () => {
       ['webhook', undefined],
       ['scheduled', '* * * * *'],
     ] as const)(
-      'persists sandbox allocation for %s triggers independently from KV hydration',
+      'persists sandbox allocation for %s triggers',
       async (activationMode, cronExpression) => {
         const triggerId = `sandbox-allocation-${activationMode}`;
         const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -205,20 +297,7 @@ describe('TriggerDO', () => {
           cronExpression,
         });
 
-        await runInDurableObject(stub, async (_instance, state) => {
-          const config = await state.storage.get<{ sandboxAllocation?: SandboxAllocation }>(
-            'config'
-          );
-          expect(config?.sandboxAllocation).toBe('isolated-standard');
-          const row = drizzle(state.storage)
-            .select({ sandboxAllocation: triggerConfig.sandbox_allocation })
-            .from(triggerConfig)
-            .get();
-          expect(row?.sandboxAllocation).toBe('isolated-standard');
-          await state.storage.delete('config');
-        });
-
-        expect((await stub.getConfig())?.sandboxAllocation).toBe('isolated-standard');
+        await expectSandboxAllocation(stub, 'isolated-standard');
       }
     );
 
@@ -226,7 +305,7 @@ describe('TriggerDO', () => {
       ['webhook', undefined],
       ['scheduled', '* * * * *'],
     ] as const)(
-      'updates, preserves, and clears sandbox allocation in SQLite and KV for %s triggers',
+      'updates, preserves, and clears sandbox allocation in SQLite for %s triggers',
       async (activationMode, cronExpression) => {
         const triggerId = `sandbox-allocation-update-${activationMode}`;
         const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -345,7 +424,7 @@ describe('TriggerDO', () => {
         promptTemplate: 'Process {{body}}',
       };
 
-      await runInDurableObject(kiloclawStub, async (instance, state) => {
+      await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.configure(testUserNamespace, 'sandbox-allocation-kiloclaw', {
             ...baseConfig,
@@ -354,7 +433,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Sandbox allocation is only supported for cloud agent triggers');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
 
       await kiloclawStub.configure(testUserNamespace, 'sandbox-allocation-kiloclaw', {
@@ -485,7 +563,7 @@ describe('TriggerDO', () => {
         promptTemplate: 'Process {{body}}',
       };
 
-      await runInDurableObject(kiloclawStub, async (instance, state) => {
+      await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.configure(testUserNamespace, 'environment-kiloclaw', {
             ...baseConfig,
@@ -494,7 +572,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Environment selection is only supported for Cloud Agent triggers');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
 
       await kiloclawStub.configure(testUserNamespace, 'environment-kiloclaw', {
@@ -1118,15 +1195,6 @@ describe('TriggerDO', () => {
         await runInDurableObject(stub, async (_instance, state) => {
           expect(await state.storage.getAlarm()).toBe(beforeAlarm);
           expect(await state.storage.get<boolean>('alarmRetry')).toBe(beforeRetry);
-          const storedConfig = await state.storage.get<Record<string, unknown>>('config');
-          expect(storedConfig).toBeDefined();
-          if (!storedConfig) throw new Error('Expected stored trigger config');
-          expect(storedConfig).not.toHaveProperty('lastScheduledAt');
-          const { lastScheduledAt: _lastScheduledAt, ...storedConfigWithoutLastScheduledAt } =
-            storedConfig;
-          const { lastScheduledAt: _beforeLastScheduledAt, ...beforeWithoutLastScheduledAt } =
-            before ?? {};
-          expect(storedConfigWithoutLastScheduledAt).toEqual(beforeWithoutLastScheduledAt);
           const schedule = drizzle(state.storage)
             .select({
               lastScheduledAt: triggerConfig.last_scheduled_at,
@@ -1347,6 +1415,159 @@ describe('TriggerDO', () => {
     });
   });
 
+  describe('skipIfRunning', () => {
+    const scheduledConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Run on alarm',
+      activationMode: 'scheduled' as const,
+      cronExpression: '* * * * *',
+    };
+    const webhookRequest = {
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: {},
+      body: '{}',
+      contentType: 'application/json',
+      sourceIp: null,
+    };
+
+    async function ageRequest(stub: DurableObjectStub<TriggerDO>, id: string, seconds: number) {
+      await runInDurableObject(stub, async (_instance, state) => {
+        drizzle(state.storage)
+          .update(requests)
+          .set({ created_at: Math.floor(Date.now() / 1000) - seconds })
+          .where(eq(requests.id, id))
+          .run();
+      });
+    }
+
+    it('defaults to off and round-trips through updates', async () => {
+      const triggerId = 'skip-config';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, scheduledConfig);
+      expect((await stub.getConfig())?.skipIfRunning).toBe(false);
+
+      await stub.updateConfig({ skipIfRunning: true });
+      expect((await stub.getConfig())?.skipIfRunning).toBe(true);
+
+      await stub.updateConfig({ promptTemplate: 'Changed' });
+      expect((await stub.getConfig())?.skipIfRunning).toBe(true);
+
+      await stub.updateConfig({ skipIfRunning: false });
+      expect((await stub.getConfig())?.skipIfRunning).toBe(false);
+    });
+
+    it('skips an alarm while a previous run is in progress and still rearms the schedule', async () => {
+      const triggerId = 'skip-alarm';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        ...scheduledConfig,
+        skipIfRunning: true,
+      });
+
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      const [first] = (await stub.listRequests()).requests;
+      await stub.updateRequest(first.id, { process_status: 'inprogress' });
+      await ageRequest(stub, first.id, 11 * 60 * 60);
+      const before = await stub.getConfig();
+
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.deleteAlarm();
+        await instance.alarm();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+      expect((await stub.listRequests()).requests).toHaveLength(1);
+      expect((await stub.getConfig())?.lastScheduledAt).toBe(before?.lastScheduledAt);
+      await expect(stub.invokeScheduled()).resolves.toEqual({
+        success: false,
+        error: 'RUN_IN_PROGRESS',
+      });
+
+      await stub.updateRequest(first.id, { process_status: 'success' });
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect((await stub.listRequests()).requests).toHaveLength(2);
+    });
+
+    it('runs concurrently when the option is off', async () => {
+      const triggerId = 'skip-off';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, scheduledConfig);
+
+      const first = await stub.invokeScheduled();
+      const second = await stub.invokeScheduled();
+      expect(first.success).toBe(true);
+      expect(second.success).toBe(true);
+      expect((await stub.listRequests()).requests).toHaveLength(2);
+    });
+
+    it.each(['alarm', 'manual'] as const)(
+      'recovers from a missing completion by %s',
+      async source => {
+        const triggerId = `skip-stale-${source}`;
+        const stub = env.TRIGGER_DO.get(
+          env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+        );
+        await stub.configure(testUserNamespace, triggerId, {
+          ...scheduledConfig,
+          skipIfRunning: true,
+        });
+        const first = await stub.invokeScheduled();
+        if (!first.success) throw new Error('Expected request to be captured');
+        await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+
+        await ageRequest(stub, first.requestId, ACTIVE_RUN_STALE_AFTER_SECONDS + 1);
+
+        if (source === 'alarm') {
+          await runInDurableObject(stub, async instance => instance.alarm());
+        } else {
+          await expect(stub.invokeScheduled()).resolves.toMatchObject({ success: true });
+        }
+        expect((await stub.listRequests()).requests).toHaveLength(2);
+      }
+    );
+
+    it('skips webhook captures while a previous run is in progress', async () => {
+      const triggerId = 'skip-webhook';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'openai/gpt-4.1',
+        promptTemplate: 'Process {{body}}',
+        skipIfRunning: true,
+      });
+
+      const first = await stub.captureRequest(webhookRequest);
+      if (!first.success) throw new Error('Expected request to be captured');
+      await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+      await ageRequest(stub, first.requestId, 11 * 60 * 60);
+      await expect(stub.captureRequest(webhookRequest)).resolves.toEqual({
+        success: false,
+        error: 'RUN_IN_PROGRESS',
+      });
+      expect((await stub.listRequests()).requests).toHaveLength(1);
+
+      await ageRequest(stub, first.requestId, ACTIVE_RUN_STALE_AFTER_SECONDS + 1);
+      await expect(stub.captureRequest(webhookRequest)).resolves.toMatchObject({ success: true });
+      expect((await stub.listRequests()).requests).toHaveLength(2);
+    });
+  });
+
   describe('listRequests', () => {
     it('should return captured requests for a paused trigger', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${testTriggerId}`);
@@ -1561,14 +1782,39 @@ describe('TriggerDO', () => {
         contentType: null,
         sourceIp: null,
       });
+      await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put('sentinel', 'deleteAll must remove this too');
+        await state.storage.setAlarm(Date.now() + 60_000);
+      });
 
       const result = await stub.deleteTrigger();
 
       expect(result.success).toBe(true);
 
-      // Verify trigger is no longer active
-      const isActive = await stub.isActive();
-      expect(isActive).toBe(false);
+      await expect(
+        runInDurableObject(stub, async (_instance, state) => ({
+          keys: [...(await state.storage.list()).keys()],
+          alarm: await state.storage.getAlarm(),
+        }))
+      ).resolves.toEqual({ keys: [], alarm: null });
+
+      // deleteTrigger() itself must not migrate: the wiped database has no application tables
+      // until the first later RPC re-runs ensureSchema().
+      await expect(
+        runInDurableObject(stub, async (_instance, state) =>
+          state.storage.sql
+            .exec<{ name: string }>(
+              `SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+            )
+            .toArray()
+            .map(row => row.name)
+        )
+      ).resolves.toEqual([]);
+
+      // The schema is rebuilt lazily on the warm instance, so requests still answer.
+      await expect(stub.isActive()).resolves.toBe(false);
+      await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
     });
   });
 });
@@ -1638,7 +1884,7 @@ describe('webhook body validation', () => {
     expect((await stub.listRequests()).requests).toEqual([]);
   });
 
-  it('persists schema/profile updates in SQLite and KV, preserves omission and clears null', async () => {
+  it('persists schema/profile updates in SQLite, preserves omission and clears null', async () => {
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/schema/persistence'));
     await stub.configure('user/schema', 'persistence', {
       promptTemplate: '{{body}}',
@@ -1648,11 +1894,6 @@ describe('webhook body validation', () => {
     await stub.updateConfig({ promptTemplate: 'Changed' });
     expect(await stub.getConfig()).toMatchObject({ bodySchema, profileId: 'saved-profile' });
     await runInDurableObject(stub, async (instance, state) => {
-      expect(await state.storage.get('config')).toMatchObject({
-        bodySchema,
-        profileId: 'saved-profile',
-      });
-      await state.storage.delete('config');
       expect(await instance.getConfig()).toMatchObject({ bodySchema, profileId: 'saved-profile' });
       expect(drizzle(state.storage).select().from(triggerConfig).get()).toMatchObject({
         body_schema: bodySchema,
@@ -1662,10 +1903,6 @@ describe('webhook body validation', () => {
     await stub.updateConfig({ bodySchema: null, profileId: null });
     expect(await stub.getConfigForResponse()).toMatchObject({ bodySchema: null, profileId: null });
     await runInDurableObject(stub, async (_instance, state) => {
-      expect(await state.storage.get('config')).toMatchObject({
-        bodySchema: null,
-        profileId: null,
-      });
       expect(drizzle(state.storage).select().from(triggerConfig).get()).toMatchObject({
         body_schema: null,
         profile_id: null,

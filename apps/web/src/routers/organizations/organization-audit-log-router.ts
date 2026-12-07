@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -48,6 +49,7 @@ type AuditLogsResponse = {
 
 export const organizationAuditLogRouter = createTRPCRouter({
   list: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
     .input(ListAuditLogsInputSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, before, after, action, actorEmail, fuzzySearch, startTime, endTime } =

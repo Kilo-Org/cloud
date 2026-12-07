@@ -10,6 +10,7 @@ import {
   device_refresh_tokens,
   device_sessions,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   uts_web_authority_outbox as outbox,
@@ -26,6 +27,7 @@ import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account
 import {
   advanceUserAuthorityVersion,
   enqueueUserAuthority,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   createWebAuthoritySender,
@@ -125,8 +127,9 @@ async function fixture({ github = false, collision = true } = {}) {
   const org = await createTestOrganization('Synthetic directory', user.id, 0);
   await db
     .update(organizations)
-    .set({ directory_id: directoryId, sso_domain: domain })
+    .set({ directory_id: directoryId })
     .where(eq(organizations.id, org.id));
+  await db.insert(organization_sso_domains).values({ organization_id: org.id, domain });
   await db
     .update(kilocode_users)
     .set({ external_id: externalId })
@@ -353,7 +356,7 @@ proof('signed Web authority mailbox retries', () => {
       ).toMatchObject(timing === 'before' ? { done: 1 } : { retry: 1 });
       expect(receiver(mailbox)).toBe(user.google_user_email);
       if (timing === 'after') {
-        await db.transaction(tx => advanceUserAuthorityVersion(tx, user.id));
+        await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
         expect((await queued())[0]).toMatchObject({ operation_id: first.operation_id });
         await move(correction);
         expect((await queued())[0]).toMatchObject({
@@ -375,7 +378,7 @@ proof('signed Web authority mailbox retries', () => {
       });
       const org = randomUUID();
       if (effect === 'membership') {
-        await db.transaction(tx =>
+        await withWebAuthorityWriter(tx =>
           enqueueUserAuthority(tx, user.id, {
             kind: 'membership',
             body: { actor, app_organization_id: org, role: 'member' },
@@ -398,7 +401,7 @@ proof('signed Web authority mailbox retries', () => {
           success: true,
         });
       } else {
-        await db.transaction(tx =>
+        await withWebAuthorityWriter(tx =>
           enqueueUserAuthority(
             tx,
             user.id,
@@ -565,7 +568,7 @@ proof('signed Web authority mailbox retries', () => {
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
     const [first] = await queued();
     if (!first) throw new Error('missing retrying mailbox');
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -604,7 +607,7 @@ proof('signed Web authority mailbox retries', () => {
     await move(conflicting);
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
     const app_organization_id = randomUUID();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -645,9 +648,9 @@ proof('signed Web authority mailbox retries', () => {
     receiver(
       `INSERT INTO uts.sign_in_methods
       (account_id, provider, provider_subject, verified_email, legacy_credential_ref)
-      SELECT id, 'apple', :'apple', primary_email, uts.identity_credential_ref('apple', :'apple')
+      SELECT id, 'apple', :'apple', primary_email, decode(:'credential_ref', 'hex')
       FROM uts.accounts WHERE id = :'subject';`,
-      { apple: sub }
+      { apple: sub, credential_ref: credentialRef }
     );
     const [webDevice] = await db
       .insert(device_sessions)
@@ -802,7 +805,7 @@ proof('signed Web authority mailbox retries', () => {
     const { browser } = receiverCredentials(receiver);
     const first = await retryingMailbox(f);
     const org = randomUUID();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,

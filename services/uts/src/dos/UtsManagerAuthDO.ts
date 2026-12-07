@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -74,6 +75,13 @@ type ReadyOrRefused = Extract<Phase, { status: 'ready' | 'refused' }>;
  * every public method, so the only public members are `jwks` and `signLoginJwt`.
  */
 export class UtsManagerAuthDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure read: it never creates the key, so a replay answers the same set.
+    retryable(this.prototype.jwks);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   readonly #config: UtsConfig;
   readonly #login: ManagerLoginClaims;
   readonly #keyCreation = new KeyLock();
@@ -89,24 +97,27 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
       this.#phase = { status: 'refused', reason };
       return;
     }
-    // A load that throws (a storage failure or a stored key that does not parse) resets the
-    // object, and the next call loads again; it never replaces a stored key.
-    ctx
-      .blockConcurrencyWhile(async () => {
+    // A load that throws (a storage failure or a stored key that does not parse) leaves the
+    // object refusing every call with `misconfigured`; it never replaces a stored key. The catch
+    // stays inside the block because workerd resets an object whose block callback rejects, and a
+    // reset object would only load into the same failure.
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
         const stored: unknown = await ctx.storage.get(LOGIN_KEY_NAME);
         this.#phase =
           stored === undefined
             ? { status: 'no_key' }
             : { status: 'ready', signing: await adopt(StoredLoginKeySchema.parse(stored)) };
-      })
-      .catch((error: unknown) => {
+      } catch (error) {
         console.error(
           JSON.stringify({
             event: 'uts.manager_auth.load_failed',
             error: error instanceof Error ? error.name : 'unknown',
           })
         );
-      });
+        this.#phase = { status: 'refused', reason: 'load failed' };
+      }
+    });
   }
 
   async jwks(): Promise<ManagerJwksResult> {

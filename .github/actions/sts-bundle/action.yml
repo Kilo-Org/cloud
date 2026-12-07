@@ -3,60 +3,43 @@ name: 'STS bundle'
 description: "Read the job's secret bundle from Kilo STS with the GitHub OIDC token and set each requested secret as a step output"
 inputs:
   workload:
-    description: 'STS policy name of the job, for example ci-cloud-agent-e2e; the action fails unless STS returns the bundle of this workload'
+    description: 'STS policy name of the job, for example ci-vercel-promote; the action fails unless STS returns the bundle of this workload'
     required: true
   secrets:
     description: 'Newline-separated bundle keys; each must be in the bundle and declared under outputs, and becomes the output of the same name'
     required: true
   sts-url:
-    description: 'STS origin, https://sts.kiloapps.io or https://sts-staging.kiloapps.io; also the audience of the GitHub OIDC token'
+    description: 'STS origin, https://sts.kiloapps.io; also the audience of the GitHub OIDC token'
     required: false
     default: 'https://sts.kiloapps.io'
-# One output per bundle key that a policy read by this repository's workflows grants
-# (services/sts/policy/ci-*.yaml). A composite action passes on only declared outputs, and the
+# One output per bundle key that a policy read by this repository's workflows grants, plus the
+# community dashboard's external cron and deploy callers (services/sts/policy/ci-*.yaml).
+# A composite action passes on only declared outputs, and the
 # script refuses a requested key that is not declared here. A private key or certificate chain that
 # its consumer reads from a file would be declared as `<KEY>_FILE`; the script writes it to a mode
 # 0600 file under RUNNER_TEMP and sets the path.
 outputs:
-  DOC_WEBHOOK_SECRET:
-    description: 'Auto-docs webhook authentication key (ci-auto-docs)'
-    value: ${{ steps.bundle.outputs.DOC_WEBHOOK_SECRET }}
-  DOC_WEBHOOK_URL:
-    description: 'Auto-docs webhook URL (ci-auto-docs)'
-    value: ${{ steps.bundle.outputs.DOC_WEBHOOK_URL }}
-  E2E_ACCESS_CLIENT_ID:
-    description: 'Cloudflare Access service token client id of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
-    value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_ID }}
-  E2E_ACCESS_CLIENT_SECRET:
-    description: 'Cloudflare Access service token client secret of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
-    value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_SECRET }}
-  VERCEL_TOKEN_APP:
-    description: 'Vercel token for the kilocode-app project used by stage and decision jobs'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_APP }}
-  VERCEL_TOKEN_AI_GATEWAY:
-    description: 'Vercel token for the AI gateway project used by stage and decision jobs'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY }}
-  VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY:
-    description: 'Vercel token of the AI gateway secure proxy project (ci-vercel-stage-production-ai-gateway-secure-proxy)'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY }}
-  VERCEL_TOKEN:
-    description: 'Vercel token that promotes and inspects deployments (ci-vercel-promote)'
-    value: ${{ steps.bundle.outputs.VERCEL_TOKEN }}
+  VERCEL_TOKEN_COMMUNITY_DASHBOARD:
+    description: 'Vercel token of the community contributions dashboard project (ci-deploy-community-dashboard)'
+    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_COMMUNITY_DASHBOARD }}
   AXIOM_ANNOTATION_TOKEN:
     description: 'Axiom token that writes deployment annotations (ci-vercel-promote)'
     value: ${{ steps.bundle.outputs.AXIOM_ANNOTATION_TOKEN }}
-  MCP_CATALOG_TOKEN_SECRET:
-    description: 'Scoped production mint key for the catalog and release notes'
-    value: ${{ steps.bundle.outputs.MCP_CATALOG_TOKEN_SECRET }}
   SENTRY_AUTH_TOKEN:
-    description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry or ci-cloud-agent-sentry-staging)'
+    description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry)'
     value: ${{ steps.bundle.outputs.SENTRY_AUTH_TOKEN }}
-  KILOCODE_MAINTAINER_APP_KEY:
-    description: 'Kilo maintainer GitHub App private key for authorized release jobs'
-    value: ${{ steps.bundle.outputs.KILOCODE_MAINTAINER_APP_KEY }}
   EXPO_TOKEN:
     description: 'Expo access token of the kilo-app release (ci-kilo-app-release)'
     value: ${{ steps.bundle.outputs.EXPO_TOKEN }}
+  COMMUNITY_CONTRIBUTIONS_APP_KEY:
+    description: 'Read-only GitHub App private key of the community dashboard cron sync, read only from its own /ci folder (ci-community-dashboard-cron)'
+    value: ${{ steps.bundle.outputs.COMMUNITY_CONTRIBUTIONS_APP_KEY }}
+  COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY:
+    description: 'Supabase secret key of the community dashboard cron sync, read only from its own /ci folder (ci-community-dashboard-cron)'
+    value: ${{ steps.bundle.outputs.COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY }}
+  COMMUNITY_CONTRIBUTIONS_CRON_SECRET:
+    description: 'Shared secret of the community dashboard cron sync (Kilo-Org/community-contributions-dashboard cron-sync.yml, ci-community-dashboard-cron)'
+    value: ${{ steps.bundle.outputs.COMMUNITY_CONTRIBUTIONS_CRON_SECRET }}
 runs:
   using: 'composite'
   steps:

@@ -6,7 +6,7 @@
 
 import { useMemo } from 'react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useCloudAgentModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import { buildContextLengthByModelId } from '@/components/cloud-agent-next/model-context-lengths';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
@@ -17,6 +17,11 @@ type UseOrganizationModelsReturn = {
   /** Whether models are still loading */
   isLoadingModels: boolean;
   hasLoadedModels: boolean;
+  catalogFailed: boolean;
+  catalogChecking: boolean;
+  cloudAgentModelAvailable?: boolean;
+  refreshCatalog: () => Promise<unknown>;
+  invalidateCatalog: () => void;
   /** Context windows keyed by exact catalog model ID */
   contextLengthByModelId: ReadonlyMap<string, number>;
 };
@@ -31,15 +36,25 @@ type UseOrganizationModelsReturn = {
  */
 export function useOrganizationModels(
   organizationId?: string,
-  enabled = true
+  enabled = true,
+  cloudAgentSelectedModel?: string,
+  chatKey: string | null = null
 ): UseOrganizationModelsReturn {
   // Fetch models for the model selector
-  const { data: openRouterModels, isLoading: isLoadingOpenRouter } = useModelSelectorList(
+  const {
+    data: openRouterModels,
+    isLoading: isLoadingOpenRouter,
+    isChecking,
+    error,
+    refetch,
+    invalidate,
+  } = useCloudAgentModelSelectorList({
     organizationId,
     enabled,
-    'member',
-    { staleTime: CLOUD_AGENT_METADATA_STALE_TIME, gcTime: CLOUD_AGENT_METADATA_STALE_TIME }
-  );
+    chatKey,
+    model: cloudAgentSelectedModel,
+    cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  });
 
   // Format models for the combobox
   const modelOptions = useMemo<ModelOption[]>(() => {
@@ -64,6 +79,11 @@ export function useOrganizationModels(
     modelOptions,
     isLoadingModels: enabled && isLoadingOpenRouter,
     hasLoadedModels: openRouterModels !== undefined,
+    catalogFailed: Boolean(error),
+    catalogChecking: isChecking,
+    cloudAgentModelAvailable: openRouterModels?.cloudAgentModelAvailable,
+    refreshCatalog: refetch,
+    invalidateCatalog: invalidate,
     contextLengthByModelId,
   };
 }

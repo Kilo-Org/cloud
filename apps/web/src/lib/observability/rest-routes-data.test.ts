@@ -12,8 +12,10 @@ jest.mock('next/headers', () => ({
 
 jest.mock('@/lib/device-auth/device-auth', () => {
   class DeviceAuthPendingLimitError extends Error {}
+  class LegacyDeviceApprovalRetiredError extends Error {}
   return {
     DeviceAuthPendingLimitError,
+    LegacyDeviceApprovalRetiredError,
     ...jest.requireActual('@/lib/device-auth/refusal-codes'),
     createDeviceAuthRequest: jest.fn(),
     pollDeviceAuthRequest: jest.fn(),

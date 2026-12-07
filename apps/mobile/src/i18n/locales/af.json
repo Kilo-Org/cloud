@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Welkom",
-    "retrySignIn": "Probeer weer aanmeld",
     "logo": "Kilo-logo",
-    "continuingSignIn": "Jou aanmelding gaan voort.",
-    "signInCode": "Jou aanmeldkode:",
-    "signInCodeAccessibility": "Aanmeldkode: {{code}}",
     "openSignInPageInBrowser": "Maak die aanmeldbladsy in die blaaier oop",
-    "copySignInLink": "Kopieer aanmeldskakel",
-    "cancelSignIn": "Kanselleer aanmelding",
-    "startingSignIn": "Aanmelding begin…",
     "organizationUsesSso": "Jou organisasie gebruik enkelaanmelding.",
     "continueWithSso": "Gaan voort met SSO",
     "useDifferentEmail": "Gebruik 'n ander e-posadres",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Jou aanmeldkode het verval. Probeer asseblief weer.",
     "accessDenied": "Toegang is geweier.",
     "codeSent": "Kode gestuur",
-    "accountCreated": "Rekening geskep. Welkom by Kilo.",
     "pleaseEnterEmail": "Voer asseblief jou e-posadres in.",
     "signInCodeField": "Aanmeldkode",
     "or": "of"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installeer die Kilo GitHub-app om Dependabot-waarskuwings outomaties te sinkroniseer en sekuriteitsbevindings in jou bewaarplekke te bestuur.",
-      "connectOwnerOnly": "Vra 'n organisasie-eienaar of administrateur om {{platform}} te koppel.",
       "connectTitle": "Koppel GitHub om te begin",
       "couldNotLoad": "Die Sekuriteitsagent kon nie gelaai word nie.",
       "installApp": "Installeer die GitHub-app",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Jou toestel kan nie geverifieer word nie. Gebruik '$t(login.moreSignInOptions)' om op 'n ander toestel of via die web aan te meld.",
     "default": "Iets het verkeerd geloop. Probeer asseblief weer.",
     "retryableAdmission": "Kon nie hierdie toestel verifieer nie. Probeer weer.",
-    "startSignInFailed": "Kon nie aanmelding begin nie. Probeer asseblief weer.",
     "couldNotOpenBrowser": "Kon nie die blaaier oopmaak nie. Probeer asseblief weer.",
     "signInTimedOut": "Die tyd vir aanmelding het verstryk. Probeer asseblief weer.",
-    "networkError": "Netwerkfout. Probeer asseblief weer.",
-    "accessDeniedByUser": "Die gebruiker het toegang geweier.",
-    "codeExpired": "Die kode het verval.",
     "tooManySignInAttempts": "Te veel aanmeldpogings. Wag asseblief en probeer weer."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Skandeer elke invoer met Enkrypt AI, insluitend gereedskapresultate. Wanneer Enkrypt nie beskikbaar is nie, word versoeke ongeskandeer gestuur in plaas daarvan om verwerp te word.",
     "outputTitle": "Veiligheidsreëls vir uitvoer",
     "outputDescription": "Skandeer antwoorde met Enkrypt AI voordat lede dit ontvang. Af tensy jy dit aanskakel.",
-    "outputUnavailable": "Kilo het nie uitvoerskandering vir hierdie organisasie geaktiveer nie, so antwoorde word nie nagegaan nie en daar is niks om hier te stel nie. Kontak {{supportEmail}} om dit aan te vra.",
     "detectorsHint": "Blokkeer verwerp 'n gevlagde versoek. Slegs aanteken hou rekord daarvan sonder om die versoek te vertraag.",
     "detectorsHintOutput": "Blokkeer laat 'n gevlagde antwoord misluk. Slegs aanteken hou rekord daarvan sonder om die antwoord te vertraag.",
     "choiceLog": "Slegs aanteken",

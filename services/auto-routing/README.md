@@ -21,28 +21,87 @@ valid entries also reads as unknown. An explicit empty list stays `[]`. Legacy d
 `routing` remain readable, and a malformed record cannot reject the decision around it. Storage
 consumers may apply stricter reporting bounds of their own.
 
+## Draft routing preview
+
+`POST /preview` is a private worker route. It evaluates a normalized draft with the selected
+Efficient or Frontier table, the caller's configured routing mode, and any supplied eligibility
+constraints. It starts without a session incumbent. It calls the classifier on a table hit and
+returns the model selected by the router. When classification succeeds but no model qualifies, it
+returns the classification with a null model. The classifier uses the existing usage writer
+and retry queue under a preview-only key. Preview leaves the conversation cache and sticky pick
+untouched and sends no answer inference.
+
+The private `comparisonContext` carries the routing table version and the eligible model and
+variant pairs for benchmark lookup. The list keeps the engine's report cap. If the chosen pair
+falls outside the prefix, it replaces the last entry. An empty list means the router found no
+eligible candidates. A missing context means benchmark comparison is unavailable. The gateway
+uses context internally and returns only the public preview fields.
+
+T26 consumes this context with the selected profile and the classifier's taxonomy IDs. If the
+benchmark publication is missing or its version differs from the preview's table version, the
+comparison is unavailable and the preview still carries its model and classification. A current
+model must pass the gateway's eligibility check before T26 can include it. Display labels for
+task fit and unavailable comparisons are pending client agreement.
+
+### Gateway draft preview
+
+`POST /api/v1/auto-routing/preview` takes an authenticated gateway bearer. The gateway applies
+the account and organization routing policy, then admits up to five previews per account per
+minute across profiles and organizations. The quota fails closed if Redis is unavailable.
+Each classifier call is billed to the resolved payer even if the draft is never submitted.
+The classifier uses Kilo's OpenRouter connection. Organization settings that disallow this
+transport return a refusal before the draft reaches the worker.
+The organization data-collection setting is sent to System One for the classifier request.
+The gateway applies its existing account flood limit and Bouncer admission before dispatch.
+The classifier's usage record carries the durable Bouncer event when spend watch is active.
+
+Example request:
+
+```json
+{
+  "prompt": "Add a draft routing preview.",
+  "profile": "efficient"
+}
+```
+
+The successful gateway response fixture is:
+
+```json
+{
+  "model": "google/gemini-2.5-flash-lite",
+  "taskType": "implementation",
+  "subtaskType": "feature_development",
+  "classifierAttributes": {
+    "contextComplexity": "medium",
+    "reasoningComplexity": "medium",
+    "riskLevel": "low",
+    "executionMode": "code_change",
+    "requiresTools": true
+  }
+}
+```
+
+The client can use taxonomy and catalog labels for display, map `model` to `selection.modelID`,
+wrap `riskLevel` as `attributes.risk.level`, and map `requiresTools` to
+`attributes.toolsRequired`. A null model needs an unavailable state in the client, whose draft
+RPC currently requires a selection. Candidate comparisons are covered by T26.
+[VS Code preview draft](https://github.com/Kilo-Org/kilocode/pull/16553)
+
+If the private route is missing on an older worker, the gateway returns 503. A missing
+comparison leaves the prediction available. A successful classification without an eligible
+pick returns `model: null`, which the client displays as unavailable.
+
 ## Internal route authentication
 
-`/admin/*` and `POST /decide` are internal routes. Today they take
-`Authorization: Bearer <INTERNAL_API_SECRET>`, and they can also take an STS service token with the
-`auto-routing` audience. The user-authenticated routes (`/v1/decide` and `/v1/eval/*`) verify the
-caller's Kilo token instead, and `/health` keeps the secret in every mode.
+`/admin/*`, `POST /decide`, and `POST /preview` are internal routes. They take an STS service
+token with the `auto-routing` audience in `Authorization: Bearer` (`src/auth.ts`). `/health`
+stays public.
 
-`INTERNAL_CREDENTIAL_ACCEPT` (`src/auth.ts`) chooses the credential of the internal routes:
-
-| Value | Internal routes accept |
-|---|---|
-| unset, empty or `legacy-only` | only the secret, exactly as before; no key set is fetched |
-| `legacy-and-sts` | the secret, or an STS token of the route's scope |
-| `sts-only` | only an STS token; the secret is never read |
-| `disabled` | nothing (401) |
-
-Any other value answers 500. An STS mode also needs `STS_ENVIRONMENT` (`production` in the
-production deployment), or an STS token answers 500. `wrangler.jsonc` sets neither, so production
-runs `legacy-only`. Rollback is a redeploy with the switch unset or `legacy-only`.
-
-While the switch admits STS, `GET /.well-known/oauth-protected-resource` serves the RFC 9728
-metadata that every STS challenge names; otherwise that path stays behind the secret.
+`STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
+invalid, an STS token answers 500. `wrangler.jsonc` sets it, so production verifies STS tokens
+only. `GET /.well-known/oauth-protected-resource` serves the RFC 9728 metadata that every STS
+challenge names (if UTS is also configured for the same origin, the document lists both servers and
+both sets of scopes).
 
 Each route takes one scope, and the route also checks the token's workload:
 
@@ -50,17 +109,60 @@ Each route takes one scope, and the route also checks the token's workload:
 |---|---|---|
 | `auto-routing:admin.read` | `GET /admin/classifier-model`, `/admin/routing-mode`, `/admin/classifier-analytics` | `web` |
 | `auto-routing:admin.write` | `PUT /admin/classifier-model`, `/admin/routing-mode` | `web` |
-| `auto-routing:decide` | `POST /decide` | `ai-gateway` |
+| `auto-routing:decide` | `POST /decide`, `POST /preview` | `ai-gateway` |
 
 `GOVERNED_ROUTES` in `src/auth.ts` maps each route; a new internal route needs its entry there.
-Both credentials travel in `Authorization`, so a repeated or comma-joined header is refused with
-400, and a refused STS token is never retried as the secret. Every admission writes the
-`kilo_internal_auth` line with `auth` `legacy_shared_secret` or `sts` and, for STS, the verified
-workload as `caller`.
+Every admission writes the `kilo_internal_auth` line with `auth` `sts` and the verified workload
+as `caller`.
 
-Before `legacy-and-sts`, confirm the secret contains no dots or commas: a bearer shaped like a
-compact JWS goes to STS, and a comma reads as two credentials. Before `sts-only`, every caller needs
-an STS sender first: the web admin clients and routing-mode API, the gateway's decide calls, and
-operator steps such as `scripts/decide-replay.ts`, which today hold only the secret.
+For `pnpm --filter auto-routing replay`, provide `AUTO_ROUTING_DECIDE_STS_TOKEN`: an STS service
+token issued to the `ai-gateway` workload for `auto-routing:decide`. Replay accepts only
+`https://auto-routing.kiloapps.io` or a numeric loopback origin (`127.0.0.1` or `[::1]`).
+For loopback, unset `NODE_USE_ENV_PROXY` and the HTTP, HTTPS, and all-proxy environment variables
+(including lowercase forms). A 401 or 403 stops the run and no report is written.
 
 The decision ID HMAC (`AUTO_ROUTING_DECISION_SECRET`) is separate and unchanged.
+
+## Secret reader rollback
+
+The Worker reads its secrets from STS. If the reader needs to roll back, restore the Secrets
+Store reader from before this cutover and redeploy against the bindings listed in `src/secrets.ts`.
+The old reader selector no longer takes effect. Keep the scoped STS route authentication in
+`src/auth.ts`; rolling back the secret source does not roll back who can call these routes.
+Re-admitting the shared key needs a rollback on both sides, and the `INTERNAL_API_SECRET` grant
+restored in `services/sts/policy/auto-routing.yaml` and deployed first: the reader reads every
+secret over STS, and the retained Secrets Store binding does not serve those arms.
+`STS_ENVIRONMENT=production` ignores `WEB_INTERNAL_AUTH`, which governs local development only,
+so that edge needs a sender deployment that reads the key again plus a receiver that admits it:
+the web usage route and the benchmark Worker are STS-only in production.
+`AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH` stays configurable on this Worker, but the gateway's
+production receiver is STS-only too, so it needs the same receiver-first rollback.
+
+## Custom-router user authentication
+
+The CLI calls these Worker routes directly. Web router management and the internal gateway
+decision route are separate; none of their credentials substitute for a custom-router scope.
+
+| Route | UTS scope |
+|---|---|
+| `POST /v1/decide` | `auto-routing:custom-router.decide` |
+| `POST /v1/eval/plan` | `auto-routing:custom-router.eval-plan` |
+| `POST /v1/eval/case` | `auto-routing:custom-router.eval-case` |
+| `POST /v1/eval/result` | `auto-routing:custom-router.eval-result` |
+
+UTS accepts only a session-bound access token from `kilo-cli`. The caller still needs an active
+account and an allowed email domain. The `X-KiloCode-OrganizationId` header selects the
+organization context, and the token must then be bound to exactly that organization; without the
+header the token must name none. Both contexts keep the effective-membership check, so a member's
+live role decides what they may do. Decisions use the request's payer; evals require a router
+editor and charge the router's owner. Legacy tokens keep their pepper and signed-organization
+checks, including the signed claim's precedence over the header.
+
+The receiver accepts both bearer families in code, with no selector to narrow, widen or
+disable acceptance: a legacy token keeps its Kilo bearer path and a UTS bearer is verified
+against the feed. Release the UTS mint with these scope entries, grant `auto-routing` access to
+the production feed reader, and bind `UTS_FEED` to `uts-feed` at `FeedReader` with
+`props.caller: auto-routing`. Set `WORKER_ENV=production` on the deployed Worker (`development`
+for a loopback fixture). If STS is also enabled, use matching resource origins for both families.
+Release a CLI that specifically requests and sends the token for each operation before retiring
+legacy user credentials.

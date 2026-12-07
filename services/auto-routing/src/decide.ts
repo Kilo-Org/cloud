@@ -1,5 +1,6 @@
 import {
   ClassifierOutputSchema,
+  AutoRoutingPreviewRequestSchema,
   MirrorPayloadSchema,
   DEFAULT_AUTO_ROUTER,
   poolAliasTargets,
@@ -8,6 +9,8 @@ import {
   type AutoRoutingDecisionResponse,
   type AutoRoutingLabelSource,
   type AutoRoutingMode,
+  type AutoRoutingPreviewRequest,
+  type BenchmarkPair,
   type CustomRouterDefinition,
   type CustomRouterReference,
   type MirrorPayload,
@@ -62,7 +65,11 @@ import { resolveAutoRoutingMode, type AutoRoutingModeSource } from './routing-mo
 import type { HonoEnv } from './hono-env';
 import { getModelCapabilities } from './model-capabilities';
 import type { ModelCapabilities, ModelCapabilitiesMap } from './model-capabilities';
-import { recordClassifierUsage, type ClassifierCallKind } from './classifier-usage';
+import {
+  recordClassifierUsage,
+  type ClassifierCallKind,
+  type ClassifierUsageIdentity,
+} from './classifier-usage';
 import { withRoutingRecord } from './routing-record';
 
 function stickyToIncumbent(sticky: StickyDecision | null): DecisionIncumbent | null {
@@ -373,46 +380,89 @@ export type DecisionRun = {
   constraints: RoutingConstraints | undefined;
 };
 
-function platformTarget(c: Context<HonoEnv>, payload: MirrorPayload): DecisionTarget {
+type PlatformRoutingPayload = Pick<
+  MirrorPayload,
+  'router' | 'userId' | 'organizationId' | 'constraints'
+>;
+
+async function loadPlatformRouting(
+  c: Context<HonoEnv>,
+  payload: PlatformRoutingPayload,
+  timings?: DecisionTimings
+): Promise<RoutingPrerequisites> {
   const router = payload.router ?? DEFAULT_AUTO_ROUTER;
+  const [configuredMode, [routingTable, shadowRoutingTable], capabilities] = await Promise.all([
+    resolveAutoRoutingMode(c.env, payload),
+    (async () => {
+      const startedAt = performance.now();
+      const tables = await Promise.all([
+        getRoutingTable(c.env, router, requestContext(c)),
+        router === 'efficient' && timings ? getShadowRoutingTable(c.env) : null,
+      ]);
+      if (timings) timings.tableMs = performance.now() - startedAt;
+      return tables;
+    })(),
+    payload.constraints === undefined
+      ? new Map<string, ModelCapabilities>()
+      : (async () => {
+          const startedAt = performance.now();
+          const result = await getModelCapabilities(c.env, {
+            router,
+            waitUntil: promise => c.executionCtx.waitUntil(promise),
+          });
+          if (timings) timings.capabilitiesMs = performance.now() - startedAt;
+          return result;
+        })(),
+  ]);
   return {
-    scope: router,
+    routingMode: configuredMode.mode,
+    routingModeSource: configuredMode.source,
+    capabilities,
+    routingTable,
+    shadowRoutingTable,
+    customTable: false,
+  };
+}
+
+function platformTarget(c: Context<HonoEnv>, payload: MirrorPayload): DecisionTarget {
+  return {
+    scope: payload.router ?? DEFAULT_AUTO_ROUTER,
     requestedModel: payload.input.requestedModel,
     deniedModelIds: new Set(payload.routingPolicy?.deniedModelIds ?? []),
-    loadRouting: async timings => {
-      const [configuredMode, [routingTable, shadowRoutingTable], capabilities] = await Promise.all([
-        resolveAutoRoutingMode(c.env, payload),
-        (async () => {
-          const startedAt = performance.now();
-          const tables = await Promise.all([
-            getRoutingTable(c.env, router, requestContext(c)),
-            router === 'efficient' ? getShadowRoutingTable(c.env) : null,
-          ]);
-          timings.tableMs = performance.now() - startedAt;
-          return tables;
-        })(),
-        payload.constraints === undefined
-          ? new Map<string, ModelCapabilities>()
-          : (async () => {
-              const startedAt = performance.now();
-              const result = await getModelCapabilities(c.env, {
-                router,
-                waitUntil: promise => c.executionCtx.waitUntil(promise),
-              });
-              timings.capabilitiesMs = performance.now() - startedAt;
-              return result;
-            })(),
-      ]);
-      return {
-        routingMode: configuredMode.mode,
-        routingModeSource: configuredMode.source,
-        capabilities,
-        routingTable,
-        shadowRoutingTable,
-        customTable: false,
-      };
-    },
+    loadRouting: timings => loadPlatformRouting(c, payload, timings),
   };
+}
+
+async function classifyAndRecordUsage(
+  c: Context<HonoEnv>,
+  payload: MirrorPayload & Pick<AutoRoutingPreviewRequest, 'classifierProvider'>,
+  identity: ClassifierUsageIdentity,
+  usageCreatedAt: string
+): Promise<ClassifierRunResult> {
+  try {
+    const classifier = await classifyNormalizedInput(
+      c.env,
+      payload.input,
+      identity.classifierModel,
+      c.executionCtx,
+      payload.classifierProvider
+    );
+    c.executionCtx.waitUntil(
+      recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
+    );
+    return classifier;
+  } catch (error) {
+    c.executionCtx.waitUntil(
+      recordClassifierUsage(
+        c.env,
+        payload,
+        identity,
+        getClassifierFailureMetadata(error).cost,
+        usageCreatedAt
+      )
+    );
+    throw error;
+  }
 }
 
 export async function runDecision(
@@ -451,24 +501,7 @@ export async function runDecision(
       requestStart,
       requestedModel: target.requestedModel,
     };
-    try {
-      const classifier = await classifyNormalizedInput(c.env, payload.input, classifierModel);
-      c.executionCtx.waitUntil(
-        recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
-      );
-      return classifier;
-    } catch (error) {
-      c.executionCtx.waitUntil(
-        recordClassifierUsage(
-          c.env,
-          payload,
-          identity,
-          getClassifierFailureMetadata(error).cost,
-          usageCreatedAt
-        )
-      );
-      throw error;
-    }
+    return classifyAndRecordUsage(c, payload, identity, usageCreatedAt);
   };
 
   const preparedClassification = (async (): Promise<{
@@ -969,4 +1002,98 @@ export const decideHandler: Handler<HonoEnv> = async c => {
   if (payload.customRouter) return decideCustomRouter(c, payload, payload.customRouter);
   const { response } = await runDecision(c, payload, platformTarget(c, payload));
   return c.json(response);
+};
+
+function previewEligibleCandidates({ candidates, freshPick }: DecisionSelection): BenchmarkPair[] {
+  const pairs = candidates.map(({ model, variant }) => ({ model, variant }));
+  if (pairs.some(pair => pair.model === freshPick.model && pair.variant === freshPick.variant)) {
+    return pairs;
+  }
+  // Modes such as best_accuracy can pick outside the engine's bounded reporting prefix.
+  return [...pairs.slice(0, -1), freshPick];
+}
+
+export const draftPreviewHandler: Handler<HonoEnv> = async c => {
+  c.header('Cache-Control', 'no-store');
+  let rawBody: unknown;
+  try {
+    rawBody = await c.req.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const parsed = AutoRoutingPreviewRequestSchema.safeParse(rawBody);
+  if (!parsed.success) return c.json({ error: 'Invalid preview payload' }, 400);
+
+  const payload = {
+    ...parsed.data,
+    sessionId: null,
+    machineId: null,
+    clientRequestId: null,
+    mode: null,
+    userAgent: null,
+    bodyBytes: 0,
+  };
+  const routing = await loadPlatformRouting(c, payload);
+  if (!routing.routingTable) return c.json({ error: 'Routing preview unavailable' }, 503);
+
+  try {
+    const classifierModel = await getClassifierModel(c.env, requestContext(c));
+    // Keep the accounting retry queue separate from every live conversation's state.
+    const now = Date.now();
+    const requestId = crypto.randomUUID();
+    const classificationWork = classifyAndRecordUsage(
+      c,
+      payload,
+      {
+        scope: payload.router,
+        conversationKey: `preview:${payload.userId}`,
+        classifierModel,
+        contentHash: requestId,
+        requestStart: `${now}:${requestId}`,
+        kind: 'preview',
+        requestedModel: payload.input.requestedModel,
+        bouncerSpendWatch: payload.bouncerSpendWatch,
+      },
+      new Date(now).toISOString()
+    );
+    c.executionCtx.waitUntil(
+      classificationWork.then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    const { classification } = await classificationWork;
+    const { taskType, subtaskType, confidence, ...classifierAttributes } = classification;
+    let eligibleCandidates: BenchmarkPair[] = [];
+    let predictedVariant: string | null = null;
+    const decision = computeDecision(
+      classification,
+      routing.routingTable,
+      null,
+      new Set(payload.routingPolicy?.deniedModelIds),
+      routing.routingMode,
+      {
+        confidence,
+        constraints: payload.constraints,
+        capabilityMap: routing.capabilities,
+        onSelection: selection => {
+          eligibleCandidates = previewEligibleCandidates(selection);
+          predictedVariant = selection.freshPick.variant;
+        },
+      }
+    );
+    return c.json({
+      model: decision?.model ?? null,
+      predictedVariant,
+      taskType,
+      subtaskType,
+      classifierAttributes,
+      comparisonContext: { tableVersion: routing.routingTable.version, eligibleCandidates },
+    });
+  } catch (error) {
+    console.warn('auto_routing_preview_failed', { reason: classifierErrorStatus(error) });
+    return c.json({ error: 'Routing preview unavailable' }, 503);
+  }
 };

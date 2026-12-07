@@ -39,7 +39,6 @@ const SCRIPT = `'use strict';
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
-  if (PAGE === 'guided-return') document.getElementById('guided-return')?.requestSubmit();
 
   const toBytes = value => {
     const text = atob(value.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((value.length + 3) % 4));
@@ -54,6 +53,10 @@ const SCRIPT = `'use strict';
     const element = document.getElementById('status');
     if (element) element.textContent = message;
   };
+  // An operation that disables its controls registers how to release them: a page the browser
+  // restores from its history cache runs \`pageshow\` and asks each operation, never every button.
+  const restorations = [];
+  const onRestore = reset => restorations.push(reset);
 
   const RP_ID = document.body.dataset.rpId;
   const HOST = window.location.hostname;
@@ -112,7 +115,13 @@ const SCRIPT = `'use strict';
     const data = await response.json().catch(() => ({}));
     return { ok: response.ok, data };
   };
-  const failure = data => new Error(typeof data.error === 'string' ? data.error : 'failed');
+  const failure = data => {
+    const error = new Error(typeof data.error === 'string' ? data.error : 'failed');
+    // Only a verified \`sso_required\` names the address; every other refusal answers with its
+    // reason alone, so a payload without one changes nothing.
+    if (typeof data.email === 'string' && data.email !== '') error.email = data.email;
+    return error;
+  };
 
   const assertionJson = credential => ({
     id: credential.id,
@@ -141,20 +150,70 @@ const SCRIPT = `'use strict';
     },
   });
 
-  const assertion = async ceremony => {
+  // One passkey sign-in ceremony at a time. The passkey tile and the page's autofill both start
+  // one; from the moment a credential is picked, its ceremony owns the sign-in, the tile is
+  // disabled, and no second ceremony may post a verification beside it. An autofill request that
+  // aborts before a pick never claims, so its abort cannot release a claim the tile holds.
+  let signInOwner = null;
+  const passkeyTile = document.getElementById('passkey-sign-in');
+  // Where a completed passkey sign-in goes: the page's own selector-free return path (the
+  // authorization request, or the device page), never the page that showed the picker, so a
+  // picker reached from "Use another sign-in method" cannot come back after the sign-in. Only a
+  // same-origin relative path is navigated to: another origin, a scheme, a backslash or a control
+  // character a browser folds into one reloads the page instead.
+  const SAFE_RETURN = /^\\/(?![\\/\\\\])[^\\x00-\\x20\\\\]*$/;
+  const finishSignIn = () => {
+    const returnTo = passkeyTile === null ? null : passkeyTile.dataset.returnTo;
+    if (typeof returnTo === 'string' && SAFE_RETURN.test(returnTo)) {
+      window.location.assign(returnTo);
+      return;
+    }
+    window.location.reload();
+  };
+  const claimSignIn = owner => {
+    if (signInOwner !== null) return signInOwner === owner;
+    signInOwner = owner;
+    if (passkeyTile) passkeyTile.disabled = true;
+    return true;
+  };
+  const releaseSignIn = owner => {
+    if (signInOwner !== owner) return;
+    signInOwner = null;
+    if (passkeyTile) passkeyTile.disabled = false;
+  };
+
+  // \`request\` adds to the get call: the passkey autofill passes \`mediation\` and its \`signal\`.
+  // An aborted signal stops the ceremony before each step, so no get starts after the abort.
+  // \`owner\` is the ceremony that claims the sign-in once a credential is picked (above).
+  const assertion = async (ceremony, request = {}, owner = null) => {
+    const stopIfAborted = () => {
+      if (request.signal && request.signal.aborted) throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
+    };
     await requireSupport();
-    const options = await post(OPTIONS, { ceremony });
+    stopIfAborted();
+    const options = await post(OPTIONS, {
+      ceremony,
+      ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+    });
     if (!options.ok) throw failure(options.data);
+    stopIfAborted();
     const publicKey = options.data.options;
     const credential = await webauthn(() => navigator.credentials.get({
+      ...request,
       publicKey: {
         ...publicKey,
         challenge: toBytes(publicKey.challenge),
         allowCredentials: (publicKey.allowCredentials || []).map(item => ({ ...item, id: toBytes(item.id) })),
       },
     }));
+    // The user picked a passkey: claim the sign-in before its verification goes out.
+    if (ceremony === 'sign_in' && owner !== null && !claimSignIn(owner)) {
+      throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
+    }
     const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
-    if (!verified.ok) throw failure(verified.data);
+    // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
+    // the page reports.
+    if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
     return verified.data;
   };
 
@@ -176,6 +235,24 @@ const SCRIPT = `'use strict';
     return verified.data;
   };
 
+  // A refused decision, with whether the code is still pending: only then can the user try again.
+  const DECISION_ERRORS = {
+    no_session: 'Your sign-in ended. Enter the code again.',
+    unknown_code: 'That code is unknown or has expired. Check the code on your device.',
+    too_many_attempts: 'Too many wrong codes. Try again in an hour.',
+    session_changed: 'Your sign-in changed. Go back and enter the code again.',
+    gate_required: 'This sign-in needs a passkey check first. Try again.',
+    server_error: 'The decision did not go through. Try again.',
+    temporarily_unavailable: 'The decision did not go through. Try again in a moment.',
+  };
+  const DECISION_SETTLED = ['no_session', 'unknown_code', 'too_many_attempts', 'session_changed'];
+  const decisionFailure = data => {
+    const code = typeof data.error === 'string' ? data.error : 'failed';
+    const error = new Error(DECISION_ERRORS[code] || 'The decision did not go through.');
+    error.settled = DECISION_SETTLED.includes(code);
+    return error;
+  };
+
   const decide = async approve => {
     const element = document.getElementById('device-user-code');
     const decision = {
@@ -190,10 +267,7 @@ const SCRIPT = `'use strict';
       await assertion('step_up');
       result = await post(DECISION, decision);
     }
-    if (result.data.error === 'session_changed') {
-      throw new Error('Your sign-in changed. Go back and enter the code again.');
-    }
-    if (!result.ok) throw failure(result.data);
+    if (!result.ok) throw decisionFailure(result.data);
     return result.data.outcome;
   };
 
@@ -209,38 +283,273 @@ const SCRIPT = `'use strict';
           showUnavailable();
           return;
         }
-        const previousSignIn = id === 'passkey-sign-in' && document.getElementById('previous-sign-in');
-        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
-          status('Use your previous sign-in method once to move your account.');
-          element.disabled = false;
-          return;
-        }
         status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
         element.disabled = false;
+        if (typeof element.focus === 'function') element.focus();
       }
     });
   };
 
-  on('passkey-sign-in', async () => {
-    status('Waiting for your passkey.');
-    await assertion('sign_in');
-    status('Signed in.');
-    window.location.reload();
+  // Passkey autofill (WebAuthn conditional mediation): where the browser offers it and can use
+  // this relying party's passkeys here, one pending request lets the address field's autofill
+  // (\`autocomplete="email webauthn"\`) list the account's passkeys; picking one signs in as the
+  // passkey tile does. The tile stays for browsers without conditional UI. The tile, or a page
+  // restored from the history cache, aborts the pending request first: a browser runs one WebAuthn
+  // request at a time. Aborting, or the user dismissing the list, changes nothing on the page.
+  // The request is claimed before its first wait, so a tile click during the wait aborts it too.
+  // Its challenge lasts five minutes: a request older than four is replaced, checked every 30
+  // seconds while one is pending and the page is visible, and when the address field gets focus.
+  const AUTOFILL_REFRESH_MS = 4 * 60 * 1000;
+  const AUTOFILL_CHECK_MS = 30 * 1000;
+  const autofillField = document.getElementById('email-address') || document.getElementById('sso-email');
+  // The passkey refusal of an address whose organization requires SSO. The server verified the
+  // passkey first, so the notice may name the address and pre-fill the page's own field. The
+  // button submits the address form the page already has: an email form hands an SSO domain to
+  // its organization before Turnstile (src/signin/email/routes.ts), and an SSO-only page posts
+  // its SSO form. Nothing redirects by itself: every other method and passkey stays usable, so
+  // someone who picked a work passkey by mistake can pick another.
+  const ssoNotice = document.getElementById('passkey-sso-notice');
+  const ssoBody = document.getElementById('passkey-sso-body');
+  const ssoContinue = document.getElementById('passkey-sso-continue');
+  const addressForm = document.getElementById('email-form') || document.getElementById('sso-form');
+  let ssoEmail = null;
+  const SSO_REQUIRED =
+    'Your organization requires single sign-on. Continue through your organization instead.';
+  const hideSsoNotice = () => {
+    if (ssoNotice) ssoNotice.hidden = true;
+  };
+  const showSsoNotice = email => {
+    ssoEmail = typeof email === 'string' && email !== '' ? email : null;
+    // The address form is posting, or waiting on Turnstile: its own submit owns the field and the
+    // next page, so nothing here rewrites the value, moves the focus or starts a submit.
+    const busy = addressForm !== null && addressForm.getAttribute('aria-busy') === 'true';
+    if (ssoContinue) {
+      // Without a verified address the button would submit whatever the field already holds.
+      ssoContinue.hidden = ssoEmail === null;
+      ssoContinue.disabled = busy;
+    }
+    if (!busy && addressForm && autofillField && ssoEmail !== null) {
+      autofillField.value = ssoEmail;
+    }
+    status('');
+    // A page from an older deployment may have no notice: it still says why, in plain words.
+    if (!ssoNotice) {
+      status(SSO_REQUIRED);
+      return;
+    }
+    if (ssoBody) {
+      ssoBody.textContent =
+        ssoEmail === null
+          ? 'Passkeys cannot sign in to this account. Continue through your organization instead.'
+          : 'Passkeys cannot sign in to ' + ssoEmail + '. Continue through your organization instead.';
+    }
+    ssoNotice.hidden = false;
+    if (busy) return;
+    // Without a verified address the button is hidden, so the user types it instead.
+    const target =
+      ssoEmail === null && autofillField ? autofillField : ssoContinue || autofillField;
+    if (target && typeof target.focus === 'function') target.focus();
+  };
+  // Each form's own \`lock\`, so the legacy submit path (no \`requestSubmit\`) sets the same busy
+  // state the submit event would.
+  const formLocks = new Map();
+  if (ssoContinue) {
+    const reenable = () => {
+      ssoContinue.disabled = false;
+    };
+    onRestore(reenable);
+    if (addressForm) addressForm.addEventListener('input', reenable);
+    ssoContinue.addEventListener('click', () => {
+      if (!addressForm || ssoEmail === null) return;
+      // A click while the form checks its Turnstile token, or posts, starts nothing new: the
+      // form's own lock answers the first submit.
+      if (addressForm.getAttribute('aria-busy') === 'true') return;
+      if (autofillField) autofillField.value = ssoEmail;
+      // A form that fails its required-field check must leave the button usable for the next
+      // click; only a form that can submit posts and keeps the button out until the answer.
+      if (typeof addressForm.checkValidity === 'function' && !addressForm.checkValidity()) return;
+      ssoContinue.disabled = true;
+      if (typeof addressForm.requestSubmit === 'function') {
+        addressForm.requestSubmit();
+        return;
+      }
+      // \`submit()\` runs no submit event, so the form's own lock (which the event would run) is
+      // applied here: its button and aria-busy keep a second press out.
+      const lock = formLocks.get(addressForm);
+      if (lock) lock();
+      addressForm.submit();
+    });
+  }
+  let autofill = null;
+  let armedAt = 0;
+  let refresher = null;
+  const endAutofill = () => {
+    if (autofill !== null) autofill.abort();
+    autofill = null;
+  };
+  const refreshAutofill = () => {
+    if (autofill === null) {
+      clearInterval(refresher);
+      refresher = null;
+      return;
+    }
+    if (document.visibilityState === 'hidden' || Date.now() - armedAt < AUTOFILL_REFRESH_MS) return;
+    endAutofill();
+    startAutofill();
+  };
+  const startAutofill = async () => {
+    if (PAGE !== 'sign-in' || !autofillField || autofill !== null || signInOwner !== null) return;
+    const controller = new AbortController();
+    autofill = controller;
+    armedAt = Date.now();
+    try {
+      if ((await support) !== 'available' || controller.signal.aborted) return;
+      if (typeof PublicKeyCredential.isConditionalMediationAvailable !== 'function') return;
+      const offered = await PublicKeyCredential.isConditionalMediationAvailable().catch(() => false);
+      if (!offered || controller.signal.aborted) return;
+      if (refresher === null) refresher = setInterval(refreshAutofill, AUTOFILL_CHECK_MS);
+      await assertion('sign_in', { mediation: 'conditional', signal: controller.signal }, controller);
+      hideSsoNotice();
+      status('Signed in.');
+      finishSignIn();
+    } catch (error) {
+      // A pick owns the sign-in until its verification settles; a failure hands the tile back.
+      releaseSignIn(controller);
+      // The request runs at page load, before the user asks for anything: an abort, a list the
+      // user dismissed, a browser or authenticator that cannot serve it, or a refused challenge
+      // says nothing, and the passkey tile still works. Only a passkey the user picked and the
+      // server refused says why.
+      if (error && error.picked === true) {
+        if (error.message === 'sso_required') showSsoNotice(error.email);
+        else {
+          hideSsoNotice();
+          status('That did not work: ' + error.message);
+        }
+      }
+    } finally {
+      if (autofill === controller) autofill = null;
+    }
+  };
+  onRestore(() => {
+    if (signInOwner !== null) releaseSignIn(signInOwner);
+    endAutofill();
+    startAutofill();
   });
+  if (PAGE === 'sign-in' && autofillField) autofillField.addEventListener('focus', refreshAutofill);
+  startAutofill();
+
+  const TILE = 'passkey-tile';
+  // The passkey tile is wired here rather than through \`on\`: an \`sso_required\` refusal is an
+  // explanation, not a failure. It keeps the tile enabled, clears the status line, and moves the
+  // user on to their organization instead of focusing the tile again.
+  if (passkeyTile) {
+    passkeyTile.addEventListener('click', async () => {
+      // The tile waits while a ceremony owns the sign-in (it is disabled then); this guard blocks
+      // a press that still reaches the listener from starting a second verification.
+      if (!claimSignIn(TILE)) return;
+      hideSsoNotice();
+      try {
+        endAutofill();
+        status('Waiting for your passkey.');
+        await assertion('sign_in', {}, TILE);
+        status('Signed in.');
+        finishSignIn();
+      } catch (error) {
+        releaseSignIn(TILE);
+        if (error instanceof Error && error.message === UNAVAILABLE) {
+          showUnavailable();
+          return;
+        }
+        if (error instanceof Error && error.message === 'sso_required') {
+          showSsoNotice(error.email);
+          return;
+        }
+        const previousSignIn = document.getElementById('previous-sign-in');
+        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
+          status('Use your previous sign-in method once to move your account.');
+          return;
+        }
+        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
+      }
+    });
+  }
   on('passkey-register', async () => {
     const name = document.getElementById('passkey-name').value;
     status('Waiting for your passkey.');
     await register(name);
     status('Passkey added.');
   });
-  on('device-approve', async () => {
-    await decide(true);
-    status('Device approved. You can return to your device.');
-  });
-  on('device-deny', async () => {
-    await decide(false);
-    status('Device sign-in denied.');
-  });
+  // The approval page's decision: Approve, Deny and sign out are one guarded state. All three
+  // are disabled while a decision or a sign-out is in flight, stay disabled once a decision
+  // settled, and come back only after a failure the user can retry or a restored page.
+  const deviceControls = ['device-approve', 'device-deny', 'device-sign-out']
+    .map(id => document.getElementById(id))
+    .filter(element => element !== null);
+  const deviceActions = document.getElementById('device-actions');
+  const signOutForm = document.getElementById('device-sign-out-form');
+  let deviceDecided = false;
+  let deviceInFlight = false;
+  const deviceSet = disabled => {
+    for (const element of deviceControls) element.disabled = disabled;
+  };
+  const deviceRelease = () => {
+    deviceInFlight = false;
+    if (!deviceDecided) deviceSet(false);
+    if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
+  };
+  const deviceSettle = () => {
+    deviceDecided = true;
+    for (const element of deviceControls) element.dataset.decided = 'true';
+  };
+  onRestore(deviceRelease);
+
+  const deviceDecision = async (approve, source) => {
+    if (deviceInFlight || deviceDecided) return;
+    deviceInFlight = true;
+    deviceSet(true);
+    if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
+    try {
+      const outcome = await decide(approve);
+      deviceSettle();
+      status(
+        outcome === 'approved'
+          ? 'Device approved. You can return to your device.'
+          : 'Device sign-in denied.'
+      );
+    } catch (error) {
+      const settled = error instanceof Error && error.settled === true;
+      if (error instanceof Error && error.message === UNAVAILABLE) {
+        showUnavailable();
+      } else {
+        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+      }
+      if (settled) deviceSettle();
+      else {
+        deviceRelease();
+        if (typeof source?.focus === 'function') source.focus();
+      }
+    } finally {
+      if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
+    }
+  };
+  for (const [id, approve] of [['device-approve', true], ['device-deny', false]]) {
+    const element = document.getElementById(id);
+    if (element) element.addEventListener('click', () => deviceDecision(approve, element));
+  }
+  // Signing out ends the session the decision is made in, so it is the same guarded state: no
+  // decision starts while its post is in flight, and a restored page releases all three.
+  if (signOutForm) {
+    signOutForm.addEventListener('submit', event => {
+      if (deviceInFlight || deviceDecided) {
+        event.preventDefault();
+        return;
+      }
+      deviceInFlight = true;
+      deviceSet(true);
+      if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
+    });
+  }
 
   // The tab's device code from a link (src/signin/device/continuation.ts). The fragment of
   // verification_uri_complete (\`#user_code=\`) or a continuation's handoff puts it in
@@ -363,28 +672,215 @@ const SCRIPT = `'use strict';
     });
   }
 
-  // The consent form's Allow button when the session needs the tier B passkey check first: the
-  // step-up runs, then the same button submits the form, which the page checked already.
+  // A form that posts a decision or a step: the browser leaves the page when the post succeeds,
+  // so locking it only matters while the post is in flight or when a failure returns the same
+  // page. The pressed button's choice is kept in a hidden field, because a disabled control is
+  // not part of the form's data; a restored page removes that field again, so it never adds a
+  // second choice to the next post. A restored page asks every operation to release its own
+  // controls (above); nothing here touches the document's buttons as a set.
+  const keepChoice = (form, submitter) => {
+    if (!submitter || typeof submitter.name !== 'string' || submitter.name === '') return null;
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = submitter.name;
+    input.value = submitter.value;
+    form.appendChild(input);
+    return input;
+  };
+  const dropChoice = choice => {
+    if (choice !== null && typeof choice.remove === 'function') choice.remove();
+  };
+  // A form with Turnstile's widget also waits a moment for the widget's token: the widget shows
+  // only when Cloudflare needs the visitor, so a submit just after the page loaded would post no
+  // token. The form locks and says it is checking; it posts itself once the token is there, and
+  // after about 3 seconds posts without it, so the server routes the address: an SSO domain needs
+  // no check, and the email branch answers with its check step. The check step's form
+  // (\`data-turnstile="required"\`) never posts without the token; it stops waiting and says so.
+  // Editing the form cancels the wait. Without this script the form posts at once, as before.
+  const TURNSTILE_POLL_MS = 250;
+  const TURNSTILE_WAIT_TICKS = 12;
+  const lockForm = form => {
+    let locked = false;
+    let choice = null;
+    let waiting = null;
+    let untokened = false;
+    const widget = form.querySelector('.cf-turnstile');
+    const required = form.getAttribute('data-turnstile') === 'required';
+    const token = () => {
+      const field = form.querySelector('input[name="cf-turnstile-response"]');
+      return field ? field.value : '';
+    };
+    const lock = () => {
+      locked = true;
+      for (const button of form.querySelectorAll('button')) button.disabled = true;
+      form.setAttribute('aria-busy', 'true');
+    };
+    formLocks.set(form, lock);
+    const release = () => {
+      locked = false;
+      clearInterval(waiting);
+      waiting = null;
+      dropChoice(choice);
+      choice = null;
+      form.removeAttribute('aria-busy');
+      for (const button of form.querySelectorAll('button')) button.disabled = false;
+    };
+    const stopWaiting = () => {
+      if (waiting === null) return;
+      release();
+      status('');
+    };
+    onRestore(() => {
+      if (waiting !== null) status('');
+      release();
+    });
+    form.addEventListener('input', stopWaiting);
+    form.addEventListener('submit', event => {
+      if (locked) {
+        event.preventDefault();
+        return;
+      }
+      if (widget && token() === '' && !untokened) {
+        event.preventDefault();
+        const submitter = event.submitter;
+        lock();
+        status('Checking your browser…');
+        let ticks = 0;
+        waiting = setInterval(() => {
+          ticks += 1;
+          if (token() !== '' || (ticks >= TURNSTILE_WAIT_TICKS && !required)) {
+            untokened = token() === '';
+            stopWaiting();
+            form.requestSubmit(submitter);
+            untokened = false;
+          } else if (ticks >= TURNSTILE_WAIT_TICKS) {
+            stopWaiting();
+            status('The check did not finish. Try again, or go back and sign in another way.');
+          }
+        }, TURNSTILE_POLL_MS);
+        return;
+      }
+      choice = keepChoice(form, event.submitter);
+      lock();
+    });
+  };
+  // Turnstile's \`flexible\` widget needs 300px; a narrower card gets the \`compact\` one. The page
+  // loads Cloudflare's API with \`?render=explicit&onload=utsTurnstileReady\`, so this script
+  // renders the widgets itself: it runs before the API, it sets the size of the card it is in, and
+  // it follows the card's width. A window or phone crossing 300px removes the widget and renders
+  // it again at the new size, so it never overflows the card; a submit that waits for a token
+  // polls the form, so a replaced widget cannot strand it.
+  const TURNSTILE_MIN_FLEXIBLE = 300;
+  // Cloudflare pins the widget's own box to its rendered width, so the width that decides is the
+  // one of the box's container (the form), which follows the card and never the widget.
+  const turnstileWidth = box => (box.parentElement ?? box).getBoundingClientRect().width;
+  const turnstileSize = box =>
+    turnstileWidth(box) < TURNSTILE_MIN_FLEXIBLE ? 'compact' : 'flexible';
+  const turnstileWidgets = new Map();
+  const renderTurnstile = box => {
+    const size = turnstileSize(box);
+    box.setAttribute('data-size', size);
+    const id = window.turnstile.render('#' + box.id, {
+      sitekey: box.dataset.sitekey,
+      action: box.dataset.action,
+      'response-field-name': box.dataset.responseFieldName,
+      theme: box.dataset.theme,
+      size,
+      ...(box.dataset.appearance === undefined ? {} : { appearance: box.dataset.appearance }),
+    });
+    turnstileWidgets.set(box, { id, size });
+  };
+  const followTurnstile = box => {
+    const check = () => {
+      const held = turnstileWidgets.get(box);
+      if (held === undefined || turnstileSize(box) === held.size) return;
+      window.turnstile.remove(held.id);
+      renderTurnstile(box);
+    };
+    if (typeof ResizeObserver === 'function') new ResizeObserver(check).observe(box.parentElement ?? box);
+    else window.addEventListener('resize', check);
+  };
+  window.utsTurnstileReady = () => {
+    let index = 0;
+    for (const box of document.querySelectorAll('.cf-turnstile')) {
+      index += 1;
+      if (!box.id) box.id = 'uts-turnstile-' + index;
+      renderTurnstile(box);
+      followTurnstile(box);
+    }
+  };
   const consentForm = document.getElementById('consent-form');
+  for (const form of document.querySelectorAll('form')) {
+    if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;
+    lockForm(form);
+  }
+  // Only a page the browser restored from its history cache releases anything; an ordinary
+  // \`pageshow\` runs on the first load, beside a submit it must not unlock.
+  window.addEventListener('pageshow', event => {
+    if (event && event.persisted === true) for (const reset of restorations) reset();
+  });
+
+  // The consent form's controls: allowing writes the consent and leaves for the app, denying
+  // answers with \`access_denied\`, so both are one decision. When the session needs the tier B
+  // passkey check first, Allow runs the step-up and then submits the form, which the page
+  // checked already. The choice is added to the form only at the final submission, so a
+  // cancelled step-up leaves nothing behind to duplicate it.
   if (consentForm) {
+    const controls = ['consent-allow', 'consent-deny']
+      .map(id => document.getElementById(id))
+      .filter(element => element !== null);
+    const enable = disabled => {
+      for (const element of controls) element.disabled = disabled;
+    };
+    let allowing = false;
+    let choice = null;
+    const release = () => {
+      allowing = false;
+      dropChoice(choice);
+      choice = null;
+      consentForm.removeAttribute('aria-busy');
+      enable(false);
+    };
+    onRestore(release);
+    const submitChoice = submitter => {
+      choice = keepChoice(consentForm, submitter);
+      consentForm.submit();
+    };
     consentForm.addEventListener('submit', async event => {
       const submitter = event.submitter;
-      if (!submitter || !submitter.hasAttribute('data-step-up')) return;
+      if (allowing) {
+        event.preventDefault();
+        return;
+      }
+      const stepUp = submitter !== null && submitter.hasAttribute('data-step-up');
       event.preventDefault();
-      submitter.disabled = true;
+      allowing = true;
+      enable(true);
+      consentForm.setAttribute('aria-busy', 'true');
+      if (!stepUp) {
+        submitChoice(submitter);
+        return;
+      }
+      // A box unticked between the two presses stops the second submit at validation, which
+      // fires \`invalid\` and no submit event; the page must not stay locked then.
+      const invalid = () => release();
+      consentForm.addEventListener('invalid', invalid, true);
       try {
         status('Confirm with your passkey.');
         await assertion('step_up');
         submitter.removeAttribute('data-step-up');
-        submitter.disabled = false;
+        release();
         consentForm.requestSubmit(submitter);
       } catch (error) {
+        release();
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
           return;
         }
         status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
-        submitter.disabled = false;
+        if (typeof submitter?.focus === 'function') submitter.focus();
+      } finally {
+        consentForm.removeEventListener('invalid', invalid, true);
       }
     });
   }

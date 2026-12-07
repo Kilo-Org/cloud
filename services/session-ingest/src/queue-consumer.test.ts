@@ -224,69 +224,91 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
 
-  it('passes a slim oversized message and its R2 reference into ingest', async () => {
-    const ingest = vi.fn(async () => ({ changes: [] }));
-    mockIngestWithR2(ingest);
-    const limit = vi.fn(async () => [{ session_id: 'ses_compacted' }]);
-    const where = vi.fn(() => ({ limit }));
-    const from = vi.fn(() => ({ where }));
-    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
-    const data = {
-      id: 'msg_compacted',
-      sessionID: 'ses_compacted',
-      time: { created: 123 },
-      content: 'x'.repeat(150),
-    };
-    const body = JSON.stringify({ data: [{ type: 'message', data }] });
-    const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
-    const deleteObject = vi.fn(async () => undefined);
-    const env = {
-      HYPERDRIVE: { connectionString: 'postgres://unused' },
-      SESSION_INGEST_R2: {
-        get: vi.fn(async () => new Response(body)),
-        put,
-        delete: deleteObject,
+  it.each([
+    {
+      type: 'message',
+      data: { id: 'msg_compacted', sessionID: 'ses_compacted', content: 'x'.repeat(150) },
+      identity: 'message/msg_compacted',
+      projection: { id: 'msg_compacted' },
+    },
+    {
+      type: 'part',
+      data: {
+        id: 'part_compacted',
+        messageID: 'msg_compacted',
+        type: 'tool',
+        output: 'x'.repeat(150),
       },
-    } as never;
-    const ack = vi.fn();
-    const retry = vi.fn();
-    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+      identity: 'part/msg_compacted/part_compacted',
+      projection: { id: 'part_compacted', messageID: 'msg_compacted', type: 'other' },
+    },
+    {
+      type: 'part',
+      data: { id: 'part_compacted', messageID: 'msg_compacted', output: 'x'.repeat(150) },
+      identity: 'part/msg_compacted/part_compacted',
+      projection: { id: 'part_compacted', messageID: 'msg_compacted' },
+    },
+  ])(
+    'passes the bounded oversized $type projection and R2 reference into ingest',
+    async fixture => {
+      const ingest = vi.fn(async () => ({ changes: [] }));
+      mockIngestWithR2(ingest);
+      const limit = vi.fn(async () => [{ session_id: 'ses_compacted' }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      const { type, data, identity, projection } = fixture;
+      const body = JSON.stringify({ data: [{ type, data }] });
+      const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
+      const deleteObject = vi.fn(async () => undefined);
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: vi.fn(async () => new Response(body)),
+          put,
+          delete: deleteObject,
+        },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
 
-    await queue(
-      {
-        messages: [
-          {
-            body: {
-              r2Key: 'staging/items',
-              kiloUserId: 'usr_compacted',
-              sessionId: 'ses_compacted',
-              ingestVersion: 1,
-              ingestedAt: 456,
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'staging/items',
+                kiloUserId: 'usr_compacted',
+                sessionId: 'ses_compacted',
+                ingestVersion: 1,
+                ingestedAt: 456,
+              },
+              ack,
+              retry,
             },
-            ack,
-            retry,
-          },
-        ],
-      } as never,
-      env,
-      ctx
-    );
+          ],
+        } as never,
+        env,
+        ctx
+      );
 
-    const expectedR2Key = 'items/usr_compacted/ses_compacted/message/msg_compacted/456';
-    expect(put).toHaveBeenCalledWith(expectedR2Key, expect.any(Uint8Array));
-    expect(await new Response(put.mock.calls[0][1]).text()).toBe(JSON.stringify(data));
-    expect(ingest).toHaveBeenCalledWith(
-      [{ type: 'message', data: { id: 'msg_compacted' } }],
-      'usr_compacted',
-      'ses_compacted',
-      1,
-      456,
-      { 'message/msg_compacted': expectedR2Key }
-    );
-    expect(deleteObject).toHaveBeenCalledWith('staging/items');
-    expect(ack).toHaveBeenCalledTimes(1);
-    expect(retry).not.toHaveBeenCalled();
-  });
+      const expectedR2Key = `items/usr_compacted/ses_compacted/${identity}/456`;
+      expect(put).toHaveBeenCalledWith(expectedR2Key, expect.any(Uint8Array));
+      expect(await new Response(put.mock.calls[0][1]).text()).toBe(JSON.stringify(data));
+      expect(ingest).toHaveBeenCalledWith(
+        [{ type, data: projection }],
+        'usr_compacted',
+        'ses_compacted',
+        1,
+        456,
+        { [identity]: expectedR2Key }
+      );
+      expect(deleteObject).toHaveBeenCalledWith('staging/items');
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(retry).not.toHaveBeenCalled();
+    }
+  );
 
   it('passes a slim oversized kilo_meta and its R2 reference into ingest', async () => {
     const ingest = vi.fn(async () => ({ changes: [] }));
@@ -1253,9 +1275,10 @@ describe('queue organization changes', () => {
       status: null,
       status_updated_at: null,
     };
-    // loadSession → metadata lock → membership → read-back.
+    // loadSession → retirement fence → metadata lock → membership → read-back.
     const selectResults: unknown[][] = [
       [{ session_id: sessionId }],
+      [],
       [
         {
           status: null,
@@ -1286,6 +1309,7 @@ describe('queue organization changes', () => {
     const db = {
       select: vi.fn(() => select),
       update: vi.fn(() => update),
+      execute: vi.fn(async () => undefined),
       transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(dbRef)),
     } as unknown as ReturnType<typeof getWorkerDb>;
     Object.assign(dbRef, db);

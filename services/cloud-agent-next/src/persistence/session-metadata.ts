@@ -27,6 +27,7 @@ import {
   type SandboxKind,
 } from '../sandbox-placement.js';
 import { isControlSession } from '../session-identity.js';
+import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../types.js';
 import {
@@ -96,6 +97,7 @@ const MetadataIdentitySchema = z
 const MetadataAuthSchema = z
   .object({
     kiloSessionId: z.string().optional(),
+    runtimeCredentialKind: z.literal('uts-inference').optional(),
     /**
      * The session's Kilo credential. For a runtime-authorized session it is the
      * combined runtime token, or the `kilo-api` token beside `runtimeTokens`.
@@ -103,6 +105,7 @@ const MetadataAuthSchema = z
     kilocodeToken: z.string().optional(),
     /** One runtime token per destination; absent while the issuer mints combined tokens. */
     runtimeTokens: RuntimeTokensSchema.optional(),
+    botRuntime: z.literal(true).optional(),
   })
   .strip();
 
@@ -166,6 +169,8 @@ const MetadataRepositorySchema = z.preprocess(
           repo: z.string(),
           platform: z.literal('github').optional(),
           githubIntegrationId: z.string().uuid().optional(),
+          // Internal: immutable repository ID from the Security Agent; credentials bind to it.
+          githubRepositoryId: z.number().int().positive().safe().optional(),
           githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
           allowUserAuthorization: z.boolean().optional(),
           githubInstallationId: z.string().optional(),
@@ -180,6 +185,8 @@ const MetadataRepositorySchema = z.preprocess(
           url: z.string(),
           platform: z.literal('gitlab').optional(),
           gitlabTokenManaged: z.boolean().optional(),
+          /** GitLab merge request IID a code review publishes its summary to. */
+          mergeRequestIid: z.number().int().positive().optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),
@@ -192,6 +199,7 @@ const MetadataRepositorySchema = z.preprocess(
           repositoryUuid: z.string().uuid(),
           bitbucketIntegrationId: z.string().uuid().optional(),
           bitbucketTokenManaged: z.boolean().optional(),
+          reviewTarget: bitbucketReviewTargetSchema.optional(),
           upstreamBranch: branchNameSchema.optional(),
           baseBranch: branchNameSchema.optional(),
           baseSha: z
@@ -300,7 +308,10 @@ const SANDBOX_ALLOCATION_ID_CLASS: Record<
   'cloudflare-containers-standard-4': 'isolated-small',
   'vercel-small': 'isolated-small',
   'vercel-large': 'isolated-small',
-  'aws-microvm-8g': 'isolated-small',
+  'aws-ec2-4g': 'isolated-small',
+  'aws-ec2-8g': 'isolated-small',
+  'aws-ec2-8g-4vcpu': 'isolated-small',
+  'aws-ec2-16g': 'isolated-small',
 };
 
 function sandboxIdentityMatchesAllocation(

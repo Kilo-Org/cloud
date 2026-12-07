@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
 import {
   getSandboxAllocation,
+  getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -33,6 +35,13 @@ vi.mock('./byoc/vercel-credential-resolver.js', async importActual => {
   };
 });
 
+const { assertOrganizationMembershipMock } = vi.hoisted(() => ({
+  assertOrganizationMembershipMock: vi.fn(),
+}));
+vi.mock('./router/handlers/organization-membership.js', () => ({
+  assertOrganizationMembership: assertOrganizationMembershipMock,
+}));
+
 const configured = Object.assign({} as Env, {
   CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
   SANDBOX_SELECTION_IDS: 'org-id',
@@ -60,6 +69,8 @@ const availableOptions = (capabilities: Capabilities) =>
 beforeEach(() => {
   fetchByocVercelEnrollmentMock.mockReset();
   fetchByocVercelEnrollmentForUserMock.mockReset();
+  assertOrganizationMembershipMock.mockReset();
+  assertOrganizationMembershipMock.mockResolvedValue(undefined);
   fetchByocVercelEnrollmentMock.mockResolvedValue({
     organizationId: owner.orgId,
     credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4aa',
@@ -215,7 +226,7 @@ describe('sandbox selection policy', () => {
         await expect(assertSandboxAllocationAvailable(env, owner, preset)).rejects.toThrow(
           'Configure Vercel BYOC'
         );
-      else if (preset === 'aws-microvm-8g')
+      else if (getSandboxAllocationProvider(preset) === 'aws-ec2')
         await expect(assertSandboxAllocationAvailable(env, owner, preset)).rejects.toThrow(
           'Configure AWS BYOC'
         );
@@ -225,6 +236,39 @@ describe('sandbox selection policy', () => {
         );
       else
         await expect(assertSandboxAllocationAvailable(env, owner, preset)).resolves.toBeUndefined();
+    }
+  });
+
+  it('offers only EC2 from a ready AWS connection', async () => {
+    const userId = 'oauth/aws-selection-user';
+    const providers: Array<string | null> = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      providers.push(url.searchParams.get('provider'));
+      return Response.json({
+        credentialId: '11111111-1111-4111-8111-111111111111',
+        userId,
+        setupStatus: 'ready',
+        credentialsEncrypted: {},
+      });
+    });
+    try {
+      const env = {
+        ...configured,
+        BYOC_AWS_IDS: userId,
+        KILOCODE_BACKEND_BASE_URL: 'https://backend.example.test',
+        INTERNAL_API_SECRET_PROD: { get: async () => 'synthetic-internal-secret' },
+      } as Env;
+      const capabilities = await getSandboxSelectionCapabilities(env, { userId });
+      const available = availableOptions(capabilities).map(getSandboxAllocation);
+      expect(available).toEqual(
+        expect.arrayContaining(['aws-ec2-4g', 'aws-ec2-8g', 'aws-ec2-8g-4vcpu', 'aws-ec2-16g'])
+      );
+      expect(available).not.toContain('aws-ecs-8g');
+      expect(providers.length).toBeGreaterThan(0);
+      expect(providers.every(provider => provider === 'aws-ec2')).toBe(true);
+    } finally {
+      fetchMock.mockRestore();
     }
   });
 
@@ -618,6 +662,84 @@ describe('sandbox selection API', () => {
       authToken: 'test-token',
       request: new Request('http://localhost'),
     } as TRPCContext);
+
+  const organizationId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+  const scopedCaller = (env: Env, tokenOrganizationId: string | undefined) =>
+    appRouter.createCaller({
+      env,
+      userId: '',
+      authToken: '',
+      utsAllocationOffersUserId: owner.userId,
+      utsAllocationOffersOrganizationId: tokenOrganizationId,
+      request: new Request('http://localhost'),
+    } as TRPCContext);
+
+  it('binds an organization-scoped offers identity to the organization it names', async () => {
+    const env = {
+      ...configured,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+
+    await expect(
+      scopedCaller(env, organizationId).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toBeDefined();
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      owner.userId,
+      organizationId
+    );
+
+    assertOrganizationMembershipMock.mockClear();
+    for (const input of [{ kilocodeOrganizationId: organizationId }, {}]) {
+      await expect(
+        scopedCaller(env, '22222222-2222-4222-8222-222222222222').getSandboxSelectionOptions(input)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
+
+  it('serves the canonical tenant offers for an upper-case request id', async () => {
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: organizationId,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    const canonical = await caller(env).getSandboxSelectionOptions({
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(canonical.enabled).toBe(true);
+    expect(availableOptions(canonical).map(getSandboxAllocation)).toEqual(
+      expect.arrayContaining(['cloudflare-containers-standard-3'])
+    );
+
+    await expect(
+      scopedCaller(env, organizationId).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toEqual(canonical);
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      owner.userId,
+      organizationId
+    );
+  });
+
+  it('refuses a matching tenant whose membership was removed', async () => {
+    const env = {
+      ...configured,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    assertOrganizationMembershipMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization membership is required' })
+    );
+    await expect(
+      scopedCaller(env, organizationId).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 
   it('offers both providers when BYOC enrollment has ready credentials', async () => {
     const env = {

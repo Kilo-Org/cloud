@@ -1,46 +1,37 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { z } from 'zod';
+import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 
 /**
  * `O11Y_API_METRICS_SENDER_AUTH`, the credential switch of the API-metrics sender to o11y
  * `POST /ingest/api-metrics`, set per Vercel project (`kilocode-app`, `kilocode-ai-gateway`):
- * - unset, empty or `legacy`: `O11Y_KILO_GATEWAY_CLIENT_SECRET` in `X-O11Y-ADMIN-TOKEN`, exactly as
- *   before this switch existed;
  * - `sts`, Vercel production only: only an `o11y:api-metrics.write` STS service token in
- *   `Authorization: Bearer`, only to o11y's production origin; never the secret, and no return to
- *   it when the token or the send fails. o11y has no staging or preview deployment, so a staging or
- *   preview deployment set to `sts` sends nothing. A process outside Vercel (local development)
- *   sends only to o11y's local origin, minting from the issuer its own `STS_URL` names: staging
- *   STS, or the loopback issuer `sts-local` serves.
- * Any other value sends nothing. o11y must accept STS (`ADMIN_CREDENTIAL_ACCEPT=legacy-and-sts`
- * with its `STS_ENVIRONMENT`) before a sender moves to `sts`; rollback is this switch back to
- * `legacy`, before touching o11y.
+ *   `Authorization: Bearer`, only to o11y's production origin. o11y has no staging or preview
+ *   deployment, so a staging or preview deployment set to `sts` sends nothing. A process outside
+ *   Vercel (local development) sends only to o11y's local origin, minting from the issuer its own
+ *   `STS_URL` names.
+ * Any other value sends nothing. o11y accepts only STS service tokens now (`STS_ENVIRONMENT` names
+ * the issuer); the shared-secret `X-O11Y-ADMIN-TOKEN` sender is retired. Vercel production pins
+ * the switch to `sts` (`config.server.ts`), whatever the value says.
  *
- * This module imports no STS code, so a `legacy` deployment never loads the token client or the
+ * This module imports no STS client, so a `legacy` deployment never loads the token client or the
  * Vercel OIDC exchange; `api-metrics-sts.ts` holds them and is imported only for an STS send.
  */
-export const ApiMetricsSenderAuthSchema = z.preprocess(
-  value => (value === '' ? undefined : value),
-  z.enum(['legacy', 'sts']).default('legacy')
-);
+const ApiMetricsSenderAuthSchema = SenderAuthSchema;
 
-/**
- * o11y's origin in each STS environment it serves, the `RESOURCE_ORIGINS` of
- * `services/o11y/src/admin-middleware.ts`: the only places an STS token is sent. o11y has no
- * Vercel staging deployment, so staging STS serves only the local o11y, on loopback.
- */
-export const O11Y_STS_ORIGINS = {
-  production: 'https://o11y.kiloapps.io',
-  staging: 'http://localhost:8801',
-} as const satisfies Record<StsEnvironment, string>;
+export type O11yStsEnvironment = StsEnvironment;
 
-export type O11yStsEnvironment = keyof typeof O11Y_STS_ORIGINS;
-
-/** The deployment's runtime variables; `process.env` itself in production. */
-export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
-  VERCEL_ENV?: string;
-  VERCEL_TARGET_ENV?: string;
-};
+/** Match the local launcher's offset without loosening the production destination. */
+export function o11yStsOriginOf(
+  environment: O11yStsEnvironment,
+  runtime: VercelRuntime
+): string | null {
+  if (environment === 'production') return 'https://o11y.kiloapps.io';
+  const offset = Number(runtime.KILO_PORT_OFFSET ?? 0);
+  return Number.isInteger(offset) && offset >= 0 && offset <= 5000
+    ? `http://localhost:${8829 + offset}`
+    : null;
+}
 
 /**
  * The STS environment an `sts` sender to o11y mints from: Vercel production is production, and a
@@ -60,34 +51,40 @@ export type ApiMetricsSenderMisconfiguration = 'invalid_auth' | 'origin_mismatch
 /**
  * What this process sends with each metric, resolved once from its configuration:
  * - `off`: no endpoint, or `sts` on a deployment o11y does not serve (staging, preview);
- * - `legacy`: the request reads and sends the configured secret in `X-O11Y-ADMIN-TOKEN`;
  * - `sts`: a token from `environment`'s STS in `Authorization`;
  * - `misconfigured`: the switch or the STS destination is invalid; nothing is sent.
  */
 export type ApiMetricsSender =
   | { kind: 'off'; reason: 'unconfigured' | 'sts_production_only' }
-  | { kind: 'legacy'; url: URL }
   | { kind: 'sts'; url: URL; environment: O11yStsEnvironment }
   | { kind: 'misconfigured'; reason: ApiMetricsSenderMisconfiguration };
 
 /**
  * Under `sts` the endpoint's origin must be exactly o11y's origin of the deployment's own STS
  * environment: a URL of another environment or host sends nothing, so a token never reaches a
- * service that is not its audience.
+ * service that is not its audience. Every other switch value, `legacy` and unset included, is
+ * misconfigured: o11y refuses the retired shared secret.
  */
 export function resolveApiMetricsSender(config: {
   auth: string | undefined;
   url: URL | null;
   runtime: VercelRuntime;
 }): ApiMetricsSender {
-  const auth = ApiMetricsSenderAuthSchema.safeParse(config.auth);
-  if (!auth.success) return { kind: 'misconfigured', reason: 'invalid_auth' };
   const { url } = config;
+  // With neither an endpoint nor a switch there is nothing to configure: a staging, preview or
+  // local deployment that sets neither stays quietly off instead of logging an invalid switch.
+  // An explicit switch value with no endpoint is still checked, so a stale `legacy` reports.
+  if (url === null && (config.auth === undefined || config.auth === '')) {
+    return { kind: 'off', reason: 'unconfigured' };
+  }
+  const auth = ApiMetricsSenderAuthSchema.safeParse(config.auth);
+  if (!auth.success || auth.data !== 'sts') {
+    return { kind: 'misconfigured', reason: 'invalid_auth' };
+  }
   if (url === null) return { kind: 'off', reason: 'unconfigured' };
-  if (auth.data === 'legacy') return { kind: 'legacy', url };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'off', reason: 'sts_production_only' };
-  if (url.origin !== O11Y_STS_ORIGINS[environment]) {
+  if (url.origin !== o11yStsOriginOf(environment, config.runtime)) {
     return { kind: 'misconfigured', reason: 'origin_mismatch' };
   }
   return { kind: 'sts', url, environment };

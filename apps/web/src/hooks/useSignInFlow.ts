@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useContext, useMemo, useEffect, useRef } from 'react';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -10,6 +10,8 @@ import { sendMagicLink } from '@/lib/auth/send-magic-link';
 import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
+import { UtsSignInContext } from '@/lib/auth/browser-sign-out';
+import { startUtsBrowserSignIn } from '@/lib/auth/uts-browser-start';
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
@@ -107,6 +109,20 @@ export function useSignInFlow({
   storybookInitialState,
 }: SignInFlowProps): SignInFlowReturn {
   const params = searchParams;
+  const callbackUrl = getSignInCallbackUrl(params);
+  const utsSignIn = useContext(UtsSignInContext);
+  const startProvider = useCallback(
+    async (provider: AuthProviderId, organization?: string) => {
+      if (utsSignIn && (!isSignUp || provider === 'workos')) {
+        startUtsBrowserSignIn(callbackUrl);
+        return;
+      }
+      const options = { callbackUrl };
+      if (organization) await signIn(provider, options, { organization });
+      else await signIn(provider, options);
+    },
+    [utsSignIn, isSignUp, callbackUrl]
+  );
   const realHint = useSignInHint();
   // Use storybook hint if provided, otherwise use real hint from localStorage
   const hint =
@@ -278,7 +294,6 @@ export function useSignInFlow({
       }
 
       setIsDeliveringMagicLink(true);
-      const callbackUrl = getSignInCallbackUrl(params);
       try {
         const result = await sendMagicLink(email, callbackUrl);
         if (!isCurrentDiscoveryRequest(generation)) return false;
@@ -304,7 +319,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          await signIn('workos', { callbackUrl }, { organization: result.ssoOrganizationId });
+          await startProvider('workos', result.ssoOrganizationId);
           return true;
         }
         setIsVerifying(false);
@@ -335,7 +350,7 @@ export function useSignInFlow({
         }
       }
     },
-    [email, isCurrentDiscoveryRequest, isSignUp, params, saveHint]
+    [email, isCurrentDiscoveryRequest, isSignUp, callbackUrl, saveHint, startProvider]
   );
 
   useEffect(
@@ -492,8 +507,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn('workos', { callbackUrl }, { organization: checkResult.organizationId });
+          await startProvider('workos', checkResult.organizationId);
           return;
         }
 
@@ -519,8 +533,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn(resolution.provider, { callbackUrl });
+          await startProvider(resolution.provider);
           return;
         }
         if (resolution.kind === 'automatic-email') {
@@ -553,7 +566,7 @@ export function useSignInFlow({
         }
       }
     },
-    [deliverMagicLink, email, isCurrentDiscoveryRequest, params, saveHint]
+    [deliverMagicLink, email, isCurrentDiscoveryRequest, params, saveHint, startProvider]
   );
 
   const handleEmailSubmit = useCallback(
@@ -687,8 +700,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn('workos', { callbackUrl }, { organization: pendingSSOOrgId });
+          await startProvider('workos', pendingSSOOrgId);
           return;
         }
 
@@ -711,12 +723,15 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn(pendingSignIn, { callbackUrl });
+          await startProvider(pendingSignIn);
           return;
         }
 
         // Handle email lookup - only when no explicit provider was selected
+        if (utsSignIn && isSignUp) {
+          await deliverMagicLink(discoveryGeneration);
+          return;
+        }
         if (email.trim()) {
           await lookupEmailProviderAndContinue(discoveryGeneration);
           return;
@@ -746,7 +761,9 @@ export function useSignInFlow({
       turnstileAttemptId,
       activeTurnstileAttemptRef,
       email,
-      params,
+      utsSignIn,
+      isSignUp,
+      startProvider,
       pendingSignIn,
       lookupEmailProviderAndContinue,
       saveHint,
@@ -814,8 +831,7 @@ export function useSignInFlow({
           lastLogin: new Date().toISOString(),
         });
         setFlowState('redirecting');
-        const callbackUrl = getSignInCallbackUrl(params);
-        await signIn(provider, { callbackUrl });
+        await startProvider(provider);
         return true;
       } catch (error) {
         console.error('[SignInForm] OAuth sign-in failed:', error);
@@ -824,7 +840,13 @@ export function useSignInFlow({
         return false;
       }
     },
-    [params, email, sendMagicLinkAndGetRedirectOutcome, saveHint, createTurnstileWidgetAttempt]
+    [
+      email,
+      sendMagicLinkAndGetRedirectOutcome,
+      saveHint,
+      createTurnstileWidgetAttempt,
+      startProvider,
+    ]
   );
 
   const handleBack = useCallback(() => {

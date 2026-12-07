@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Ku soo dhawoow",
-    "retrySignIn": "Mar kale isku day soo galista",
     "logo": "Summada Kilo",
-    "continuingSignIn": "Waxaa sii socota soo galistaada.",
-    "signInCode": "Koodhkaaga soo galista:",
-    "signInCodeAccessibility": "Koodhka soo galista: {{code}}",
     "openSignInPageInBrowser": "Bogga soo galista ku fur biraawsarka",
-    "copySignInLink": "Nuqul ka samee xiriiriyaha soo galista",
-    "cancelSignIn": "Jooji soo galista",
-    "startingSignIn": "Soo galista waa bilaabanaysaa…",
     "organizationUsesSso": "Ururkaagu wuxuu isticmaalaa habka hal mar lagu soo galo adeegyo badan.",
     "continueWithSso": "Ku sii wad SSO",
     "useDifferentEmail": "Isticmaal iimayl kale",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Koodhkaaga soo galista wuu dhacay. Fadlan mar kale isku day.",
     "accessDenied": "Gelitaanka waa la diiday.",
     "codeSent": "Koodhka waa la diray",
-    "accountCreated": "Akoonka waa la abuuray. Ku soo dhawoow Kilo.",
     "pleaseEnterEmail": "Fadlan geli cinwaankaaga iimaylka.",
     "signInCodeField": "Koodhka soo galista",
     "or": "ama"
@@ -2016,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Rakib abka Kilo ee GitHub si aad si otomaatig ah u isku waafajiso digniinaha Dependabot una maamusho natiijooyinka amniga ee kaydadkaaga oo dhan.",
-      "connectOwnerOnly": "Waydii milkiilaha ururka ama maamulaha inuu ku xidho {{platform}}.",
       "connectTitle": "Ku xidh GitHub si aad u bilowdo",
       "couldNotLoad": "Wakiilka amniga lama soo dejin karin.",
       "installApp": "Rakib abka GitHub",
@@ -3900,12 +3891,8 @@
     "admissionRequired": "Qalabkaaga lama xaqiijin karo. Isticmaal '$t(login.moreSignInOptions)' si aad uga soo gasho qalab kale ama bogga internetka.",
     "default": "Waxbaa khaldamay. Fadlan mar kale isku day.",
     "retryableAdmission": "Lama xaqiijin karin qalabkan. Isku day mar kale.",
-    "startSignInFailed": "Soo gelitaanka lama bilaabi karin. Fadlan mar kale isku day.",
     "couldNotOpenBrowser": "Biraawsarka lama furi karin. Fadlan mar kale isku day.",
     "signInTimedOut": "Waqtigii loo qabtay soo gelitaanka wuu dhammaaday. Fadlan mar kale isku day.",
-    "networkError": "Khalad shabakadeed. Fadlan mar kale isku day.",
-    "accessDeniedByUser": "Isticmaalaha ayaa diiday gelitaanka.",
-    "codeExpired": "Koodhku wuu dhacay.",
     "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day."
   },
   "models": {
@@ -5173,7 +5160,6 @@
     "inputDescription": "Waxay baartaa gelin kasta Enkrypt AI, oo ay ku jiraan natiijooyinka qalabka. Marka Enkrypt aan la heli karin, codsiyada waa la diraa iyadoo aan la baarin, halkii la diidi lahaa.",
     "outputTitle": "Ilaalada soo saarista",
     "outputDescription": "Waxay baartaa jawaabaha Enkrypt AI ka hor intaanay xubnuhu helin. Waa damman tahay ilaa aad daarto.",
-    "outputUnavailable": "Kilo ma uusan daarin ilaalada soo saarista ururkan, sidaas darteed jawaabaha lama baadho mana jirto wax halkan lagu dejiyo. La xiriir {{supportEmail}} si aad u codsato.",
     "detectorsHint": "Xannib wuxuu diidaa codsi calaamad loo geystay. Diiwaan kaliya wuxuu diiwaangeliyaa codsiga isagoon dib u dhigin.",
     "detectorsHintOutput": "Xannib wuxuu sababaa fashilka jawaab calaamad loo geystay. Diiwaan kaliya wuxuu diiwaangeliyaa jawaabta iyada oo aan dib u dhigin.",
     "choiceLog": "Diiwaan kaliya",

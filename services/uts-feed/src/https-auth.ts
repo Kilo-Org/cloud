@@ -21,20 +21,14 @@ export type FeedAdmission =
 /** One verifier per isolate, for the issuer and environment it was made for, so its key-set cache serves every request. */
 let held: { key: string; verifier: Verifier<false> } | null = null;
 
-function verifierFor(
-  stsIssuer: string,
-  environment: StsEnvironment,
-  feedOrigin: string
-): Verifier<false> {
-  const key = `${stsIssuer}|${environment}|${feedOrigin}`;
+function verifierFor(stsIssuer: string, environment: StsEnvironment): Verifier<false> {
+  const key = `${stsIssuer}|${environment}`;
   if (held?.key !== key) {
     held = {
       key,
       verifier: createVerifier({
         audience: UTS_FEED_AUDIENCE,
         environment,
-        // Sent only in 401 challenges; the feed names no user resource.
-        resourceMetadataUrl: `${feedOrigin}/.well-known/oauth-protected-resource`,
         sts: {
           issuer: stsIssuer,
           jwks: httpJwksSource(stsIssuer),
@@ -72,19 +66,13 @@ export async function admitFeedRequest(
   ctx: ExecutionContext
 ): Promise<FeedAdmission> {
   const { https } = config;
-  if (https.status !== 'on') {
-    if (https.status === 'unconfigured') {
-      console.warn(JSON.stringify({ event: 'uts_feed.https.unconfigured' }));
-    }
+  if (https.status === 'unconfigured') {
+    console.warn(JSON.stringify({ event: 'uts_feed.https.unconfigured' }));
     return refusal('temporarily_unavailable', 503, {
       'Retry-After': String(FEED_HTTPS_OFF_RETRY_SECONDS),
     });
   }
-  const verifier = verifierFor(
-    https.stsIssuer,
-    stsEnvironmentOf(config.environment),
-    config.endpoints.feedOrigin
-  );
+  const verifier = verifierFor(https.stsIssuer, stsEnvironmentOf(config.environment));
   const result = await verifier.verify(
     request,
     { issuer: 'sts', scope: UTS_FEED_READ_SCOPE },

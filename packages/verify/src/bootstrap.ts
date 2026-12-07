@@ -3,6 +3,7 @@ import {
   liveness,
   retryAfterSeconds,
   sleep,
+  sourceRetryAfterMs,
   startOwned,
   type CallScope,
   type Liveness,
@@ -18,7 +19,7 @@ import { parseRevocationList, verifyFeedHead, type RevocationFeed } from './revo
 
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;
-/** After a failed bootstrap call, the next one waits this long; cold requests meanwhile get 503. */
+/** Default retry wait after a failed bootstrap call; cold requests meanwhile get 503. */
 export const BOOTSTRAP_RETRY_MS = 5_000;
 
 /**
@@ -75,10 +76,10 @@ export function createBootstrap(
 
   const needed = () => keySet.cold() && feed.cold();
 
-  function fail(done: Attempt, at: number): void {
+  function fail(done: Attempt, at: number, retryMs = BOOTSTRAP_RETRY_MS): void {
     if (attempt?.id !== done.id) return;
     attempt = null;
-    failure = { attemptId: done.id, retryAt: at + BOOTSTRAP_RETRY_MS };
+    failure = { attemptId: done.id, retryAt: at + retryMs };
   }
 
   function start(scope: CallScope, at: number): Attempt {
@@ -105,8 +106,8 @@ export function createBootstrap(
         if (attempt?.id === started.id) attempt = null;
         // Clears only this attempt's failure or an older one, never a later attempt's.
         if (failure !== null && failure.attemptId <= started.id) failure = null;
-      } catch {
-        fail(started, Date.now());
+      } catch (error) {
+        fail(started, Date.now(), sourceRetryAfterMs(error));
       }
       answered();
     });

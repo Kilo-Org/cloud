@@ -253,21 +253,6 @@ describe('the membership role at mint', () => {
     expect(exchanged).toMatchObject({ outcome: 'issued', orgId: null, orgRole: null });
     expect(await refresh()).toMatchObject({ outcome: 'issued', orgId: null, orgRole: null });
   });
-
-  it('agrees with the scope registry on the roles of every registered scope', async () => {
-    const scopes = [...Object.keys(UTS_SCOPE_REGISTRY), 'gateway:unknown.read'];
-    const result = await owner.query<{ scope: string; roles: string | null }>(
-      'SELECT scope, uts.scope_org_roles(scope)::text AS roles FROM unnest($1::text[]) AS scope',
-      [scopes]
-    );
-    const expected = (scope: string) => {
-      const subjects = utsScopeEntry(scope)?.subjects;
-      return subjects?.kind === 'org_member' && subjects.roles !== 'any'
-        ? `{${subjects.roles.join(',')}}`
-        : null;
-    };
-    expect(result.rows).toEqual(scopes.map(scope => ({ scope, roles: expected(scope) })));
-  });
 });
 
 describe('token lifetimes in the audit row', () => {
@@ -292,12 +277,19 @@ describe('token lifetimes in the audit row', () => {
     }
   });
 
-  it('agrees with the scope registry for every registered scope and an unknown one', async () => {
-    const scopes = [...Object.keys(UTS_SCOPE_REGISTRY), 'gateway:unknown.read'];
-    const result = await owner.query<{ lifetimes: unknown }>(
-      'SELECT uts.token_lifetimes($1) AS lifetimes',
-      [scopes]
+  it('keeps runtime-lease scopes out of every other mint', async () => {
+    // `uts.token_lifetimes` audits only the grant, exchange, PAT and browser mints. A runtime-lease
+    // scope never reaches them: no client may request it, no PAT may hold it and no scope
+    // delegates to it; its own mint (`uts.mint_session_ingest_runtime_token`) caps its expiry.
+    const registered = Object.keys(UTS_SCOPE_REGISTRY);
+    const runtimeOnly = registered.filter(
+      scope => utsScopeEntry(scope)?.issuance === 'runtime_lease'
     );
-    expect(result.rows[0].lifetimes).toEqual(scopes.map(scope => lifetimeOf(scope)));
+    for (const scope of runtimeOnly) {
+      expect(utsScopeEntry(scope)).toMatchObject({ allowedClients: [], patEligible: false });
+      expect(registered.filter(other => utsScopeEntry(other)?.delegatesTo.includes(scope))).toEqual(
+        []
+      );
+    }
   });
 });

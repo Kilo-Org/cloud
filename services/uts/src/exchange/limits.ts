@@ -36,6 +36,15 @@ export function exchangeRetryAfter(
   now: number
 ): number | null {
   const open = windows[limit];
+  return windowRetryAfter(open, UTS_EXCHANGE_LIMITS[limit], key, now);
+}
+
+export function windowRetryAfter(
+  open: Map<string, Window>,
+  maximum: number,
+  key: string,
+  now: number
+): number | null {
   const current = open.get(key);
   if (current === undefined || now - current.startedAt >= WINDOW_MS) {
     open.delete(key);
@@ -46,7 +55,7 @@ export function exchangeRetryAfter(
     open.set(key, { startedAt: now, count: 1 });
     return null;
   }
-  if (current.count < UTS_EXCHANGE_LIMITS[limit]) {
+  if (current.count < maximum) {
     current.count += 1;
     return null;
   }

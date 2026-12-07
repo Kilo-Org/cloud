@@ -26,7 +26,6 @@ import {
   CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
   CLAUDE_BILLING_REQUIRED_MESSAGE,
 } from './routing';
-import { ClaudeBillingPayerStateParseError } from './payer-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -414,17 +413,6 @@ describe('Claude customer-billed routing', () => {
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
-  it('does not mark a payer reply that violates its contract as retryable', async () => {
-    jest
-      .mocked(getGrantedClaudeBillingConnection)
-      .mockRejectedValueOnce(new ClaudeBillingPayerStateParseError());
-    expect(await checkClaudeBilling(input())).toEqual({
-      kind: 'unavailable',
-      message: `Your Claude link cannot be checked right now. This usually clears after a short wait, and an owner or admin can check the link at any time. Manage the connection at ${APP_URL}/byok.`,
-    });
-    expect(getClaudeOperatorToken).not.toHaveBeenCalled();
-  });
-
   it('accepts an undated Anthropic alias instead of rejecting it against a canonical model list', async () => {
     const args = input();
     args.requestedModel = 'anthropic/claude-haiku-4.5';
@@ -482,13 +470,6 @@ describe('Claude customer-billed routing', () => {
     });
     if (noRequester?.kind !== 'unavailable') throw new Error('Expected unavailable');
     expect(noRequester.message).toContain(pointer);
-
-    jest
-      .mocked(getGrantedClaudeBillingConnection)
-      .mockRejectedValueOnce(new ClaudeBillingPayerStateParseError());
-    const parseMismatch = await checkClaudeBilling(input());
-    if (parseMismatch?.kind !== 'unavailable') throw new Error('Expected unavailable');
-    expect(parseMismatch.message).toContain(pointer);
 
     jest
       .mocked(getGrantedClaudeBillingConnection)

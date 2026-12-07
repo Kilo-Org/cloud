@@ -1,5 +1,11 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { AuthorizationServerMetadataSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  AuthorizationServerMetadataSchema,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
+  UTS_ENDPOINTS,
+  UTS_RUNTIME_DELEGATION_PATHS,
+  UTS_WORK_GRANT_REVOKE_PATH,
+} from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -69,21 +75,10 @@ describe('authorization-server metadata', () => {
 });
 
 describe.each(['/internal/accounts/import', '/internal/authority/email'])(
-  '%s authority sync mode',
+  '%s authority sync',
   path => {
-    it.each([undefined, '', 'off', 'ON', 'onn'])('pauses with mode %j', async mode => {
-      const target = { ...unprovisionedEnv };
-      if (mode !== undefined) target.UTS_AUTHORITY_SYNC_MODE = mode;
-      const response = await fetchMint(request(path, { method: 'POST' }), target);
-      expect(response.status).toBe(503);
-      expect(response.headers.get('Retry-After')).toBe('60');
-    });
-
-    it('reaches normal admission only with mode on', async () => {
-      const response = await fetchMint(request(path, { method: 'POST' }), {
-        ...unprovisionedEnv,
-        UTS_AUTHORITY_SYNC_MODE: 'on',
-      });
+    it('reaches normal admission', async () => {
+      const response = await fetchMint(request(path, { method: 'POST' }), unprovisionedEnv);
       expect(response.status).toBe(401);
       expect(response.headers.get('Retry-After')).toBeNull();
     });
@@ -134,5 +129,46 @@ describe('development signing route', () => {
   it('serves the deployed routes through the development entry', async () => {
     const response = await handleDevRequest(request(METADATA_PATH), env, createExecutionContext());
     expect(response.status).toBe(200);
+  });
+});
+
+describe('Cloud Agent runtime delegation routes', () => {
+  it.each(Object.values(UTS_RUNTIME_DELEGATION_PATHS))(
+    'serve %s and ask the caller for its STS credential',
+    async path => {
+      const response = await fetchMint(request(path, { method: 'POST' }));
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'invalid_client' });
+    }
+  );
+});
+
+describe('bot runtime lease routes', () => {
+  const post = (path: string) => request(path, { method: 'POST' });
+
+  it('serves bot lease issuance and asks for the caller credential', async () => {
+    const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'invalid_client' });
+  });
+
+  it('keeps bot lease issuance off in staging', async () => {
+    const staging = {
+      ...env,
+      UTS_ENVIRONMENT: 'staging',
+      DO_JURISDICTION: 'eu',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts-staging.kiloapps.io',
+    };
+    const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), staging);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not_found' });
+  });
+});
+
+describe('work grant revoke route', () => {
+  it('answers the caller check', async () => {
+    const response = await fetchMint(request(UTS_WORK_GRANT_REVOKE_PATH, { method: 'POST' }));
+    expect(response.status).toBe(401);
   });
 });

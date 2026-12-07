@@ -27,7 +27,10 @@ import type {
   GatewayRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { limitHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
+import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
+  limitHeaderValue,
+} from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { normalizeProjectId } from '@kilocode/web-shared/lib/normalizeProjectId';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { getXKiloCodeVersionNumber } from '@kilocode/web-shared/lib/userAgent';
@@ -65,7 +68,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -158,13 +160,24 @@ export function temporarilyUnavailableResponse() {
   );
 }
 
-export async function usageLimitExceededResponse(user: User, balance?: number) {
-  const payments = await summarizeUserPayments(user.id);
+export async function usageLimitExceededResponse(
+  user: User,
+  balance?: number,
+  organizationBot = false
+) {
+  // An organization bot key has no payment history of its own, and a member's history is personal:
+  // the organization's balance alone decides, so the answer names the organization.
+  const payments = organizationBot ? null : await summarizeUserPayments(user.id);
 
-  const title = !payments.payments_count ? 'Paid Model - Credits Required' : 'Low Credit Warning!';
+  const title = organizationBot
+    ? 'Insufficient Organization Credits'
+    : !payments?.payments_count
+      ? 'Paid Model - Credits Required'
+      : 'Low Credit Warning!';
 
-  const message =
-    !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
+  const message = organizationBot
+    ? 'Add credits to the organization to continue, or switch to a free model'
+    : !payments?.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
       ? `This is a paid model. To use paid models, you need to add credits. Get $${FIRST_TOPUP_BONUS_AMOUNT} free on your first topup!`
       : 'Add credits to continue, or switch to a free model';
 
@@ -219,14 +232,27 @@ export async function creditsBlockedResponse(params: {
   balance?: number;
   organizationId?: string;
   balanceLimitedByUserAllowance?: boolean;
+  /** An organization bot key never reads or resumes a member's own payments or top-up. */
+  organizationBot?: boolean;
 }) {
-  if (
-    !params.balanceLimitedByUserAllowance &&
-    (await isAutoTopUpInFlight({ userId: params.user.id, organizationId: params.organizationId }))
-  ) {
+  // An organization bot key still reports the organization's own in-flight top-up as retryable;
+  // only the member's personal lock is irrelevant to it.
+  const inFlight = params.organizationBot
+    ? params.organizationId !== undefined &&
+      (await isAutoTopUpInFlight({ organizationId: params.organizationId }))
+    : !params.balanceLimitedByUserAllowance &&
+      (await isAutoTopUpInFlight({
+        userId: params.user.id,
+        organizationId: params.organizationId,
+      }));
+  if (inFlight) {
     return topUpInProgressResponse();
   }
-  return await usageLimitExceededResponse(params.user, params.balance);
+  return await usageLimitExceededResponse(
+    params.user,
+    params.balance,
+    params.organizationBot === true
+  );
 }
 
 export function dataCollectionRequiredResponse() {
@@ -602,6 +628,25 @@ export function chatGptReconnectResponse(message: string) {
   return NextResponse.json(
     { error, error_type: ProxyErrorType.byok_error, message: error },
     { status: 400 }
+  );
+}
+
+/**
+ * Returned when the caller's BYOK key or ChatGPT connection, or the custom LLM's stored credentials,
+ * exist but the KMS service could not decrypt them, or could not seal a refreshed ChatGPT token,
+ * such as during an outage. The request was refused before any upstream call. A BYOK or ChatGPT
+ * request must not be served on Kilo credits instead, and a custom LLM owns its id.
+ */
+export function credentialUnreadableResponse(credential: 'byok' | 'chatgpt' | 'custom-llm') {
+  const subject = {
+    byok: 'Your BYOK API key',
+    chatgpt: 'Your ChatGPT connection',
+    'custom-llm': "This model's credentials",
+  }[credential];
+  const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.`;
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.temporarily_unavailable, message: error },
+    { status: 503, headers: { 'Retry-After': '30' } }
   );
 }
 
@@ -1035,6 +1080,16 @@ export function getOrganizationProviderPrivacy(
 
 export function extractHeaderAndLimitLength(request: NextRequest, name: string) {
   return limitHeaderValue(request.headers.get(name));
+}
+
+/**
+ * The Kilo client's parent task (session) id, sent by sub-agent sessions. An id longer than the
+ * header bound is unknown: truncating it could merge two parents that share a prefix.
+ */
+export function extractParentSessionId(request: NextRequest) {
+  const value = request.headers.get('x-kilocode-parent-taskid')?.trim();
+  if (!value || value.length > GATEWAY_HEADER_VALUE_MAX_LENGTH) return null;
+  return value;
 }
 
 export function extractFraudAndProjectHeaders(request: NextRequest) {
@@ -1639,7 +1694,7 @@ export function countAndStoreEmbeddingUsage(
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
-    applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+    applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
 

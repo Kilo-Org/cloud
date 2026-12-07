@@ -1,0 +1,447 @@
+import { and, eq, ne, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
+import type { UtsDb } from '../db/client';
+import {
+  accounts,
+  authorityHoldEffects,
+  authorizationCodes,
+  browserSessions,
+  deviceCodes,
+  deviceSessions,
+  pendingMailboxMoves,
+  refreshGrants,
+  signInMethods,
+  subjectOperations,
+  subjectTombstones,
+  thirdPartyGrantFamilies,
+  unconfirmedMailboxReceipts,
+} from '../db/schema';
+import { endGrant } from '../grants/end';
+import { feedEntriesOfTransaction } from '../revocation/store';
+import type { FeedEntry } from '../revocation/entries';
+import { lockSsoDomain, lockSubject } from './authority-locks';
+import {
+  containCredentialRecovery,
+  lockMailboxes,
+  mailboxDomain,
+  remainingMethods,
+} from './credential-authority';
+import {
+  authorityEffectDigest,
+  beginAuthorityEffect,
+  rejectAuthorityEffect,
+  restoreHeldAccount,
+  settleAuthorityEffect,
+} from './held-effects';
+import { recordOperation, repeatedOperation } from './operation-receipts';
+import type { EmailSyncInput, SyncRow } from './store';
+
+const operation = 'email_sync';
+const emailTaken = { outcome: 'retry_later', error: 'email_taken' } as const;
+const recoveryError = 'credential_recovery_required';
+const a = accounts;
+const m = signInMethods;
+const p = pendingMailboxMoves;
+const t = subjectTombstones;
+const ops = subjectOperations;
+const receipts = unconfirmedMailboxReceipts;
+const now = sql`now()`;
+const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
+const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'scim_mailbox_move'` };
+
+type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
+
+async function revokeMailboxAccess(tx: UtsDb, subject: string) {
+  const b = browserSessions;
+  const browser = await tx
+    .update(b)
+    .set(revoked)
+    .where(and(eq(b.accountId, subject), eq(b.status, 'active'), sql`${b.amr} && ${emailAmr}`));
+  const g = refreshGrants;
+  const d = deviceSessions;
+  const grants = await tx
+    .select({ id: g.id })
+    .from(g)
+    .innerJoin(d, eq(d.id, g.deviceSessionId))
+    .where(and(eq(g.accountId, subject), eq(g.status, 'active'), sql`${d.amr} && ${emailAmr}`))
+    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
+  let endedEmailDeviceGrants = 0;
+  for (const { id } of grants)
+    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move')) !== null)
+      endedEmailDeviceGrants++;
+  await tx
+    .update(d)
+    .set(revoked)
+    .where(and(eq(d.accountId, subject), eq(d.status, 'active'), sql`${d.amr} && ${emailAmr}`));
+  const f = thirdPartyGrantFamilies;
+  const families = await tx
+    .select({ id: f.id })
+    .from(f)
+    .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`${f.amr} && ${emailAmr}`));
+  let endedEmailThirdPartyFamilies = 0;
+  for (const { id } of families)
+    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move')) !== null)
+      endedEmailThirdPartyFamilies++;
+  const dc = deviceCodes;
+  const codes = await tx
+    .update(dc)
+    .set({
+      status: 'denied',
+      deniedAt: now,
+      approvedAt: null,
+      gatePassId: null,
+      authTime: null,
+      amr: null,
+    })
+    .where(
+      and(eq(dc.accountId, subject), eq(dc.status, 'approved'), sql`${dc.amr} && ${emailAmr}`)
+    );
+  const ac = authorizationCodes;
+  const auth = await tx
+    .delete(ac)
+    .where(and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`${ac.amr} && ${emailAmr}`));
+  return {
+    endedEmailSessions: browser.rowCount,
+    endedEmailDeviceGrants,
+    endedEmailThirdPartyFamilies,
+    deniedEmailDeviceCodes: codes.rowCount,
+    removedEmailAuthorizationCodes: auth.rowCount,
+  };
+}
+
+function auditEmail(
+  tx: UtsDb,
+  input: EmailSyncInput,
+  type: string,
+  attributes: Record<string, unknown>,
+  session = false
+) {
+  return writeAuditEvent(tx, {
+    environment: input.environment,
+    accountId: input.subject,
+    actor: { kind: 'workload', id: input.workload },
+    type: `ai.kilo.uts.${type}`,
+    outcome: 'success',
+    classUid: session ? 3002 : 3001,
+    activityId: session ? 2 : 99,
+    attributes: { operationId: input.operationId, ...attributes },
+  });
+}
+
+async function settleEmailRemoval(tx: UtsDb, input: EmailSyncInput) {
+  const { subject, primaryEmail } = input;
+  const recoveryRequired = !(await remainingMethods(tx, subject, primaryEmail)).usable;
+  let counts = {
+    endedEmailSessions: 0 as number | null,
+    endedEmailDeviceGrants: 0,
+    endedEmailThirdPartyFamilies: 0,
+    deniedEmailDeviceCodes: 0 as number | null,
+    removedEmailAuthorizationCodes: 0 as number | null,
+  };
+  if (recoveryRequired)
+    await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment);
+  else counts = await revokeMailboxAccess(tx, subject);
+  const feedEntries = await feedEntriesOfTransaction(tx);
+  await auditEmail(
+    tx,
+    input,
+    'primary_email.sessions_revoked',
+    { ...counts, recoveryRequired },
+    true
+  );
+  return { feedEntries, recoveryRequired };
+}
+
+function settledMailbox(
+  outcome: Settled['outcome'],
+  feedEntries: FeedEntry[],
+  unconfirmed: boolean,
+  action: string | null | undefined
+): Settled {
+  const move = unconfirmed ? { mailboxMove: 'unconfirmed' as const } : {};
+  return outcome === 'refused'
+    ? {
+        outcome,
+        error: recoveryError,
+        feedEntries,
+        ...move,
+        ...(action === 'assisted_recovery' ? { mailboxAction: action } : {}),
+      }
+    : {
+        outcome,
+        feedEntries,
+        ...move,
+        ...(action === 'confirm_with_existing_method' ? { mailboxAction: action } : {}),
+      };
+}
+
+export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Promise<SyncRow> {
+  const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
+  const operationId = request.operationId.toLowerCase();
+  const input = { ...request, operationId };
+  const unconfirmed = request.move === 'unconfirmed';
+  if (unconfirmed && (workload !== 'web' || subject.startsWith('uts_')))
+    rejectAuthorityEffect('22023');
+  const body = {
+    operation_id: operationId,
+    subject,
+    primary_email: email,
+    actor,
+    source_version: version,
+    ...(unconfirmed ? { move: { kind: 'unconfirmed' } } : {}),
+  };
+  await lockSubject(tx, subject);
+  const digest = authorityEffectDigest('email', body);
+  if (unconfirmed) {
+    const [receipt] = await tx
+      .select({
+        subject: receipts.subject,
+        outcome: receipts.outcome,
+        action: receipts.mailboxAction,
+        exact: sql<boolean>`${receipts.effectDigest} = ${digest}`,
+      })
+      .from(receipts)
+      .where(eq(receipts.operationId, operationId));
+    if (receipt) {
+      if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
+      const entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
+      switch (receipt.outcome) {
+        case 'applied':
+        case 'already_applied':
+          return settledMailbox('already_applied', entries, true, receipt.action);
+        case 'no_subject':
+        case 'refused':
+          return settledMailbox(receipt.outcome, entries, true, receipt.action);
+        default:
+          throw new Error('Invalid mailbox receipt outcome');
+      }
+    }
+  }
+  const effect = await beginAuthorityEffect(tx, {
+    operationId,
+    subject,
+    workload,
+    kind: 'email',
+    body,
+  });
+  if (effect.kind === 'replay')
+    return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
+  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
+  if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
+  let result: Settled;
+  if (repeated !== null) {
+    const [receipt] = await tx
+      .select({ recovery: ops.credentialRecoveryRequired })
+      .from(ops)
+      .where(eq(ops.operationId, operationId));
+    result = settledMailbox(
+      receipt.recovery ? 'refused' : 'already_applied',
+      repeated,
+      false,
+      null
+    );
+  } else {
+    const [initial] = await tx.select({ email: a.primaryEmail }).from(a).where(eq(a.id, subject));
+    // Unknown-method sign-in takes the address before it can touch the account row.
+    if (unconfirmed) await lockSsoDomain(tx, mailboxDomain(email), 'shared');
+    await lockMailboxes(tx, initial?.email, email);
+    const [reserved] = await tx
+      .select({ subject: p.subject })
+      .from(p)
+      .where(and(eq(p.primaryEmail, email), ne(p.subject, subject)))
+      .limit(1);
+    if (reserved) return emailTaken;
+    if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
+    const applied = await syncMailboxRows(tx, input, unconfirmed);
+    if (applied.outcome === 'retry_later') {
+      if (effect.kind === 'held')
+        await settleAuthorityEffect(tx, {
+          subject,
+          operationId,
+          effectKind: 'email',
+          hold: effect,
+          result: { outcome: applied.outcome, feedEntries: [] },
+        });
+      return applied;
+    }
+    result = applied;
+  }
+  if (effect.kind === 'held')
+    await settleAuthorityEffect(tx, {
+      subject,
+      operationId,
+      effectKind: 'email',
+      hold: effect,
+      result,
+    });
+  return result;
+}
+
+async function syncMailboxRows(
+  tx: UtsDb,
+  input: EmailSyncInput,
+  unconfirmed: boolean
+): Promise<SyncRow> {
+  const { subject, primaryEmail: email, sourceVersion: version, operationId, actor } = input;
+  const versionString = String(version);
+  const before = BigInt(version);
+  const target = eq(a.id, subject);
+  const [account] = await tx
+    .select({
+      email: a.primaryEmail,
+      // A mirror snapshot also orders mailbox effects, without writing an email operation.
+      version: sql<string>`greatest(${a.emailVersion}, ${a.credentialImportVersion})`,
+    })
+    .from(a)
+    .where(target)
+    .for('update');
+  const [pending] = await tx
+    .select({ version: p.sourceVersion })
+    .from(p)
+    .where(eq(p.subject, subject));
+  const facts = account
+    ? []
+    : await tx
+        .select({ operation: t.operation, reason: t.reason, version: t.sourceVersion })
+        .from(t)
+        .where(eq(t.subject, subject));
+  const deleted = facts.some(fact => fact.reason === 'account_deleted');
+  const staleAbsent =
+    !deleted && facts.some(fact => fact.operation === operation && BigInt(fact.version) > before);
+  if (
+    unconfirmed &&
+    ((account && BigInt(account.version) > before) ||
+      (pending && BigInt(pending.version) >= before) ||
+      staleAbsent)
+  ) {
+    await recordOperation(tx, operationId, operation, subject, version, []);
+    if (!deleted) await recordMailboxReceipt(tx, input, 'already_applied', null);
+    return { outcome: 'already_applied', feedEntries: [], mailboxMove: 'unconfirmed' };
+  }
+  const changed =
+    account !== undefined && account.email !== email && BigInt(account.version) <= before;
+  if (changed || unconfirmed) {
+    const [held] = await tx
+      .select({ subject: a.id })
+      .from(a)
+      .where(and(eq(a.primaryEmail, email), ne(a.id, subject)));
+    const [method] = await tx
+      .select({ subject: m.accountId })
+      .from(m)
+      .where(and(eq(m.provider, 'email'), eq(m.providerSubject, email), ne(m.accountId, subject)));
+    if (held || method) return emailTaken;
+  }
+  let feedEntries: FeedEntry[] = [];
+  let outcome: Settled['outcome'] = changed
+    ? 'applied'
+    : account
+      ? 'already_applied'
+      : 'no_subject';
+  if (!account && !deleted) {
+    await tx.execute(sql`
+      INSERT INTO ${t} (subject, operation, source_version, operation_id)
+      VALUES (${subject}, ${operation}, ${version}, ${operationId})
+    `);
+    await auditEmail(tx, input, 'subject.tombstoned', {
+      operation,
+      requestedBy: actor,
+      sourceVersion: version,
+    });
+  } else if (changed) {
+    await tx
+      .update(a)
+      .set({ primaryEmail: email, emailVersion: versionString, updatedAt: now })
+      .where(target);
+    const removed = await tx
+      .delete(m)
+      .where(and(eq(m.accountId, subject), eq(m.provider, 'email'), ne(m.providerSubject, email)));
+    await auditEmail(tx, input, 'primary_email.synced', {
+      requestedBy: actor,
+      sourceVersion: version,
+      removedEmailMethods: removed.rowCount,
+    });
+    if (removed.rowCount !== 0) {
+      const settlement = await settleEmailRemoval(tx, input);
+      feedEntries = settlement.feedEntries;
+      if (settlement.recoveryRequired) outcome = 'refused';
+    }
+  } else if (account && BigInt(account.version) < before) {
+    await tx.update(a).set({ emailVersion: versionString }).where(target);
+  }
+  let mailboxAction: 'assisted_recovery' | 'confirm_with_existing_method' | null = null;
+  if (unconfirmed) {
+    if (account) {
+      const removed = await tx
+        .delete(m)
+        .where(
+          and(eq(m.accountId, subject), eq(m.provider, 'email'), eq(m.providerSubject, email))
+        );
+      if (outcome !== 'refused') {
+        // If neither an old nor destination email method was removed, still verify a usable method.
+        const unusable =
+          removed.rowCount === 0 && !(await remainingMethods(tx, subject, email)).usable;
+        if (unusable || removed.rowCount !== 0) {
+          const settlement = await settleEmailRemoval(tx, input);
+          feedEntries = settlement.feedEntries;
+          if (settlement.recoveryRequired) outcome = 'refused';
+        }
+      }
+      mailboxAction = outcome === 'refused' ? 'assisted_recovery' : 'confirm_with_existing_method';
+    }
+    if (!deleted) {
+      await auditEmail(tx, input, 'primary_email.reservation_requested', {
+        requestedBy: actor,
+        sourceVersion: version,
+      });
+      await tx.execute(sql`
+        INSERT INTO ${p} (subject, primary_email, source_version) VALUES (${subject}, ${email}, ${version})
+        ON CONFLICT (subject) DO UPDATE SET primary_email = excluded.primary_email, source_version = excluded.source_version
+        WHERE ${p.sourceVersion} < excluded.source_version
+      `);
+    }
+  } else if (
+    pending &&
+    (outcome === 'applied' ||
+      (outcome === 'no_subject' &&
+        !deleted &&
+        !facts.some(fact => fact.operation === operation && BigInt(fact.version) >= before)))
+  ) {
+    await tx
+      .delete(p)
+      .where(
+        and(
+          eq(p.subject, subject),
+          sql`${p.sourceVersion} < ${version}::bigint`,
+          account ? eq(p.primaryEmail, account.email) : ne(p.primaryEmail, email)
+        )
+      );
+  }
+  await recordOperation(tx, operationId, operation, subject, version, feedEntries, {
+    recoveryRequired: outcome === 'refused',
+  });
+  if (unconfirmed && !deleted) await recordMailboxReceipt(tx, input, outcome, mailboxAction);
+  return settledMailbox(outcome, feedEntries, unconfirmed, mailboxAction);
+}
+
+async function recordMailboxReceipt(
+  tx: UtsDb,
+  input: EmailSyncInput,
+  outcome: Settled['outcome'],
+  action: string | null
+) {
+  const { subject, primaryEmail, actor, operationId, sourceVersion } = input;
+  const digest = authorityEffectDigest('email', {
+    operation_id: operationId,
+    subject,
+    primary_email: primaryEmail,
+    actor,
+    source_version: sourceVersion,
+    move: { kind: 'unconfirmed' },
+  });
+  await tx.execute(sql`
+    INSERT INTO ${receipts} (operation_id, subject, effect_digest, outcome, mailbox_action, expires_at)
+    SELECT ${operationId}::uuid, ${subject}::text, ${digest}, ${outcome}::text, ${action}::text, ${ops.expiresAt}
+    FROM ${ops} WHERE ${ops.operationId} = ${operationId}
+      AND NOT EXISTS (SELECT 1 FROM ${authorityHoldEffects} WHERE operation_id = ${operationId})
+  `);
+}

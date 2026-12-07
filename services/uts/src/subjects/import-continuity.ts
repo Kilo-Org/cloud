@@ -56,29 +56,20 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
     );
   }
   if (legacy.teamId !== null || uts.teamId !== null) return false;
-  if (provider === 'anthropic')
-    return basis === 'same_registration' && legacy.clientId === uts.clientId;
+  // One client is one subject namespace, the strongest evidence. GitLab needs its REST ID basis.
+  if (basis === 'same_registration')
+    return provider !== 'gitlab' && legacy.clientId === uts.clientId;
+  // Claude and LinkedIn subjects are per client, so only the same client carries one.
+  if (provider === 'anthropic' || provider === 'linkedin') return false;
   const expected = provider === 'gitlab' ? 'gitlab_rest_id_equals_oidc_sub' : 'public_oidc_subject';
   return basis === expected && legacy.clientId !== uts.clientId;
 }
 
 export type ImportContinuityAdmission = 'admitted' | 'refused' | 'unavailable';
 
-/**
- * The write path's only extra evidence: an import the route admitted under the exact mailbox
- * replay header. SQL 0035 then judges the inbox and strongest-credential intent, so a scoped
- * snapshot without a provider mailbox may reach it. Every other admission keeps its proof.
- */
-export type ImportAdmissionContext = {
-  exactMailboxReplay?: true;
-};
-
 export type ImportContinuity = {
   read: () => Promise<AccountImportContinuity>;
-  admits: (
-    request: AccountImportRequest,
-    context?: ImportAdmissionContext
-  ) => Promise<ImportContinuityAdmission>;
+  admits: (request: AccountImportRequest) => Promise<ImportContinuityAdmission>;
 };
 
 /** Both the authenticated readback and the actual write read the mint Worker's sign-in settings. */
@@ -148,15 +139,21 @@ export function importContinuityFor(
     return statuses;
   }
 
-  async function admits(
-    request: AccountImportRequest,
-    context?: ImportAdmissionContext
-  ): Promise<ImportContinuityAdmission> {
+  async function admits(request: AccountImportRequest): Promise<ImportContinuityAdmission> {
     let registrations: AccountImportContinuity | undefined;
     let scoped = false;
     for (const identity of request.verified_identities) {
       const provider = importContinuityProvider(identity.provider);
       const claim = identity.continuity;
+      if (
+        'mode' in request &&
+        identity.legacy_provider_subject !== undefined &&
+        (claim === undefined ||
+          (provider !== 'openai' && provider !== 'anthropic') ||
+          identity.legacy_provider_subject !==
+            `${claim.legacy.issuer}#${identity.provider_subject}`)
+      )
+        return 'refused';
       if (claim === undefined) {
         if (provider === undefined || config.environment !== 'production') continue;
         // Keep the legacy GitLab path only before either registration setting names GitLab.
@@ -200,12 +197,14 @@ export function importContinuityFor(
         return 'refused';
       }
     }
-    // A scoped identity normally must carry the primary mailbox. The exact mailbox replay is the
-    // one exception: its route-gated header is the mailbox evidence, and SQL 0035 attests that
-    // intent. Nothing else here changes, so every registration and pair check still runs.
-    return !scoped ||
-      context?.exactMailboxReplay === true ||
-      request.verified_identities.some(method => method.verified_email === request.primary_email)
+    if (!scoped) return 'admitted';
+    // Web's mirror snapshot admits an SSO account, or a blocked one, without a verified primary:
+    // a WorkOS SSO identity carries no mailbox claim and a blocked account may lack one.
+    if ('mode' in request && (request.sso_authority !== null || request.status === 'blocked'))
+      return 'admitted';
+    return request.verified_identities.some(
+      method => method.verified_email === request.primary_email
+    )
       ? 'admitted'
       : 'refused';
   }

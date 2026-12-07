@@ -19,9 +19,16 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
-    expect(['sts', 'secrets-store']).toContain(production.vars?.SECRETS_SOURCE);
-    // Retaining the bindings does not make production read them in the background.
-    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBe('false');
+    expect(production.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(production.vars?.INTERNAL_CREDENTIAL_ACCEPT).toBe('sts-only');
+    expect(production.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBeUndefined();
+    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
+    expect(production.vars).toMatchObject({
+      GITHUB_APP_ID: '2193792',
+      GITHUB_APP_CLIENT_ID: 'Iv23liqBUYl6hSadD9Us',
+      GITHUB_LITE_APP_ID: '2745442',
+    });
+    expect(production.vars?.BITBUCKET_CLIENT_ID).toBe('Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5');
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -31,6 +38,7 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.hyperdrive).toEqual([
       { binding: 'HYPERDRIVE', id: PRODUCTION_HYPERDRIVE, localConnectionString: LOCAL_DATABASE },
     ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
   it('keeps env.dev local: no ingress and no production Hyperdrive', () => {
@@ -46,10 +54,24 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.hyperdrive).toEqual([
       { binding: 'HYPERDRIVE', id: 'local-only', localConnectionString: LOCAL_DATABASE },
     ]);
-    // `vars` are not inherited, so dev never selects the production STS source or comparator.
     expect(dev.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(dev.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBe('true');
+    expect(dev.vars?.WORKER_ENV).toBe('development');
     expect(dev.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
+    expect(dev.vars?.GITHUB_APP_ID).toBeUndefined();
+    expect(dev.vars?.GITHUB_APP_CLIENT_ID).toBeUndefined();
+    expect(dev.vars?.GITHUB_LITE_APP_ID).toBeUndefined();
+    // The public client ID is a var in every block, so `wrangler dev --env dev` keeps refresh defined.
+    expect(dev.vars?.BITBUCKET_CLIENT_ID).toBe('local-bitbucket-client-id');
 
+    expect(dev.vars).not.toHaveProperty('BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID');
+    expect(dev.secrets_store_secrets).not.toContainEqual(
+      expect.objectContaining({ binding: 'BITBUCKET_CLIENT_ID' })
+    );
+    expect(dev.vars).not.toHaveProperty('BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY');
+    expect(dev.secrets_store_secrets).not.toContainEqual(
+      expect.objectContaining({ binding: 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID' })
+    );
     const rendered = JSON.stringify(dev);
     for (const absentValue of [
       PRODUCTION_HYPERDRIVE,

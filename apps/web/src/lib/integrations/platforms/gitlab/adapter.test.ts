@@ -35,9 +35,12 @@ import {
   fetchGitLabUser,
   findKiloProjectAccessToken,
   findKiloReviewNote,
+  observeKiloReviewNotes,
   findKiloWebhook,
   hasMRNoteWithMarker,
   GitLabAuthenticationError,
+  GitLabCommitStatusPermissionError,
+  setCommitStatus,
   GitLabProjectAccessTokenPermissionError,
   GitLabWebhookPermissionError,
   getMRDiffRefs,
@@ -1399,6 +1402,66 @@ describe('findKiloWebhook', () => {
       expect.anything()
     );
   });
+
+  it('falls back to the legacy bare URL when the scoped URL is absent', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ id: 5, url: bareUrl }],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook?.id).toBe(5);
+  });
+
+  it('does not return a hook scoped to another integration', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ id: 5, url: `${bareUrl}?integration=other&project=123` }],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook).toBeNull();
+  });
+
+  it('prefers the scoped hook over the legacy bare URL', async () => {
+    const bareUrl = 'https://kilo.example.com/api/gitlab/webhook';
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { id: 5, url: bareUrl },
+        { id: 6, url: `${bareUrl}?integration=abc&project=123` },
+      ],
+      headers: { get: () => null },
+    });
+
+    const webhook = await findKiloWebhook(
+      'test-token',
+      123,
+      `${bareUrl}?integration=abc&project=123`,
+      'https://gitlab.com',
+      bareUrl
+    );
+
+    expect(webhook?.id).toBe(6);
+  });
 });
 
 describe('findKiloProjectAccessToken', () => {
@@ -1922,12 +1985,12 @@ function makeNote(overrides: {
   };
 }
 
-function mockNotePage(notes: TestNote[]) {
+function mockNotePage(notes: TestNote[], pagination?: Record<string, string>) {
   mockFetch.mockImplementationOnce((_url: string) =>
     Promise.resolve({
       ok: true,
       json: async () => notes,
-      headers: { get: () => null },
+      headers: new Headers(pagination),
     })
   );
 }
@@ -2030,6 +2093,136 @@ describe('findKiloReviewNote', () => {
     const result = await findKiloReviewNote('test-token', 'group/project', 7);
 
     expect(result).toEqual({ noteId: 17, body: 'bot text <!-- kilo-review -->' });
+  });
+});
+
+describe('observeKiloReviewNotes', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('returns current-author marker notes newest first and flags an other-author marker', async () => {
+    mockTokenUser();
+    mockNotePage([
+      makeNote({
+        id: 31,
+        body: 'older <!-- kilo-review -->',
+        authorId: 42,
+        updated_at: '2026-01-02T00:00:00Z',
+      }),
+      makeNote({
+        id: 32,
+        body: 'newer <!-- kilo-review -->',
+        authorId: 42,
+        updated_at: '2026-01-03T00:00:00Z',
+      }),
+      makeNote({ id: 33, body: 'stranger <!-- kilo-review -->', authorId: 77 }),
+    ]);
+
+    const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+    expect(observation.complete).toBe(true);
+    expect(observation.otherAuthorMarker).toBe(true);
+    expect(observation.trustedNotes).toEqual([
+      { noteId: 32, body: 'newer <!-- kilo-review -->', updatedAt: '2026-01-03T00:00:00Z' },
+      { noteId: 31, body: 'older <!-- kilo-review -->', updatedAt: '2026-01-02T00:00:00Z' },
+    ]);
+    expect(JSON.stringify(observation)).not.toContain('stranger <!-- kilo-review -->');
+  });
+
+  it.each([
+    { 'x-next-page': '2' },
+    { link: '<https://example.com/api/v4/notes?per_page=100&page=2>; rel="next"' },
+  ] as Record<string, string>[])(
+    'reads a later summary without x-total-pages: %j',
+    async headers => {
+      mockTokenUser();
+      mockNotePage([makeNote({ id: 34, body: 'ordinary comment', authorId: 42 })], headers);
+      mockNotePage([makeNote({ id: 35, body: '<!-- kilo-review --> summary', authorId: 42 })]);
+
+      const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+      expect(observation.complete).toBe(true);
+      expect(observation.trustedNotes.map(note => note.noteId)).toEqual([35]);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(new URL(String(mockFetch.mock.calls[2][0])).searchParams.get('page')).toBe('2');
+      expect(new URL(String(mockFetch.mock.calls[2][0])).hostname).toBe('gitlab.com');
+    }
+  );
+
+  it('cannot establish the end of a full page with no pagination headers', async () => {
+    mockTokenUser();
+    mockNotePage(
+      Array.from({ length: 100 }, (_, index) =>
+        makeNote({ id: index + 1, body: 'ordinary comment', authorId: 42 })
+      )
+    );
+
+    await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).resolves.toEqual({
+      complete: false,
+      trustedNotes: [],
+      otherAuthorMarker: false,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an incomplete observation when a next page exceeds the scan bound', async () => {
+    mockTokenUser();
+    mockNotePageOf([makeNote({ id: 1, body: 'ordinary comment', authorId: 42 })], 101);
+
+    await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).resolves.toEqual({
+      complete: false,
+      trustedNotes: [],
+      otherAuthorMarker: false,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a complete scan with no markers as no trusted note and no other author', async () => {
+    mockTokenUser();
+    mockNotePage([
+      makeNote({ id: 34, body: 'ordinary comment', authorId: 42 }),
+      makeNote({ id: 35, body: 'other comment', authorId: 77 }),
+    ]);
+
+    const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+    expect(observation).toEqual({
+      complete: true,
+      trustedNotes: [],
+      otherAuthorMarker: false,
+    });
+  });
+
+  it('marks the scan incomplete when the body-byte budget stops it before the last page', async () => {
+    mockTokenUser();
+    const hugeBody = `<!-- kilo-review -->${'x'.repeat(MAX_MR_NOTE_BODY_BYTES)}`;
+    mockNotePageOf(
+      [makeNote({ id: 36, body: hugeBody, authorId: 42, updated_at: '2026-01-02T00:00:00Z' })],
+      2
+    );
+
+    const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+    expect(observation.complete).toBe(false);
+    expect(observation.trustedNotes).toEqual([
+      { noteId: 36, body: hugeBody, updatedAt: '2026-01-02T00:00:00Z' },
+    ]);
+  });
+
+  it('propagates identity lookup failures rather than reporting absence', async () => {
+    mockFetch.mockImplementationOnce((_url: string) =>
+      Promise.resolve({
+        ok: false,
+        status: 500,
+        text: async () => 'Server error',
+        headers: { get: () => null },
+      })
+    );
+
+    await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).rejects.toThrow(
+      'GitLab user fetch failed: 500'
+    );
   });
 });
 
@@ -2594,7 +2787,7 @@ describe('merge request note reads', () => {
     mockNotePageOf([makeNote({ id: 5000, body: 'note', authorId: 77 })], 101);
 
     await expect(findKiloReviewNote('test-token', 'group/project', 7)).rejects.toThrow(
-      'GitLab pagination limit exceeded: MR note listing returned more than 100 pages'
+      'GitLab MR note listing was incomplete'
     );
   });
 
@@ -2610,5 +2803,85 @@ describe('merge request note reads', () => {
     await expect(fetchMRInlineComments('prat-token', 'group/project', 10)).rejects.toThrow(
       'GitLab pagination limit exceeded: MR discussion listing returned more than 100 pages'
     );
+  });
+});
+
+describe('setCommitStatus', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+  // A value that can only come from the mocked response body. No log line and
+  // no thrown error may carry provider response text.
+  const PRIVATE_MARKER = 'synthetic-private-marker-4f1c2a';
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  it('classifies a denied status without copying the provider response', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      text: async () => `{"message":"${PRIVATE_MARKER}"}`,
+      headers: { get: () => null },
+    });
+
+    const error = await setCommitStatus('test-token', 123, SHA, 'success').catch(
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(GitLabCommitStatusPermissionError);
+    expect(error).toMatchObject({
+      projectId: 123,
+      sha: SHA,
+      state: 'success',
+      statusCode: 403,
+      requestPath: `/api/v4/projects/123/statuses/${SHA}`,
+      reason: 'permission_denied',
+    });
+    expect((error as Error).message).toContain(`POST /api/v4/projects/123/statuses/${SHA}`);
+    expect((error as Error).message).toContain('403');
+    expect((error as Error).message).not.toContain(PRIVATE_MARKER);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 403,
+        reason: 'permission_denied',
+        projectId: 123,
+        sha: SHA.substring(0, 8),
+        state: 'success',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
+  });
+
+  it('keeps other failures safe while still naming the request', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      text: async () => `{"message":"${PRIVATE_MARKER}"}`,
+      headers: { get: () => null },
+    });
+
+    const error = await setCommitStatus('test-token', 'group/project', SHA, 'pending').catch(
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(GitLabCommitStatusPermissionError);
+    expect((error as Error).message).toEqual(
+      `GitLab set commit status failed: POST /api/v4/projects/group%2Fproject/statuses/${SHA} returned 500`
+    );
+    expect((error as Error).message).not.toContain(PRIVATE_MARKER);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 500,
+        reason: 'request_failed',
+        projectId: 'group/project',
+        sha: SHA.substring(0, 8),
+        state: 'pending',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
   });
 });

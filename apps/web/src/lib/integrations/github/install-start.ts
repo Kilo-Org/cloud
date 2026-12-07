@@ -23,7 +23,7 @@ import { createInstallState } from '@/lib/integrations/github/install-state';
  */
 export async function beginGitHubAppInstall(
   ctx: Pick<TRPCContext, 'user'>,
-  input: { organizationId?: string; returnTo: string | null }
+  input: { organizationId?: string; returnTo: string | null; flow?: 'shell' }
 ): Promise<{ token: string; appType: GitHubAppType }> {
   if (input.organizationId) {
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
@@ -57,6 +57,7 @@ export async function beginGitHubAppInstall(
     ownerId: owner.id,
     githubAppType: appType,
     returnTo: input.returnTo,
+    flow: input.flow,
   });
 
   return { token, appType };

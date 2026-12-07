@@ -8,7 +8,7 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { streamChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
+import { streamIndexedChunks, type ChunkMetadata } from '@/lib/managed-index-chunking';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import type { ChunkWithMetadata } from '@/lib/code-indexing/types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,8 +23,7 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
-
-const MAX_CHUNK_LENGTH = 8192;
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 const BATCH_SIZE = 4;
 
@@ -71,7 +70,8 @@ export async function PUT(
     return codeIndexingGoneResponse();
   }
 
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const uts = codeIndexingUtsRoute('upsert', request.nextUrl.searchParams.get('organizationId'));
+  const auth = await getUserFromAuth({ adminOnly: false, ...(uts && { uts }) });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
   }
@@ -116,6 +116,13 @@ export async function PUT(
     }
 
     const { file, projectId, filePath, fileHash, gitBranch, isBaseBranch } = validationResult.data;
+    if (
+      auth.userBearerFamily === 'uts' &&
+      (validationResult.data.organizationId || '').toLowerCase() !==
+        (auth.organizationId || '').toLowerCase()
+    ) {
+      return NextResponse.json({ error: 'org_mismatch' }, { status: 403 });
+    }
 
     const organizationId = await getCodeIndexOrganizationId(
       ctx,
@@ -159,9 +166,6 @@ export async function PUT(
         branch: isBaseBranch ? undefined : gitBranch,
       });
 
-      const fileStream = file.stream();
-      const textStream = fileStream.pipeThrough(new TextDecoderStream());
-
       let batch: ChunkWithMetadata[] = [];
 
       const userId = validationResult.data.organizationId ? null : ctx.user.id;
@@ -171,16 +175,9 @@ export async function PUT(
       };
 
       try {
-        for await (const chunk of streamChunks(textStream, metadata)) {
-          // don't attempt to embed empty chunks - it causes an openAI API error
-          if (!chunk.codeChunk.length) {
-            continue;
-          }
-
+        for await (const { chunk, text } of streamIndexedChunks(file.stream(), metadata)) {
           // Process AI attribution stats for this chunk
           aiAttributionTracker.processChunk(chunk);
-
-          const text = chunk.codeChunk.substring(0, MAX_CHUNK_LENGTH);
 
           batch.push({
             text,

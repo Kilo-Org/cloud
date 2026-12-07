@@ -1,18 +1,29 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
+  WidgetGrantRevocationsSchema,
+  type WidgetGrantRevocations,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
+  workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
 } from '@kilocode/uts-contracts';
 import {
+  MAX_AUTHORIZATION_LENGTH,
+  BOT_KEY_PREFIX,
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  type BrowserSessionCheckContext,
+  type BrowserSessionRecord,
+  type RecordCheckResult,
   type UtsScopeRegistry,
+  type UtsTokenRecord,
   type Verifier,
   type VerifySuccess,
   type WaitUntil,
@@ -20,38 +31,6 @@ import {
 
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
-
-/**
- * Which bearer families a Worker's user routes accept (design 9.1, 9.5). The set is closed: a
- * value outside it is a configuration error that refuses every bearer, never a default. Unset means
- * `legacy-only`, the behaviour before phase 4.
- */
-export const USER_BEARER_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-uts',
-  'uts-only',
-] as const;
-export type UserBearerAcceptMode = (typeof USER_BEARER_ACCEPT_MODES)[number];
-
-export type UserBearerAcceptance = { legacy: boolean; uts: boolean };
-
-const ACCEPTANCE: Readonly<Record<UserBearerAcceptMode, UserBearerAcceptance>> = {
-  disabled: { legacy: false, uts: false },
-  'legacy-only': { legacy: true, uts: false },
-  'legacy-and-uts': { legacy: true, uts: true },
-  'uts-only': { legacy: false, uts: true },
-};
-
-function isAcceptMode(mode: string): mode is UserBearerAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, mode);
-}
-
-/** The families `mode` admits, or null when the value is outside the closed set. */
-export function userBearerAcceptance(mode: string | undefined): UserBearerAcceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(mode) ? ACCEPTANCE[mode] : null;
-}
 
 function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
@@ -67,12 +46,12 @@ function base64UrlJson(segment: string): unknown {
 
 /**
  * The family a bearer belongs to, read from its shape before any verification, so each credential
- * reaches exactly one verifier: a `kilo_pat_` PAT or a compact JWS whose header names `EdDSA` and
- * `typ: at+jwt` is UTS; every other bearer is legacy, which verifies HS256 only. A failure in one
- * family never retries in the other.
+ * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS
+ * whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
+ * HS256 only. A failure in one family never retries in the other.
  */
 export function userBearerFamily(token: string): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX)) return 'uts';
+  if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
   const parts = token.split('.');
   if (parts.length !== 3 || parts[0] === undefined) return 'legacy';
   const header = base64UrlJson(parts[0]);
@@ -104,8 +83,6 @@ export type UtsFeedBinding = FeedReaderBinding;
 
 /** What one Worker deployment configures for its user routes. */
 export type UserBearerEnv = {
-  /** `USER_BEARER_ACCEPT`. */
-  mode: string | undefined;
   /** `WORKER_ENV` or `ENVIRONMENT`. */
   environment: string | undefined;
   /** `UTS_FEED`; absent in a deployment that has no feed binding. */
@@ -118,13 +95,28 @@ type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: Ut
 /**
  * One user route's UTS contract, fixed in route code. `requiresSession` is explicit on the route,
  * whatever the registry says. `org` decides the organization claim: `forbidden` for a route that
- * acts for the user alone, `required` for a route that acts in the token's organization (and, when
- * the request names one, only in that organization).
+ * acts for the user alone, `required` for a route that only acts in an organization, or
+ * `optional` when the route supports both. A supplied request organization must match either way.
+ *
+ * `runtimeActor` names the one workload of a runtime-lease scope (registry issuance
+ * `runtime_lease`): the route then accepts only a token that this workload holds for the user,
+ * with `client_id`, `req` and the single `act.sub` all naming it. A route without it refuses every
+ * delegated token.
  */
 export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
-  org: 'forbidden' | 'required';
+  org: 'forbidden' | 'required' | 'optional';
+  feed?: 'refresh';
+  runtimeActor?: string;
+  /**
+   * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
+   * token for this route, from a fixed per-service list. A delegated token is accepted only when
+   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
+   * another party's behalf.
+   */
+  actorWorkloads?: readonly string[];
+  authorizeCaller?: (claims: UtsAccessTokenClaims) => boolean;
 };
 
 export type UtsUserCaller = {
@@ -159,8 +151,7 @@ export type UtsUserGate<Route extends string> = {
   /**
    * Decides how a request's bearer is checked. `token` is the bearer the Worker's own extractor
    * read (null when the request has none). `waitUntil` is the request's own. `requestOrg` is the
-   * organization the request names, for a route with `org: 'required'` that reads one; the
-   * token's organization must then equal it.
+   * organization the request names, if the route allows one; the token's organization must equal it.
    */
   decide(
     token: string | null,
@@ -169,6 +160,23 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil,
     requestOrg?: string
   ): Promise<UserBearerDecision>;
+  /** Recheck an already authenticated record without retaining its bearer. */
+  checkTokenRecord(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
+  /**
+   * Re-checks a browser session or access-token record the Worker authenticated earlier (a
+   * one-use ticket it redeemed, an attachment it already verified) against the held revocation
+   * feed, with the long-credential head-age limit. Grants nothing: it only says the feed revokes
+   * nothing about the record.
+   */
+  checkSession(
+    record: BrowserSessionRecord,
+    env: UserBearerEnv,
+    ctx: BrowserSessionCheckContext
+  ): Promise<RecordCheckResult>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
 };
@@ -224,7 +232,8 @@ function misconfigured(reason: string): UserBearerDecision {
 /**
  * The user-route gate of one Worker. Create it at module scope: it holds one verifier per UTS
  * environment, built on first use, so its key set and feed copy serve every later request of the
- * isolate. Mode `legacy-only` builds nothing and calls nothing.
+ * isolate. Every route accepts both bearer families: a legacy bearer runs the route's legacy path
+ * unchanged, and a UTS bearer is verified here.
  */
 export function createUtsUserGate<Route extends string>(
   config: UtsUserGateConfig<Route>
@@ -290,6 +299,7 @@ export function createUtsUserGate<Route extends string>(
         issuer: 'uts',
         scope: route.scope,
         requiresSession: route.requiresSession,
+        ...(route.feed === 'refresh' && { feed: route.feed }),
         ...(requestOrg !== undefined && { org: requestOrg }),
       },
       { waitUntil }
@@ -304,8 +314,33 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    const entry = registry(route.scope);
+    if (route.runtimeActor !== undefined) {
+      if (
+        entry?.issuance !== 'runtime_lease' ||
+        caller.actor === null ||
+        caller.actor.sub !== route.runtimeActor ||
+        caller.actor.act !== undefined ||
+        result.claims.req !== route.runtimeActor ||
+        caller.clientId !== route.runtimeActor
+      ) {
+        return challenged('runtime_actor', metadataUrl, route.scope);
+      }
+    } else if (caller.actor !== null && route.authorizeCaller === undefined) {
+      // A delegated token acts for a user at another party's request. Only a route that names the
+      // workloads of its durable workflow grants admits one, and only a single hop; a route with
+      // its own caller check decides every delegated caller itself.
+      const actor = caller.actor;
+      if (
+        !result.claims.workflow_grant ||
+        result.claims.req !== actor.sub ||
+        route.actorWorkloads === undefined ||
+        actor.act !== undefined ||
+        !route.actorWorkloads.includes(actor.sub)
+      ) {
+        return challenged('delegation', metadataUrl, route.scope);
+      }
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }
@@ -320,12 +355,29 @@ export function createUtsUserGate<Route extends string>(
     }
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
-    const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    // A runtime-lease scope lists no client: its one workload was checked above.
+    if (
+      entry === null ||
+      (route.runtimeActor === undefined &&
+        (route.authorizeCaller !== undefined
+          ? !route.authorizeCaller(result.claims)
+          : caller.actor === null
+            ? !entry.allowedClients.includes(caller.clientId)
+            : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry)))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
+    const lifetimeLimit =
+      caller.actor === null
+        ? entry.maxLifetimeSeconds
+        : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
+    }
+    // A runtime-lease token never outlives its parent lease, so its expiry gets none of the
+    // verifier's clock-skew grace.
+    if (route.runtimeActor !== undefined && result.claims.exp * 1000 <= Date.now()) {
+      return challenged('expired', metadataUrl);
     }
     return {
       kind: 'uts',
@@ -353,47 +405,44 @@ export function createUtsUserGate<Route extends string>(
    * The metadata URL `metadata()` serves for this deployment, or null while it answers 404. It
    * reads configuration only: it builds no verifier and calls no feed.
    */
-  function servedMetadataUrl(env: UserBearerEnv, acceptance: UserBearerAcceptance): string | null {
-    if (!acceptance.uts) return null;
+  function servedMetadataUrl(env: UserBearerEnv): string | null {
     const configured = utsConfig(env);
     return 'error' in configured ? null : `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
   }
 
   return {
     async decide(token, env, routeName, waitUntil, requestOrg) {
-      const acceptance = userBearerAcceptance(env.mode);
-      if (acceptance === null) return misconfigured('accept_mode');
-      if (acceptance.legacy && !acceptance.uts) return { kind: 'legacy' };
-      if (!acceptance.legacy && !acceptance.uts) return challenged('disabled', null);
-      // The legacy path answers a missing bearer as it always has.
-      if (token === null && acceptance.legacy) return { kind: 'legacy' };
-      const family = token === null ? null : userBearerFamily(token);
-      if (family !== null && !acceptance[family]) {
-        return challenged(`${family}_not_accepted`, servedMetadataUrl(env, acceptance));
+      // Bound the bearer before classification reads it: the family check decodes its header.
+      // The shared limit measures the whole `Authorization` value, so count the scheme prefix.
+      if (token !== null && token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) {
+        return challenged('oversized', servedMetadataUrl(env));
       }
-      if (family === 'legacy') return { kind: 'legacy' };
+      // The legacy path answers a missing bearer as it always has.
+      if (token === null) return { kind: 'legacy' };
+      if (userBearerFamily(token) === 'legacy') return { kind: 'legacy' };
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
-      if (token === null) {
-        return {
-          kind: 'refused',
-          reason: 'no_bearer',
-          response: new Response(null, {
-            status: 401,
-            headers: {
-              ...NO_STORE,
-              'www-authenticate': `Bearer resource_metadata="${configured.resourceOrigin}${RESOURCE_METADATA_PATH}"`,
-            },
-          }),
-        };
-      }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+    },
+    async checkTokenRecord(record, env, waitUntil) {
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      }
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
+    },
+
+    async checkSession(record, env, ctx) {
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      }
+      return verifierFor(configured).checkBrowserSession(record, ctx);
     },
 
     metadata(env) {
-      const acceptance = userBearerAcceptance(env.mode);
-      const configured = acceptance?.uts === true ? utsConfig(env) : null;
-      if (configured === null || 'error' in configured) {
+      const configured = utsConfig(env);
+      if ('error' in configured) {
         return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
       }
       return Response.json(
@@ -401,12 +450,35 @@ export function createUtsUserGate<Route extends string>(
           resource: configured.resourceOrigin,
           authorization_servers: [UTS_ENDPOINTS[configured.environment].issuer],
           bearer_methods_supported: ['header'],
+          // A runtime-lease scope is minted for its workload, never requested by a client.
           scopes_supported: [
-            ...new Set(Object.values<UtsUserRoute>(config.routes).map(route => route.scope)),
+            ...new Set(
+              Object.values<UtsUserRoute>(config.routes)
+                .filter(route => route.runtimeActor === undefined)
+                .map(route => route.scope)
+            ),
           ],
         },
         { headers: { 'cache-control': 'public, max-age=300' } }
       );
     },
   };
+}
+
+/**
+ * Which of these widget grants the identity store no longer holds as active. It reads the grant
+ * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
+ */
+export async function readWidgetGrantRevocations(
+  feed: UtsFeedBinding | undefined,
+  sids: readonly string[]
+): Promise<WidgetGrantRevocations> {
+  if (feed?.widgetRevocations === undefined || sids.length === 0) {
+    return { status: 'unavailable', retryAfterSeconds: 5 };
+  }
+  try {
+    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids));
+  } catch {
+    return { status: 'unavailable', retryAfterSeconds: 5 };
+  }
 }

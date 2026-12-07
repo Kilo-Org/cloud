@@ -100,7 +100,7 @@ pnpm start            # wrangler dev
    ./scripts/build-local-image.sh --local
    ```
 
-3. Run `pnpm dev:env` to create `.dev.vars`. The default configuration already sets `KILOCLAW_DEFAULT_PROVIDER=docker-local` with the correct Docker settings:
+3. Copy `.dev.vars.example` to `.dev.vars` and fill in the values by hand. The default configuration already sets `KILOCLAW_DEFAULT_PROVIDER=docker-local` with the correct Docker settings:
 
    ```bash
    WORKER_ENV=development
@@ -133,7 +133,7 @@ Rebuild the image after controller or Dockerfile changes, then restart or redepl
 To use Fly.io instead of docker-local (requires access to the `kilo-dev` org on Fly.io):
 
 1. Set `KILOCLAW_DEFAULT_PROVIDER=fly` in `services/kiloclaw/.dev.vars`
-2. Run `pnpm dev:env` — this will auto-create `FLY_API_TOKEN` via `fly tokens create org kilo-dev`
+2. Create `FLY_API_TOKEN` with `fly tokens create org kilo-dev` and set it in `services/kiloclaw/.dev.vars`
 3. Push a dev image with `./scripts/push-dev.sh` (or ask a team member for `FLY_IMAGE_TAG` / `FLY_IMAGE_DIGEST` values)
 
 ## Environment
@@ -151,12 +151,10 @@ See `.dev.vars.example` for required environment variables. Key ones:
 
 See [AGENTS.md](./AGENTS.md) for the full architecture map, file structure, and development guidelines.
 
-## Worker secret comparison
+## Worker secrets
 
-The optional `SECRETS_COMPARE_ENABLED` hook runs only on the existing production
-cron, once per broker binding in an isolate. It compares nine fixed Worker
-bindings with their STS copies and logs only each canonical name and `match`,
-`mismatch`, or `unproven`. It does not change the source that serves traffic.
-KiloClaw ships with neither the STS binding nor the flag enabled. Leave both
-unset until the production workload identity and exact grant have been reviewed.
-Tenant credentials and developer bindings are not comparison inputs.
+KiloClaw reads its provider credentials (`FLY_API_TOKEN`, `NF_API_TOKEN`, `NF_EDGE_HEADER_VALUE`,
+`AGENT_ENV_VARS_PRIVATE_KEY` and the Google Workspace OAuth pair) from its own deployed Worker
+secrets. It binds no STS broker and no STS policy grants them: the wire stays frozen, and
+Cloudflare Workers Secret Sync keeps the values current. Tenant credentials and developer
+bindings are never part of that set.

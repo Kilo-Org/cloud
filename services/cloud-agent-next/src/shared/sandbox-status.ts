@@ -2,6 +2,20 @@ import * as z from 'zod';
 import { SESSION_ID_RE } from './protocol';
 import { PROVIDER_DESCRIPTORS, parseAgentSandboxProvider } from './sandbox-provider';
 
+/**
+ * The AWS instance types the sandbox status may carry. This module goes into the
+ * wrapper bundle, which cannot resolve worker-utils values, so the list lives
+ * here; sandbox-status.test.ts checks it equals the worker-utils list.
+ */
+export const SANDBOX_RUNTIME_AWS_INSTANCE_TYPES = [
+  'm7i.large',
+  'c7i.large',
+  'c7i.xlarge',
+  'm7i.xlarge',
+] as const;
+
+export const SandboxRuntimeAwsInstanceTypeSchema = z.enum(SANDBOX_RUNTIME_AWS_INSTANCE_TYPES);
+
 export const SandboxStatusSessionIdSchema = z
   .string()
   .regex(SESSION_ID_RE, 'Invalid session ID format')
@@ -107,6 +121,8 @@ export const SandboxRuntimeMetadataSchema = z.object({
       'unknown',
     ])
     .nullable(),
+  /** The fixed instance type, for a provider that runs one. */
+  instanceType: SandboxRuntimeAwsInstanceTypeSchema.optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.nullable(),
   wrapperVersion: SandboxRuntimeVersionSchema.nullable(),
   startedAt: timestampSchema.nullable(),

@@ -1,0 +1,21 @@
+workload: ci-kilo-desktop-release-production
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-desktop
+  repositoryId: '1428884203'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  repoContextRef:
+    callerWorkflowRef: Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main
+  jobWorkflowRefs:
+    - Kilo-Org/kilo-desktop/.github/workflows/publish_macos_sts.yml@refs/heads/main
+  events: [workflow_dispatch]
+secrets:
+  - OSX_BUILD_CERTIFICATE_BASE64
+  - OSX_P12_PASSWORD
+  - OSX_NOTARIZATION_KEY
+  - OSX_NOTARIZATION_KEY_ID
+  - OSX_NOTARIZATION_KEY_ISSUER
+  - DESKTOP_SENTRY_AUTH_TOKEN

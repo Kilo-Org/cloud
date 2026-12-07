@@ -1,97 +1,108 @@
-# AWS BYOC MVP
+# AWS BYOC
 
-The MVP uses AMD64 Lambda MicroVMs. The customer owns the VPC, compute and archive bucket.
-The Worker owns session admission, lifecycle and credential exchange. Real SCM tokens stay in the Worker.
-Workspace disk persistence is outside the MVP.
+## EC2 sandboxes
 
-## Compute decision
+Cloud Agent provisions one private `m7i.large` VM per workspace or standalone sandbox.
+The VM provides two vCPUs and 8 GiB of memory, and one encrypted 32 GiB root disk.
+The workload runs directly on the VM. There is no Docker.
+A new root disk loads its image at 300 MiB/s (`VolumeInitializationRate`), so the first boot does
+not wait for blocks to load lazily. AWS bills this per GiB of the image snapshot.
+The customer owns the VPC, the VMs, their disks, the images, the stack proxy, and the artifact bucket.
+The Cloud Agent Worker controls admission and lifecycle.
 
-The November 2026 spike tested the runtime-free image on Lambda MicroVMs. An ECS Managed Instances
-Graviton task failed before host creation with AWS `PendingVerification`. No ECS performance comparison is available.
-Lambda is the available MVP path. ARM64 tool execution passed locally; full ARM64 Kilo execution remains unverified.
+The image has cloud-init off. At boot, `kilo-role` chooses the VM's role. A sandbox has IMDS
+off, so the token request fails with 403 at once. The proxy reads its settings from its user data,
+a `#kilo-proxy-env v1` file. Any other answer fails the boot, so a proxy never starts as a sandbox.
 
-The Lambda spike used an 8 GiB baseline and a 32 GiB disk. The guest reported 30.8 GB free before archive tests.
-Guest memory reported burst capacity, so it does not measure baseline memory overhead.
+The sandbox subnet has no route to the internet, no AWS DNS, and no instance identity.
+DHCP points DNS at the stack proxy (`10.84.0.10`). All sandbox egress, Git included, goes
+through that proxy and leaves from the stack's Elastic IP. Customers can allowlist that address.
+Setup shows it in Compute settings, and revalidation refreshes it. The customer steps for a
+GitHub organization IP allow list, including the separate Kilo egress pair, are in
+[GitHub IP allow lists with Kilo fixed egress](../../../docs/github-ip-allow-list.md).
 
-A closed sandbox security group permitted only the temporary proxy. Direct HTTPS failed. Both actual wrapper
-WebSockets connected after the shared wrapper passed Bun's explicit proxy option. A 16 MiB preview returned
-the expected SHA256 in 8.728 seconds. A fresh request reached wrapper hello in 28.73 seconds, including probes
-but excluding Kilo installation. AWS cache state was not controlled; this is not a cold-start guarantee.
+An idle stop keeps the VM and its disk. The next allocation starts the same VM. Kilo does not
+snapshot a disk on idle stop. A prepared environment is an image of a stopped builder's root disk.
+New workspaces of that environment boot from the image. Start fresh and permanent deletion retire
+the exact workspace generation. Images can contain private files, so keep them in the enrolled
+AWS account.
 
-Git, Node and Bun reached GitHub through a constrained custom CA. npm and pnpm queried the public registry.
-The `gh` request reached HTTP 401 with a deliberately invalid token. This proves TLS transport only.
-The temporary proxy required a proper `Proxy-Authenticate` header for Git's authentication negotiation.
-Private clone, push and model facade behavior require the full provider milestones.
+## Stack proxy
 
-The forced-proxy archive test used incompressible payloads in uncompressed tar files:
+One proxy VM per stack applies the egress policy of every sandbox in the stack. It proves its
+instance role to the Worker over one WebSocket link. The Worker's `AwsStackProxy` Durable Object
+holds the stack's grants, keyed by sandbox source address. A VM becomes active only after its
+grant is recorded. It stops or terminates only after the proxy confirms the grant is gone.
 
-| Payload | Upload | Download | Extract | Integrity |
-|---|---|---|---|---|
-| 1 GB | 11.164 s | 10.023 s | 0.633 s | SHA256 matched |
-| 5 GB | 44.432 s | 55.971 s | 4.779 s | SHA256 matched |
+Sandbox VMs hold no Worker credential. The proxy sends SCM credential headers over the link for
+each request, applies the headers the Worker returns, and sends the request from its own address.
+The proxy CA lives in SSM, so a proxy restart keeps sandbox trust.
 
-The 5 GB extraction left 20.8 GB free. These are single-run spike measurements, not service guarantees.
+## Network secrets
 
-No AWS credential variables appeared in readable process environments. The MicroVM had no execution role.
-Metadata's role path returned 404 before the security group closed; metadata was unreachable after closure.
+An EC2 environment keeps each network secret value in the stack's SSM Parameter Store, as a
+`SecureString` under `/kilo/<installation>/secrets/<id>`, encrypted with the stack key.
+Postgres keeps only `{ "aws": { installation, parameter, version } }`.
+A new value is a new version of the same parameter. A workspace keeps the version it captured,
+also after a VM restart or resume, so only new workspaces get the new value. To revoke a leaked
+value, delete the secret. Existing workspaces then fail with `503 network_secret_unavailable`.
 
-## Launch contract
+The web app sends the value, sealed to the Worker key, to the Worker setup route. The Worker
+writes it with the stack's controller role, which can encrypt but cannot read. A failed save
+removes the parameters it created. A deleted secret or environment removes its parameters after
+commit, unless a setup draft or revert snapshot still names them.
 
-The shared startup exceeds ECS and Lambda launch limits: approximately 42.5 KB before session environment values.
-An immutable S3 launch document carries typed argv and environment values. The provider API carries its short-lived
-URL, SHA256 and deadline. The loader rejects redirects, oversized documents, changed content and expired launches.
-The initial loader receives proxy configuration before it fetches the full environment.
+At request time the proxy terminates TLS only for the grant's secret hosts. It asks the Worker to
+admit each placeholder. The Worker checks the live grant, host, and allowlist, and returns the
+parameter version, never a value. The proxy reads that version with its own role and caches it
+for 60 seconds.
 
-`create` returns a stable allocation intent reference. `launch` owns provisioning after the Sandbox DO persists that
-reference. One durable operation record holds the exact provider request before submission. Recovery replays the same
-request and client token. It must not regenerate the launch URL or credential.
+## Publish a release and enroll a connection
 
-Observed AWS behavior: replay after termination returned the original MicroVM ID and the cached initial `PENDING`
-response. A separate `GetMicrovm` returned `TERMINATED`. Replay recovers identity; only a fresh read supplies state.
-`observe` remains read-only. Stop reconciles an ambiguous launch before confirming termination.
+1. Bake the base image: `deploy/aws/ec2-image/bake.sh base <debian-13-amd64-ami>`.
+2. Build the release bundle:
+   `node deploy/aws/ec2-image/build-bundle.mjs --out <file> --runtime <dir> --release <sha256>`.
+   Give `--release` once for each `RUNTIME_RELEASE_DESCRIPTOR*` value of the Worker. `<dir>` holds
+   those releases with the runtime bucket layout (`runtime-artifacts/v1/releases/` and
+   `runtime-artifacts/v1/objects/`). The image keeps their archives, so a VM skips the download
+   while the Worker's release matches.
+3. Bake the release image: `deploy/aws/ec2-image/bake.sh release <base-ami> <bundle>`.
+   The builder powers off only after every step and check passed.
+4. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
+5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
+   and AMI allowlist. CloudFormation reads the template with the customer's console session, so
+   allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.
+   Setup reads the template without credentials and checks its SHA-256 before it offers the link.
+6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
+   customer CloudFormation stack.
 
-A request checkpoint records whether submission has started. Stop can retire an unsubmitted request without launching compute.
-A definite refusal of the first submission retires the operation, so the next message can allocate again.
-A refusal after an uncertain or concurrent submission cannot prove that no compute exists.
-Legacy records without submission evidence remain uncertain.
-Confirmed compute termination is saved before launch document cleanup. An S3 cleanup failure does not block the next allocation.
+Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
+`customerAccounts`. The `template` field contains `bucket`, `key`, and `sha256`. Add the same AMI
+ID to `AWS_EC2_HOST_AMI_IDS`. The controller verifies the stack outputs and the immutable
+launch-template version before launch.
 
-One phase-transition table and pure operation reducer own durable state changes.
-The recovery decision distinguishes retired, identified, absent, unsubmitted, replayable and blocked operations without provider I/O.
-The adapter performs storage and AWS calls around those decisions. It claims submission atomically and rechecks current state after remote calls.
-The provider registry constructs AWS operation storage; the Sandbox DO supplies storage without AWS lifecycle logic.
+The stack creates its Elastic IP. To keep an address that is already allowlisted, set the
+`EgressAllocationId` parameter on the CloudFormation review page to an existing `eipalloc-` ID.
 
-Recovery without a physical ID replays only within five minutes. AWS does not document permanent client-token retention.
-After that bound, `provider_cleanup_required` fails affected work promptly. The Worker retains the exact request
-and blocks replacement allocations. An operator must identify
-and terminate the MicroVM before repairing that allocation. Automatic recovery after this bound remains unsupported.
-A known physical ID can still be stopped after the replay window.
+## Limitations
 
-Lambda limits total lifetime to eight hours. The shared control plane stops active work two minutes before that limit
-with `provider_lifetime_exhausted`. Renewable leases cannot extend the deadline. Suspend and resume are unused.
-
-## Template and permission boundary
-
-`deploy/aws/template.json` is the internal M1 foundation. It currently permits HTTPS through the customer NAT.
-Customer enablement requires the forced proxy, DNS controls and reviewed admission from P4.
-
-The customer role trusts one fixed Kilo role ARN and an owner-bound ExternalId. It does not trust an IAM user.
-Compute operations target one MicroVM image. The role has no image mutation, connector mutation, shell-token or
-`iam:PassRole` authority. Same-account live checks verified the configured connector permission and rejected other connectors,
-public egress, an execution role and another image. Cross-account verification remains outstanding.
-The trusted adapter always selects the configured VPC connector and `NO_INGRESS`, with no execution role or idle policy.
-It verifies the networking and role fields returned by AWS before accepting an allocation.
-
-The bucket keeps prepared archives. Only launch objects expire after one day. The launch and archive client cannot
-read proxy-private prefixes. Launch PUT uses `If-None-Match: *`. Admission deletes the launch object; expiration is a backstop.
-Signed URLs cannot outlive the assumed role credentials. AWS responses and transport errors never enter logs verbatim.
-
-The foundation reuses `aws4fetch`, already a production dependency of worker-utils. It adds no production dependency.
-
-## Internal M1 verification
-
-A local Worker used the encrypted connection and two chained STS roles to start the actual runtime on the test image.
-The public `octocat/Hello-World` repository prepared successfully. Kilo completed a deterministic fake-model turn through
-the model facade. A terminal accepted input in the repository. Preview ticket admission returned the fixture through
-PreviewTunnel and the wrapper; the same preview refused a request without its cookie. This is same-account proof.
-It does not verify a paid model, private repositories, forced production egress or a second customer account.
+- The proxy code is in the AMI. A proxy update needs a new image and a new stack, because the
+  proxy's fixed network interface blocks a replacement. A stack-owned Elastic IP then changes,
+  so set `EgressAllocationId` to keep the address. A `KiloOrigin` change also needs a new stack.
+- A root disk size change also needs a new stack. The controller accepts only a launch template
+  with the exact size, and an image cannot launch on a disk smaller than its snapshot.
+- A new host AMI invalidates the environment images of the old one.
+- A runtime release that is not in the image is downloaded on the first start of each VM.
+- EC2 environment builds refuse network secrets.
+- A workspace captures its secrets, their hosts and their versions once, when it is created.
+  Restarts, resumes and sibling chats keep them.
+- Profile network secrets are stored by Kilo, so an EC2 session refuses them. Save them in the
+  EC2 environment instead.
+- A new setup of the same owner creates a new installation. Secrets saved for the old stack then
+  fail as unknown until they are saved again.
+- In unrestricted egress mode the proxy does not inspect a placeholder sent to a host that no
+  secret names. That request leaves with the placeholder, not the value.
+- A save that fails after its SSM write can leave an orphaned parameter if the cleanup call also
+  fails. Deleting the stack does not delete its secret parameters or the proxy CA parameter
+  (`/kilo/<installation>/proxy-ca`). The stack deletion schedules the stack key for deletion,
+  after which these values cannot be decrypted. Delete the parameters by hand.

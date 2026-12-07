@@ -23,7 +23,7 @@ const LOOKUPS = {
 } as const satisfies Record<string, LookupTable>;
 
 /** The id of `value` in a `usage_hourly` dimension table, inserting it when missing. */
-async function lookupId(kind: keyof typeof LOOKUPS, value: string | null | undefined) {
+export async function lookupId(kind: keyof typeof LOOKUPS, value: string | null | undefined) {
   if (value === null || value === undefined) return null;
   const { table, idColumn, valueColumn } = LOOKUPS[kind];
   const result = await db.execute<{ id: number }>(sql`

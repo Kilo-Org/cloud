@@ -1,3 +1,7 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
@@ -10,8 +14,10 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { getGatewayUserFromAuth } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
   countAndStoreFimUsage,
+  credentialUnreadableResponse,
   extractFimPromptInfo,
   extractHeaderAndLimitLength,
   invalidRequestResponse,
@@ -97,7 +103,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     passThroughAuthFailure: true,
   });
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
   const requestBodyText = await requesBodyTextPromise;
   debugSaveProxyRequest(requestBodyText);
@@ -145,7 +151,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const bouncer = signedInBouncerRequest({
     ip: bareIpLiteral(rawClientIp(request)),
     ja4Digest: usageBase.context.fraudHeaders.http_x_vercel_ja4_digest,
-    userId: user.id,
+    userId:
+      isOrganizationBot(caller.botId) && organizationId
+        ? organizationBotUsageUserId(organizationId)
+        : user.id,
     organizationId,
     feature,
   });
@@ -158,16 +167,19 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const userByok = organizationId
     ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
     : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+  if (userByok.kind === 'unreadable') return credentialUnreadableResponse('byok');
   // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
   // provider also selects the upstream host.
-  const userByokEntry = userByok?.find(entry => byokProviderKeys.includes(entry.providerId));
+  const userByokEntry = userByok.credentials.find(entry =>
+    byokProviderKeys.includes(entry.providerId)
+  );
 
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
     api_kind: 'fim_completions',
     provider: fimProvider,
     requested_model: requestBody.model,
-    is_free: isFreeModel(requestBody.model),
+    is_free: await isFreeModel(requestBody.model),
     promptInfo,
     max_tokens: requestBody.max_tokens ?? null,
     isStreaming: requestBody.stream === true,
@@ -198,6 +210,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     provider: fimProvider,
     isFreeUsage: usageContext.is_free,
     hasByok: !!userByokEntry,
+    organizationBot: isOrganizationBot(caller.botId),
   });
   if (accessResult.rejection) return accessResult.rejection;
   const { balance, plan, payer } = accessResult.access;

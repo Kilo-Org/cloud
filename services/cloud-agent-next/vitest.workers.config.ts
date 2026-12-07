@@ -3,6 +3,24 @@ import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
 
+/**
+ * An auxiliary Worker behind a real service binding. It throws the same typed
+ * error the deployed token service throws for an upstream GitHub denial, so the
+ * client test observes the error after RPC serialization.
+ */
+const GIT_TOKEN_SERVICE_RPC_STUB = `
+  import { WorkerEntrypoint } from 'cloudflare:workers';
+
+  export default class extends WorkerEntrypoint {
+    async issueGitHubSessionCapability() {
+      throw Object.assign(new Error('Failed to generate GitHub installation token'), {
+        name: 'GitHubTokenGenerationError',
+        status: 403,
+      });
+    }
+  }
+`;
+
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
@@ -31,6 +49,17 @@ export default defineConfig({
           RUNTIME_RELEASE_DESCRIPTOR: FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_DESCRIPTOR,
           NATIVE_RUNTIME_IMAGE: 'runtime-free',
         },
+        serviceBindings: {
+          GIT_TOKEN_SERVICE_RPC_TEST: { name: 'git-token-service-rpc-stub' },
+        },
+        workers: [
+          {
+            name: 'git-token-service-rpc-stub',
+            compatibilityDate: '2026-10-01',
+            modules: true,
+            script: GIT_TOKEN_SERVICE_RPC_STUB,
+          },
+        ],
         // Faster queue processing in tests
         queueConsumers: {
           EXECUTION_QUEUE: {
@@ -45,6 +74,8 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    // The push framing test needs a real receiving server, which cannot run inside workerd.
+    globalSetup: ['./test/integration/helpers/upstream-echo-server.ts'],
     setupFiles: ['./test/integration/helpers/setup-runtime.ts'],
     include: ['test/integration/**/*.test.ts'],
     // Each test drives real Durable Objects through workerd, and the suite

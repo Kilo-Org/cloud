@@ -25,6 +25,7 @@ afterEach(() => {
 
 function env(overrides: Partial<Env> = {}): Env {
   return {
+    STS_ENVIRONMENT: 'staging',
     USAGE_INGEST_PUBLISH_SECRET: secret,
     USAGE_INGEST_QUEUE: { send: sharedSend },
     USAGE_INGEST_ENKRYPT_QUEUE: { send },

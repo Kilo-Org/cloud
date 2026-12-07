@@ -46,29 +46,40 @@
     "STS_ENVIRONMENT": "production",
     "STS_ISSUER": "https://sts.kiloapps.io",
     "JWKS_SNAPSHOT_KEY_VERSION": "d133-20261201-v1",
+    // The public half of the snapshot key: the key-set object pins its bootstrap secret to it,
+    // and the verifier pins the same key (README "Signed JWKS snapshot").
+    "JWKS_SNAPSHOT_PUBLIC_KEY": "m20vha3SLAx_AW3SjzwVCKhX3oVX8a0SnVllDnibn4M",
     "MANAGER_BASE_URL": "https://eu.infisical.com",
     // Merge gate and post-merge steps: README.md#merge-gate-the-merge-to-main-is-the-first-production-deploy.
     "MANAGER_PROJECT_ID": "8cf601df-1c5a-4c8f-9e21-7e9af6728b06",
-    // The lease API takes the slug; empty turns leases off here (README "Database leases").
-    "MANAGER_PROJECT_SLUG": "",
     "MANAGER_ENVIRONMENT_SLUG": "production",
     "MANAGER_IDENTITY_ID": "c531ad9b-eec9-4f93-b173-e14d3d94f6ef",
+    // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
+    "MINTING_MANAGER_IDENTITY_ID": "8b68c33e-49fe-4588-9fe8-9c4242337b42",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
     "TOKEN_SIGNING_KIDS_REVOKED": "",
-    // Audience of a GitHub job's token for the migration proxy, which `attestGithubRun` alone
-    // accepts (README "Migration run attestation"); empty attests no run.
-    "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.kiloapps.io",
+    // GitHub relay base URL for Kilo Maintainer App calls (README "GitHub App installation tokens").
+    "GITHUB_APP_RELAY_URL": "https://github-app-relay.kiloapps.io/sts-github-app",
     // Cloudflare account STS mints CI deploy tokens in; empty mints none (README "Cloudflare deploy tokens").
     "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
-    // Hyperdrive bindings of the read replicas the lease object sweeps (README "Replica sessions");
-    // empty sweeps none. Production grants no `replica-read` until this names its replica.
-    "LEASE_REPLICA_SWEEP_BINDINGS": "",
+    // JSON map of CI DB migration lease targets (README "Database migration leases"); empty turns leases off.
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"app-readonly\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"app-dml\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit" }],
   },
+  "hyperdrive": [
+    {
+      "binding": "DB_MIGRATION_LEASE_APP",
+      "id": "056a6c0e765b4c63a178f0c4ad158919",
+    },
+    {
+      "binding": "DB_MIGRATION_LEASE_UTS",
+      "id": "26c50e34568049259371cc392a280f90",
+    },
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "STS_BUNDLE_DO", "class_name": "BundleDO" },
@@ -77,8 +88,9 @@
       { "name": "STS_DENIAL_DO", "class_name": "DenialDO" },
       { "name": "STS_TOKEN_SIGNER_DO", "class_name": "TokenSignerDO" },
       { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
-      { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
+      { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+      { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
     ],
   },
   "migrations": [
@@ -88,6 +100,9 @@
     { "tag": "v4", "new_sqlite_classes": ["LeaseDO"] },
     { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
     { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
+    { "tag": "v7", "new_sqlite_classes": ["GithubAppTokenDO"] },
+    { "tag": "v8", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
+    { "tag": "v9", "deleted_classes": ["LeaseDO"] },
   ],
   "env": {
     "staging": {
@@ -107,18 +122,29 @@
         "STS_ISSUER": "https://sts-staging.kiloapps.io",
         "MANAGER_BASE_URL": "https://eu.infisical.com",
         "MANAGER_PROJECT_ID": "8cf601df-1c5a-4c8f-9e21-7e9af6728b06",
-        "MANAGER_PROJECT_SLUG": "",
         "MANAGER_ENVIRONMENT_SLUG": "staging",
         "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
+        // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
+        "MINTING_MANAGER_IDENTITY_ID": "bf38ee5d-6a46-4f64-8536-f40dbbe126b6",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
-        "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy-staging.kiloapps.io",
+        "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
-        "LEASE_REPLICA_SWEEP_BINDINGS": "",
+        "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.xrcpuwfztrhiazsslhuu.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.oqjbuiwoyfjesqqvumif.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
       },
       "queues": {
         "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-staging" }],
       },
+      "hyperdrive": [
+        {
+          "binding": "DB_MIGRATION_LEASE_APP",
+          "id": "54cc766efd7e4b368ac7531997b376da",
+        },
+        {
+          "binding": "DB_MIGRATION_LEASE_UTS",
+          "id": "f2db185a796f48efb019a0fb2260c6a0",
+        },
+      ],
       "durable_objects": {
         "bindings": [
           { "name": "STS_BUNDLE_DO", "class_name": "BundleDO" },
@@ -127,13 +153,13 @@
           { "name": "STS_DENIAL_DO", "class_name": "DenialDO" },
           { "name": "STS_TOKEN_SIGNER_DO", "class_name": "TokenSignerDO" },
           { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
-          { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
+          { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+          { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
         ],
       },
     },
-    // Local development only; it runs the staging environment and no deploy workflow targets this
-    // name.
+    // Local development only. Production and staging must not target this name.
     "local": {
       "name": "sts-local",
       "logpush": true,
@@ -144,17 +170,18 @@
         "STS_ENVIRONMENT": "staging",
         // Its own loopback issuer: the local run signs with its own keys, never the hosted ones.
         "STS_ISSUER": "http://localhost:8825",
-        "MANAGER_BASE_URL": "https://eu.infisical.com",
-        "MANAGER_PROJECT_ID": "8cf601df-1c5a-4c8f-9e21-7e9af6728b06",
-        "MANAGER_PROJECT_SLUG": "",
-        "MANAGER_ENVIRONMENT_SLUG": "staging",
-        "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
+        "MANAGER_BASE_URL": "http://localhost:8826",
+        "MANAGER_PROJECT_ID": "kilo-local",
+        "MANAGER_ENVIRONMENT_SLUG": "local",
+        "MANAGER_IDENTITY_ID": "sts-local",
+        // A local-only placeholder: local mints nothing, so this login is never used.
+        "MINTING_MANAGER_IDENTITY_ID": "sts-local-minting",
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
-        "MIGRATION_PROXY_AUDIENCE": "",
+        "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "",
-        "LEASE_REPLICA_SWEEP_BINDINGS": "",
+        "DB_MIGRATION_LEASE_TARGETS": "",
       },
       "queues": {
         "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],
@@ -167,8 +194,9 @@
           { "name": "STS_DENIAL_DO", "class_name": "DenialDO" },
           { "name": "STS_TOKEN_SIGNER_DO", "class_name": "TokenSignerDO" },
           { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
-          { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
+          { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
+          { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
         ],
       },
     },

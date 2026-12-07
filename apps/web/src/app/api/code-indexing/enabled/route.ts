@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isCodeIndexingEnabled } from '@/lib/code-indexing/availability.server';
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import { getCodeIndexOrganizationId } from '@/routers/code-indexing/code-indexing-router';
 
 type EnabledResponse = { enabled: boolean };
@@ -44,7 +45,9 @@ function refusalResponse(error: unknown, organizationPath: boolean): EnabledRout
  * Returns { enabled: false } otherwise
  */
 export async function GET(request: NextRequest): Promise<EnabledRouteResponse> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const uts = codeIndexingUtsRoute('enabled', organizationId);
+  const auth = await getUserFromAuth({ adminOnly: false, ...(uts && { uts }) });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
   }
@@ -57,7 +60,6 @@ export async function GET(request: NextRequest): Promise<EnabledRouteResponse> {
     headers: request.headers,
     method: request.method,
   });
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
 
   try {
     if (!organizationId) {

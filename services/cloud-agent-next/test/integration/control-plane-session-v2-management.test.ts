@@ -9,7 +9,7 @@ import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
-import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
@@ -101,13 +101,14 @@ function metadata(input: {
   kiloToken?: string;
   worktreeId?: string;
   workspacePath?: string;
+  personal?: boolean;
 }) {
   return parseSessionMetadata({
     metadataSchemaVersion: 2,
     identity: {
       sessionId: input.sessionId,
       userId: USER_ID,
-      orgId: ORG_ID,
+      orgId: input.personal ? undefined : ORG_ID,
       createdOnPlatform: 'cloud-agent-web',
     },
     auth: {
@@ -186,6 +187,200 @@ async function registerSession(input: {
 
 afterEach(async () => {
   await reset();
+});
+
+it('replays the original deletion across eviction and Cloud ID reuse without releasing the replacement', async () => {
+  const sessionId = newSessionId();
+  const originalKiloId = kiloSessionId();
+  const identity = {
+    ownerId: USER_ID,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: originalKiloId,
+  };
+  const stub = sessions.getByName(sessionId);
+  const peer = new FakeSandboxPeer();
+  await installPeer(stub, peer);
+  const sandboxId = await generateSandboxId(sessionId);
+  const sandboxSelection = { provider: 'cloudflare-containers' } as const;
+  const original = { sessionId, kiloSessionId: originalKiloId, sandboxId, personal: true };
+  expect(
+    await stub.registerSessionFromMetadata({ metadata: metadata(original), sandboxSelection })
+  ).toEqual({ success: true });
+  expect(
+    await stub.preparePersonalSessionDeletion({ ...identity, ownerId: 'another-owner' })
+  ).toBeNull();
+  expect(
+    await stub.preparePersonalSessionDeletion({ ...identity, kiloSessionId: kiloSessionId() })
+  ).toBeNull();
+  expect(
+    await stub.preparePersonalSessionDeletion({ ...identity, workspaceId: worktreeId() })
+  ).toBeNull();
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'live') throw new Error('Original runtime was not found');
+  expect(
+    await stub.deletePersonalSessionIfCurrent({
+      ...target.receipt,
+      generation: crypto.randomUUID(),
+    })
+  ).toBe(false);
+  expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(originalKiloId);
+
+  // Drop the initial acknowledgment and restart the object before retrying.
+  await stub.deletePersonalSessionIfCurrent(target.receipt);
+  await evictAllDurableObjects();
+  expect(await stub.getMetadata()).toBeNull();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toEqual({
+    kind: 'deleted',
+    receipt: target.receipt,
+  });
+  expect(
+    await stub.registerSessionFromMetadata({ metadata: metadata(original), sandboxSelection })
+  ).toMatchObject({ success: false, code: 'NOT_FOUND' });
+  expect(
+    await stub.createSessionWithInitialAdmission({
+      metadata: metadata(original),
+      sandboxSelection,
+      message: promptPayload(messageId()),
+    })
+  ).toMatchObject({ success: false, code: 'NOT_FOUND' });
+  expect(await stub.getMetadata()).toBeNull();
+
+  const replacementKiloId = kiloSessionId();
+  const replacementPeer = new FakeSandboxPeer();
+  const release = vi.spyOn(replacementPeer, 'release');
+  await installPeer(stub, replacementPeer);
+  expect(
+    await stub.registerSessionFromMetadata({
+      metadata: metadata({ ...original, kiloSessionId: replacementKiloId }),
+      sandboxSelection,
+    })
+  ).toEqual({ success: true });
+  const replacement = await stub.preparePersonalSessionDeletion({
+    ...identity,
+    kiloSessionId: replacementKiloId,
+  });
+  expect(replacement?.kind).toBe('live');
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).not.toHaveBeenCalled();
+  expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(replacementKiloId);
+});
+
+it('refuses a correctly named organization runtime under personal deletion', async () => {
+  const sessionId = newSessionId();
+  const kiloId = kiloSessionId();
+  const stub = await registerSession({
+    sessionId,
+    sandboxId: await generateSandboxId(sessionId),
+    kiloSessionId: kiloId,
+  });
+  expect(
+    await stub.preparePersonalSessionDeletion({
+      ownerId: USER_ID,
+      cloudAgentSessionId: sessionId,
+      kiloSessionId: kiloId,
+    })
+  ).toBeNull();
+  expect((await stub.getMetadata())?.identity.orgId).toBe(ORG_ID);
+});
+
+it('fences an absent runtime without releasing another incarnation registered before acknowledgment', async () => {
+  const sessionId = newSessionId();
+  const originalKiloId = kiloSessionId();
+  const identity = {
+    ownerId: USER_ID,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: originalKiloId,
+  };
+  const stub = sessions.getByName(sessionId);
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
+  const peer = new FakeSandboxPeer();
+  const release = vi.spyOn(peer, 'release');
+  await installPeer(stub, peer);
+  const replacementKiloId = kiloSessionId();
+  const replacement = {
+    sessionId,
+    sandboxId: await generateSandboxId(sessionId),
+    kiloSessionId: replacementKiloId,
+    personal: true,
+  };
+  expect(
+    await stub.registerSessionFromMetadata({
+      metadata: metadata(replacement),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    })
+  ).toEqual({ success: true });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).not.toHaveBeenCalled();
+  await evictAllDurableObjects();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toMatchObject({ kind: 'deleted' });
+  expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(replacementKiloId);
+});
+
+it('tears down a matching initial registration that wins the race with an absent-runtime fence', async () => {
+  const sessionId = newSessionId();
+  const kiloId = kiloSessionId();
+  const identity = { ownerId: USER_ID, cloudAgentSessionId: sessionId, kiloSessionId: kiloId };
+  const stub = sessions.getByName(sessionId);
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
+  const peer = new FakeSandboxPeer();
+  const release = vi.spyOn(peer, 'release');
+  await installPeer(stub, peer);
+  const input = {
+    metadata: metadata({
+      sessionId,
+      sandboxId: await generateSandboxId(sessionId),
+      kiloSessionId: kiloId,
+      personal: true,
+    }),
+    sandboxSelection: { provider: 'cloudflare-containers' } as const,
+  };
+  expect(await stub.registerSessionFromMetadata(input)).toEqual({ success: true });
+  const competing = await stub.preparePersonalSessionDeletion(identity);
+  if (competing?.kind !== 'live' || competing.receipt.generation === null)
+    throw new Error('Expected a concrete runtime generation');
+  await stub.deletePersonalSessionIfCurrent(target.receipt);
+  expect(release).toHaveBeenCalledOnce();
+  await evictAllDurableObjects();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toEqual({
+    kind: 'deleted',
+    receipt: competing.receipt,
+  });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(await stub.registerSessionFromMetadata(input)).toMatchObject({
+    success: false,
+    code: 'NOT_FOUND',
+  });
+  expect(await stub.getMetadata()).toBeNull();
+});
+
+it('keeps the exact scoped receipt when legacy teardown wins after runtime preparation', async () => {
+  const sessionId = newSessionId();
+  const kiloId = kiloSessionId();
+  const identity = { ownerId: USER_ID, cloudAgentSessionId: sessionId, kiloSessionId: kiloId };
+  const stub = sessions.getByName(sessionId);
+  const peer = new FakeSandboxPeer();
+  const release = vi.spyOn(peer, 'release');
+  await installPeer(stub, peer);
+  await stub.registerSessionFromMetadata({
+    metadata: metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId: await generateSandboxId(sessionId),
+      personal: true,
+    }),
+    sandboxSelection: { provider: 'cloudflare-containers' },
+  });
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'live') throw new Error('Expected a live runtime');
+  await stub.deleteSession();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toEqual({
+    kind: 'deleted',
+    receipt: target.receipt,
+  });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).toHaveBeenCalledOnce();
 });
 
 describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
@@ -388,11 +583,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     ).toBe(404);
   });
 
-  it('retries a transient sandbox status upgrade on a fresh peer', async () => {
+  it('surfaces a transient sandbox status upgrade as unavailable without an application retry', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
-    const peer = new FakeSandboxPeer();
     let attempts = 0;
     const unavailable = new FakeSandboxPeer();
     unavailable.fetch = async () => {
@@ -401,7 +595,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     await runInDurableObject(stub, instance => {
       instance.sandboxPeerFor = () => {
         attempts += 1;
-        return attempts === 1 ? unavailable : peer;
+        return unavailable;
       };
     });
     const response = await stub.fetch(
@@ -409,8 +603,9 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
         headers: { Upgrade: 'websocket' },
       })
     );
-    expect(await response.text()).toBe('status-stream');
-    expect(attempts).toBe(2);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe('Sandbox unavailable');
+    expect(attempts).toBe(1);
   });
 
   it('reads the stored runtime location and returns null when unregistered', async () => {
@@ -629,19 +824,20 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       );
     }
 
-    it('returns a terminal HTTP refusal before admitting a send whose renewal is revoked', async () => {
-      const { bindings, sessionId, kiloId, stub } = await fixture();
-      await setLiveMembership(false);
+    function sendPrompt(
+      { bindings, sessionId, kiloId }: Awaited<ReturnType<typeof fixture>>,
+      id?: string
+    ) {
       const request = new Request(`${WORKER_URL}/trpc/sendMessageV2`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           cloudAgentSessionId: sessionId,
-          messageId: messageId(),
+          messageId: id,
           payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: 'test/model' },
         }),
       });
-      const response = await fetchRequestHandler({
+      return fetchRequestHandler({
         endpoint: '/trpc',
         req: request,
         router: appRouter,
@@ -658,6 +854,12 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           },
         }),
       });
+    }
+
+    it('returns a terminal HTTP refusal before admitting a send whose renewal is revoked', async () => {
+      const session = await fixture();
+      await setLiveMembership(false);
+      const response = await sendPrompt(session, messageId());
 
       expect(response.status).toBe(403);
       await expect(response.json()).resolves.toMatchObject({
@@ -666,11 +868,40 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           data: { code: 'FORBIDDEN', clientError: { code: 'FORBIDDEN', retryable: false } },
         },
       });
-      await expect(stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
+      await expect(session.stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
         type: 'revoked',
       });
-      await expect(stub.getSession()).resolves.toMatchObject({ messages: [] });
+      await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
     });
+
+    it.each([
+      'internal error; reference = testref123',
+      'Durable Object reset because its code was updated.',
+    ])(
+      'returns HTTP 503 without admitting an unkeyed send after a token RPC failure: %s',
+      async message => {
+        const session = await fixture();
+        using tokenRpc = vi
+          .spyOn(SandboxSessionV2.prototype, 'getRuntimeToken')
+          .mockImplementation(async () => {
+            throw new Error(message);
+          });
+
+        const response = await sendPrompt(session);
+
+        expect(tokenRpc).toHaveBeenCalledExactlyOnceWith('kilo-api', 'return-revoked');
+        expect(response.status).toBe(503);
+        const body = await response.text();
+        expect(body).not.toContain(message);
+        expect(JSON.parse(body)).toMatchObject({
+          error: {
+            message: 'Could not check model availability for this session',
+            data: { code: 'SERVICE_UNAVAILABLE' },
+          },
+        });
+        await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+      }
+    );
 
     it('still renews valid authorization and does not misclassify an operational failure', async () => {
       const { stub } = await fixture();
@@ -690,7 +921,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
   });
 
-  it('serves a reusable stored token under an invalid issuer mode but never mints under it', async () => {
+  it('serves every stored per-destination token and refuses a caller without a destination', async () => {
     const secret = 'test-nextauth-secret';
     const sessionId = newSessionId();
     const stub = sessions.getByName(sessionId);
@@ -714,102 +945,51 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
 
     const unsigned = (claims: Record<string, unknown>) =>
       `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(JSON.stringify(claims))}.sig`;
-    const storeTokens = (expiresInMs: number, combined = false) =>
+    const storeTokens = (expiresInMs: number) =>
       runInDurableObject(stub, async (instance, state) => {
         const authorization = await state.storage.get<{ id: string }>('runtime_authorization');
         const stored = await instance.getMetadata();
         if (!authorization || !stored) throw new Error('Missing runtime authorization fixture');
         const exp = Math.floor((Date.now() + expiresInMs) / 1000);
-        const token = (aud: string | string[]) =>
+        const token = (aud: string) =>
           unsigned({ aud, exp, runtimeAuthorization: { id: authorization.id } });
-        const combinedToken = token(['kilo-api', 'kilo-gateway', 'session-ingest']);
-        const runtimeTokens = combined
-          ? {
-              'kilo-api': combinedToken,
-              'kilo-gateway': combinedToken,
-              'session-ingest': combinedToken,
-            }
-          : {
-              'kilo-api': token('kilo-api'),
-              'kilo-gateway': token('kilo-gateway'),
-              'session-ingest': token('session-ingest'),
-            };
+        const runtimeTokens = {
+          'kilo-api': token('kilo-api'),
+          'kilo-gateway': token('kilo-gateway'),
+          'session-ingest': token('session-ingest'),
+        };
         const updated = {
           ...stored,
           auth: {
             ...stored.auth,
             kilocodeToken: runtimeTokens['kilo-api'],
-            runtimeTokens: combined ? undefined : runtimeTokens,
+            runtimeTokens,
           },
         };
         await state.storage.put('session_metadata', updated);
         Object.assign(instance, { metadata: updated });
         return runtimeTokens;
       });
-    const setMode = (value: string) =>
-      runInDurableObject(stub, instance => {
-        Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: value });
-      });
-    const configured = await runInDurableObject(stub, instance =>
-      Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE')
-    );
 
     const reusable = await storeTokens(30 * 60_000);
-    try {
-      await setMode('per-destinaton');
-      await runInDurableObject(stub, async instance => {
-        for (const destination of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
-          await expect(instance.getRuntimeToken(destination)).resolves.toBe(reusable[destination]);
-        }
-        // A caller without a destination never gets a split token, under any mode.
-        await expect(instance.getRuntimeToken()).rejects.toThrow(/per-destination/);
-      });
-      await setMode('per-destination');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken()).rejects.toThrow(
-          'Runtime token destination required'
-        );
-      });
+    await runInDurableObject(stub, async instance => {
+      for (const destination of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
+        await expect(instance.getRuntimeToken(destination)).resolves.toBe(reusable[destination]);
+      }
+      // A caller without a destination never gets a split token.
+      await expect(instance.getRuntimeToken()).rejects.toThrow(
+        'Runtime token destination required'
+      );
+    });
 
-      const due = await storeTokens(60_000);
-      await setMode('per-destinaton');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken('kilo-gateway')).rejects.toThrow(/per-destination/);
-        expect((await instance.getMetadata())?.auth.runtimeTokens).toEqual(due);
-      });
-      await expect(stub.getRuntimeAuthorizationStatus()).resolves.toMatchObject({
-        state: 'active',
-      });
-
-      // A reusable combined token goes to a caller without a destination only
-      // in combined mode; an explicit destination still gets it in any mode.
-      const combined = await storeTokens(30 * 60_000, true);
-      await setMode('per-destinaton');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken('kilo-gateway')).resolves.toBe(
-          combined['kilo-gateway']
-        );
-        await expect(instance.getRuntimeToken()).rejects.toThrow(/per-destination/);
-      });
-      await setMode('per-destination');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken()).rejects.toThrow(
-          'Runtime token destination required'
-        );
-      });
-      await setMode('combined');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken()).resolves.toBe(combined['kilo-api']);
-      });
-    } finally {
-      await runInDurableObject(stub, instance => {
-        if (configured === undefined) {
-          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-        } else {
-          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: configured });
-        }
-      });
-    }
+    const due = await storeTokens(60_000);
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.getRuntimeToken()).rejects.toThrow(
+        'Runtime token destination required'
+      );
+      expect((await instance.getMetadata())?.auth.runtimeTokens).toEqual(due);
+    });
+    await expect(stub.getRuntimeAuthorizationStatus()).resolves.toMatchObject({ state: 'active' });
   });
 
   it('rejects invalid modern proxy configuration without installing session or authorization state', async () => {

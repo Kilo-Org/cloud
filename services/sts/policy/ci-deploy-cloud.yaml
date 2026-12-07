@@ -1,5 +1,6 @@
 # Kilo-Org/cloud's production Worker deploys: the jobs of deploy-workers.yml (called by
-# deploy-production.yml, or dispatched on its own) in GitHub environment production, when the
+# deploy-production.yml or worker-version-deploy.yml, or dispatched on its own) in GitHub
+# environment production, when the
 # repository variable DEPLOY_TOKEN_SOURCE is `sts` (README "Cloudflare deploy tokens"). One token per
 # deploy job; maxPerRun counts the limits per run, because one run deploys up to 31 Workers in
 # parallel (W5). workflow_run with the other events in production relies on the Q71 carve-out
@@ -14,6 +15,11 @@ identity:
   environment: production
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  # deploy-production.yml and worker-version-deploy.yml call it; a manual dispatch runs it itself.
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
   events: [workflow_run, schedule, workflow_dispatch]
 secrets: []
 dynamic:
@@ -31,6 +37,7 @@ dynamic:
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
       - '1417bcc629d528e478b1da6615ea3799' # kiloapps.ai
+      - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml can deploy (scripts/deployment-workflows.test.mjs
@@ -52,10 +59,13 @@ dynamic:
       - kilo-code-review-worker
       - kilo-mcp
       - kilo-ops
+      - kiloclaw # Manual-only; the Worker deploy does not publish instance images.
       - kiloclaw-billing
       - kiloclaw-inbound-email
       - latency-ingest
       - model-eval-ingest
+      - models-health-check
+      - web-health-check
       - notifications
       - nteract-pages-outputs
       - o11y
@@ -67,10 +77,13 @@ dynamic:
       - usage-ingest
       - uts
       - uts-feed
+      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
+      - user-data-export
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'
       - '*.cloud-agent.kiloapps.ai/*'
+      - '*.kiloclaw.ai/*'
     ttlSeconds: 3600
     maxActive: 2
     maxPerHour: 12

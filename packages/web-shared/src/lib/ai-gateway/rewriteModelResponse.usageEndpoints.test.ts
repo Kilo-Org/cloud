@@ -7,7 +7,6 @@ import {
   responseUsageContext,
 } from './rewriteModelResponse.usageEndpoints';
 import type { ResponseUsageContext } from './rewriteModelResponse.shared';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
 import type { MicrodollarUsageContext } from './processUsage.types';
 import { parseJson } from './processUsage.shared';
 
@@ -18,7 +17,6 @@ const context = {
   is_free: false,
   user_byok: false,
   custom_llm_pricing: null,
-  custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
 } satisfies ResponseUsageContext;
 
 function jsonResponse(body: unknown, init: ResponseInit = {}) {
@@ -441,14 +439,13 @@ describe('responseUsageContext', () => {
       kiloUserId: 'user-1',
     } as MicrodollarUsageContext;
 
-    expect(responseUsageContext(usageContext, TEST_CUSTOM_PRICING_CONFIG)).toEqual({
+    expect(responseUsageContext(usageContext)).toEqual({
       api_kind: 'systemone',
       provider: 'openrouter',
       requested_model: 'typesafe/jev-1.13',
       is_free: false,
       user_byok: false,
       custom_llm_pricing: null,
-      custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
     });
   });
 });

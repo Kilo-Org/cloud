@@ -17,7 +17,13 @@
  */
 
 import { createHmac } from 'node:crypto';
-import { env, evictDurableObject, runInDurableObject, SELF } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  env,
+  evictDurableObject,
+  runInDurableObject,
+  SELF,
+} from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import { FAKE_LLM_STATE_STORAGE_KEY, scenarioRegistry } from '../e2e/fake-llm-core.js';
@@ -290,7 +296,11 @@ describe('deployed fake llm worker', () => {
       E2E_ACCESS_TEAM_DOMAIN: 'probe.cloudflareaccess.com',
     } as unknown as Parameters<typeof fakeLlmWorker.fetch>[1];
     for (const path of ['/health', '/test/requests', '/api/openrouter/models']) {
-      const res = await fakeLlmWorker.fetch(new Request(`${ORIGIN}${path}`), deployedEnv);
+      const res = await fakeLlmWorker.fetch(
+        new Request(`${ORIGIN}${path}`),
+        deployedEnv,
+        createExecutionContext()
+      );
       expect(res.status, path).toBe(403);
       expect(res.headers.get('X-Cloud-Agent-E2E-Refusal'), path).toBe('access');
     }

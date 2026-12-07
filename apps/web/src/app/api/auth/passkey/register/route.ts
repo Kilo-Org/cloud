@@ -12,6 +12,7 @@ import {
 import {
   bindPasskeyManagementChallenge,
   consumePasskeyManagementAuthorization,
+  passkeyManagementBindingOf,
   validatePasskeyManagementAuthorization,
 } from '@/lib/auth/passkey-management';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
@@ -32,6 +33,7 @@ import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { evaluateStepUp } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -78,7 +80,6 @@ function registrationRateLimitKey(userId: string): string {
  *   the client sends a new code.
  * - 401 `{ error }` with a stable `PasskeyVerificationError` code when the
  *   ceremony is refused.
- * - 422 `EMAIL_UNDELIVERABLE` when the account's address refuses email.
  * - 429 `EMAIL_CODE_COOLDOWN` (resend too soon), `EMAIL_CODE_HOURLY_LIMIT`
  *   (the account has been sent the hourly limit of codes) or
  *   `EMAIL_CODE_LOCKED`, each with `retryAfterSeconds` and `Retry-After`, or
@@ -231,6 +232,7 @@ async function handleNativeRegistration(
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: '/api/auth/passkey/register',
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
@@ -239,11 +241,11 @@ async function handleNativeRegistration(
   if (!auth.user) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
+  const binding = passkeyManagementBindingOf(auth);
+  if (binding === null) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
   const { user } = auth;
-  const deviceSessionId = auth.deviceSessionId;
 
   const body = await request.json().catch(() => undefined);
   const parsed = nativeRequestSchema.safeParse(body);
@@ -259,7 +261,7 @@ async function handleNativeRegistration(
   const grant = {
     token: authorization,
     userId: user.id,
-    deviceSessionId,
+    binding,
     operation: 'enroll' as const,
   };
 
@@ -517,9 +519,7 @@ async function sendEnrollmentCode(
     } catch (error) {
       captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
     }
-    return delivery.reason === 'neverbounce_rejected'
-      ? NextResponse.json({ error: 'EMAIL_UNDELIVERABLE' }, { status: 422 })
-      : NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
+    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
   }
 
   return NextResponse.json({

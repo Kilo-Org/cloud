@@ -32,6 +32,11 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // The local benchmark Worker mints its catalog and debug-CLI tokens here; the policy names
+    // the same bot account, organization and scopes as production's benchmark entry.
+    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600}]",
+    // The local Web workload mints git-forge workflow tokens for the grant-bound broker reads.
+    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:github-user-authorizations.read\",\"git-token-service:gitlab.credentials.read\",\"git-token-service:bitbucket.repositories.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]}]",
   },
   "durable_objects": {
     "bindings": [
@@ -63,13 +68,18 @@
   // The local identity store (`pnpm db:up`). The UTS logins have no password in the repo: set
   // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE,
   // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT and
-  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA to URLs with the
-  // passwords you gave uts_app_a, uts_pat_a and uts_reader_a (README, "Local development").
+  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA and
+  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT using the matching logins.
   "hyperdrive": [
     {
       "binding": "IDENTITY_STORE",
       "id": "uts-local-identity-store",
       "localConnectionString": "postgres://uts_app_a@127.0.0.1:55432/uts",
+    },
+    {
+      "binding": "IDENTITY_STORE_IMPORT",
+      "id": "uts-local-identity-store-import",
+      "localConnectionString": "postgres://uts_import@127.0.0.1:55432/uts",
     },
     {
       "binding": "IDENTITY_STORE_PAT",

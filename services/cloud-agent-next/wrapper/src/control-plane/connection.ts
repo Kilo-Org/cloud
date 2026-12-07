@@ -11,6 +11,8 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   RUNTIME_WEB_SEARCH_HEADER,
   RUNTIME_WEB_SEARCH_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -23,6 +25,7 @@ import type {
 } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import { redactSecrets } from '../redact-output.js';
+import { CLOUD_WAKEUP_HEADER, CLOUD_WAKEUP_CAPABILITY } from '../../../src/shared/cloud-wakeup.js';
 
 /** Spec §7 Connection: the bounded outbound buffer holds at most this many frames. */
 export const CONTROL_PLANE_OUTBOX_MAX_FRAMES = 1_000;
@@ -87,6 +90,7 @@ export type ControlPlaneConnectionOptions = {
   proxyUrl?: string;
   allocationId: string;
   timers: ControlPlaneTimers;
+  snapshotRestoreConfirmed?: true;
   wrapperId?: string;
   /** Sent as an upgrade header so the Worker can attribute runs to Kilo v1 or v2. */
   runtimeHarness?: RuntimeHarness;
@@ -115,6 +119,7 @@ export type ControlPlaneConnection = {
   supportsTransferGrants(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
+  sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
   recycle(): void;
   close(): void;
 };
@@ -291,6 +296,7 @@ export function createControlPlaneConnection(
           allocationId: options.allocationId,
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           ...(FALLBACK_HELLO_CAPABILITIES[index] ?? {}),
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
         })
       )
         return;
@@ -446,6 +452,10 @@ export function createControlPlaneConnection(
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
           [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+          [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+          ...(options.runtimeHarness === 'kilo2'
+            ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY }
+            : {}),
           ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
           ...(options.runtimeVersions?.kiloCliVersion
             ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
@@ -486,6 +496,7 @@ export function createControlPlaneConnection(
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           heartbeatAck: true,
           workspaceSnapshots: true,
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
           redactsNamedSecrets: true,
           installsSkillsSh: true,
           startCommands: true,
@@ -517,6 +528,12 @@ export function createControlPlaneConnection(
     }
     if (phase === 'connected' && socket && write(socket, serialized)) return;
     enqueue(frame, serialized);
+  }
+
+  function sendWakeupRequest(
+    frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>
+  ): boolean {
+    return phase === 'connected' && socket !== null && writeRaw(socket, frame);
   }
 
   function recycle(): void {
@@ -556,6 +573,7 @@ export function createControlPlaneConnection(
     supportsTransferGrants: () => transferGrantsSupported,
     start,
     send,
+    sendWakeupRequest,
     recycle,
     close,
   };

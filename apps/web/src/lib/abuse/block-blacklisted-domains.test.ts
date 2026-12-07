@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
+import '@/tests/setup/mock-device-session-realtime';
+import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, kilocode_users } from '@kilocode/db';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
@@ -193,11 +195,17 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       { kilo_user_id: safe.id, user_agent: 'DomainBlockTest/1.0' },
     ]);
 
+    jest
+      .mocked(closeBlockedAccounts)
+      .mockResolvedValueOnce({ 'session-ingest': 1, 'event-service': 0 });
     const result = await backfillBlockBlacklistedDomainsBatch({
       actorId: admin.id,
       domains: ['mailinator.com'],
     });
-    expect(result.processed).toBe(1);
+    expect(result).toMatchObject({
+      processed: 1,
+      unconfirmedClosures: { 'session-ingest': 1, 'event-service': 0 },
+    });
 
     const rows = await db
       .select({
@@ -295,7 +303,11 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
     expect(await findBlacklistedEmailDomains(['mailinator.com'])).toEqual([]);
     expect(
       await backfillBlockBlacklistedDomainsBatch({ actorId: null, domains: ['mailinator.com'] })
-    ).toEqual({ processed: 0, remaining: false });
+    ).toEqual({
+      processed: 0,
+      remaining: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(
       await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).toMatchObject({
@@ -304,4 +316,19 @@ describe('backfillBlockBlacklistedDomainsBatch', () => {
       api_token_pepper: 'prior-pepper',
     });
   });
+});
+
+it('returns remaining without starting a batch that cannot fit the deadline', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user-1@example.com',
+    email_domain: 'example.com',
+  });
+  const result = await backfillBlockBlacklistedDomainsBatch({
+    actorId: null,
+    domains: ['example.com'],
+    deadlineAt: Date.now() + 10_000,
+  });
+  expect(result).toMatchObject({ processed: 0, remaining: true });
+  const row = await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) });
+  expect(row?.blocked_at).toBeNull();
 });

@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../../secrets';
 import type { KiloClawEnv } from '../../types';
 import type { PersistedState } from '../../schemas/instance-config';
 import { decryptChannelTokens, EncryptionConfigurationError } from '../../utils/encryption';
@@ -35,18 +36,19 @@ export type ChannelConfigPatch = {
  * Builds the additive live channel patch sent to controller /_kilo/config/patch.
  * Keep this in sync with controller/src/config-writer.ts channel semantics.
  */
-export function buildChannelConfigPatch(
+export async function buildChannelConfigPatch(
   env: Pick<KiloClawEnv, 'AGENT_ENV_VARS_PRIVATE_KEY' | 'TELEGRAM_DM_POLICY' | 'DISCORD_DM_POLICY'>,
   channels: PersistedState['channels']
-): ChannelConfigPatch | null {
+): Promise<ChannelConfigPatch | null> {
   if (!channels) return null;
-  if (!env.AGENT_ENV_VARS_PRIVATE_KEY) {
+  const privateKey = await readProviderSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY');
+  if (!privateKey) {
     throw new EncryptionConfigurationError(
       'AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch'
     );
   }
 
-  const channelEnv = decryptChannelTokens(channels, env.AGENT_ENV_VARS_PRIVATE_KEY);
+  const channelEnv = decryptChannelTokens(channels, privateKey);
   const patch: ChannelConfigPatch = {
     channels: {},
     plugins: { entries: {} },

@@ -5,23 +5,32 @@ import type * as DomainGates from '@kilocode/web-shared/lib/user/domain-gates';
 import type * as SessionModule from './session';
 import type * as SignedToken from '@/lib/signed-token';
 import type * as AppShellFlow from '@/lib/integrations/oauth/app-shell-flow';
+import type * as UserServer from '@kilocode/web-shared/lib/user/server';
+import { NextRequest } from 'next/server';
+import { createHash } from 'node:crypto';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('next/headers', () => ({ cookies: jest.fn() }));
+jest.mock('next/headers', () => ({ cookies: jest.fn(), headers: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  readScopedUtsBrowserSession: jest.fn(),
 }));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { cookies } = jest.requireMock<typeof NextHeaders>('next/headers');
+const { cookies, headers } = jest.requireMock<typeof NextHeaders>('next/headers');
 const { findUserById } = jest.requireMock<typeof FindUserById>(
   '@kilocode/web-shared/lib/user/find-user-by-id'
 );
 const { isUserBlacklistedByDomain } = jest.requireMock<typeof DomainGates>(
   '@kilocode/web-shared/lib/user/domain-gates'
+);
+const { readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>(
+  '@kilocode/web-shared/lib/user/server'
 );
 const {
   APP_SHELL_SESSION_COOKIE,
@@ -29,16 +38,18 @@ const {
   appShellSessionCookieOptions,
   bindAppShellSession,
   createAppShellSessionToken,
+  loadAppShellUser,
   readAppShellSession,
   requireAppShellUser,
   verifyAppShellSessionToken,
 } = jest.requireActual<typeof SessionModule>('./session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
-  '@/lib/integrations/oauth/app-shell-flow'
-);
+const { createAppShellFlowToken, verifyAppShellFlowToken } = jest.requireActual<
+  typeof AppShellFlow
+>('@/lib/integrations/oauth/app-shell-flow');
 
 const mockCookies = jest.mocked(cookies);
+const mockHeaders = jest.mocked(headers);
 const mockFindUserById = jest.mocked(findUserById);
 const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 
@@ -50,6 +61,16 @@ function requestWithCookies(values: Record<string, string>) {
 
 async function shellToken(userId: string, webSessionPepper: string | null = null): Promise<string> {
   return await createAppShellSessionToken(bindAppShellSession(userId, webSessionPepper));
+}
+
+async function shellTokenWithUts(
+  userId: string,
+  webSessionPepper: string | null,
+  utsSessionId: string
+): Promise<string> {
+  return await createAppShellSessionToken(
+    bindAppShellSession(userId, webSessionPepper, utsSessionId)
+  );
 }
 
 beforeEach(() => {
@@ -78,10 +99,19 @@ describe('appShellSessionToken', () => {
     expect(await verifyAppShellSessionToken(await shellToken('user-1'))).toEqual({
       userId: 'user-1',
       webSessionBinding: null,
+      utsSessionId: null,
     });
     expect(await verifyAppShellSessionToken(await shellToken('user-1', 'pepper-1'))).toEqual({
       userId: 'user-1',
       webSessionBinding: expect.any(String),
+      utsSessionId: null,
+    });
+    expect(
+      await verifyAppShellSessionToken(await shellTokenWithUts('user-1', 'pepper-1', 'uts-1'))
+    ).toEqual({
+      userId: 'user-1',
+      webSessionBinding: expect.any(String),
+      utsSessionId: 'uts-1',
     });
   });
 
@@ -90,6 +120,39 @@ describe('appShellSessionToken', () => {
     const payload = Buffer.from(token.slice(0, token.indexOf('.')), 'base64url').toString('utf8');
 
     expect(payload).not.toContain('pepper-1');
+  });
+
+  test('keeps the unbound shell and OAuth payloads in the pre-UTS wire format', async () => {
+    const session = bindAppShellSession('user-1', 'pepper-at-mint');
+    const legacy = { userId: session.userId, webSessionBinding: session.webSessionBinding };
+    const state = 'synthetic-oauth-state';
+    const sessionPayload = { purpose: 'app-shell-session', ...legacy };
+    const flowPayload = {
+      purpose: 'app-shell-flow',
+      ...legacy,
+      stateHash: createHash('sha256').update(state).digest('hex'),
+    };
+    const payloadWithoutFreshness = (token: string) => {
+      const {
+        iat: _iat,
+        nonce: _nonce,
+        ...payload
+      } = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
+      return JSON.stringify(payload);
+    };
+    expect(payloadWithoutFreshness(await createAppShellSessionToken(session))).toBe(
+      JSON.stringify(sessionPayload)
+    );
+    expect(payloadWithoutFreshness(await createAppShellFlowToken({ session, state }))).toBe(
+      JSON.stringify(flowPayload)
+    );
+    await expect(
+      verifyAppShellSessionToken(await createSignedToken(sessionPayload))
+    ).resolves.toEqual(session);
+    const callback = new NextRequest('http://localhost:3000/api/integrations/github/callback', {
+      headers: { cookie: `kilo_app_shell_flow=${await createSignedToken(flowPayload)}` },
+    });
+    await expect(verifyAppShellFlowToken(callback, state)).resolves.toEqual(session);
   });
 
   test('refuses a tampered or missing token', async () => {
@@ -135,6 +198,7 @@ describe('readAppShellSession', () => {
     await expect(readAppShellSession()).resolves.toEqual({
       userId: 'user-1',
       webSessionBinding: null,
+      utsSessionId: null,
     });
   });
 
@@ -219,5 +283,79 @@ describe('requireAppShellUser', () => {
 
     await expect(requireAppShellUser()).resolves.toBeNull();
     expect(mockFindUserById).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS-bound shell sessions', () => {
+  const UTS_SESSION_ID = '1be016e1-bc7b-46a9-b54c-4ca712177c4a';
+
+  function liveUtsSession(sessionId = UTS_SESSION_ID, user = shellUser('user-1')) {
+    mockHeaders.mockResolvedValue(
+      new Headers({ cookie: 'kilo-web-authority-generation=credential' })
+    );
+    jest.mocked(readScopedUtsBrowserSession).mockResolvedValue({
+      status: 'active',
+      sessionId,
+      userId: user.id,
+      user,
+    });
+  }
+
+  test('accepts a shell session while the request carries the same live UTS session', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', 'pepper-1', UTS_SESSION_ID),
+    });
+    liveUtsSession(UTS_SESSION_ID, { ...shellUser('user-1'), web_session_pepper: 'pepper-1' });
+
+    await expect(requireAppShellUser()).resolves.toMatchObject({ id: 'user-1' });
+  });
+
+  test('refuses a shell session whose UTS session no longer answers', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
+    });
+    mockHeaders.mockResolvedValue(new Headers());
+    jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
+
+    await expect(requireAppShellUser()).resolves.toBeNull();
+  });
+
+  test('refuses a shell session whose request carries a different UTS session', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
+    });
+    liveUtsSession('4b0a1a0e-2a3f-4f2c-9f0a-1c2d3e4f5a6b');
+
+    await expect(requireAppShellUser()).resolves.toBeNull();
+  });
+
+  test('refuses a UTS-bound shell session when the request carries no UTS cookie', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
+    });
+    mockHeaders.mockResolvedValue(new Headers());
+    jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
+
+    await expect(requireAppShellUser()).resolves.toBeNull();
+  });
+
+  test('opens a legacy shell session without any browser credential', async () => {
+    requestWithCookies({ [APP_SHELL_SESSION_COOKIE]: await shellToken('user-1') });
+    mockFindUserById.mockResolvedValue(shellUser('user-1'));
+
+    await expect(requireAppShellUser()).resolves.toMatchObject({ id: 'user-1' });
+  });
+
+  test('refuses when the request resolved to a different current UTS session', async () => {
+    await expect(
+      loadAppShellUser(bindAppShellSession('user-1', null, UTS_SESSION_ID), {
+        browser: {
+          status: 'active',
+          sessionId: 'different-session',
+          userId: 'user-1',
+          user: shellUser('user-1'),
+        },
+      })
+    ).resolves.toEqual({ status: 'revoked' });
   });
 });

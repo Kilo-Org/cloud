@@ -15,9 +15,14 @@ export type {
 } from '../../../src/shared/kilo2-conversation.js';
 
 export class Kilo2HttpError extends Error {
+  static get ['name']() {
+    return 'Kilo2HttpError';
+  }
+
   constructor(
     readonly status: number,
-    operation: string
+    operation: string,
+    readonly type?: 'rpc.unavailable'
   ) {
     super(`Kilo v2 ${operation} failed: HTTP ${status}`);
   }
@@ -26,11 +31,17 @@ export class Kilo2HttpError extends Error {
 export function createKilo2Api(server: KiloServer) {
   async function request(
     path: string,
-    options: { method?: string; body?: unknown; signal?: AbortSignal } = {}
+    options: {
+      method?: string;
+      body?: unknown;
+      signal?: AbortSignal;
+      readRpcUnavailable?: { onAbort?: () => void };
+    } = {}
   ): Promise<unknown> {
+    const signal = options.signal ?? AbortSignal.timeout(20_000);
     const response = await fetchKiloServer(server, path, {
       method: options.method ?? 'GET',
-      signal: options.signal ?? AbortSignal.timeout(20_000),
+      signal,
       ...(options.body === undefined
         ? {}
         : {
@@ -38,7 +49,23 @@ export function createKilo2Api(server: KiloServer) {
             body: JSON.stringify(options.body),
           }),
     });
-    if (!response.ok) throw new Kilo2HttpError(response.status, path.split('?')[0]);
+    if (!response.ok) {
+      let type: Kilo2HttpError['type'];
+      if (options.readRpcUnavailable && response.status === 400) {
+        const body = z
+          .object({ type: z.literal('rpc.unavailable') })
+          .safeParse(await response.json().catch(() => undefined));
+        if (signal.aborted) {
+          try {
+            options.readRpcUnavailable.onAbort?.();
+          } finally {
+            signal.throwIfAborted();
+          }
+        }
+        if (body.success) type = body.data.type;
+      }
+      throw new Kilo2HttpError(response.status, path.split('?')[0], type);
+    }
     if (response.status === 204) return undefined;
     return response.json();
   }

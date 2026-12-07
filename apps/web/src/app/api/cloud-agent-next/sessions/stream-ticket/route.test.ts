@@ -1,0 +1,228 @@
+import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { randomUUID } from 'crypto';
+import { NextRequest } from 'next/server';
+import {
+  verifyOrgOwnsSessionV2ByCloudAgentId,
+  verifyUserOwnsSessionV2ByCloudAgentId,
+} from '@/lib/cloud-agent/session-ownership';
+import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
+import {
+  UTS_FIXTURE_ISSUER,
+  UTS_FIXTURE_RESOURCE,
+  createUtsFixture,
+  emptyRevocationList,
+  type UtsFixture,
+  type UtsFixtureFeed,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { POST } from './route';
+
+const mockVerifierState = jest.fn();
+jest.mock('next/headers', () => ({
+  headers: () => Promise.resolve(new Headers()),
+  cookies: jest.fn(),
+}));
+jest.mock('next-auth', () => ({
+  __esModule: true,
+  ...jest.requireActual<Record<string, unknown>>('next-auth'),
+  getServerSession: () => Promise.resolve(null),
+}));
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/kilo-api-uts-transport'
+  ),
+  kiloApiUserVerifier: () => mockVerifierState(),
+}));
+jest.mock('@/lib/cloud-agent/session-ownership', () => ({
+  verifyUserOwnsSessionV2ByCloudAgentId: jest.fn(),
+  verifyOrgOwnsSessionV2ByCloudAgentId: jest.fn(),
+}));
+jest.mock('@/lib/cloud-agent/stream-ticket', () => ({ signStreamTicket: jest.fn() }));
+
+const mockedVerifyUser = jest.mocked(verifyUserOwnsSessionV2ByCloudAgentId);
+const mockedVerifyOrg = jest.mocked(verifyOrgOwnsSessionV2ByCloudAgentId);
+const mockedSign = jest.mocked(signStreamTicket);
+
+const cloudAgentSessionId = `agent_${randomUUID()}`;
+const kiloSessionId = `ses_${randomUUID()}`;
+const OWNED_SESSION = { kiloSessionId };
+
+let fixture: UtsFixture;
+let feed: UtsFixtureFeed;
+
+beforeAll(async () => {
+  fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
+});
+
+beforeEach(() => {
+  feed = { list: emptyRevocationList(), available: true };
+  mockVerifierState.mockReset();
+  mockVerifierState.mockReturnValue({
+    status: 'ready',
+    verifier: createKiloApiUserVerifier(fixture.transport(feed)),
+    issuer: UTS_FIXTURE_ISSUER,
+    resource: UTS_FIXTURE_RESOURCE,
+    prewarmFeedToken: () => {},
+  });
+  jest.mocked(verifyUserOwnsSessionV2ByCloudAgentId).mockReset();
+  jest.mocked(verifyOrgOwnsSessionV2ByCloudAgentId).mockReset();
+  jest.mocked(signStreamTicket).mockReset();
+  mockedVerifyUser.mockResolvedValue(OWNED_SESSION);
+  mockedVerifyOrg.mockResolvedValue(OWNED_SESSION);
+  mockedSign.mockResolvedValue({ ticket: 'signed-ticket', expiresAt: 1_800_000_000 });
+});
+
+function ticketRequest(body: unknown, token: string | null): NextRequest {
+  return new NextRequest('http://localhost:3000/api/cloud-agent-next/sessions/stream-ticket', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
+  it('mints a personal ticket for a personal read token on the caller-owned session', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ticket: 'signed-ticket', expiresAt: 1_800_000_000 });
+    expect(mockedVerifyUser).toHaveBeenCalledWith(expect.anything(), user.id, cloudAgentSessionId);
+    expect(mockedSign).toHaveBeenCalledWith({
+      userId: user.id,
+      kiloSessionId,
+      cloudAgentSessionId,
+    });
+  });
+
+  it('lets the extension personal grant request an organization ticket after the ownership check', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`uts-${randomUUID()}`, user.id, 0);
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockedSign).toHaveBeenCalledWith({
+      userId: user.id,
+      kiloSessionId,
+      cloudAgentSessionId,
+      organizationId: organization.id,
+    });
+  });
+
+  it('accepts a signed-organization token that matches the ticket target', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`uts-${randomUUID()}`, user.id, 0);
+    const token = await fixture.token({
+      sub: user.id,
+      org: organization.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+  });
+
+  it('refuses a signed organization that does not match the ticket target', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`uts-${randomUUID()}`, user.id, 0);
+    const token = await fixture.token({
+      sub: user.id,
+      org: organization.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(403);
+    expect(mockedVerifyUser).not.toHaveBeenCalled();
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token without the read scope before ownership', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.profileRead });
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(403);
+    expect(mockedVerifyUser).not.toHaveBeenCalled();
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('refuses an owned-session miss with 403', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+    mockedVerifyUser.mockResolvedValue(null);
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Session not found or access denied' });
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy caller path and response shape', async () => {
+    const user = await insertTestUser();
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ticket: 'signed-ticket', expiresAt: 1_800_000_000 });
+    expect(mockedVerifyUser).toHaveBeenCalledWith(expect.anything(), user.id, cloudAgentSessionId);
+  });
+
+  it('answers an unauthenticated invalid body with 401, not 400', async () => {
+    const response = await POST(ticketRequest({ cloudAgentSessionId: '' }, null));
+
+    expect(response.status).toBe(401);
+    expect(mockedVerifyUser).not.toHaveBeenCalled();
+  });
+
+  it('answers an authenticated invalid body with 400 before the ownership lookup', async () => {
+    const user = await insertTestUser();
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId: '' }, token));
+
+    expect(response.status).toBe(400);
+    expect(mockedVerifyUser).not.toHaveBeenCalled();
+  });
+});

@@ -1,17 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parse } from 'jsonc-parser';
 
-import { requireE2eInternalSecret as requireSharedE2eInternalSecret } from '../e2e-internal-secret.ts';
-
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const sourceConfigPath = join(packageDir, 'wrangler.jsonc');
 const targetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-test.jsonc');
 const localTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-local.jsonc');
-const packageDevVarsPath = join(packageDir, '.dev.vars');
-const localDevVarsPath = join(packageDir, '.wrangler', '.dev.vars');
+const localDevVarsPath = join(packageDir, '.wrangler', '.dev.vars.e2e-local');
 const e2eEntryPath = '../src/e2e-entry.ts';
 const E2E_WORKER_NAME = 'cloud-agent-e2e-test';
 const fakeLlmSourceConfigPath = join(packageDir, 'test', 'e2e', 'wrangler.fake-llm.jsonc');
@@ -22,17 +19,6 @@ const fakeLlmTargetConfigPath = join(
   '.wrangler',
   'wrangler.fake-llm.jsonc'
 );
-
-// Wrangler resolves `.dev.vars` relative to the selected config's directory and
-// prefers `${configDir}/.dev.vars.${env}` over `${configDir}/.dev.vars`, so with
-// `.wrangler/wrangler.e2e-local.jsonc` the shadowing file is
-// `.wrangler/.dev.vars.dev`; the renderer refuses that conflict.
-const LOCAL_DEV_VARS_ENV = 'dev';
-// The alphabet keeps the plain `INTERNAL_API_SECRET=<value>` dotenv line
-// unambiguous without quoting. It is a `.dev.vars` constraint, so it lives in
-// the renderer only; the shared rules (`requireE2eInternalSecret`) apply to the
-// deployed upload and the driver too.
-const E2E_INTERNAL_SECRET_PATTERN = /^[A-Za-z0-9._~-]+$/;
 
 const CALLBACK_QUEUE = 'cloud-agent-next-callback-queue';
 const CALLBACK_QUEUE_E2E = 'cloud-agent-next-callback-queue-e2e-test';
@@ -266,8 +252,8 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
 
   // The STS broker authorizes on `props.caller`, which must equal the Worker's own name, and this
   // render renames the Worker. The E2E Worker therefore loses the binding, so it reads no bundle
-  // and mints no service token, and `SECRETS_SOURCE` is pinned below so a production flip to `sts`
-  // cannot reach it through the inherited vars. A rendered config is not covered by
+  // and mints no service token; it runs outside production, where `SECRETS_SOURCE` is pinned below
+  // to keep it on the legacy bindings. A rendered config is not covered by
   // services/sts/test/repo/worker-configs.ts, so the render does this itself.
   config.services = (config.services ?? []).filter(binding => binding.binding !== 'STS');
   if (config.services.length === 0) delete config.services;
@@ -344,7 +330,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   const vars = {
     ...source.vars,
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
-    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
     // The e2e stack validates its models against the fake Worker, which serves
     // the same route shape as the official backend. Production never sets this.
     E2E_MODEL_VALIDATION_BASE_URL: fakeLlmUrl,
@@ -360,10 +345,13 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     // The suite runs every scenario through one funded test account, so its own
     // churn would trip the per-account concurrent-container cap.
     CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
-    // The rendered Worker holds no `STS` binding (dropped above), and its secrets come from the
-    // legacy bindings this stack deploys. Pinning the source keeps it on them even after the
-    // production manifest flips to `sts`.
+    // The rendered Worker holds no `STS` binding (dropped above) and reads the legacy bindings
+    // this stack deploys. `e2e` is not production, so the pinned selector keeps it on them; the
+    // production manifest has no selector and always reads STS.
+    ENVIRONMENT: 'e2e',
     SECRETS_SOURCE: 'secrets-store',
+    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   };
   // Without its hostname the Worker has no address, so it must not inherit
   // production's, and the e2e entry refuses every request. With it, callbacks
@@ -376,8 +364,13 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
-  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed to authorize a
+  // UTS bearer against.
   delete vars.USER_BEARER_ACCEPT;
+  delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
+  delete vars.CALLBACK_SENDER_AUTH_WEB;
+  delete vars.CALLBACK_SENDER_AUTH_CODE_REVIEW;
+  delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];
@@ -440,6 +433,8 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
   // The deployed e2e config already drops routes; local parity does the same so
   // the origin is the incoming host (the public tunnel).
   delete config.routes;
+  delete config.account_id;
+  config.build = { command: 'test "$WRANGLER_COMMAND" = dev' };
   config.migrations = insertCallbackMigration(config.migrations);
   config.durable_objects = withCallbackBinding(config.durable_objects);
   withStrictlyPublicFetch(config);
@@ -447,118 +442,45 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
   if (config.env?.dev) {
     config.env.dev.containers = rebaseContainers(config.env.dev.containers);
     config.env.dev.durable_objects = withCallbackBinding(config.env.dev.durable_objects);
+    const dev = config.env.dev;
+    dev.name = 'cloud-agent-next';
+    dev.vars = {
+      ...dev.vars,
+      SECRETS_SOURCE: 'sts',
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+    };
+    dev.services = [
+      ...(dev.services ?? []).filter(binding => binding.binding !== 'STS'),
+      {
+        binding: 'STS',
+        service: 'sts-local',
+        entrypoint: 'SecretsBroker',
+        props: { caller: 'cloud-agent-next' },
+      },
+    ];
+    dev.secrets_store_secrets = [];
   }
 
   return config;
 }
 
-/**
- * Validate the value the local e2e Worker will read as `INTERNAL_API_SECRET`.
- * The shared rules (`requireE2eInternalSecret`) reject an empty value, the
- * insecure development default, values shorter than the shared minimum, and any
- * whitespace, so a local and a deployed value accept the same secrets. This
- * renderer adds one check the deployed paths deliberately do not: the
- * `[A-Za-z0-9._~-]` alphabet, because only here the value becomes a plain
- * `INTERNAL_API_SECRET=<value>` dotenv line that must be unambiguous without
- * quoting. A group start with no exported value fails loudly instead of
- * publishing a known secret over the public tunnel.
- */
-export function requireE2eInternalSecret(raw) {
-  const value = requireSharedE2eInternalSecret(raw);
-  if (!E2E_INTERNAL_SECRET_PATTERN.test(value)) {
-    throw new Error(
-      `E2E_INTERNAL_API_SECRET must match ${E2E_INTERNAL_SECRET_PATTERN} so the dotenv line is unambiguous.`
-    );
-  }
-  return value;
-}
-
-/**
- * Under `wrangler dev --env dev`, Wrangler loads `.dev.vars` beside the selected
- * config, so a `.dev.vars.dev` next to the generated `.wrangler/.dev.vars`
- * shadows it and the rendered secret would be silently ignored. Refuse instead
- * of managing two files that must agree. A `.dev.vars.dev` at the package root
- * is not read for this config and is not a conflict.
- */
-export function assertNoConflictingDevVars(localDevVarsPath, envName) {
-  const conflicting = `${localDevVarsPath}.${envName}`;
-  if (existsSync(conflicting)) {
-    throw new Error(
-      `Refusing to render: ${conflicting} exists and takes precedence over the generated ${localDevVarsPath} under --env ${envName}; remove or rename it so exactly one e2e secret file is in play.`
-    );
-  }
-  return conflicting;
-}
-
-/**
- * Upsert the secret into dotenv content and preserve every other line, because
- * `.dev.vars` also carries multi-line private keys. The alphabet validation
- * makes the written line unambiguous without quoting.
- */
-export function buildLocalDevVarsContent(existingContent, secret) {
-  const lines = String(existingContent ?? '').split('\n');
-  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  const line = `INTERNAL_API_SECRET=${secret}`;
-  const index = lines.findIndex(candidate => /^\s*INTERNAL_API_SECRET\s*=/.test(candidate));
-  if (index === -1) lines.push(line);
-  else lines[index] = line;
-  return `${lines.join('\n')}\n`;
-}
-
-function localRenderPaths() {
-  return {
-    packageDir,
-    sourceConfigPath,
-    targetConfigPath: localTargetConfigPath,
-    packageDevVarsPath,
-    localDevVarsPath,
-  };
-}
-
-/**
- * Wrangler loads `.dev.vars` beside the selected config, so a config under
- * `.wrangler/` cannot see the package-root file the tunnels rewrite. Start from
- * that file so the generated one carries every other binding, then add the
- * secret; a missing package file is not an error (worker bindings can be
- * supplied another way).
- */
-function readLocalDevVarsSource(paths) {
-  if (existsSync(paths.packageDevVarsPath)) return readFileSync(paths.packageDevVarsPath, 'utf8');
-  if (existsSync(paths.localDevVarsPath)) return readFileSync(paths.localDevVarsPath, 'utf8');
-  return '';
-}
-
-/**
- * Render the local e2e config and the `.dev.vars` beside it. Every validation
- * runs before the first write, so an invalid secret never leaves a half-written
- * config or a modified `.wrangler/.dev.vars`.
- */
-export function renderLocal({
-  internalApiSecret,
-  paths = localRenderPaths(),
-  log = message => console.log(message),
-}) {
-  const secret = requireE2eInternalSecret(internalApiSecret);
-  assertNoConflictingDevVars(paths.localDevVarsPath, LOCAL_DEV_VARS_ENV);
-  const sourceConfig = parse(readFileSync(paths.sourceConfigPath, 'utf8'));
-  const rendered = buildLocalE2eWorkerConfig(sourceConfig);
-  const devVars = buildLocalDevVarsContent(readLocalDevVarsSource(paths), secret);
-
-  mkdirSync(dirname(paths.targetConfigPath), { recursive: true });
-  writeFileSync(paths.targetConfigPath, `${JSON.stringify(rendered, null, 2)}\n`);
-  mkdirSync(dirname(paths.localDevVarsPath), { recursive: true });
-  writeFileSync(paths.localDevVarsPath, devVars);
-  log(`Rendered ${paths.targetConfigPath}`);
-  log(`Wrote INTERNAL_API_SECRET to ${paths.localDevVarsPath}`);
+export function renderLocal() {
+  const source = parse(readFileSync(sourceConfigPath, 'utf8'));
+  const rendered = buildLocalE2eWorkerConfig(source);
+  mkdirSync(dirname(localTargetConfigPath), { recursive: true });
+  writeFileSync(localTargetConfigPath, `${JSON.stringify(rendered, null, 2)}\n`);
+  writeFileSync(localDevVarsPath, '', { mode: 0o600 });
+  console.log(`Rendered ${localTargetConfigPath}`);
 }
 
 if (isMain) {
   const isLocal = process.argv.includes('--local');
   if (isLocal) {
     try {
-      renderLocal({
-        internalApiSecret: process.env.E2E_INTERNAL_API_SECRET,
-      });
+      renderLocal();
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
       process.exit(1);

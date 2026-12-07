@@ -5,17 +5,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: jest.fn(() => null),
   sendViaMailgun: jest.fn().mockResolvedValue({}),
-}));
-
-// The address verifier is off unless a test sets a key.
-let mockNeverBounceApiKey: string | undefined;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  get NEVERBOUNCE_API_KEY() {
-    return mockNeverBounceApiKey;
-  },
 }));
 
 import {
@@ -29,6 +19,7 @@ import {
   sendDeviceSignInApprovedEmail,
   sendNewSignInMethodEmail,
   sendKiloPassDuplicateCardCanceledEmail,
+  sendMaintenanceNoticeEmail,
   sendPasskeyAddedEmail,
   sendSignInResetBySupportEmail,
   sendSpendAlertEmail,
@@ -44,11 +35,8 @@ import {
 } from '@kilocode/web-shared/lib/email';
 import fs from 'fs';
 import path from 'path';
-import { captureException, captureMessage } from '@sentry/nextjs';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
+import { captureException } from '@sentry/nextjs';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -704,56 +692,31 @@ describe('security notice emails', () => {
   });
 });
 
-describe('security notice address verification', () => {
-  const address = 'private-owner@example.test';
-  const request: SecurityNoticeRequest = { actor: 'support', occurredAt: new Date() };
-
-  beforeEach(() => {
+describe('maintenance notice email', () => {
+  it('renders the window, services, and admin message with admin text escaped', async () => {
     jest.clearAllMocks();
-    mockNeverBounceApiKey = 'test-neverbounce-key';
-    jest.mocked(getEmailVerificationRecipient).mockReturnValue(address);
-  });
 
-  afterEach(() => {
-    mockNeverBounceApiKey = undefined;
-    jest.mocked(getEmailVerificationRecipient).mockReturnValue(null);
-  });
+    await sendMaintenanceNoticeEmail('owner@example.com', {
+      firstName: 'Olivia',
+      title: 'Database upgrade <script>alert(1)</script>',
+      startsAt: '2026-12-03T12:00:00.000Z',
+      endsAt: '2026-12-03T14:00:00.000Z',
+      affectedServices: ['Web app', 'Cloud <b>Agents</b>'],
+      adminMessage: 'Line one\nLine two <script>alert(2)</script>',
+    });
 
-  function verifierAnswer(status: string, result: string): Response {
-    return Response.json({ status, result, flags: [], suggested_correction: '' });
-  }
+    const call = jest
+      .mocked(sendViaMailgun)
+      .mock.calls.find(([params]) => params.category === 'maintenanceNotice');
+    expect(call).toBeDefined();
+    const html = call![0].html;
 
-  it.each([
-    ['answers an HTTP error', async () => new Response('', { status: 500 }), true],
-    ['fails its own check', async () => verifierAnswer('auth_failure', 'valid'), true],
-    ['rejects the address', async () => verifierAnswer('success', 'invalid'), false],
-    [
-      'cannot be reached',
-      async (): Promise<Response> => {
-        throw new Error(`${address} request failed`);
-      },
-      true,
-    ],
-  ])('keeps the recipient out of logs and Sentry when the verifier %s', async (_, answer, sent) => {
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(answer);
-    const consoleSpies = (['log', 'info', 'warn', 'error'] as const).map(method =>
-      jest.spyOn(console, method).mockImplementation(() => {})
-    );
-    try {
-      const result = await sendApiKeyResetEmail(address, request);
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(result).toEqual(
-        sent ? { sent: true } : { sent: false, reason: 'neverbounce_rejected' }
-      );
-      for (const spy of consoleSpies) {
-        expect(JSON.stringify(spy.mock.calls)).not.toContain(address);
-      }
-      expect(jest.mocked(captureMessage)).not.toHaveBeenCalled();
-      expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain(address);
-    } finally {
-      fetchMock.mockRestore();
-      for (const spy of consoleSpies) spy.mockRestore();
-    }
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('Cloud &lt;b&gt;Agents&lt;/b&gt;');
+    expect(html).toContain('Line one<br />Line two');
+    expect(html).toMatch(/Dec 3, 2026, 12:00\sPM UTC/);
+    expect(html).toMatch(/Dec 3, 2026, 2:00\sPM UTC/);
+    expect(html).toContain('Database upgrade');
   });
 });

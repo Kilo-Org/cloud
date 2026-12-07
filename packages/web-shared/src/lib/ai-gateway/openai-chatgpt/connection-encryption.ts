@@ -3,7 +3,8 @@ import 'server-only';
 import type { OpenAiChatGptConnectionEnvelope } from '@kilocode/db/schema-types';
 import {
   assertSealable,
-  openKmsCredential,
+  CredentialKmsError,
+  readKmsCredential,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import {
   createByokDataKey,
@@ -128,25 +129,46 @@ export function sealOpenAiChatGptConnection(
 }
 
 /**
- * Decrypts and parses a stored payload. A row without an envelope or a payload that does
- * not parse returns null, so a corrupt row never takes down a sign-in or a request. A KMS
- * failure throws a `CredentialKmsError`: the row exists, and reading it as absent would tell
+ * A read of a stored payload. `opened` holds null for a row without an envelope or a payload
+ * that does not parse, so a corrupt row never takes down a sign-in or a request. `unreadable`
+ * means the KMS service did not open it: the row exists, and reading it as absent would tell
  * the person they are disconnected.
+ */
+export type OpenAiChatGptConnectionRead =
+  | { kind: 'opened'; connection: OpenAiChatGptConnection | null }
+  | { kind: 'unreadable'; cause: unknown };
+
+/** Decrypts and parses a stored payload, reporting a KMS failure as a value. */
+export async function readOpenAiChatGptConnection(
+  row: OpenAiChatGptEncryptedConnectionColumns
+): Promise<OpenAiChatGptConnectionRead> {
+  const owner = openAiChatGptKmsOwnerOfRow(row);
+  if (!owner) return { kind: 'opened', connection: null };
+  const read = await readKmsCredential(row.encrypted_connection_envelope, envelope =>
+    openAiChatGptKmsContext(owner, envelope.key_id)
+  );
+  if (read.kind === 'unreadable') return read;
+  if (read.kind === 'absent') return { kind: 'opened', connection: null };
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(read.plaintext);
+  } catch {
+    return { kind: 'opened', connection: null };
+  }
+  return {
+    kind: 'opened',
+    connection: OpenAiChatGptConnectionSchema.safeParse(parsedJson).data ?? null,
+  };
+}
+
+/**
+ * Decrypts and parses a stored payload as `readOpenAiChatGptConnection` does, but throws a
+ * `CredentialKmsError` when the KMS service does not open it.
  */
 export async function openOpenAiChatGptConnection(
   row: OpenAiChatGptEncryptedConnectionColumns
 ): Promise<OpenAiChatGptConnection | null> {
-  const owner = openAiChatGptKmsOwnerOfRow(row);
-  if (!owner) return null;
-  const plaintext = await openKmsCredential(row.encrypted_connection_envelope, envelope =>
-    openAiChatGptKmsContext(owner, envelope.key_id)
-  );
-  if (plaintext === null) return null;
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(plaintext);
-  } catch {
-    return null;
-  }
-  return OpenAiChatGptConnectionSchema.safeParse(parsedJson).data ?? null;
+  const read = await readOpenAiChatGptConnection(row);
+  if (read.kind === 'unreadable') throw new CredentialKmsError(read.cause);
+  return read.connection;
 }

@@ -1,0 +1,128 @@
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { eq, sql } from 'drizzle-orm';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
+import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
+import { lockAccount, lockMembership, lockSessionIngestParent } from '../subjects/authority-locks';
+
+const parents = sessionIngestRuntimeParents;
+
+export type RuntimeTokenInput = {
+  environment: UtsEnvironment;
+  workload: string;
+  parentId: string;
+  rootSessionId: string;
+  orgId: string | null;
+  maxLifetimeSeconds: number;
+};
+
+export type RuntimeTokenDenial =
+  | 'unknown_parent'
+  | 'parent_ended'
+  | 'binding_mismatch'
+  | 'account_inactive'
+  | 'membership_denied';
+
+/** `expiresAt`: the token's absolute expiry in epoch seconds, never past the parent's expiry. */
+export type RuntimeTokenResult =
+  | { outcome: 'issued'; tokenId: string; accountId: string; expiresAt: number }
+  | { outcome: RuntimeTokenDenial };
+
+export type RuntimeTokenStore = (input: RuntimeTokenInput) => Promise<RuntimeTokenResult>;
+
+export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenStore {
+  return input =>
+    store.transaction<RuntimeTokenResult>(async tx => {
+      if (
+        !Number.isInteger(input.maxLifetimeSeconds) ||
+        input.maxLifetimeSeconds < 1 ||
+        input.maxLifetimeSeconds > 300
+      ) {
+        throw new IdentityStoreError('permanent', {
+          sqlState: '22023',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      }
+
+      const [located] = await tx
+        .select({ accountId: parents.accountId })
+        .from(parents)
+        .where(eq(parents.id, input.parentId));
+      if (!located) return { outcome: 'unknown_parent' };
+      const [account] = await lockAccount(tx, located.accountId, 'share');
+      const [locked] = await lockSessionIngestParent(tx, input.parentId, located.accountId);
+      if (!locked) return { outcome: 'unknown_parent' };
+
+      const [parent] = await tx
+        .select({
+          accountId: parents.accountId,
+          environment: parents.environment,
+          rootSessionId: parents.rootSessionId,
+          orgId: parents.orgId,
+          endedAt: parents.endedAt,
+          expired: sql<boolean>`${parents.expiresAt} <= clock_timestamp()`,
+          revoked: sql<boolean>`exists (
+          select 1 from ${revocations}
+          where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${parents.accountId}
+            and ${revocations.revokedBefore} >= ${parents.createdAt}
+        ) or exists (
+          select 1 from ${accounts}
+          where ${accounts.id} = ${parents.accountId}
+            and ${accounts.revokedBefore} >= ${parents.createdAt}
+        )`,
+        })
+        .from(parents)
+        .where(eq(parents.id, input.parentId));
+      if (parent === undefined) throw new Error('Locked runtime parent disappeared');
+      if (parent.endedAt !== null || parent.expired) return { outcome: 'parent_ended' };
+      if (
+        input.workload !== 'cloud-agent-next' ||
+        parent.environment !== input.environment ||
+        parent.rootSessionId !== input.rootSessionId ||
+        parent.orgId !== (input.orgId?.toLowerCase() ?? null)
+      )
+        return { outcome: 'binding_mismatch' };
+      if (account?.status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
+
+      if (parent.orgId !== null) {
+        const [membership] = await lockMembership(tx, parent.orgId, parent.accountId, 'share');
+        if (membership?.status !== 'active') return { outcome: 'membership_denied' };
+      }
+
+      const deadline = sql`date_trunc('second', least(
+        clock_timestamp() + make_interval(secs => ${input.maxLifetimeSeconds}::integer),
+        ${parents.expiresAt}
+      ))`;
+      const expiry = tx
+        .select({ deadline: deadline.as('deadline') })
+        .from(parents)
+        .where(eq(parents.id, input.parentId))
+        .as('expiry');
+      const [token] = await tx
+        .select({
+          expiresAt: sql<number>`extract(epoch from ${expiry.deadline})::double precision`,
+        })
+        .from(expiry)
+        .where(sql`${expiry.deadline} > clock_timestamp()`);
+      return token === undefined
+        ? { outcome: 'parent_ended' }
+        : {
+            outcome: 'issued',
+            tokenId: crypto.randomUUID(),
+            accountId: parent.accountId,
+            expiresAt: token.expiresAt,
+          };
+    });
+}
+
+/** Each call opens one identity-store connection and closes it in the background. */
+export function runtimeTokenStore(connectionString: string, context: WaitUntil): RuntimeTokenStore {
+  return input =>
+    withIdentityStore(connectionString, context, store => identityStoreRuntimeTokens(store)(input));
+}

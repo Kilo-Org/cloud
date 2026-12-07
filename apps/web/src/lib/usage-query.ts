@@ -14,6 +14,8 @@ type UsageQueryParams = {
   timeoutMs?: number;
   /** Leaves the database error message, which names the query's bound parameters, out of the log. */
   omitErrorMessage?: boolean;
+  /** Runs every statement of `queryFn` in one read-only snapshot. */
+  snapshot?: boolean;
 };
 
 function parseTimeoutEnv(envKey: string, fallback: number): number {
@@ -44,7 +46,7 @@ function isStatementTimeout(error: unknown): boolean {
 
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
-  queryFn: (tx: DbInstance) => Promise<T>
+  queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
 ): Promise<T> {
   const rawTimeout = params.timeoutMs ?? defaultTimeoutForScope(params.scope);
   const timeoutMs = Math.max(0, Math.trunc(rawTimeout));
@@ -55,12 +57,15 @@ export async function timedUsageQuery<T>(
   let rowCount = 0;
 
   try {
+    const config = params.snapshot
+      ? ({ isolationLevel: 'repeatable read', accessMode: 'read only' } as const)
+      : undefined;
     const result = await params.db.transaction(async tx => {
       // SET doesn't accept parameterized values in PostgreSQL; timeoutMs is
       // validated as a finite integer above, so raw interpolation is safe here.
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
-      return queryFn(tx as unknown as DbInstance);
-    });
+      return queryFn(tx as unknown as DbInstance, { timeoutMs });
+    }, config);
 
     rowCount = Array.isArray(result) ? result.length : 1;
     return result;

@@ -5,10 +5,14 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "ENVIRONMENT": "production",
+    // Not production: this fixture binds no STS bundle. Only `development` changes a runtime
+    // token's env claim, so `test` keeps production semantics while reading the plain secret below.
+    "ENVIRONMENT": "test",
+    "CLOUD_WAKEUP_ORG_IDS": "",
     "CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED": "true",
     "WORKER_URL": "https://worker.example.com",
     "NEXTAUTH_SECRET": "cloud-agent-integration-test-secret",
+    "RUNTIME_PROXY_ORIGIN_ENFORCE_IDS": "*",
   },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "durable_objects": {
@@ -58,6 +62,8 @@
         "class_name": "PreviewTunnel",
         "name": "PREVIEW_TUNNEL",
       },
+      { "class_name": "AwsStackProxy", "name": "AWS_STACK_PROXY" },
+      { "class_name": "VercelSnapshotBuild", "name": "VERCEL_SNAPSHOT_BUILD" },
     ],
   },
   "migrations": [
@@ -107,6 +113,14 @@
     {
       "new_sqlite_classes": ["PreviewTunnel"],
       "tag": "v14",
+    },
+    {
+      "new_sqlite_classes": ["AwsStackProxy"],
+      "tag": "v15",
+    },
+    {
+      "new_sqlite_classes": ["VercelSnapshotBuild"],
+      "tag": "v16",
     },
   ],
   "r2_buckets": [

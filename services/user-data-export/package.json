@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --local --var SECRETS_COMPARE_ENABLED:false --var SECRETS_SOURCE:secrets-store",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "types": "wrangler types --include-runtime=false",
     "typecheck": "tsgo --noEmit",
-    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/user-data-export/src",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/user-data-export/src services/user-data-export/test/postgres",
     "test": "vitest run",
-    "test:workers": "vitest run --config vitest.workers.config.ts"
+    "test:workers": "vitest run --config vitest.workers.config.ts",
+    "test:postgres": "vitest run --config vitest.postgres.config.ts"
   },
   "dependencies": {
     "@kilocode/db": "workspace:*",
@@ -21,13 +22,13 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "jose": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

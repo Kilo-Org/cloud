@@ -1,7 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
+import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
@@ -28,7 +28,7 @@ function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
     .CONNECTION_TICKET_DO;
 }
 
-type StoredTicket = { userId: string; expiresAt: number };
+type StoredTicket = { userId: string; deviceSessionId?: string; expiresAt: number };
 
 /** Stores a ticket the way `/connect-ticket` does and returns its wire form. */
 async function storeTicket(state: StoredTicket): Promise<{
@@ -41,6 +41,21 @@ async function storeTicket(state: StoredTicket): Promise<{
   const secret = crypto.randomUUID();
   await stub.mint({ ...state, secret });
   return { ticket: `${id.toString()}.${secret}`, secret, stub };
+}
+
+/** Every stored key and the alarm an object holds, proving a burned ticket left nothing behind. */
+async function ticketStorage(stub: DurableObjectStub<ConnectionTicketDO>): Promise<{
+  ticket: unknown;
+  sentinel: unknown;
+  alarm: number | null;
+  keys: string[];
+}> {
+  return runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
+    ticket: await state.storage.get('ticket'),
+    sentinel: await state.storage.get('sentinel'),
+    alarm: await state.storage.getAlarm(),
+    keys: [...(await state.storage.list()).keys()],
+  }));
 }
 
 function workerEnv(): string {
@@ -79,6 +94,29 @@ async function connect(ticket: string): Promise<Response> {
   });
 }
 
+it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', async fails => {
+  const log = vi.spyOn(console, fails ? 'error' : 'warn').mockImplementation(() => {});
+  try {
+    if (fails) selectAccountRows.mockRejectedValueOnce(new Error('local fixture failure'));
+    else selectAccountRows.mockResolvedValueOnce([]);
+    const { ticket } = await storeTicket({
+      userId: 'user-1',
+      deviceSessionId: crypto.randomUUID(),
+      expiresAt: Date.now() + 30_000,
+    });
+    expect((await connect(ticket)).status).toBe(fails ? 503 : 401);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: fails ? 'device_session_check_failed' : 'device_session_revoked',
+        receiver: 'event-service',
+        stage: 'ticket_redeem',
+      })
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
+
 const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
   status: 'ok',
   workload: 'event-service',
@@ -92,7 +130,6 @@ const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
 
 describe('event-service WebSocket connection tickets', () => {
   beforeEach(() => {
-    clearSecretCacheForTest();
     readBundle.mockClear();
     serveBundle(readBundle);
   });
@@ -155,7 +192,6 @@ describe('event-service WebSocket connection tickets', () => {
     const realNow = Date.now;
     let advanceMs = 0;
     const clock = vi.spyOn(Date, 'now');
-    const mode = Object.getOwnPropertyDescriptor(env, 'USER_BEARER_ACCEPT');
     const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
     const mint = vi.spyOn(ticketNamespace(), 'newUniqueId');
     const refusal = async (label: string, token: string, status: number) => {
@@ -176,29 +212,16 @@ describe('event-service WebSocket connection tickets', () => {
         .mockResolvedValueOnce(await staleBootstrap);
       const calls = { ...fixture.calls };
       const testFeed = { ...fixture.feed, bootstrap };
-      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: undefined });
       Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
-      expect((await metadata()).status).toBe(404);
+      expect((await metadata()).status).toBe(200);
       expect((await post(legacy)).status).toBe(200);
-      await refusal('unset mode rejects UTS', valid, 401);
       expect(fixture.calls).toEqual(calls);
       expect(bootstrap).not.toHaveBeenCalled();
       expect(mint).toHaveBeenCalledTimes(1);
       expect(readBundle).toHaveBeenCalledTimes(1);
       readBundle.mockClear();
-      clearSecretCacheForTest();
       serveBundle(readBundle);
 
-      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: 'disabled' });
-      await refusal('disabled mode rejects UTS', valid, 401);
-      await refusal('disabled mode rejects legacy', legacy, 401);
-      expect((await metadata()).status).toBe(404);
-      expect(bootstrap).not.toHaveBeenCalled();
-
-      Object.defineProperty(env, 'USER_BEARER_ACCEPT', {
-        configurable: true,
-        value: 'legacy-and-uts',
-      });
       Reflect.deleteProperty(env, 'UTS_FEED');
       await refusal('missing feed binding', valid, 500);
       expect((await metadata()).status).toBe(404);
@@ -288,8 +311,6 @@ describe('event-service WebSocket connection tickets', () => {
       clock.mockRestore();
       selectAccountRows.mockReset();
       mint.mockRestore();
-      if (mode === undefined) Reflect.deleteProperty(env, 'USER_BEARER_ACCEPT');
-      else Object.defineProperty(env, 'USER_BEARER_ACCEPT', mode);
       if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
       else Object.defineProperty(env, 'UTS_FEED', feed);
     }
@@ -368,17 +389,60 @@ describe('event-service WebSocket connection tickets', () => {
       ticket: { userId: 'user-ticket-consume-cleanup', secret, expiresAt },
       alarm: expiresAt,
     });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+    });
 
     await expect(stub.consume(secret)).resolves.toEqual({ userId: 'user-ticket-consume-cleanup' });
 
-    await expect(
-      runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
-        ticket: await state.storage.get('ticket'),
-        alarm: await state.storage.getAlarm(),
-      }))
-    ).resolves.toEqual({
+    await expect(ticketStorage(stub)).resolves.toEqual({
       ticket: undefined,
+      sentinel: undefined,
       alarm: null,
+      keys: [],
+    });
+  });
+
+  it('clears every key when a wrong secret burns the ticket', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-ticket-wrong-secret-cleanup',
+      expiresAt: Date.now() + 30_000,
+    });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+    });
+
+    await expect(stub.consume(`${secret}-forged`)).resolves.toBeNull();
+
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it('clears every key when an expired ticket is consumed', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-ticket-expired-consume-cleanup',
+      expiresAt: Date.now() + 30_000,
+    });
+    await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
+      await state.storage.put('ticket', {
+        userId: 'user-ticket-expired-consume-cleanup',
+        secret,
+        expiresAt: Date.now() - 1,
+      });
+    });
+
+    await expect(stub.consume(secret)).resolves.toBeNull();
+
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
     });
   });
 
@@ -388,6 +452,7 @@ describe('event-service WebSocket connection tickets', () => {
       expiresAt: Date.now() + 30_000,
     });
     await runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => {
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
       await state.storage.put('ticket', {
         userId: 'user-ticket-alarm-cleanup',
         secret,
@@ -397,14 +462,11 @@ describe('event-service WebSocket connection tickets', () => {
 
     await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
 
-    await expect(
-      runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
-        ticket: await state.storage.get('ticket'),
-        alarm: await state.storage.getAlarm(),
-      }))
-    ).resolves.toEqual({
+    await expect(ticketStorage(stub)).resolves.toEqual({
       ticket: undefined,
+      sentinel: undefined,
       alarm: null,
+      keys: [],
     });
   });
 

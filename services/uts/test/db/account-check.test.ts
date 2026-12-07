@@ -1,6 +1,10 @@
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { replicaAccountCheck } from '../../src/account/check';
+import {
+  primaryAccountEmailCheck,
+  primaryMailboxReservationCheck,
+  replicaAccountCheck,
+} from '../../src/account/check';
 import { IdentityStoreError } from '../../src/db/client';
 import { TestDatabase, insertAccount } from './harness';
 
@@ -60,6 +64,35 @@ describe('the account check on the read replica', () => {
     const check = replicaAccountCheck('postgres://uts_reader_a:unused@127.0.0.1:1/uts', context);
     await expect(check('oauth/test')).rejects.toBeInstanceOf(IdentityStoreError);
   });
+});
+
+it('finds a blocked live mailbox on the primary and releases it after erasure', async () => {
+  const subject = 'oauth/email-exists-test';
+  const email = 'email-exists-test@example.com';
+  await owner.query(
+    `insert into uts.accounts (id, primary_email, status, blocked_at)
+    values ($1,$2,'blocked',now())`,
+    [subject, email]
+  );
+  const exists = primaryAccountEmailCheck(db.url('uts_app_a'), context);
+  expect(await exists(email)).toBe(true);
+  expect(await exists(`other-${email}`)).toBe(false);
+  await owner.query('delete from uts.accounts where id = $1', [subject]);
+  expect(await exists(email)).toBe(false);
+});
+
+it('detects an issuer reservation on either the mailbox or the subject before Web enrollment', async () => {
+  const subject = 'oauth/pending-address-test';
+  const email = 'pending-address-test@example.com';
+  const reserved = primaryMailboxReservationCheck(db.url('uts_app_a'), context);
+  expect(await reserved(subject, email)).toBe(false);
+  await owner.query(
+    'insert into uts.pending_mailbox_moves (subject, primary_email, source_version) values ($1,$2,1)',
+    [subject, email]
+  );
+  expect(await reserved('oauth/other', email)).toBe(true);
+  expect(await reserved(subject, 'current-address@example.com')).toBe(true);
+  expect(await reserved('oauth/other', 'current-address@example.com')).toBe(false);
 });
 
 /**

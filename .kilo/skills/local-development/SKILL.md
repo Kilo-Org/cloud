@@ -59,7 +59,7 @@ Admin pages ask for a passkey when `ADMIN_STEP_UP_ENABLED=true`. Exporting the v
 
 ## Browser testing
 
-Run Playwright headless. Open a visible browser window only when the user asks for one.
+Run Playwright headless. Open a visible browser window only when the user asks for one. The agent's built-in browser tools (`browser_*`) open a visible browser, so use a Playwright script instead; `@playwright/test` resolves from `apps/web`.
 
 Organization request log details show provider routing only when `R2_ACCOUNT_ID` and the `R2_AI_PROVIDER_METADATA_*` variables in `.env.local` are set; there is no local emulator.
 

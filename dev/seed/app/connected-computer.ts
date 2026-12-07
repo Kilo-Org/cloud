@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { posix } from 'node:path';
 
 import { kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { eq } from 'drizzle-orm';
 
 import {
@@ -19,7 +18,8 @@ import {
 import type { SeedResult } from '../index';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
 import { parseSessionIngestServiceStatus } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
+import { SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 
 export const usage = '<email> [seconds] [sessionIngestPort]';
 
@@ -37,7 +37,7 @@ function printUsage(): void {
   console.log('');
   console.log('Uses an existing local fake account; does not create users or sessions.');
   console.log(`Connects a synthetic computer for 1-${MAX_SECONDS}s (default ${DEFAULT_SECONDS}).`);
-  console.log('Requires local Postgres, NEXTAUTH_SECRET, and local session-ingest.');
+  console.log('Requires local Postgres, the local UTS stack, and local session-ingest.');
   console.log('The port defaults to the running cloudflare-session-ingest dev:status entry.');
   console.log('Only model/agent catalogs and synthetic directory listings are served.');
   console.log('All session creation, execution, and other commands are explicitly refused.');
@@ -176,13 +176,11 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const db = localDatabase();
   const [user] = await db
-    .select({ id: kilocode_users.id, apiTokenPepper: kilocode_users.api_token_pepper })
+    .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
     .from(kilocode_users)
     .where(eq(kilocode_users.google_user_email, email))
     .limit(1);
   if (!user) throw new Error('No existing local user matches that email.');
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
 
   let port = Number(args[2]);
   if (args[2] === undefined) {
@@ -197,12 +195,11 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error('sessionIngestPort must be an integer from 1 to 65535.');
   }
   const catalog = modelCatalog();
-  const { token } = await signKiloToken({
-    userId: user.id,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(seconds + 60),
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.id, email: user.email },
+    scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   });
+
   const startedAt = new Date().toISOString();
   // Node's WebSocket accepts authenticated handshake options without putting the token in the URL.
   const socket = new WebSocket(`ws://localhost:${port}/api/user/cli`, {

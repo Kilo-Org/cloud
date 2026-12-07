@@ -741,7 +741,12 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       }
     }),
 
-  substackCredential: adminProcedure.query(async () => {
+  substackCredential: adminProcedure.query(async ({ ctx }) => {
+    await recordAdminAction(ctx, {
+      action: 'user_deletion.substack_credential.view',
+      target: null,
+      message: 'Viewed Substack credential metadata',
+    });
     return getSubstackCredentialMeta();
   }),
 

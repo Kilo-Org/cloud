@@ -21,13 +21,10 @@ import {
   pickerExtraModel,
   pickerModelPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { applyCustomPricingToPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getVercelPricingMetadata } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-endpoint-pricing';
 import {
-  applyTieredPricingRates,
   textPricingRates,
   type TextPricingRates,
 } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
@@ -238,21 +235,17 @@ export function briefingPrompt(
  * batch variant, or one missing from a populated model snapshot - is refused as
  * not allowed, so a quote is never issued for a model the picker never offers.
  * The entries the picker builds from code win over a catalog row with the same
- * id and keep their own price, as the picker does. Custom pricing tiers are
- * selected at the input token bound, as gateway admission does.
+ * id and keep their own price, as the picker does.
  */
 async function briefingPriceRates(
-  model: string,
-  inputTokensBound: number
+  model: string
 ): Promise<TextPricingRates & { reasoning: boolean }> {
   const extra = pickerExtraModel(model);
-  const [endpointsMetadata, preferredProviderOrderConfig, customPricingConfig, vercelPricing] =
-    await Promise.all([
-      getOpenRouterModelsMetadataFromDatabase().catch((): GatewayModelMap => ({})),
-      getPreferredProviderOrderConfig(),
-      getCustomPricingConfig(),
-      getVercelPricingMetadata(),
-    ]);
+  const [endpointsMetadata, preferredProviderOrderConfig, vercelPricing] = await Promise.all([
+    getOpenRouterModelsMetadataFromDatabase().catch((): GatewayModelMap => ({})),
+    getPreferredProviderOrderConfig(),
+    getVercelPricingMetadata(),
+  ]);
   const unavailable = await getUnavailableModelIds();
   const hasEndpointsMetadata = Object.keys(endpointsMetadata).length > 0;
   if (
@@ -276,26 +269,19 @@ async function briefingPriceRates(
   if (aliasTarget && !targetExtra && !target) throw new Error('model_pricing_unavailable');
   let rates: TextPricingRates[];
   try {
-    rates = [entry, ...(targetExtra ? [targetExtra] : target ? [target] : [])].map(item =>
-      applyTieredPricingRates(
-        item.id,
+    rates = await Promise.all(
+      [entry, ...(targetExtra ? [targetExtra] : target ? [target] : [])].map(async item =>
         textPricingRates(
-          applyCustomPricingToPricing(
-            customPricingConfig,
-            item.id,
-            item === extra || item === targetExtra
-              ? item.pricing
-              : pickerModelPricing(
-                  item,
-                  endpointsMetadata,
-                  preferredProviderOrderConfig,
-                  vercelPricing,
-                  'worstCase'
-                )
-          )
-        ),
-        customPricingConfig,
-        inputTokensBound
+          item === extra || item === targetExtra
+            ? item.pricing
+            : await pickerModelPricing(
+                item,
+                endpointsMetadata,
+                preferredProviderOrderConfig,
+                vercelPricing,
+                'worstCase'
+              )
+        )
       )
     );
   } catch {
@@ -316,10 +302,7 @@ export async function briefingPriceBound(
 ) {
   if (Buffer.byteLength(prompt, 'utf8') > MAX_INPUT_BYTES) throw new Error('input_too_large');
   const inputTokensBound = Buffer.byteLength(prompt, 'utf8') + 4096;
-  const { inputRate, outputRate, requestCost, reasoning } = await briefingPriceRates(
-    model,
-    inputTokensBound
-  );
+  const { inputRate, outputRate, requestCost, reasoning } = await briefingPriceRates(model);
   const inputCost = Math.ceil((inputTokensBound * inputRate + requestCost) * 1_000_000);
   const available = maxSpendMicrodollars - inputCost;
   const outputCeiling = reasoning ? REASONING_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS;

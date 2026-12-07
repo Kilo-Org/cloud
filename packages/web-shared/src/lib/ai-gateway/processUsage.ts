@@ -1,3 +1,14 @@
+import {
+  routingLookupCTEs,
+  routingLookupFields,
+  routingLookupId,
+} from '@kilocode/web-shared/lib/ai-gateway/routing-usage-lookups';
+import {
+  ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
+  RoutingUsageMetadataSchema,
+  type RoutingUsageMetadata,
+} from '@kilocode/usage-contracts';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
   isDelegatedBillingProvider,
@@ -84,8 +95,10 @@ import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gat
 import {
   boundedMetadataValue,
   clientIpLiteral,
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
+import { isAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-limiter';
 import {
   byokNonInferenceCost_mUsd,
   computeOpenRouterCostFields,
@@ -105,7 +118,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { enqueueDailyUsageRollupRepair } from './usage-daily-rollup-repairs';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
@@ -172,6 +184,9 @@ const extractMessageTextContent = (m: Message) =>
 export type UsageContextInfo = ReturnType<typeof extractUsageContextInfo>;
 
 export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
+  // An anonymous caller's project and session ids are arbitrary header values that no reader
+  // uses. The project would also add a `usage_hourly` row and a `usage_project` entry per value.
+  const anonymous = isAnonymousUserId(usageContext.kiloUserId);
   return {
     id: usageContext.usageId ?? createUsageId(),
     kilo_user_id: usageContext.kiloUserId,
@@ -184,7 +199,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     provider: usageContext.provider,
     ...usageContext.promptInfo,
     max_tokens: usageContext.max_tokens,
-    project_id: usageContext.project_id,
+    project_id: anonymous ? null : usageContext.project_id,
     requested_model: usageContext.requested_model,
     is_free: usageContext.is_free,
     status_code: usageContext.status_code,
@@ -194,12 +209,16 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     is_user_byok: usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider),
     has_tools: usageContext.has_tools,
     feature: usageContext.feature,
-    session_id: usageContext.session_id,
+    session_id: anonymous ? null : usageContext.session_id,
     mode: usageContext.mode,
     auto_model: usageContext.auto_model,
     reasoning_setting: usageContext.reasoning_setting,
     inference_region: usageContext.inference_region,
     ttfb_ms: usageContext.ttfb_ms,
+    routing: {
+      ...usageContext.routing_usage,
+      parent_session_id: anonymous ? null : (usageContext.parent_session_id ?? null),
+    } satisfies Partial<RoutingUsageMetadata>,
   };
 }
 
@@ -233,7 +252,7 @@ export function stripNulBytesInPlace(obj: Record<string, unknown>, dirtyFields: 
 }
 
 type UnrecordableMetadataValue = {
-  field: 'max_tokens' | 'finish_reason';
+  field: 'max_tokens' | 'finish_reason' | keyof RoutingUsageMetadata;
   /** A `typeof` result, or for numbers why the value is not a safe integer. */
   received:
     | 'fractional'
@@ -276,14 +295,73 @@ function recordableMaxTokens(
   return null;
 }
 
+/**
+ * `finish_reason` feeds the `finish_reason` lookup table, whose unique index cannot hold a value
+ * over about 2.7 kB. An upstream the caller controls, such as an organization's private provider,
+ * can return any string, so it is bounded like the header-derived lookup values: a too-long value
+ * would otherwise fail the whole usage insert.
+ */
 function recordableFinishReason(
   value: unknown,
   unrecordable: UnrecordableMetadataValue[]
 ): string | null {
   if (value == null) return null;
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return boundedMetadataValue(value);
   unrecordable.push({ field: 'finish_reason', received: typeof value });
   return null;
+}
+
+const ROUTING_USAGE_FIELDS = Object.keys(RoutingUsageMetadataSchema.shape) as Array<
+  keyof RoutingUsageMetadata
+>;
+
+/**
+ * Routing usage is optional analytics on a billing record, so each field is checked on its own
+ * against the usage contract: a value outside it is recorded as null (unknown) and named in the
+ * log, while the billing fields and the other routing fields are kept. Direct and queued writes
+ * both take the result.
+ */
+function recordableRoutingUsage(
+  routing: Partial<Record<keyof RoutingUsageMetadata, unknown>>,
+  unrecordable: UnrecordableMetadataValue[]
+): RoutingUsageMetadata {
+  const recorded: Partial<Record<keyof RoutingUsageMetadata, unknown>> = {};
+  for (const field of ROUTING_USAGE_FIELDS) {
+    const value = routing[field];
+    const parsed = RoutingUsageMetadataSchema.shape[field].safeParse(value);
+    recorded[field] = parsed.success && isFaithfulText(field, parsed.data) ? parsed.data : null;
+    if (value != null && recorded[field] == null) {
+      unrecordable.push({ field, received: typeof value });
+    }
+  }
+  // Every field above holds a value its own schema accepted, or null.
+  return recorded as RoutingUsageMetadata;
+}
+
+/**
+ * Opaque identifiers the contract leaves unbounded. Pick bounds match the fresh-pick and candidate
+ * identifiers; the parent session matches the gateway's header bound.
+ */
+const ROUTING_TEXT_MAX_LENGTH: Partial<Record<keyof RoutingUsageMetadata, number>> = {
+  picked_model: ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  picked_variant: ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
+  routing_table_version: ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  parent_session_id: GATEWAY_HEADER_VALUE_MAX_LENGTH,
+};
+
+/**
+ * The record's NUL stripping would turn a malformed identifier into a different one, and an
+ * oversized identifier is not one the router or client produces, so routing text that cannot be
+ * stored as received is unknown instead.
+ */
+function isFaithfulText(field: keyof RoutingUsageMetadata, value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const maxLength = ROUTING_TEXT_MAX_LENGTH[field];
+  return (
+    value.isWellFormed() &&
+    !value.includes('\0') &&
+    (maxLength === undefined || value.length <= maxLength)
+  );
 }
 
 export async function toInsertableDbUsageRecord(
@@ -299,6 +377,7 @@ export async function toInsertableDbUsageRecord(
     project_id,
     provider,
     ttfb_ms,
+    routing,
     ...metadataFromContext
   } = usageContextInfo;
 
@@ -322,6 +401,7 @@ export async function toInsertableDbUsageRecord(
 
   const unrecordable: UnrecordableMetadataValue[] = [];
   const metadata: UsageMetaData = {
+    ...recordableRoutingUsage(routing, unrecordable),
     ...metadataFromContext,
     id,
     created_at,
@@ -348,6 +428,9 @@ export async function toInsertableDbUsageRecord(
       provider,
     });
   }
+
+  // Lookup identities must become null, rather than change under the legacy sanitizer.
+  Object.assign(metadata, routingLookupFields(metadata));
 
   // Strip NUL bytes before returning. Postgres `text` columns reject them
   // (error 22021) and crash the microdollar_usage CTE insert, leaving the
@@ -778,21 +861,6 @@ async function insertUsageTransaction(
       coreUsageFields,
       metadataFields
     );
-    if (coreUsageFields.organization_id) {
-      if (coreUsageFields.cost > 0) {
-        const consumption = await recordOrganizationConsumption(tx, {
-          organizationId: coreUsageFields.organization_id,
-          kiloUserId: coreUsageFields.kilo_user_id,
-          amountMicrodollars: coreUsageFields.cost,
-          occurredAt: coreUsageFields.created_at,
-          source: 'ai-gateway',
-          sourceId: coreUsageFields.id,
-        });
-        inserted.organizationUsage = consumption.organizationUsage;
-      } else if (coreUsageFields.cost < 0) {
-        inserted.organizationUsage = await mutateOrganizationUsage(tx, coreUsageFields);
-      }
-    }
     if (coreUsageFields.cost !== 0) {
       await enqueueDailyUsageRollupRepair(tx, {
         usageId: coreUsageFields.id,
@@ -809,6 +877,23 @@ async function insertUsageTransaction(
         userId: coreUsageFields.kilo_user_id,
         payload: bouncerUsageEvent.payload,
       });
+    }
+    // The organization rows are the contended locks of this write, so they are taken last. For
+    // an organization outside Kilo Pass, only their combined statement and COMMIT then run.
+    if (coreUsageFields.organization_id) {
+      if (coreUsageFields.cost > 0) {
+        const consumption = await recordOrganizationConsumption(tx, {
+          organizationId: coreUsageFields.organization_id,
+          kiloUserId: coreUsageFields.kilo_user_id,
+          amountMicrodollars: coreUsageFields.cost,
+          occurredAt: coreUsageFields.created_at,
+          source: 'ai-gateway',
+          sourceId: coreUsageFields.id,
+        });
+        inserted.organizationUsage = consumption.organizationUsage;
+      } else if (coreUsageFields.cost < 0) {
+        inserted.organizationUsage = await mutateOrganizationUsage(tx, coreUsageFields);
+      }
     }
     return { inserted };
   });
@@ -1063,6 +1148,10 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData
 ): Promise<UsageStatementResult> {
+  const routingKeys = routingLookupFields(metadataFields);
+  const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
+    metadataFields.routing_candidates
+  );
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
   // The contended daily rollup is deliberately maintained after this transaction commits.
   // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
@@ -1111,6 +1200,9 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , ${createUpsertCTE(sql`reasoning_setting`, metadataFields.reasoning_setting)}
           , ${createUpsertCTE(sql`inference_region`, metadataFields.inference_region)}
           , ${createUpsertCTE(sql`system_prompt_kind`, metadataFields.system_prompt_kind)}
+          , ${routingLookupCTEs(sql`routing_model`, [routingKeys.picked_model, routingKeys.fresh_pick_model])}
+          , ${routingLookupCTEs(sql`routing_variant`, [routingKeys.picked_variant, routingKeys.fresh_pick_variant], [sql`routing_model`])}
+          , ${routingLookupCTEs(sql`routing_table_version`, [routingKeys.routing_table_version], [sql`routing_model`, sql`routing_variant`])}
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
@@ -1145,7 +1237,30 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               auto_model_id,
               reasoning_setting_id,
               inference_region_id,
-              system_prompt_kind_id
+              system_prompt_kind_id,
+              fresh_pick_mode,
+              routing_mode_setting,
+              routing_mode_source,
+              routing_mode_override,
+              fresh_pick_model_id,
+              fresh_pick_variant_id,
+              routing_candidates,
+              routing_candidate_count,
+              task_type,
+              subtask_type,
+              context_complexity,
+              reasoning_complexity,
+              risk_level,
+              execution_mode,
+              routing_outcome,
+              classification_source,
+              switch_reason,
+              model_switched,
+              requires_tools,
+              picked_model_id,
+              picked_variant_id,
+              routing_table_version_id,
+              parent_session_id
             )
             SELECT
               ${metadataFields.id},
@@ -1180,7 +1295,30 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               (SELECT auto_model_id FROM auto_model_cte),
               (SELECT reasoning_setting_id FROM reasoning_setting_cte),
               (SELECT inference_region_id FROM inference_region_cte),
-              (SELECT system_prompt_kind_id FROM system_prompt_kind_cte)
+              (SELECT system_prompt_kind_id FROM system_prompt_kind_cte),
+              ${metadataFields.fresh_pick_mode ?? null},
+              ${metadataFields.routing_mode_setting ?? null},
+              ${metadataFields.routing_mode_source ?? null},
+              ${metadataFields.routing_mode_override ?? null},
+              ${routingLookupId(sql`routing_model`, routingKeys.fresh_pick_model)},
+              ${routingLookupId(sql`routing_variant`, routingKeys.fresh_pick_variant)},
+              ${routingCandidates === null ? null : JSON.stringify(routingCandidates)}::jsonb,
+              ${metadataFields.routing_candidate_count ?? null},
+              ${metadataFields.task_type ?? null},
+              ${metadataFields.subtask_type ?? null},
+              ${metadataFields.context_complexity ?? null},
+              ${metadataFields.reasoning_complexity ?? null},
+              ${metadataFields.risk_level ?? null},
+              ${metadataFields.execution_mode ?? null},
+              ${metadataFields.routing_outcome ?? null},
+              ${metadataFields.classification_source ?? null},
+              ${metadataFields.switch_reason ?? null},
+              ${metadataFields.model_switched ?? null},
+              ${metadataFields.requires_tools ?? null},
+              ${routingLookupId(sql`routing_model`, routingKeys.picked_model)},
+              ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
+              ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
+              ${metadataFields.parent_session_id ?? null}
           )
           , balance_update AS (
             UPDATE kilocode_users
@@ -1737,7 +1875,7 @@ export async function processTokenData(
     usageStats.model = usageContext.requested_model;
   }
 
-  applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+  applyUsagePricing(usageStats, usageContext);
 
   return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
 }

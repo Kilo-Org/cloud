@@ -8,6 +8,10 @@ import {
   GitLabAuthenticationError,
   GitLabWebhookPermissionError,
 } from './adapter';
+import {
+  deriveGitLabProjectWebhookToken,
+  readGitLabProjectWebhookSigningKey,
+} from './project-webhook-auth';
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
 
@@ -31,6 +35,7 @@ export type ConfiguredWebhook = {
   hook_id: number;
   created_at: string;
   updated_at?: string;
+  signing_key_version?: string;
 };
 
 export type WebhookSyncResult = {
@@ -42,7 +47,7 @@ export type WebhookSyncResult = {
 
 export async function syncWebhooksForRepositories(
   accessToken: string,
-  webhookSecret: string,
+  webhook: { secret: string; integrationId: string } | null,
   selectedRepositoryIds: number[],
   previousRepositoryIds: number[],
   configuredWebhooks: Record<string, ConfiguredWebhook>,
@@ -59,34 +64,76 @@ export async function syncWebhooksForRepositories(
   };
 
   const updatedWebhooks: Record<string, ConfiguredWebhook> = { ...configuredWebhooks };
+  for (const [id, webhookInfo] of Object.entries(configuredWebhooks)) {
+    const projectId = Number(id);
+    if (selectedRepositoryIds.includes(projectId)) continue;
 
-  // A selected repository needs a Kilo webhook unless the stored configuration
-  // already records one for it. A create that failed records nothing, so the
-  // next save that carries the same selection must attempt it again instead of
-  // treating it as unchanged; the rotate path passes an empty previous
-  // selection for the same reason. Removals still diff against the previous
-  // selection, which is what deletes a hook for a repository that was dropped.
-  const addedRepos = selectedRepositoryIds.filter(
-    id => !previousRepositoryIds.includes(id) || configuredWebhooks[String(id)] === undefined
-  );
-
-  const removedRepos = previousRepositoryIds.filter(id => !selectedRepositoryIds.includes(id));
-
-  logExceptInTest('[syncWebhooksForRepositories] Starting sync', {
-    selectedCount: selectedRepositoryIds.length,
-    previousCount: previousRepositoryIds.length,
-    addedCount: addedRepos.length,
-    removedCount: removedRepos.length,
-    webhookUrl: KILO_GITLAB_WEBHOOK_URL,
-  });
-
-  for (const projectId of addedRepos) {
     try {
+      await deleteProjectWebhook(accessToken, projectId, webhookInfo.hook_id, instanceUrl);
+
+      result.deleted.push({ projectId, hookId: webhookInfo.hook_id });
+      delete updatedWebhooks[String(projectId)];
+
+      logExceptInTest('[syncWebhooksForRepositories] Deleted webhook', {
+        projectId,
+        hookId: webhookInfo.hook_id,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      result.errors.push({
+        projectId,
+        error: errorMessage,
+        operation: 'delete',
+      });
+
+      logExceptInTest('[syncWebhooksForRepositories] Failed to delete webhook', {
+        projectId,
+        hookId: webhookInfo.hook_id,
+        error: errorMessage,
+      });
+    }
+  }
+
+  // Retry missing hooks and upgrade recorded hooks that still use the shared token.
+  // Rotation passes an empty previous selection to update every configured hook.
+  const signing =
+    webhook && selectedRepositoryIds.length > 0
+      ? await readGitLabProjectWebhookSigningKey().catch(() => {
+          for (const projectId of selectedRepositoryIds) {
+            result.errors.push({
+              projectId,
+              operation: 'create',
+              error: 'GitLab webhook signing key is unavailable',
+            });
+            const recorded = updatedWebhooks[String(projectId)];
+            if (recorded)
+              updatedWebhooks[String(projectId)] = { ...recorded, signing_key_version: undefined };
+          }
+          return null;
+        })
+      : null;
+  const addedRepos = selectedRepositoryIds.filter(
+    id =>
+      !previousRepositoryIds.includes(id) ||
+      configuredWebhooks[String(id)]?.signing_key_version !== signing?.version
+  );
+  for (const projectId of addedRepos) {
+    if (!webhook || !signing) break;
+    const webhookUrl = `${KILO_GITLAB_WEBHOOK_URL}?integration=${webhook.integrationId}&project=${projectId}`;
+    try {
+      const webhookToken = deriveGitLabProjectWebhookToken(
+        signing,
+        webhook.secret,
+        webhook.integrationId,
+        projectId,
+        instanceUrl
+      );
       const existingWebhook = await findKiloWebhook(
         accessToken,
         projectId,
-        KILO_GITLAB_WEBHOOK_URL,
-        instanceUrl
+        webhookUrl,
+        instanceUrl,
+        KILO_GITLAB_WEBHOOK_URL
       );
 
       if (existingWebhook) {
@@ -94,8 +141,8 @@ export async function syncWebhooksForRepositories(
           accessToken,
           projectId,
           existingWebhook.id,
-          KILO_GITLAB_WEBHOOK_URL,
-          webhookSecret,
+          webhookUrl,
+          webhookToken,
           instanceUrl
         );
 
@@ -104,6 +151,7 @@ export async function syncWebhooksForRepositories(
           hook_id: updated.id,
           created_at: existingWebhook.created_at,
           updated_at: new Date().toISOString(),
+          signing_key_version: signing.version,
         };
 
         logExceptInTest('[syncWebhooksForRepositories] Updated existing webhook', {
@@ -114,8 +162,8 @@ export async function syncWebhooksForRepositories(
         const created = await createProjectWebhook(
           accessToken,
           projectId,
-          KILO_GITLAB_WEBHOOK_URL,
-          webhookSecret,
+          webhookUrl,
+          webhookToken,
           instanceUrl
         );
 
@@ -123,6 +171,7 @@ export async function syncWebhooksForRepositories(
         updatedWebhooks[String(projectId)] = {
           hook_id: created.id,
           created_at: new Date().toISOString(),
+          signing_key_version: signing.version,
         };
 
         logExceptInTest('[syncWebhooksForRepositories] Created new webhook', {
@@ -131,6 +180,10 @@ export async function syncWebhooksForRepositories(
         });
       }
     } catch (error) {
+      const recorded = configuredWebhooks[String(projectId)];
+      if (recorded?.signing_key_version) {
+        updatedWebhooks[String(projectId)] = { ...recorded, signing_key_version: undefined };
+      }
       let errorMessage: string;
       if (error instanceof GitLabAuthenticationError) {
         errorMessage = `GitLab rejected the connected credential: reconnect the GitLab integration, then retry. You can still configure the webhook manually in GitLab.`;
@@ -154,43 +207,6 @@ export async function syncWebhooksForRepositories(
       });
     }
   }
-
-  for (const projectId of removedRepos) {
-    const webhookInfo = configuredWebhooks[String(projectId)];
-
-    if (!webhookInfo) {
-      logExceptInTest('[syncWebhooksForRepositories] No webhook to delete', { projectId });
-      continue;
-    }
-
-    try {
-      await deleteProjectWebhook(accessToken, projectId, webhookInfo.hook_id, instanceUrl);
-
-      result.deleted.push({ projectId, hookId: webhookInfo.hook_id });
-      delete updatedWebhooks[String(projectId)];
-
-      logExceptInTest('[syncWebhooksForRepositories] Deleted webhook', {
-        projectId,
-        hookId: webhookInfo.hook_id,
-      });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      result.errors.push({
-        projectId,
-        error: errorMessage,
-        operation: 'delete',
-      });
-
-      delete updatedWebhooks[String(projectId)];
-
-      logExceptInTest('[syncWebhooksForRepositories] Failed to delete webhook', {
-        projectId,
-        hookId: webhookInfo.hook_id,
-        error: errorMessage,
-      });
-    }
-  }
-
   logExceptInTest('[syncWebhooksForRepositories] Sync complete', {
     created: result.created.length,
     updated: result.updated.length,
@@ -199,28 +215,6 @@ export async function syncWebhooksForRepositories(
   });
 
   return { result, updatedWebhooks };
-}
-
-export async function createWebhooksForRepositories(
-  accessToken: string,
-  webhookSecret: string,
-  repositoryIds: number[],
-  instanceUrl: string = DEFAULT_GITLAB_URL
-): Promise<{
-  result: WebhookSyncResult;
-  configuredWebhooks: Record<string, ConfiguredWebhook>;
-}> {
-  return syncWebhooksForRepositories(
-    accessToken,
-    webhookSecret,
-    repositoryIds,
-    [], // No previous repos
-    {}, // No existing webhooks
-    instanceUrl
-  ).then(({ result, updatedWebhooks }) => ({
-    result,
-    configuredWebhooks: updatedWebhooks,
-  }));
 }
 
 export async function deleteAllWebhooks(
@@ -232,7 +226,7 @@ export async function deleteAllWebhooks(
 
   const { result } = await syncWebhooksForRepositories(
     accessToken,
-    '', // Secret not needed for deletion
+    null,
     [], // No selected repos (delete all)
     projectIds, // All previous repos
     configuredWebhooks,

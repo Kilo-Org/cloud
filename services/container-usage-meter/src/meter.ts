@@ -19,6 +19,7 @@ import {
   type RecordStopInput,
   type UsageContext,
 } from '@kilocode/container-usage';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import {
   applyHeartbeat,
   applyStart,
@@ -26,7 +27,7 @@ import {
   getContainerUsageDb,
   resolveBillingMode,
 } from './postgres';
-import { billingConfigFromEnv } from './billing-config';
+import { loadBillingConfig, type BillingConfigEnv } from './billing-config';
 import { notifyOrganizationBalanceAlert } from './balance-alert';
 
 function assertContextMatches(
@@ -76,16 +77,17 @@ function logRpcOutcome(
 }
 
 export class ContainerUsageMeter
-  extends WorkerEntrypoint<Cloudflare.Env>
+  extends WorkerEntrypoint<Cloudflare.Env & BillingConfigEnv & WebInternalAuthEnv>
   implements ContainerUsageRpcMethods, ContainerBillingStatusRpcMethods
 {
   async getBillingMode(
     input: Parameters<ContainerBillingStatusRpcMethods['getBillingMode']>[0]
   ): Promise<'shadow' | 'paid'> {
     const parsed = containerBillingStatusInputSchema.parse(input);
+    const config = await loadBillingConfig(this.env, this.ctx);
     return resolveBillingMode(
       getContainerUsageDb(this.env),
-      billingConfigFromEnv(this.env),
+      config,
       parsed.service,
       parsed.subject,
       new Date()
@@ -131,13 +133,14 @@ export class ContainerUsageMeter
     const id = intervalId(parsed.service, parsed.instanceId, parsed.startEpochMs);
     let result: Awaited<ReturnType<typeof applyStart>>;
     try {
+      const config = await loadBillingConfig(this.env, this.ctx);
       result = await applyStart(
         this.env,
         parsed,
         id,
         await usageContextFingerprint(context),
         Date.now(),
-        billingConfigFromEnv(this.env)
+        config
       );
     } catch (error) {
       logRpcOutcome('start', parsed.service, 'failed', {
@@ -164,13 +167,14 @@ export class ContainerUsageMeter
     const id = intervalId(parsed.service, parsed.instanceId, parsed.startEpochMs);
     let result: Awaited<ReturnType<typeof applyHeartbeat>>;
     try {
+      const config = await loadBillingConfig(this.env, this.ctx);
       result = await applyHeartbeat(
         this.env,
         parsed,
         id,
         await usageContextFingerprint(parsed.context),
         Date.now(),
-        billingConfigFromEnv(this.env)
+        config
       );
     } catch (error) {
       logRpcOutcome('heartbeat', parsed.service, 'failed', {
@@ -180,9 +184,7 @@ export class ContainerUsageMeter
     }
     logRpcOutcome('heartbeat', parsed.service, 'accepted', { dedup: result.dedup });
     if (result.organizationBalanceAlert)
-      this.ctx.waitUntil(
-        notifyOrganizationBalanceAlert(this.env, result.organizationBalanceAlert, this.ctx)
-      );
+      this.ctx.waitUntil(notifyOrganizationBalanceAlert(this.env, result.organizationBalanceAlert));
     return {
       intervalId: id,
       durable: 'pg',
@@ -202,13 +204,14 @@ export class ContainerUsageMeter
     const id = intervalId(parsed.service, parsed.instanceId, parsed.startEpochMs);
     let result: Awaited<ReturnType<typeof applyStop>>;
     try {
+      const config = await loadBillingConfig(this.env, this.ctx);
       result = await applyStop(
         this.env,
         parsed,
         id,
         await usageContextFingerprint(parsed.context),
         Date.now(),
-        billingConfigFromEnv(this.env)
+        config
       );
     } catch (error) {
       logRpcOutcome('stop', parsed.service, 'failed', {
@@ -218,9 +221,7 @@ export class ContainerUsageMeter
     }
     logRpcOutcome('stop', parsed.service, 'accepted', { dedup: result.dedup });
     if (result.organizationBalanceAlert)
-      this.ctx.waitUntil(
-        notifyOrganizationBalanceAlert(this.env, result.organizationBalanceAlert, this.ctx)
-      );
+      this.ctx.waitUntil(notifyOrganizationBalanceAlert(this.env, result.organizationBalanceAlert));
     return { intervalId: id, durable: 'pg', dedup: result.dedup };
   }
 }

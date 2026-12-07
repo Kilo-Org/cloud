@@ -1,11 +1,22 @@
 import * as Sentry from '@sentry/cloudflare';
+import type { EventHint } from '@sentry/core';
 import { isNetworkConnectionLost } from '@kilocode/worker-utils';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
 import { TRPCError } from '@trpc/server';
 import { HTTPException } from 'hono/http-exception';
 import type { DurableObject } from 'cloudflare:workers';
 import type { Env } from './types.js';
 import { logger, sentryLogIdentity, withSentryLogTagCapture } from './logger.js';
+import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
 import { sessionIdFromDoName } from './session-identity.js';
+import {
+  isRegisteredRetryable,
+  isRetryableFunction,
+  markRetryable,
+} from './utils/retryable-registry.js';
 import {
   type CloudAgentSentryIdentity,
   getSentryConfig,
@@ -18,12 +29,25 @@ import {
   type SentryIdentitySource,
 } from './sentry-identity.js';
 
-export function shouldCaptureCloudAgentException(error: unknown): boolean {
-  if (error instanceof TRPCError) return error.code === 'INTERNAL_SERVER_ERROR';
+export function shouldCaptureCloudAgentException(error: unknown, component = 'worker'): boolean {
+  if (error instanceof TRPCError) {
+    if (isNetworkConnectionLost(error.cause)) return false;
+    return error.code === 'INTERNAL_SERVER_ERROR';
+  }
   if (error instanceof HTTPException) return error.status >= 500;
   // A closed client or Durable Object connection is a transport event, not a
   // server fault; the exact platform message is the evidence of the closure.
   if (isNetworkConnectionLost(error)) return false;
+  if (component === 'sandbox-container' && error instanceof ContainersLaunchInterruptedError) {
+    return false;
+  }
+  if (
+    component !== 'worker' &&
+    (error instanceof RuntimeAuthorizationRevokedError ||
+      error instanceof RuntimeAuthorizationExpiredError)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -51,8 +75,14 @@ export function cloudAgentSentryOptions(
     // the failure, and that event skips beforeSend. A sanitize error drops the event.
     beforeSend(event, hint) {
       try {
-        if (!shouldCaptureCloudAgentException(hint.originalException)) return null;
-        const logged = sentryLogIdentity(hint.originalException);
+        const originalException = hint.originalException;
+        if (!shouldCaptureCloudAgentException(originalException, component)) return null;
+        const logged = sentryLogIdentityOrEmpty(originalException);
+        const facts = {
+          exception: originalException,
+          rpcMethod: hintDataField(hint, 'cloudAgentRpcMethod'),
+          rpcOp: hintDataField(hint, 'cloudAgentRpcOp'),
+        };
         const cloudAgent = event.contexts?.cloud_agent;
         const finish = (stored?: CloudAgentSentryIdentity) => {
           const sanitized = sanitizeSentryEvent(
@@ -82,7 +112,8 @@ export function cloudAgentSentryOptions(
               orgId:
                 stored?.orgId ??
                 (typeof cloudAgent?.orgId === 'string' ? cloudAgent.orgId : logged.orgId),
-            }
+            },
+            facts
           );
           if (sanitized) {
             try {
@@ -113,6 +144,25 @@ export function cloudAgentSentryOptions(
       }
     },
   };
+}
+
+// Log-tag identity is optional enrichment. An unreadable `cause` in an active
+// capture scope must not drop an event that has other identity inputs.
+function sentryLogIdentityOrEmpty(error: unknown): CloudAgentSentryIdentity {
+  try {
+    return sentryLogIdentity(error);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The SDK types `hint.data` as `any`; the capture hint is an unchecked boundary,
+ * so read one field and let the sanitizer validate it.
+ */
+function hintDataField(hint: EventHint, key: string): unknown {
+  const data = hint.data as Record<string, unknown> | undefined;
+  return data?.[key];
 }
 
 export function captureCloudAgentException(
@@ -182,7 +232,21 @@ export function instrumentCloudAgentDurableObject<
         target
       );
       const instance = Reflect.construct(instrumented, args, newTarget) as T;
-      return instance;
+      const propagated = new WeakSet<object>();
+      return new Proxy(instance, {
+        get(targetInstance, property, receiver) {
+          const value = Reflect.get(targetInstance, property, receiver);
+          if (
+            isRetryableFunction(value) &&
+            isRegisteredRetryable(Reflect.get(target.prototype, property)) &&
+            !propagated.has(value)
+          ) {
+            markRetryable(value);
+            propagated.add(value);
+          }
+          return value;
+        },
+      });
     },
   });
 }

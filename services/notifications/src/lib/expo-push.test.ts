@@ -25,6 +25,7 @@ vi.mock('expo-server-sdk', () => ({
   }),
 }));
 
+import { deliverableRows, pairKey } from './delivery-grants';
 import { checkPushReceipts, sendPushNotifications } from './expo-push';
 
 const message: ExpoPushMessage = {
@@ -157,6 +158,107 @@ describe('sendPushNotifications', () => {
       ticketTokenPairs: [
         { ticketId: 'ticket-1', token: 'ExponentPushToken[token-1]' },
         { ticketId: 'ticket-2', token: 'ExponentPushToken[token-2]' },
+      ],
+      staleTokens: [],
+      ticketErrors: [],
+    });
+  });
+
+  it('readmits a ticket retry and matches its tickets to the messages it actually sent', async () => {
+    const revoked: ExpoPushMessage = { to: 'ExponentPushToken[revoked]', title: 'T', body: 'B' };
+    const kept: ExpoPushMessage = { to: 'ExponentPushToken[kept]', title: 'T', body: 'B' };
+    const rateLimited = {
+      status: 'error' as const,
+      message: 'Rate exceeded',
+      details: { error: 'MessageRateExceeded' },
+    };
+    sendPushNotificationsAsync
+      .mockResolvedValueOnce([rateLimited, rateLimited])
+      .mockResolvedValueOnce([
+        { status: 'error', message: 'Gone', details: { error: 'DeviceNotRegistered' } },
+      ]);
+    // Both are admitted for the first submission; the revoked one is gone by the retry.
+    const admit = vi
+      .fn(async (retried: ExpoPushMessage[]) =>
+        retried.filter(candidate => candidate.to !== revoked.to)
+      )
+      .mockImplementationOnce(async submitted => submitted);
+
+    const result = await sendPushNotifications([revoked, kept], 'access-token', undefined, admit);
+
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(sendPushNotificationsAsync).toHaveBeenNthCalledWith(1, [revoked, kept]);
+    expect(sendPushNotificationsAsync).toHaveBeenNthCalledWith(2, [kept]);
+    // The retry's one ticket belongs to the message it sent, not to the first of the earlier chunk.
+    expect(result.staleTokens).toEqual(['ExponentPushToken[kept]']);
+  });
+
+  it('readmits a transport retry and sends nothing once nothing is admitted', async () => {
+    sendPushNotificationsAsync.mockRejectedValueOnce(new Error('network'));
+    const admit = vi
+      .fn(async (_retried: ExpoPushMessage[]): Promise<ExpoPushMessage[]> => [])
+      .mockImplementationOnce(async submitted => submitted);
+
+    const result = await sendPushNotifications([message], 'access-token', undefined, admit);
+
+    expect(sendPushNotificationsAsync).toHaveBeenCalledOnce();
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ ticketTokenPairs: [], staleTokens: [], ticketErrors: [] });
+  });
+
+  it('admits every chunk right before its first submission, so a logout after chunk 1 stops chunk 2', async () => {
+    const to = (name: string) => `ExponentPushToken[${name}]`;
+    const legacyA: ExpoPushMessage = { to: to('legacy-a'), title: 'T', body: 'B' };
+    const stampedA: ExpoPushMessage = { to: to('stamped-a'), title: 'T', body: 'B' };
+    const legacyB: ExpoPushMessage = { to: to('legacy-b'), title: 'T', body: 'B' };
+    const stampedB: ExpoPushMessage = { to: to('stamped-b'), title: 'T', body: 'B' };
+    chunkPushNotifications.mockReturnValue([
+      [legacyA, stampedA],
+      [legacyB, stampedB],
+    ]);
+    let loggedOut = false;
+    sendPushNotificationsAsync
+      .mockImplementationOnce(async () => {
+        // The grant's account signs out once chunk 1 is with Expo.
+        loggedOut = true;
+        return [
+          { status: 'ok', id: 'ticket-legacy-a' },
+          { status: 'ok', id: 'ticket-stamped-a' },
+        ];
+      })
+      .mockResolvedValueOnce([{ status: 'ok', id: 'ticket-legacy-b' }]);
+    // The real admission: a stamped row sends only while its exact grant answers live.
+    const grantSid = '7d0f3c9e-8a51-4c62-9e1b-2f4a6b8c0d1e';
+    const stamped = new Set([to('stamped-a'), to('stamped-b')]);
+    const admit = vi.fn(async (chunk: ExpoPushMessage[]) =>
+      (
+        await deliverableRows(
+          chunk.map(candidate => ({
+            candidate,
+            userId: 'user-1',
+            utsSid: stamped.has(String(candidate.to)) ? grantSid : null,
+          })),
+          async pairs =>
+            new Set(loggedOut ? [] : pairs.map(pair => pairKey(pair.user_id, pair.sid)))
+        )
+      ).rows.map(row => row.candidate)
+    );
+
+    const result = await sendPushNotifications(
+      [legacyA, stampedA, legacyB, stampedB],
+      'access-token',
+      undefined,
+      admit
+    );
+
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(sendPushNotificationsAsync).toHaveBeenNthCalledWith(1, [legacyA, stampedA]);
+    expect(sendPushNotificationsAsync).toHaveBeenNthCalledWith(2, [legacyB]);
+    expect(result).toEqual({
+      ticketTokenPairs: [
+        { ticketId: 'ticket-legacy-a', token: to('legacy-a') },
+        { ticketId: 'ticket-stamped-a', token: to('stamped-a') },
+        { ticketId: 'ticket-legacy-b', token: to('legacy-b') },
       ],
       staleTokens: [],
       ticketErrors: [],

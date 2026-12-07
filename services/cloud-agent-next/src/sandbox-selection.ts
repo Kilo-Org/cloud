@@ -35,12 +35,12 @@ type SelectionOwner = { userId: string; orgId?: string };
 export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
 
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
-  'This sandbox allocation has been retired. Choose Cloudflare Containers or Vercel BYOC.';
+  'This sandbox allocation has been retired. Choose one of the available allocations.';
 
 /**
  * Retired allocations a new session cannot choose. `cloudflare-shared` is gone
- * because every sandbox serves one workspace. `cloudflare-single` is not here:
- * it is the compatibility alias for the native containers default.
+ * because every sandbox serves one workspace. `cloudflare-single` is the
+ * compatibility alias for the native containers default.
  */
 export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boolean {
   return allocation === 'cloudflare-shared' || allocation === 'isolated-standard';
@@ -108,7 +108,7 @@ export function sandboxAllocationUnavailableReason(
   if (capabilityReason) return capabilityReason;
   const provider = getSandboxAllocationProvider(allocation);
   switch (provider) {
-    case 'aws':
+    case 'aws-ec2':
       return enrolledByocOwner(env.BYOC_AWS_IDS, owner) === undefined
         ? 'Configure AWS BYOC in Cloud Agent settings to use AWS compute'
         : undefined;
@@ -148,12 +148,19 @@ export async function getSandboxSelectionCapabilities(
   const capability = options?.capability;
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
+  const offered = SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+    allocation =>
+      getSandboxAllocationProvider(allocation) !== 'aws-ec2' ||
+      enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
+  );
+  // Every AWS size shares one connection, so read it once for the whole offer.
+  const awsReady = offered.some(
+    allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
+  )
+    ? await awsConnectionReady(env, owner, options?.ctx)
+    : true;
   const candidates = await Promise.all(
-    SELECTABLE_SANDBOX_ALLOCATIONS.filter(
-      allocation =>
-        getSandboxAllocationProvider(allocation) !== 'aws' ||
-        enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
-    ).map(async allocation => {
+    offered.map(async allocation => {
       let unavailableReason = sandboxAllocationUnavailableReason(
         env,
         owner,
@@ -161,19 +168,12 @@ export async function getSandboxSelectionCapabilities(
         capability,
         options?.vercelUnavailableReason
       );
-      if (getSandboxAllocationProvider(allocation) === 'aws' && unavailableReason === undefined) {
-        try {
-          const connection = await fetchAwsByocConnection(
-            env,
-            owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
-            undefined,
-            options?.ctx
-          );
-          if (connection.setupStatus !== 'ready')
-            unavailableReason = 'AWS compute setup is not ready';
-        } catch {
-          unavailableReason = 'AWS compute setup is not ready';
-        }
+      if (
+        getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
+        unavailableReason === undefined &&
+        !awsReady
+      ) {
+        unavailableReason = 'AWS compute setup is not ready';
       }
       const instance = getSandboxAllocationInstance(allocation);
       // Billing enrollment is service-scoped; use the same identity as usage recording.
@@ -197,6 +197,24 @@ export async function getSandboxSelectionCapabilities(
     defaultDestination: getDefaultSandboxDestination(env, owner),
     options: enabled ? candidates : [],
   };
+}
+
+async function awsConnectionReady(
+  env: Env,
+  owner: SelectionOwner,
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
+  try {
+    const connection = await fetchAwsByocConnection(
+      env,
+      owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
+      undefined,
+      ctx
+    );
+    return connection.setupStatus === 'ready';
+  } catch {
+    return false;
+  }
 }
 
 async function billingModeForOwner(

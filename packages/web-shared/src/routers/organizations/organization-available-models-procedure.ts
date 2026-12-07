@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import {
@@ -26,10 +27,11 @@ export async function loadAvailableModelsForOrganization(params: {
   userId: string;
   organizationId: string;
   audience: OrganizationModelAudience;
+  allowNonMember?: boolean;
   headersList?: Headers;
   fromDb?: ModelStatsLoadClient;
 }): Promise<OpenRouterModelsResponse> {
-  const { userId, organizationId, audience, headersList, fromDb } = params;
+  const { userId, organizationId, audience, headersList, fromDb, allowNonMember = true } = params;
 
   const result = await getAvailableModelsForOrganization(
     organizationId,
@@ -39,7 +41,7 @@ export async function loadAvailableModelsForOrganization(params: {
       // `ensureOrganizationAccess` also admits Kilo admins and parent-organization
       // owners, who hold no membership row and belong to no group; they resolve
       // against organization-level policy instead of being rejected.
-      allowNonMember: true,
+      allowNonMember,
     },
     audience,
     {
@@ -70,6 +72,10 @@ export async function loadAvailableModelsForOrganization(params: {
 // procedure without the rest of the settings router, and so `models.selectorList`
 // can answer the same list over the shell's tRPC entry point.
 export const listAvailableModelsProcedure = organizationMemberProcedure
+  .meta({
+    uts: KILO_API_UTS_SCOPES.organizationsRead,
+    utsOrganizationBound: true,
+  })
   .input(
     OrganizationIdInputSchema.extend({
       audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),

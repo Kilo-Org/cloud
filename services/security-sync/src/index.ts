@@ -1,16 +1,9 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
-  type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
@@ -39,13 +32,8 @@ import {
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
+import { gitHubEgressFetchForOrganization } from './github-egress';
 import { runSecurityNotificationSweep } from './notifications/sweep';
-import {
-  readStsInternalApiSecret,
-  secretsSource,
-  type StsReadFailure,
-  type StsReadResult,
-} from './secrets';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -200,84 +188,6 @@ function getEnvironment(env: CloudflareEnv): string | undefined {
     return env.ENVIRONMENT;
   }
   return undefined;
-}
-
-/** Why a route could not get the expected key from a non-legacy source; fixed values only. */
-type InternalKeyRefusal = StsReadFailure | 'invalid_source';
-
-type ExpectedInternalApiKey = { key: string | undefined } | { refused: InternalKeyRefusal };
-
-/** The two routes that take the `x-internal-api-key` shared secret. */
-type InternalKeyPath = '/internal/manual-sync' | '/internal/dismiss-finding';
-
-/**
- * How long an ingress request may wait for its STS bundle. The web caller bounds the whole call at
- * 8 s (`CONTROL_PLANE_UPSTREAM_BUDGET_MS` in apps/web/src/lib/bounded-service-fetch.ts), while a
- * cold first load can keep a reader for up to 25 s (`FIRST_LOAD_DEADLINE_MS` in
- * packages/secrets-client). Refusing at 5 s leaves that caller about 3 s for the request, body and
- * response instead of spending its budget on a read that cannot answer in time.
- */
-const STS_INGRESS_KEY_BUDGET_MS = 5_000;
-
-/**
- * The ingress read of the STS bundle, bounded by `STS_INGRESS_KEY_BUDGET_MS`. A read that outlives
- * the bound is handed to `ctx.waitUntil`, so an answer that arrives late still fills the shared
- * cache for later requests. This request never sees that answer: it cannot admit the request whose
- * read it missed.
- */
-async function readIngressStsInternalApiSecret(
-  env: CloudflareEnv,
-  ctx: ExecutionContext | undefined
-): Promise<StsReadResult> {
-  const read = readStsInternalApiSecret(env);
-  const expired = Promise.withResolvers<StsReadResult>();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    expired.resolve({ ok: false, reason: 'unavailable' });
-  }, STS_INGRESS_KEY_BUDGET_MS);
-  try {
-    return await Promise.race([read, expired.promise]);
-  } finally {
-    clearTimeout(timer);
-    // The response never waits for the late answer; only the shared cache does.
-    if (timedOut) ctx?.waitUntil(read.then(() => undefined));
-  }
-}
-
-/**
- * The value an inbound `x-internal-api-key` must equal. The `secrets-store` source reads the
- * binding for every request, as before, and returns or throws exactly what `get()` does. The `sts`
- * source reads the bundle only for a request that presents a key, so a keyless request costs no
- * bundle load, and it never falls back. That ingress read is bounded by
- * `STS_INGRESS_KEY_BUDGET_MS`, so a load that cannot answer inside the caller's budget refuses
- * here instead of holding the route open. A failed or expired bundle read, and an unrecognised
- * `SECRETS_SOURCE`, return a fixed refusal instead of throwing.
- */
-async function expectedInternalApiKey(
-  env: CloudflareEnv,
-  presented: string | null,
-  ctx: ExecutionContext | undefined
-): Promise<ExpectedInternalApiKey> {
-  const source = secretsSource(env);
-  if (source === 'secrets-store') return { key: await env.INTERNAL_API_SECRET.get() };
-  if (source === undefined) return { refused: 'invalid_source' };
-  if (!presented) return { key: undefined };
-  const read = await readIngressStsInternalApiSecret(env, ctx);
-  return read.ok ? { key: read.value } : { refused: read.reason };
-}
-
-/**
- * A generic, retryable refusal returned before any body, database or queue read. The log line
- * carries only fixed fields. The web client treats this 503 as ambiguous transport and retries,
- * as it does a failed request today; the body matches no disabled-routing error.
- */
-function internalKeyUnavailable(route: InternalKeyPath, reason: InternalKeyRefusal): Response {
-  console.error('Security Sync internal key unavailable', { route, reason });
-  return new Response(JSON.stringify({ success: false, error: 'Internal key unavailable' }), {
-    status: 503,
-    headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
-  });
 }
 
 const QUEUE_SEND_BATCH_LIMIT = 100;
@@ -663,6 +573,8 @@ async function processSecurityDismissMessage(
     db,
     gitTokenService: env.GIT_TOKEN_SERVICE,
     message: parsed.data,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -713,7 +625,6 @@ async function processSecuritySyncMessage(
     message.ack();
     return;
   }
-
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const startTime = Date.now();
   if (body.commandId) {
@@ -769,6 +680,11 @@ async function processSecuritySyncMessage(
       'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
     ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(
+        env,
+        'organizationId' in owner ? owner.organizationId : null
+      ),
   });
 
   if (result.staleChunk) {
@@ -892,20 +808,18 @@ async function processSecuritySyncMessage(
 /** The web app's two routes here, each with its registered scope, sent only by `web`. */
 const WEB_ROUTES = {
   manualSync: {
-    path: '/internal/manual-sync',
     label: 'manual_sync',
     scope: STS_SECURITY_SYNC_MANUAL_SYNC.scope,
     workloads: ['web'],
     legacyHeader: 'x-internal-api-key',
   },
   dismissFinding: {
-    path: '/internal/dismiss-finding',
     label: 'dismiss_finding',
     scope: STS_SECURITY_SYNC_DISMISS_FINDING.scope,
     workloads: ['web'],
     legacyHeader: 'x-internal-api-key',
   },
-} as const satisfies Record<string, InternalRouteContract & { path: InternalKeyPath }>;
+} as const satisfies Record<string, InternalRouteContract>;
 
 type WebRoute = (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES];
 
@@ -915,49 +829,15 @@ const receiver = createInternalServiceReceiver({
   routes: Object.values(WEB_ROUTES),
 });
 
-/** The legacy check of both routes: the shared secret in `x-internal-api-key`, read per
- * `SECRETS_SOURCE` (src/secrets.ts), exactly as main's routes read it. */
-async function legacyRefusal(
-  request: Request,
-  env: CloudflareEnv,
-  route: WebRoute,
-  ctx: ExecutionContext | undefined
-): Promise<Response | null> {
-  const authHeader = request.headers.get('x-internal-api-key');
-  const expected = await expectedInternalApiKey(env, authHeader, ctx);
-  if ('refused' in expected) {
-    return internalKeyUnavailable(route.path, expected.refused);
-  }
-  const internalSecret = expected.key;
-  if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-  }
-  observeInternalAuth(
-    'security-sync',
-    route.label,
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
-/** `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. */
 function webInternalRefusal(
   request: Request,
   env: CloudflareEnv,
   ctx: ExecutionContext | undefined,
   route: WebRoute
 ): Promise<Response | null> {
-  const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-  return receiver.admit(
-    request,
-    receiverEnv,
-    route,
-    () => legacyRefusal(request, env, route, ctx),
-    {
-      waitUntil: promise => ctx?.waitUntil(promise),
-    }
-  );
+  return receiver.admitSts(request, env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
 }
 
 export default {
@@ -973,8 +853,7 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-      const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-      const metadata = receiver.protectedResourceMetadata(receiverEnv);
+      const metadata = receiver.stsProtectedResourceMetadata(env);
       if (metadata !== null) return metadata;
     }
 

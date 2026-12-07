@@ -22,9 +22,6 @@ jest.mock('./usage-publisher', () => ({
   enqueueUsage: jest.fn(async () => ({ kind: 'accepted' })),
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing-config', () => ({
-  getCustomPricingConfig: async () => ({ models: [] }),
-}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),

@@ -10,23 +10,23 @@ import type { Env } from '../types.js';
  */
 export class StreamTicketNonceDO extends DurableObject<Env> {
   async consume(expiresAtMs: number): Promise<boolean> {
-    const consumed = await this.ctx.storage.transaction(async txn => {
+    // Arm before the write: if the object is evicted between the transaction
+    // and the alarm write, the used marker would otherwise never be reclaimed.
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(expiresAtMs);
+    }
+    return this.ctx.storage.transaction(async txn => {
       const used = await txn.get('used');
-      if (used !== undefined) {
-        return false;
-      }
+      if (used !== undefined) return false;
       await txn.put('used', { usedAt: Date.now() });
       return true;
     });
-
-    if (consumed) {
-      await this.ctx.storage.setAlarm(expiresAtMs);
-    }
-    return consumed;
   }
 
   async alarm(): Promise<void> {
-    await this.ctx.storage.delete('used');
+    // The full erase also clears the alarm and the SQLite metadata and billing
+    // rows a single KV delete would leave behind.
+    await this.ctx.storage.deleteAll();
   }
 }
 

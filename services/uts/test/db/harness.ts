@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-contracts';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
-import { inject } from 'vitest';
-import { identityStoreTypes } from '../../src/db/client';
+import { expect, inject, vi } from 'vitest';
+import { IdentityStore, identityStoreTypes } from '../../src/db/client';
+import { renewReadiness } from '../../src/subjects/readiness-store';
 import { type LoginRole, databaseUrl, withAdmin } from './connection';
 
 /**
@@ -60,9 +62,46 @@ export class TestDatabase {
   async drop(): Promise<void> {
     await this.endConnections();
     await waitForNoBackends(this.name);
-    await withAdmin(undefined, client =>
-      client.query(`DROP DATABASE IF EXISTS ${this.name} WITH (FORCE)`)
+    await dropDatabase(this.name);
+  }
+}
+
+export async function waitForLockWaiters(observer: pg.Client, blockerPid: number, count: number) {
+  await vi.waitFor(async () => {
+    const { rows } = await observer.query<{ count: number }>(
+      `WITH RECURSIVE waiters(pid) AS (
+         SELECT $1::int
+         UNION
+         SELECT backend.pid FROM pg_stat_activity AS backend JOIN waiters
+           ON waiters.pid = ANY(pg_blocking_pids(backend.pid))
+         WHERE backend.datname = current_database() AND backend.wait_event_type = 'Lock'
+       ) SELECT (count(*) - 1)::int AS count FROM waiters`,
+      [blockerPid]
     );
+    expect(rows[0].count).toBe(count);
+  });
+}
+
+/** How many times a drop retries after a backend appears once the wait saw none. */
+const DROP_ATTEMPTS = 3;
+
+/**
+ * Drops `database`, waiting again for backends before each retry. `waitForNoBackends` can pass
+ * just before a late connection attaches, and a failed `DROP ... WITH (FORCE)` leaves the
+ * database in place, so a retry is safe.
+ */
+async function dropDatabase(database: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await withAdmin(undefined, client =>
+        client.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+      );
+      return;
+    } catch (error) {
+      const racedBackend = error instanceof pg.DatabaseError && error.code === '42501';
+      if (attempt >= DROP_ATTEMPTS || !racedBackend) throw error;
+      await waitForNoBackends(database);
+    }
   }
 }
 
@@ -112,6 +151,22 @@ async function waitForNoBackends(database: string): Promise<void> {
 /** This run's password of every UTS login (see `global-setup.ts`). */
 export function loginPassword(): string {
   return inject('loginPassword');
+}
+
+export async function renewWebReadiness(client: pg.Client, environment: string): Promise<void> {
+  const { rows } = await client.query<{ accept_by: string; generation: string }>(
+    `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000 AS accept_by,
+            txid_current()::text AS generation`
+  );
+  const acceptBy = Number(rows[0]?.accept_by);
+  const generation = Number(rows[0]?.generation);
+  if (
+    !(await renewReadiness(new IdentityStore(client), environment as UtsEnvironment, {
+      accept_by: acceptBy,
+      generation,
+    }))
+  )
+    throw new Error('The fixture could not renew Web authority readiness');
 }
 
 /**

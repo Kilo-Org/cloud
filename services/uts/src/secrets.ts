@@ -1,18 +1,17 @@
 import {
   SecretUnavailableError,
-  createWorkerSecrets,
+  workerSecretsFor,
   type BundleBinding,
-  type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
-import type { BundleResult } from '@kilocode/sts-contracts';
+import type { BundleResult, OkBundle } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from './env';
 
 /**
  * Every runtime secret the sign-in, device grant, mail and attestation readers use, by its STS
  * bundle name (manager folder `/workloads/uts`, policy `services/sts/policy/uts.yaml`).
- * `UTS_HYPERDRIVE_SWITCH_TOKEN` is not here: only the rotation job reads it (src/rotation/secrets.ts).
+ * Login rotation has its own binding and never uses this bundle.
  */
 export const UTS_SECRET_NAMES = [
   'DEVICE_USER_CODE_KEY',
@@ -30,6 +29,7 @@ export const UTS_SECRET_NAMES = [
   'UTS_MAILGUN_SENDING_KEY',
   'UTS_TURNSTILE_SECRET_KEY',
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
+  'UTS_RUNTIME_DELEGATION_PEPPER',
 ] as const;
 
 export type UtsSecretName = (typeof UTS_SECRET_NAMES)[number];
@@ -39,9 +39,6 @@ const SECRET_NAMES: ReadonlySet<string> = new Set(UTS_SECRET_NAMES);
 export function isUtsSecretName(name: string): name is UtsSecretName {
   return SECRET_NAMES.has(name);
 }
-
-/** The rotation job's one secret in the UTS bundle (src/rotation/secrets.ts). */
-export const SWITCH_TOKEN_NAME = 'UTS_HYPERDRIVE_SWITCH_TOKEN';
 
 /** The values the bundle holds; a name it holds no value for is absent. */
 export type UtsSecretValues = Readonly<Partial<Record<UtsSecretName, string>>>;
@@ -59,10 +56,7 @@ export type UtsSecrets =
   | { status: 'unavailable' };
 
 export type SecretsEnv = {
-  /**
-   * The STS secrets broker, bound as caller `uts`. It delivers the UTS bundle: the runtime secrets
-   * and the rotation job's switch token.
-   */
+  /** The STS secrets broker for the `uts` runtime bundle. */
   STS?: BundleBinding;
   /**
    * Development only: the local bundle as a JSON object of secret names to values, read in place
@@ -71,71 +65,54 @@ export type SecretsEnv = {
   UTS_LOCAL_SECRETS?: string;
 };
 
-/** One bundle client per binding, so one bundle per isolate across requests and the rotation job. */
-const stsClients = new WeakMap<BundleBinding, Secrets>();
+/** The bundle client other UTS modules read through; one per binding, shared with every reader. */
+export { workerSecretsFor as stsSecrets };
 
-export function stsSecrets(binding: BundleBinding): Secrets {
-  let client = stsClients.get(binding);
-  if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
-  }
-  return client;
-}
-
-/** The names a local bundle may hold; any other name refuses it. */
-const LocalSecretsSchema = z.partialRecord(
-  z.enum([...UTS_SECRET_NAMES, SWITCH_TOKEN_NAME]),
-  z.string().min(1)
-);
-
-/** One local stand-in binding per `UTS_LOCAL_SECRETS` value, so one bundle client per isolate. */
-const localBindings = new Map<string, BundleBinding>();
-
-/**
- * A stand-in for the STS binding that always answers the bundle `UTS_LOCAL_SECRETS` holds, so a
- * development run reads its secrets through the same bundle client as staging and production.
- * Unset reads as an empty bundle; a value that is not a JSON object of known names to non-empty
- * strings throws, naming the var.
- */
-function localBinding(json: string): BundleBinding {
-  let binding = localBindings.get(json);
-  if (binding === undefined) {
+/** A development-only stand-in with a separate namespace for each workload's fixture. */
+export function localSecretBundle(setting: string, workload: string, names: readonly string[]) {
+  const schema = z.partialRecord(z.enum(names), z.string().min(1));
+  const bindings = new Map<string, BundleBinding>();
+  return (json: string): BundleBinding => {
+    const held = bindings.get(json);
+    if (held !== undefined) return held;
     let parsed: unknown;
     try {
       parsed = JSON.parse(json);
     } catch {
-      // No cause: the parser's message quotes part of the input, which may be a secret value.
-      throw new Error('UTS_LOCAL_SECRETS is not JSON');
+      // The parser's message can quote a secret value.
+      throw new Error(`${setting} is not JSON`);
     }
-    const result = LocalSecretsSchema.safeParse(parsed);
+    const result = schema.safeParse(parsed);
     if (!result.success) {
-      throw new Error(`UTS_LOCAL_SECRETS is invalid: ${z.prettifyError(result.error)}`);
+      throw new Error(`${setting} is invalid: ${z.prettifyError(result.error)}`);
+    }
+    const secrets: OkBundle['secrets'] = {};
+    for (const [name, value] of Object.entries(result.data)) {
+      if (value !== undefined) secrets[name] = { value, version: 1 };
     }
     const bundle: BundleResult = {
       status: 'ok',
-      workload: 'uts',
+      workload,
       environment: 'staging',
-      // A new version per value, so each local bundle logs its own `uts.secrets.read` line.
       etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
       stale: false,
       fetchedAt: new Date().toISOString(),
-      secrets: Object.fromEntries(
-        Object.entries(result.data).map(([name, value]) => [name, { value, version: 1 }])
-      ),
+      secrets,
       missing: [],
     };
-    binding = { getBundle: async () => bundle };
-    localBindings.set(json, binding);
-  }
-  return binding;
+    const binding: BundleBinding = { getBundle: async () => bundle };
+    bindings.set(json, binding);
+    return binding;
+  };
 }
+
+const localBinding = localSecretBundle('UTS_LOCAL_SECRETS', 'uts', UTS_SECRET_NAMES);
 
 /**
  * The binding the UTS bundle comes from: `STS`, or in development without it the local bundle of
  * `UTS_LOCAL_SECRETS`. Undefined only when staging or production has no `STS` binding.
  */
-export function bundleBinding(
+function bundleBinding(
   env: SecretsEnv,
   config: Pick<UtsConfig, 'environment'>
 ): BundleBinding | undefined {
@@ -169,23 +146,13 @@ function logUnavailable(reason: string): void {
 
 const NO_VALUES: UtsSecretValues = {};
 
-async function bundleValues(
-  client: Secrets,
-  ctx: SecretsExecutionContext
-): Promise<UtsSecretValues> {
-  const values: Partial<Record<UtsSecretName, string>> = {};
+/** Selects the runtime names from the values of one bundle version. */
+function utsValues(values: Readonly<Partial<Record<string, string>>>): UtsSecretValues {
+  const selected: Partial<Record<UtsSecretName, string>> = {};
   for (const name of UTS_SECRET_NAMES) {
-    try {
-      values[name] = await client.get(name, ctx);
-    } catch (error) {
-      // A name the policy does not grant or the manager holds no value for is an unset secret.
-      const unset =
-        error instanceof SecretUnavailableError &&
-        (error.reason === 'missing' || error.reason === 'not_granted');
-      if (!unset) throw error;
-    }
+    if (Object.hasOwn(values, name)) selected[name] = values[name];
   }
-  return values;
+  return selected;
 }
 
 /**
@@ -193,7 +160,8 @@ async function bundleValues(
  * bundle revalidation it starts runs under that invocation's `waitUntil`. The client's rules hold:
  * one bundle per isolate, a background revalidation after 4 minutes, a wait for the bundle only on
  * a cold isolate or past the 5 minute cache life, and the held copy served for up to 24 hours while
- * STS fails.
+ * STS fails. Metadata and values come from one bundle version, so a revalidation between them
+ * cannot mix two versions.
  */
 export async function readUtsSecrets(
   env: SecretsEnv,
@@ -205,16 +173,16 @@ export async function readUtsSecrets(
     logUnavailable('not_bound');
     return { status: 'read', values: NO_VALUES };
   }
-  const client = stsSecrets(binding);
+  const client = workerSecretsFor(binding);
   try {
-    const snapshot = await client.snapshot(ctx);
-    const values = await bundleValues(client, ctx);
-    const version = `${snapshot.etag}|${String(snapshot.stale)}`;
+    const read = await client.getMany(UTS_SECRET_NAMES, ctx);
+    const values = utsValues(read.values);
+    const version = `${read.etag}|${String(read.stale)}`;
     if (loggedBundle !== version) {
       loggedBundle = version;
-      logRead({ stale: snapshot.stale, fetched_at: snapshot.fetchedAt }, values);
+      logRead({ stale: read.stale, fetched_at: read.fetchedAt }, values);
     }
-    return { status: 'read', values, ...(snapshot.stale ? { stale: true } : {}) };
+    return { status: 'read', values, ...(read.stale ? { stale: true } : {}) };
   } catch (error) {
     if (!(error instanceof SecretUnavailableError)) throw error;
     logUnavailable(error.reason);

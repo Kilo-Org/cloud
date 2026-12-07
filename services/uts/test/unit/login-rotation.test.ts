@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SecretDescription, SecretWrite, SeedRead } from '../../src/manager/client';
+import type { SecretDescription, SecretWrite } from '../../src/manager/client';
 import {
   DEPLOYED_TIMING,
   developmentTiming,
@@ -23,6 +23,7 @@ import {
   runRotation,
 } from '../../src/rotation/job';
 import type { AlterResult } from '../../src/rotation/postgres';
+import type { SeedRead } from '../../src/rotation/secrets';
 import {
   INITIAL_ROTATION,
   type RotationState,
@@ -38,7 +39,6 @@ const DAY = 24 * HOUR;
 const START = Date.UTC(2026, 10, 27, 3, 0, 0);
 const TIMING: RotationTiming = { ...DEPLOYED_TIMING };
 
-/** The seeds in the stand-in manager's `/db-switch/uts`, one per login. */
 type Seeds = Partial<Record<LoginName, string>>;
 
 const SEEDS: Seeds = {
@@ -131,11 +131,11 @@ class World {
           if (this.describeOverride !== null) return this.describeOverride;
           return this.secrets.has(name) ? { status: 'present' } : { status: 'missing' };
         },
-        readLoginSeed: async login => {
-          if (this.seedOverride !== null) return this.seedOverride;
-          const value = Object.entries(this.seeds).find(([name]) => name === login)?.[1];
-          return value === undefined ? { status: 'missing' } : { status: 'present', value };
-        },
+      },
+      readLoginSeed: async login => {
+        if (this.seedOverride !== null) return this.seedOverride;
+        const value = this.seeds[login];
+        return value === undefined ? { status: 'missing' } : { status: 'present', value };
       },
       newPassword: () => `new-password-${(this.counter += 1)}`,
       seal: (login, password) => this.vault.seal(login, password),
@@ -266,8 +266,7 @@ describe('the idle login without a password', () => {
   it('retries a minute later when the seed read fails, without starting the cycle', async () => {
     world.seedOverride = {
       status: 'unreachable',
-      detail: 'manager request failed',
-      retryAfterMs: null,
+      detail: 'rotation STS bundle unavailable',
     };
     await run();
     expect(job()).toEqual({ phase: 'idle', nextAttemptAt: START + MINUTE });

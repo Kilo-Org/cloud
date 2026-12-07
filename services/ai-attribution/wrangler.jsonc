@@ -4,7 +4,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "workers_dev": false,
   "main": "src/ai-attribution.worker.ts",
-  "compatibility_date": "2024-12-01",
+  "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
   "ratelimits": [
     {
@@ -41,25 +41,31 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "sts",
-    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
-    // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
-    // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.dev` stays
-    // off unless a block opts in.
-    "SECRETS_COMPARE_ENABLED": "true",
+    // Every admin route (/admin/health, /admin/attributions, /admin/attribution-events,
+    // /admin/debug-data, DELETE /admin/attribution/:id) accepts only the production STS `web`
+    // bearer: ENVIRONMENT `production` pins the receiver to `sts-only`
+    // (src/util/admin-credential.ts) and X-Admin-Secret is never read.
+    // Wrangler inherits no vars into env.dev, so these settings apply to production only.
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",
   },
   "services": [
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and AI_ATTRIBUTION_ADMIN_SECRET. The Secrets
-    // Store bindings remain available for rollback.
+    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET. AI_ATTRIBUTION_ADMIN_SECRET has no
+    // production reader (the admin routes are STS-only), so the policy does not grant it.
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "kilo-ai-attribution" },
+    },
+    // The revocation feed of the user routes' UTS arm (src/util/auth.ts). The feed admits this
+    // deployed name in production (services/uts-feed/src/reader.ts).
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "kilo-ai-attribution" },
     },
   ],
@@ -88,18 +94,6 @@
       "type": "Text",
       "globs": ["**/*.sql"],
       "fallthrough": true,
-    },
-  ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "ADMIN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "AI_ATTRIBUTION_ADMIN_SECRET_PROD",
     },
   ],
   "env": {
@@ -138,6 +132,17 @@
           "binding": "HYPERDRIVE",
           "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
+        },
+      ],
+      // Local development binds the local feed deployment only, under this block's own deployed
+      // name (`<name>-dev`, the name Wrangler deploys an environment block as). The STS broker
+      // above stays out of it, because `ENVIRONMENT=development` selects the Secrets Store reads.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "kilo-ai-attribution-dev" },
         },
       ],
       "ratelimits": [

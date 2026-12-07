@@ -18,7 +18,13 @@ const CONFIG: ManagerConfig = {
 const NAME = 'uts_app_a_20261126_030512';
 const VALUE = 'synthetic-password-value';
 
-type Call = { method: string; url: URL; body: unknown; authorization: string | null };
+type Call = {
+  method: string;
+  url: URL;
+  body: unknown;
+  authorization: string | null;
+  redirect: string | undefined;
+};
 
 /** A stand-in manager: answers login with a token and every other request with `answer`. */
 function standIn(answer: (call: Call) => Response, login: () => Response = loginOk) {
@@ -30,6 +36,7 @@ function standIn(answer: (call: Call) => Response, login: () => Response = login
       url,
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
       authorization: new Headers(init?.headers).get('authorization'),
+      redirect: init?.redirect,
     };
     calls.push(call);
     return url.pathname === '/api/v1/auth/jwt-auth/login' ? login() : answer(call);
@@ -78,26 +85,6 @@ describe('ManagerClient', () => {
       status: 'approval_pending',
     });
     expect(await client.describeIdentityStoreSecret(NAME)).toEqual({ status: 'missing' });
-  });
-
-  it('reads one login seed from /db-switch/uts only, with its value', async () => {
-    const manager = standIn(call =>
-      call.url.pathname === '/api/v4/secrets/uts_app_b'
-        ? Response.json({ secret: { secretKey: 'uts_app_b', secretValue: 'seed-value' } })
-        : Response.json({ message: 'Secret not found' }, { status: 404 })
-    );
-    const client = new ManagerClient(CONFIG, signed, manager.fetcher);
-    expect(await client.readLoginSeed('uts_app_b')).toEqual({
-      status: 'present',
-      value: 'seed-value',
-    });
-    expect(await client.readLoginSeed('uts_pat_a')).toEqual({ status: 'missing' });
-    const read = manager.calls[1];
-    expect(read?.method).toBe('GET');
-    expect(read?.url.searchParams.get('secretPath')).toBe('/db-switch/uts');
-    expect(read?.url.searchParams.get('viewSecretValue')).toBe('true');
-    expect(read?.authorization).toBe('Bearer access-1');
-    await expect(client.readLoginSeed('uts_app_b_20261126_030512')).rejects.toThrow();
   });
 
   it('reports 429 and 5xx as unreachable, with the Retry-After of a 429', async () => {
@@ -165,6 +152,33 @@ describe('ManagerClient', () => {
       status: 'refused',
       detail: 'login key object refused its name',
     });
+  });
+
+  it('refuses a redirect instead of re-sending the access token to its target', async () => {
+    const moved = standIn(
+      () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: 'https://elsewhere.test/secrets' },
+        })
+    );
+    expect(
+      await new ManagerClient(CONFIG, signed, moved.fetcher).createIdentityStoreSecret(NAME, VALUE)
+    ).toEqual({ status: 'refused', detail: 'manager create failed with status 307' });
+
+    const movedLogin = standIn(
+      () => Response.json({ secret: { id: 'secret-1' } }),
+      () => new Response(null, { status: 302 })
+    );
+    expect(
+      await new ManagerClient(CONFIG, signed, movedLogin.fetcher).describeIdentityStoreSecret(NAME)
+    ).toEqual({ status: 'refused', detail: 'manager login failed with status 302' });
+
+    expect(moved.calls).toHaveLength(2);
+    expect(moved.calls.every(call => call.redirect === 'manual')).toBe(true);
+    expect(moved.calls[1]?.authorization).toBe('Bearer access-1');
+    expect(moved.calls.every(call => call.url.origin === 'https://manager.test')).toBe(true);
+    expect(movedLogin.calls.every(call => call.redirect === 'manual')).toBe(true);
   });
 
   it('refuses a malformed create answer', async () => {

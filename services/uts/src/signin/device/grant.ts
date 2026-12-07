@@ -40,7 +40,7 @@ const PENDING_ERRORS = {
  * token while the device code's 10 minutes last.
  */
 export function deviceCodeGrant(
-  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
+  tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion'>,
   signIn: SignInAccess
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
@@ -75,6 +75,7 @@ export function deviceCodeGrant(
         ...selection,
       })
     );
+    if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
     switch (result.outcome) {
       case 'issued':
         // `uts.exchange_device_code` binds no organization, so the subject holds no role to check.

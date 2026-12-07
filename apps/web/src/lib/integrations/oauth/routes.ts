@@ -11,7 +11,7 @@ import {
   startStatefulOAuthConnect,
   type HandleStatefulOAuthConnectOptions,
 } from '@/lib/integrations/oauth/common';
-import type { User } from '@kilocode/db/schema';
+import type { ActiveAppShellSession } from '@/lib/app-shell/session';
 import type { StandardOAuthPlatform } from '@/lib/integrations/oauth/paths';
 
 type StatefulOAuthConnectRouteConfig = Omit<
@@ -118,12 +118,12 @@ export async function handlePlatformOAuthConnect(
 export async function handlePlatformOAuthConnectForAppShell(
   request: NextRequest,
   platform: string,
-  user: User
+  { user, session }: ActiveAppShellSession
 ): Promise<Response> {
   if (platform === PLATFORM.GITLAB) {
     return (
       await import('@/lib/integrations/oauth/platforms/gitlab-connect')
-    ).startGitLabOAuthConnect(request, { user, appShell: true });
+    ).startGitLabOAuthConnect(request, { user, shellSession: session });
   }
 
   if (!isStatefulOAuthConnectPlatform(platform)) {
@@ -142,7 +142,7 @@ export async function handlePlatformOAuthConnectForAppShell(
     platform,
     buildOAuthUrl,
     user,
-    appShell: true,
+    shellSession: session,
   });
 }
 
@@ -150,12 +150,12 @@ export async function handlePlatformOAuthConnectForAppShell(
 export async function handlePlatformOAuthConnectPostForAppShell(
   request: NextRequest,
   platform: string,
-  user: User
+  { user, session }: ActiveAppShellSession
 ): Promise<Response> {
   if (platform === PLATFORM.GITLAB) {
     return (
       await import('@/lib/integrations/oauth/platforms/gitlab-connect')
-    ).startGitLabOAuthConnectPost(request, { user, appShell: true });
+    ).startGitLabOAuthConnectPost(request, { user, shellSession: session });
   }
   return unsupportedOAuthRoute(platform, 'connect');
 }

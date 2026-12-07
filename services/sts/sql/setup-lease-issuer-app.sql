@@ -1,0 +1,989 @@
+-- Idempotent, PostgreSQL 15 and 17 safe setup for the STS DB migration lease issuer on the main
+-- application database (`target: app`).
+--
+-- This script touches ZERO existing app schemas, tables, views, sequences, functions, or
+-- ownership. It binds leases to the existing NOLOGIN app owner role (e.g. `kilocode_app`), which
+-- owns `drizzle.__drizzle_migrations` and all app objects and is the effective role of
+-- `kilocode_web` and `kilocode_worker`.
+--
+-- First verify the existing owner with a read-only query:
+--   SELECT c.relowner::regrole AS owner
+--   FROM pg_catalog.pg_class c
+--   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+--   WHERE n.nspname = 'drizzle' AND c.relname = '__drizzle_migrations';
+--
+-- Run as `postgres` against the primary database using PG* environment variables and a 0600
+-- PGPASSFILE (never pass passwords on command-line argv):
+--
+--   PGHOST=<host> PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
+--   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
+--   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
+--     psql -v ON_ERROR_STOP=1 -v migration_role=kilocode_app \
+--       -f services/sts/sql/setup-lease-issuer-app.sql
+--
+-- Privilege isolation: `kilo_lease_issuer` has NOCREATEROLE and NO membership in `migration_role`,
+-- so it cannot SELECT/WRITE app tables or SET ROLE into `migration_role` at rest or in-session.
+-- `provision_lease_role` (SECURITY DEFINER, owned by `postgres`) creates the ephemeral role as
+-- NOLOGIN with NO `migration_role` membership (`finalized = false`) and grants only that empty
+-- role to `kilo_lease_issuer`. `create_lease` (SECURITY INVOKER) runs `SET LOCAL ROLE`, `ALTER
+-- ROLE ... SET role` / `search_path`, and `RESET ROLE` outside a SECURITY DEFINER frame. Finally
+-- `finalize_lease_role` (SECURITY DEFINER, guarded by `NOT finalized` and `rolvaliduntil > now()`)
+-- revokes the lease role from `kilo_lease_issuer` FIRST, then grants `migration_role` to the lease
+-- role, then enables `LOGIN`. At no point does `kilo_lease_issuer` have any path to
+-- `migration_role`.
+--
+-- Operator leases (`app-readonly` / `app-dml`) never use a shared operator role. One atomic
+-- `create_operator_lease` (SECURITY DEFINER) creates the concrete `kilo_ro_*` / `kilo_op_*` login,
+-- configures it, records it as finalized, grants its own schema, table, and sequence privileges
+-- directly, and enables `LOGIN`, so every operator login holds ZERO role memberships, is NEVER
+-- granted to `kilo_lease_issuer`, `CURRENT_USER` is the login itself, and `drop_lease` can destroy
+-- its temporary objects and large objects with `DROP OWNED BY`.
+--
+-- Setup fails closed unless PUBLIC holds no privilege on any table, partitioned table, view,
+-- matview, or sequence, or on any column in `public`, no CREATE on `public`, no USAGE/CREATE on
+-- `drizzle` or `kilo_mig_lease`, no EXECUTE on a SECURITY DEFINER function in `public`, and no
+-- CONNECT on any other connectable database.
+--
+-- Re-running rotates `kilo_lease_issuer`'s password and refreshes all `kilo_mig_lease` helpers.
+-- Never run with `psql -a` or `-e` (which echo statements).
+
+\set ON_ERROR_STOP 1
+
+\if :{?migration_role}
+\else
+  \echo 'Pass -v migration_role=<existing NOLOGIN owner role> (e.g. -v migration_role=kilocode_app)'
+  DO $$ BEGIN RAISE EXCEPTION 'migration_role variable is required'; END $$;
+\endif
+
+\if :{?issuer_password}
+\else
+  \getenv issuer_password KILO_LEASE_ISSUER_PASSWORD
+\endif
+
+\if :{?issuer_password}
+\else
+  \echo 'Set KILO_LEASE_ISSUER_PASSWORD in the environment'
+  DO $$ BEGIN RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD is not set'; END $$;
+\endif
+
+-- Suppress statement logging for this session before passing the password to set_config.
+DO $$
+BEGIN
+  PERFORM pg_catalog.set_config('log_statement', 'none', false);
+  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL THEN
+    PERFORM pg_catalog.set_config('pgaudit.log', 'none', false);
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  NULL;
+END
+$$;
+
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+
+SELECT FROM pg_catalog.set_config('kilo_mig_lease.migration_role', :'migration_role', true);
+SELECT FROM pg_catalog.set_config('kilo_mig_lease.issuer_password', :'issuer_password', true);
+
+-- 1. Validate caller, password strength, and the existing migration role (fail closed).
+DO $$
+DECLARE
+  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
+  pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  mig_oid oid;
+  mig_attrs record;
+  ledger_owner oid;
+  pg_has_createrole boolean;
+  pg_has_admin boolean;
+  granted_inherit boolean := false;
+  granted_standalone boolean := false;
+  had_self_grant boolean;
+BEGIN
+  IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
+    RAISE EXCEPTION 'setup-lease-issuer-app.sql must be run as postgres, not %', session_user;
+  END IF;
+  IF length(pw) < 32 THEN
+    RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD must be at least 32 characters';
+  END IF;
+  IF mig_role IS NULL OR length(trim(mig_role)) = 0 THEN
+    RAISE EXCEPTION 'migration_role must be non-empty';
+  END IF;
+
+  SELECT rolcreaterole INTO pg_has_createrole
+  FROM pg_catalog.pg_roles WHERE rolname = 'postgres';
+  IF NOT COALESCE(pg_has_createrole, false) THEN
+    RAISE EXCEPTION 'postgres must have CREATEROLE to own kilo_mig_lease SECURITY DEFINER helpers';
+  END IF;
+
+  mig_oid := to_regrole(mig_role)::oid;
+  IF mig_oid IS NULL THEN
+    RAISE EXCEPTION 'migration_role % does not exist', mig_role;
+  END IF;
+
+  SELECT rolcanlogin, rolsuper, rolbypassrls, rolreplication, rolcreaterole, rolcreatedb
+  INTO STRICT mig_attrs
+  FROM pg_catalog.pg_roles
+  WHERE oid = mig_oid;
+  IF mig_attrs.rolcanlogin
+    OR mig_attrs.rolsuper
+    OR mig_attrs.rolbypassrls
+    OR mig_attrs.rolreplication
+    OR mig_attrs.rolcreaterole
+    OR mig_attrs.rolcreatedb THEN
+    RAISE EXCEPTION 'migration_role % must be NOLOGIN, NOSUPERUSER, NOBYPASSRLS, NOREPLICATION, NOCREATEROLE, NOCREATEDB',
+      mig_role;
+  END IF;
+
+  SELECT c.relowner INTO ledger_owner
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'drizzle'
+    AND c.relname = '__drizzle_migrations'
+    AND c.relkind IN ('r', 'p');
+  IF ledger_owner IS NULL THEN
+    RAISE EXCEPTION 'drizzle.__drizzle_migrations does not exist';
+  END IF;
+  IF ledger_owner <> mig_oid THEN
+    RAISE EXCEPTION 'migration_role % does not own drizzle.__drizzle_migrations (owner is %)',
+      mig_role, ledger_owner::regrole;
+  END IF;
+
+  IF pg_ver < 160000 THEN
+    IF NOT pg_catalog.pg_has_role('postgres', mig_oid, 'USAGE') THEN
+      RAISE EXCEPTION 'on PostgreSQL 15, postgres must hold USAGE on migration_role % for REASSIGN OWNED',
+        mig_role;
+    END IF;
+  ELSE
+    IF NOT pg_catalog.pg_has_role('postgres', mig_oid, 'MEMBER') THEN
+      RAISE EXCEPTION 'postgres must be a member of migration_role % for REASSIGN OWNED', mig_role;
+    END IF;
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members
+      WHERE roleid = mig_oid AND member = 'postgres'::regrole AND admin_option
+    ) INTO pg_has_admin;
+    IF NOT pg_has_admin THEN
+      RAISE EXCEPTION 'on PostgreSQL 16+, postgres must hold ADMIN option on % so SECURITY DEFINER finalize_lease_role can grant it',
+        mig_role;
+    END IF;
+  END IF;
+
+  -- Future functions created by `migration_role` are not executable by PUBLIC. Touches zero
+  -- existing objects or privileges.
+  -- A self-granted row (`grantor = postgres`) must be fully removed, not just stripped of
+  -- INHERIT: `GRANT ... WITH INHERIT TRUE` creates such a row with `set_option = true` by default.
+  IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', mig_oid, 'USAGE') THEN
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members
+      WHERE roleid = mig_oid
+        AND member = 'postgres'::regrole
+        AND grantor = 'postgres'::regrole
+    ) INTO had_self_grant;
+    IF had_self_grant THEN
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
+      granted_inherit := true;
+    ELSE
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
+      granted_standalone := true;
+    END IF;
+  END IF;
+  EXECUTE format(
+    'ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
+    mig_role
+  );
+  IF granted_standalone THEN
+    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
+  ELSIF granted_inherit THEN
+    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
+  END IF;
+END
+$$;
+
+-- 2. Create or update the dedicated, unprivileged `kilo_lease_issuer` login.
+--    NOCREATEROLE and zero membership in `migration_role`: can only invoke the helpers in
+--    `kilo_mig_lease`. CONNECTION LIMIT 6 fits Hyperdrive's `origin_connection_limit: 5` plus 1
+--    spare slot.
+DO $$
+DECLARE
+  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
+  pw text := pg_catalog.current_setting('kilo_mig_lease.issuer_password');
+BEGIN
+  IF to_regrole('kilo_lease_issuer') IS NULL THEN
+    EXECUTE format(
+      'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+      pw
+    );
+  ELSE
+    EXECUTE format(
+      'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+      pw
+    );
+  END IF;
+  PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', '', true);
+
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'kilo_lease_issuer'
+      AND (rolsuper OR rolreplication OR rolbypassrls OR rolcreaterole OR rolcreatedb)
+  ) THEN
+    RAISE EXCEPTION 'kilo_lease_issuer has unexpected privilege attributes';
+  END IF;
+
+  -- Ensure `kilo_lease_issuer` holds no membership in `migration_role` (even if re-run after an
+  -- earlier setup).
+  IF pg_catalog.pg_has_role('kilo_lease_issuer', mig_role, 'MEMBER') THEN
+    EXECUTE format('REVOKE %I FROM kilo_lease_issuer', mig_role);
+  END IF;
+END
+$$;
+
+-- Keep issuer statements out of Postgres and pgaudit logs.
+DO $$
+BEGIN
+  ALTER ROLE kilo_lease_issuer SET log_statement = 'none';
+  ALTER ROLE kilo_lease_issuer SET log_min_duration_statement = -1;
+  ALTER ROLE kilo_lease_issuer SET log_min_error_statement = 'panic';
+  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL THEN
+    ALTER ROLE kilo_lease_issuer SET pgaudit.log = 'none';
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  NULL;
+END
+$$;
+
+-- 3. `kilo_mig_lease` schema, configuration, and tracked lease registry (owned by `postgres`).
+CREATE SCHEMA IF NOT EXISTS kilo_mig_lease AUTHORIZATION postgres;
+REVOKE ALL ON SCHEMA kilo_mig_lease FROM PUBLIC;
+GRANT USAGE ON SCHEMA kilo_mig_lease TO kilo_lease_issuer;
+
+-- Retired two-phase operator helper: a rerun on a database that ran an earlier setup must remove
+-- it (and the issuer's EXECUTE grant with it) so no caller can create an operator login that is
+-- also a member of `kilo_lease_issuer`.
+DROP FUNCTION IF EXISTS kilo_mig_lease.provision_operator_lease_role(text, text, timestamptz, text);
+
+CREATE TABLE IF NOT EXISTS kilo_mig_lease.config (
+  id smallint PRIMARY KEY CHECK (id = 1),
+  target text NOT NULL CHECK (target = 'app'),
+  migration_role regrole NOT NULL
+);
+
+DO $$
+DECLARE
+  mig_role text := pg_catalog.current_setting('kilo_mig_lease.migration_role');
+BEGIN
+  INSERT INTO kilo_mig_lease.config (id, target, migration_role)
+  VALUES (1, 'app', mig_role::regrole)
+  ON CONFLICT (id) DO UPDATE
+    SET target = EXCLUDED.target, migration_role = EXCLUDED.migration_role;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS kilo_mig_lease.lease_role (
+  role oid PRIMARY KEY,
+  target text NOT NULL,
+  migration_role regrole NOT NULL,
+  finalized boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'kilo_mig_lease'
+      AND c.relname = 'lease_role'
+      AND a.attname = 'finalized'
+      AND NOT a.attisdropped
+  ) THEN
+    ALTER TABLE kilo_mig_lease.lease_role
+      ADD COLUMN finalized boolean NOT NULL DEFAULT false;
+  END IF;
+END
+$$;
+
+REVOKE ALL ON TABLE kilo_mig_lease.config FROM PUBLIC;
+REVOKE ALL ON TABLE kilo_mig_lease.lease_role FROM PUBLIC;
+
+-- 3b. Relation and schema ACL hygiene. PUBLIC keeps no path to an object an operator login will
+-- reach: the reserved schemas are revoked and every SECURITY DEFINER function in `public` loses
+-- the default PUBLIC EXECUTE grant (a function may be created after the last setup run).
+DO $$
+DECLARE
+  fn record;
+BEGIN
+  EXECUTE 'REVOKE ALL ON SCHEMA drizzle FROM PUBLIC';
+  EXECUTE 'REVOKE ALL ON SCHEMA kilo_mig_lease FROM PUBLIC';
+
+  FOR fn IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.prosecdef
+  LOOP
+    EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', fn.sig);
+  END LOOP;
+END
+$$;
+
+-- 3c. Fail-closed verification: PUBLIC holds no privilege that could reach an operator login
+-- through a table, partitioned table, view, matview, column, the `public` schema, a reserved
+-- schema, or a SECURITY DEFINER function in `public`.
+DO $$
+DECLARE
+  rel record;
+  att record;
+  fn record;
+  schema_priv record;
+BEGIN
+  FOR rel IN
+    SELECT c.oid::regclass AS name, acl.privilege_type
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))
+    ) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND acl.grantee = 0
+  LOOP
+    RAISE EXCEPTION 'PUBLIC holds % on %', rel.privilege_type, rel.name;
+  END LOOP;
+
+  FOR att IN
+    SELECT c.oid::regclass AS name, a.attname, acl.privilege_type
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND acl.grantee = 0
+  LOOP
+    RAISE EXCEPTION 'PUBLIC holds column % on %.%', att.privilege_type, att.name, att.attname;
+  END LOOP;
+
+  -- A sequence grant reaches every login too: `GRANT USAGE ON SEQUENCE` lets an operator login
+  -- call nextval/currval and burn an application sequence. Production holds no such grant.
+  FOR rel IN
+    SELECT c.oid::regclass AS name, acl.privilege_type
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))
+    ) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'S'
+      AND acl.grantee = 0
+      AND acl.privilege_type IN ('USAGE', 'SELECT', 'UPDATE')
+  LOOP
+    RAISE EXCEPTION 'PUBLIC holds % on sequence %', rel.privilege_type, rel.name;
+  END LOOP;
+
+  -- USAGE on `public` is the stock grant every login already has; CREATE is not.
+  FOR schema_priv IN
+    SELECT n.nspname AS name, acl.privilege_type
+    FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+    ) acl
+    WHERE n.nspname IN ('public', 'drizzle', 'kilo_mig_lease')
+      AND acl.grantee = 0
+  LOOP
+    IF schema_priv.name = 'public' AND schema_priv.privilege_type = 'USAGE' THEN
+      CONTINUE;
+    END IF;
+    RAISE EXCEPTION 'PUBLIC holds % on schema %', schema_priv.privilege_type, schema_priv.name;
+  END LOOP;
+
+  FOR fn IN
+    SELECT p.oid::regprocedure AS name
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+    ) acl
+    WHERE n.nspname = 'public' AND p.prosecdef AND acl.grantee = 0
+  LOOP
+    RAISE EXCEPTION 'PUBLIC can execute SECURITY DEFINER function %', fn.name;
+  END LOOP;
+END
+$$;
+
+-- 3d. Fail-closed platform boundary: this database and the templates are the only connectable
+-- databases. `template1` is owned by `supabase_admin` on Supabase, so non-superuser `postgres`
+-- cannot alter its ACL; a second application database would let a hostile operator script leave
+-- objects that `DROP OWNED BY` in this database can never destroy.
+DO $$
+DECLARE
+  other record;
+BEGIN
+  FOR other IN
+    SELECT d.datname
+    FROM pg_catalog.pg_database d
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))
+    ) acl
+    WHERE NOT d.datistemplate
+      AND d.datallowconn
+      AND d.datname <> pg_catalog.current_database()
+      AND acl.grantee = 0
+      AND acl.privilege_type = 'CONNECT'
+  LOOP
+    RAISE EXCEPTION 'database % grants CONNECT to PUBLIC', other.datname;
+  END LOOP;
+END
+$$;
+
+-- 4. Internal validation and session termination helpers (not callable directly by issuer).
+CREATE OR REPLACE FUNCTION kilo_mig_lease.check_username(username text) RETURNS void
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF username IS NULL OR username !~ '^kilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}$' THEN
+    RAISE EXCEPTION 'invalid lease role name: %', coalesce(username, '<null>');
+  END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION kilo_mig_lease.end_sessions(username text) RETURNS integer
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  ended int := 0;
+  pid int;
+BEGIN
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.end_sessions';
+  END IF;
+  PERFORM kilo_mig_lease.check_username(username);
+  PERFORM pg_catalog.pg_stat_clear_snapshot();
+  FOR pid IN
+    WITH leases AS (
+      SELECT l.role
+      FROM kilo_mig_lease.lease_role l
+      LEFT JOIN pg_catalog.pg_roles r ON r.oid = l.role
+      WHERE r.oid IS NULL
+        OR (NOT r.rolsuper
+          AND (r.rolname = username OR NOT r.rolcanlogin OR r.rolvaliduntil < pg_catalog.now()))
+    )
+    SELECT a.pid
+    FROM pg_catalog.pg_stat_activity a
+    WHERE a.pid <> pg_catalog.pg_backend_pid()
+      AND a.usesysid IN (SELECT role FROM leases)
+  LOOP
+    IF pg_catalog.pg_terminate_backend(pid) THEN
+      ended := ended + 1;
+    END IF;
+  END LOOP;
+  DELETE FROM kilo_mig_lease.lease_role l
+  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = l.role)
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = l.role);
+  RETURN ended;
+END
+$$;
+
+-- 5. App migration lease lifecycle functions (operator leases use the atomic
+--    `create_operator_lease` below).
+--    Phase 1 (`provision_lease_role`, SECURITY DEFINER): creates an empty NOLOGIN role with NO
+--    `migration_role` membership, records `finalized = false`, and grants only that empty role to
+--    `kilo_lease_issuer`.
+--    Phase 2 (`create_lease`, SECURITY INVOKER): runs `SET LOCAL ROLE`, `ALTER ROLE ... SET role`
+--    (which PostgreSQL accepts under PGC_S_TEST before membership exists) and `SET search_path`,
+--    then `RESET ROLE`.
+--    Phase 3 (`finalize_lease_role`, SECURITY DEFINER, guarded by `NOT finalized`,
+--    `rolvaliduntil > now()`, and `target = 'app'`): revokes the lease role from
+--    `kilo_lease_issuer` FIRST, then grants `migration_role`, then enables `LOGIN` and sets
+--    `finalized = true`.
+CREATE OR REPLACE FUNCTION kilo_mig_lease.provision_lease_role(
+  username text,
+  password_verifier text,
+  valid_until timestamptz
+) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  cfg record;
+  mig_role text;
+  lease_oid oid;
+BEGIN
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.provision_lease_role';
+  END IF;
+  PERFORM kilo_mig_lease.check_username(username);
+  -- A migration lease alone may carry the DDL-capable migration role.
+  IF username !~ '^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$' THEN
+    RAISE EXCEPTION 'invalid migration lease role name: %', username;
+  END IF;
+  IF password_verifier IS NULL
+    OR password_verifier !~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
+    RAISE EXCEPTION 'password_verifier must be a SCRAM-SHA-256 verifier';
+  END IF;
+  IF valid_until IS NULL
+    OR valid_until <= pg_catalog.now()
+    OR valid_until > pg_catalog.now() + interval '35 minutes' THEN
+    RAISE EXCEPTION 'valid_until is outside allowed migration lease bounds';
+  END IF;
+  IF to_regrole(username) IS NOT NULL THEN
+    RAISE EXCEPTION 'migration lease role % already exists', username
+      USING ERRCODE = '42710';
+  END IF;
+
+  SELECT target, migration_role INTO STRICT cfg FROM kilo_mig_lease.config WHERE id = 1;
+  mig_role := cfg.migration_role::text;
+
+  -- Empty NOLOGIN role with zero `migration_role` membership until `finalize_lease_role`.
+  BEGIN
+    EXECUTE format(
+      'CREATE ROLE %I NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
+      username, password_verifier, valid_until
+    );
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'migration lease role % could not be created: %', username, SQLERRM
+      USING ERRCODE = SQLSTATE;
+  END;
+
+  IF pg_ver >= 160000 THEN
+    EXECUTE format('GRANT %I TO kilo_lease_issuer WITH SET TRUE, INHERIT FALSE', username);
+  ELSE
+    EXECUTE format('GRANT %I TO kilo_lease_issuer', username);
+  END IF;
+
+  SELECT oid INTO STRICT lease_oid FROM pg_catalog.pg_roles WHERE rolname = username;
+  INSERT INTO kilo_mig_lease.lease_role (role, target, migration_role, finalized)
+  VALUES (lease_oid, cfg.target, cfg.migration_role, false)
+  ON CONFLICT (role) DO UPDATE
+    SET target = EXCLUDED.target,
+        migration_role = EXCLUDED.migration_role,
+        finalized = false;
+
+  RETURN mig_role;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION kilo_mig_lease.finalize_lease_role(username text) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  tracked record;
+  mig_role text;
+BEGIN
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.finalize_lease_role';
+  END IF;
+  PERFORM kilo_mig_lease.check_username(username);
+
+  SELECT l.role, l.target, l.migration_role, l.finalized, r.rolcanlogin, r.rolsuper, r.rolvaliduntil
+  INTO tracked
+  FROM kilo_mig_lease.lease_role l
+  JOIN pg_catalog.pg_roles r ON r.oid = l.role
+  WHERE r.rolname = username
+  FOR UPDATE OF l;
+  IF tracked IS NULL THEN
+    RAISE EXCEPTION 'role % is not a tracked migration lease', username;
+  END IF;
+  -- Operator leases are created atomically by `create_operator_lease`; this two-phase path is
+  -- reserved for the app migration target.
+  IF tracked.target <> 'app' THEN
+    RAISE EXCEPTION 'role % is not an app migration lease', username;
+  END IF;
+  IF tracked.rolsuper THEN
+    RAISE EXCEPTION 'refusing to finalize superuser role %', username;
+  END IF;
+  IF tracked.finalized OR tracked.rolcanlogin THEN
+    RAISE EXCEPTION 'migration lease role % is already finalized or blocked', username;
+  END IF;
+  IF tracked.rolvaliduntil IS NULL OR tracked.rolvaliduntil <= pg_catalog.now() THEN
+    RAISE EXCEPTION 'migration lease role % has expired or been blocked', username;
+  END IF;
+
+  mig_role := tracked.migration_role::text;
+
+  -- 1. Sever issuer membership BEFORE granting `migration_role` or enabling `LOGIN`.
+  IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
+    EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+  END IF;
+
+  -- 2. The migration login is granted the owner role with SET only; its session role was set by
+  --    `create_lease`.
+  IF pg_ver >= 160000 THEN
+    EXECUTE format('GRANT %I TO %I WITH SET TRUE, INHERIT FALSE', mig_role, username);
+  ELSE
+    EXECUTE format('GRANT %I TO %I', mig_role, username);
+  END IF;
+  EXECUTE format('ALTER ROLE %I LOGIN', username);
+
+  UPDATE kilo_mig_lease.lease_role SET finalized = true WHERE role = tracked.role;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION kilo_mig_lease.create_lease(
+  username text,
+  password_verifier text,
+  valid_until timestamptz
+) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  mig_role text;
+BEGIN
+  mig_role := kilo_mig_lease.provision_lease_role(username, password_verifier, valid_until);
+  EXECUTE format('SET LOCAL ROLE %I', username);
+  EXECUTE format('ALTER ROLE %I SET role = %L', username, mig_role);
+  EXECUTE format('ALTER ROLE %I SET search_path = public', username);
+  RESET ROLE;
+  PERFORM kilo_mig_lease.finalize_lease_role(username);
+END
+$$;
+
+-- Operator-script leases never take a shared role and never become a member of
+-- `kilo_lease_issuer`. One atomic SECURITY DEFINER call creates the concrete `kilo_ro_*` /
+-- `kilo_op_*` login (NOLOGIN), sets its search path, statement timeout and read-only mode, records
+-- it as finalized, grants its own schema, table, and sequence privileges directly from the table
+-- owner, and only then enables `LOGIN`. A failure at any step rolls the whole statement back: no
+-- half-configured login, no tracked row. Every operator login therefore holds ZERO role
+-- memberships.
+CREATE OR REPLACE FUNCTION kilo_mig_lease.create_operator_lease(
+  username text,
+  password_verifier text,
+  valid_until timestamptz,
+  access_mode text,
+  statement_timeout_ms integer
+) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  cfg record;
+  mig_role text;
+  expected_prefix text;
+  lease_oid oid;
+  rel record;
+  granted_inherit boolean := false;
+  granted_standalone boolean := false;
+  had_self_grant boolean;
+BEGIN
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.create_operator_lease';
+  END IF;
+  PERFORM kilo_mig_lease.check_username(username);
+  IF access_mode NOT IN ('readonly', 'dml') THEN
+    RAISE EXCEPTION 'access_mode must be readonly or dml, not %', coalesce(access_mode, '<null>');
+  END IF;
+  expected_prefix := CASE access_mode WHEN 'readonly' THEN 'kilo_ro_' ELSE 'kilo_op_' END;
+  IF left(username, length(expected_prefix)) <> expected_prefix THEN
+    RAISE EXCEPTION 'role % does not match operator access_mode %', username, access_mode;
+  END IF;
+  IF password_verifier IS NULL
+    OR password_verifier !~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
+    RAISE EXCEPTION 'password_verifier must be a SCRAM-SHA-256 verifier';
+  END IF;
+  IF valid_until IS NULL
+    OR valid_until <= pg_catalog.now()
+    OR valid_until > pg_catalog.now() + interval '35 minutes' THEN
+    RAISE EXCEPTION 'valid_until is outside allowed operator lease bounds';
+  END IF;
+  IF statement_timeout_ms IS NULL
+    OR statement_timeout_ms < 5000
+    OR statement_timeout_ms > 1800000 THEN
+    RAISE EXCEPTION 'statement_timeout_ms must be between 5000 and 1800000';
+  END IF;
+  IF to_regrole(username) IS NOT NULL THEN
+    RAISE EXCEPTION 'operator lease role % already exists', username
+      USING ERRCODE = '42710';
+  END IF;
+
+  SELECT target, migration_role INTO STRICT cfg FROM kilo_mig_lease.config WHERE id = 1;
+  mig_role := cfg.migration_role::text;
+
+  -- The login stays NOLOGIN until the last statement, so an error anywhere below leaves nothing
+  -- that can connect. It is NEVER granted to `kilo_lease_issuer`.
+  EXECUTE format(
+    'CREATE ROLE %I NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 4 PASSWORD %L VALID UNTIL %L',
+    username, password_verifier, valid_until
+  );
+  EXECUTE format('ALTER ROLE %I SET search_path = public', username);
+  EXECUTE format('ALTER ROLE %I SET statement_timeout = %L',
+    username, statement_timeout_ms::text || 'ms');
+  IF access_mode = 'readonly' THEN
+    EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', username);
+  END IF;
+
+  SELECT oid INTO STRICT lease_oid FROM pg_catalog.pg_roles WHERE rolname = username;
+  INSERT INTO kilo_mig_lease.lease_role (role, target, migration_role, finalized)
+  VALUES (lease_oid, 'app-' || access_mode, cfg.migration_role, true);
+
+  -- The grantor is `postgres`, which owns the privileges through `migration_role`. On PostgreSQL
+  -- 16+ the membership may carry INHERIT FALSE (the state setup leaves); inherit the owner role
+  -- for this statement only, then restore the option exactly as setup had it. A temporary
+  -- self-granted row is removed whole: creating it would otherwise leave `set_option = true`.
+  IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', mig_role, 'USAGE') THEN
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members
+      WHERE roleid = mig_role::regrole
+        AND member = 'postgres'::regrole
+        AND grantor = 'postgres'::regrole
+    ) INTO had_self_grant;
+    IF had_self_grant THEN
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
+      granted_inherit := true;
+    ELSE
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
+      granted_standalone := true;
+    END IF;
+  END IF;
+
+  EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', username);
+  FOR rel IN
+    SELECT c.oid::regclass AS name
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p')
+      AND c.relname <> ALL (ARRAY[
+        'web_browser_authorities',
+        'web_browser_continuations',
+        'uts_guided_subject_reservations'
+      ])
+    ORDER BY c.oid
+  LOOP
+    IF access_mode = 'readonly' THEN
+      EXECUTE format('GRANT SELECT ON TABLE %s TO %I', rel.name, username);
+    ELSE
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO %I',
+        rel.name, username);
+    END IF;
+  END LOOP;
+
+  IF access_mode = 'dml' THEN
+    FOR rel IN
+      SELECT c.oid::regclass AS name
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'S'
+      ORDER BY c.oid
+    LOOP
+      EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO %I', rel.name, username);
+    END LOOP;
+  END IF;
+
+  IF granted_standalone THEN
+    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
+  ELSIF granted_inherit THEN
+    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
+  END IF;
+
+  EXECUTE format('ALTER ROLE %I LOGIN', username);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION kilo_mig_lease.block_lease(username text) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  tracked record;
+BEGIN
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.block_lease';
+  END IF;
+  PERFORM kilo_mig_lease.check_username(username);
+  SELECT l.role, r.rolsuper
+  INTO tracked
+  FROM kilo_mig_lease.lease_role l
+  JOIN pg_catalog.pg_roles r ON r.oid = l.role
+  WHERE r.rolname = username
+  FOR UPDATE OF l;
+  IF tracked IS NULL THEN
+    RETURN;
+  END IF;
+  IF tracked.rolsuper THEN
+    RAISE EXCEPTION 'refusing to block superuser role %', username;
+  END IF;
+  UPDATE kilo_mig_lease.lease_role SET finalized = true WHERE role = tracked.role;
+  IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
+    EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+  END IF;
+  EXECUTE format('ALTER ROLE %I NOLOGIN VALID UNTIL ''-infinity''', username);
+  PERFORM kilo_mig_lease.end_sessions(username);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  tracked record;
+  granted_role text;
+  reassign_role text;
+  granted_inherit boolean := false;
+  granted_set boolean := false;
+  granted_standalone boolean := false;
+  had_self_grant boolean;
+  need_inherit boolean;
+  need_set boolean;
+BEGIN
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.drop_lease';
+  END IF;
+  PERFORM kilo_mig_lease.check_username(username);
+  IF to_regrole(username) IS NULL THEN
+    PERFORM kilo_mig_lease.end_sessions(username);
+    RETURN 'gone';
+  END IF;
+
+  SELECT l.role, l.target, l.migration_role, r.rolcanlogin, r.rolsuper
+  INTO tracked
+  FROM kilo_mig_lease.lease_role l
+  JOIN pg_catalog.pg_roles r ON r.oid = l.role
+  WHERE r.rolname = username;
+  IF tracked IS NULL THEN
+    RAISE EXCEPTION 'role % is not a tracked migration lease', username;
+  END IF;
+  IF tracked.rolsuper THEN
+    RAISE EXCEPTION 'refusing to drop superuser role %', username;
+  END IF;
+  IF tracked.rolcanlogin THEN
+    RAISE EXCEPTION 'lease role % still has LOGIN: commit block_lease first', username;
+  END IF;
+
+  -- An operator login owns any temporary table or large object it created, and `DROP OWNED BY`
+  -- destroys those along with every direct grant; only a migration lease reassigns its objects to
+  -- the configured database owner.
+  PERFORM kilo_mig_lease.end_sessions(username);
+
+  BEGIN
+    IF tracked.target IN ('app-readonly', 'app-dml') THEN
+      IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
+        EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+      END IF;
+      IF pg_ver >= 160000 THEN
+        EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
+      ELSE
+        EXECUTE format('GRANT %I TO postgres', username);
+      END IF;
+      -- The login's ACL entries were granted by the owner role, so revoking them needs that
+      -- role's privileges active. Setup may leave the membership INHERIT FALSE; inherit the
+      -- owner role for this statement only. A temporary self-granted row is removed whole
+      -- because creating it would otherwise leave `set_option = true` behind.
+      IF pg_ver >= 160000
+        AND NOT pg_catalog.pg_has_role('postgres', tracked.migration_role, 'USAGE') THEN
+        SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_auth_members
+          WHERE roleid = tracked.migration_role
+            AND member = 'postgres'::regrole
+            AND grantor = 'postgres'::regrole
+        ) INTO had_self_grant;
+        IF had_self_grant THEN
+          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
+          granted_inherit := true;
+        ELSE
+          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE',
+            tracked.migration_role::text);
+          granted_standalone := true;
+        END IF;
+      END IF;
+      EXECUTE format('DROP OWNED BY %I', username);
+      IF granted_standalone THEN
+        EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres',
+          tracked.migration_role::text);
+      ELSIF granted_inherit THEN
+        EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
+          tracked.migration_role::text);
+      END IF;
+      PERFORM kilo_mig_lease.end_sessions(username);
+      EXECUTE format('DROP ROLE %I', username);
+    ELSE
+      granted_role := tracked.migration_role::text;
+      EXECUTE format('REVOKE %I FROM %I', granted_role, username);
+      EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+      IF pg_ver >= 160000 THEN
+        EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
+      ELSE
+        EXECUTE format('GRANT %I TO postgres', username);
+      END IF;
+
+      SELECT migration_role::text INTO STRICT reassign_role
+      FROM kilo_mig_lease.config WHERE id = 1;
+      -- PG 16+ REASSIGN OWNED needs USAGE (inheritance) and SET on the target role. Grant only the
+      -- missing options; a temporary self-granted row is removed whole because creating it would
+      -- leave `set_option = true` behind after a plain option revoke.
+      IF pg_ver >= 160000 THEN
+        need_inherit := NOT pg_catalog.pg_has_role('postgres', reassign_role, 'USAGE');
+        need_set := NOT pg_catalog.pg_has_role('postgres', reassign_role, 'SET');
+        IF need_inherit OR need_set THEN
+          SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_auth_members
+            WHERE roleid = reassign_role::regrole
+              AND member = 'postgres'::regrole
+              AND grantor = 'postgres'::regrole
+          ) INTO had_self_grant;
+          IF had_self_grant THEN
+            IF need_inherit THEN
+              EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', reassign_role);
+              granted_inherit := true;
+            END IF;
+            IF need_set THEN
+              EXECUTE format('GRANT %I TO postgres WITH SET TRUE', reassign_role);
+              granted_set := true;
+            END IF;
+          ELSE
+            EXECUTE format('GRANT %I TO postgres WITH INHERIT %s, SET %s',
+              reassign_role,
+              CASE WHEN need_inherit THEN 'TRUE' ELSE 'FALSE' END,
+              CASE WHEN need_set THEN 'TRUE' ELSE 'FALSE' END);
+            granted_standalone := true;
+          END IF;
+        END IF;
+      END IF;
+      EXECUTE format('REASSIGN OWNED BY %I TO %I', username, reassign_role);
+      IF granted_standalone THEN
+        EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', reassign_role);
+      ELSE
+        IF granted_set THEN
+          EXECUTE format('REVOKE SET OPTION FOR %I FROM postgres GRANTED BY postgres',
+            reassign_role);
+        END IF;
+        IF granted_inherit THEN
+          EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
+            reassign_role);
+        END IF;
+      END IF;
+
+      EXECUTE format('DROP OWNED BY %I', username);
+      PERFORM kilo_mig_lease.end_sessions(username);
+      EXECUTE format('DROP ROLE %I', username);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'lease role % kept without login: %', username, SQLERRM;
+    RETURN 'kept';
+  END;
+
+  PERFORM kilo_mig_lease.end_sessions(username);
+  RETURN 'dropped';
+END
+$$;
+
+REVOKE ALL ON FUNCTION kilo_mig_lease.check_username(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.end_sessions(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.provision_lease_role(text, text, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.finalize_lease_role(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.create_lease(text, text, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.create_operator_lease(text, text, timestamptz, text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.block_lease(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kilo_mig_lease.drop_lease(text) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION kilo_mig_lease.provision_lease_role(text, text, timestamptz) TO kilo_lease_issuer;
+GRANT EXECUTE ON FUNCTION kilo_mig_lease.finalize_lease_role(text) TO kilo_lease_issuer;
+GRANT EXECUTE ON FUNCTION kilo_mig_lease.create_lease(text, text, timestamptz) TO kilo_lease_issuer;
+GRANT EXECUTE ON FUNCTION kilo_mig_lease.create_operator_lease(text, text, timestamptz, text, integer) TO kilo_lease_issuer;
+GRANT EXECUTE ON FUNCTION kilo_mig_lease.block_lease(text) TO kilo_lease_issuer;
+GRANT EXECUTE ON FUNCTION kilo_mig_lease.drop_lease(text) TO kilo_lease_issuer;
+
+COMMIT;
+
+SELECT rolname, rolinherit, rolcreaterole, rolcanlogin, rolconnlimit
+FROM pg_catalog.pg_roles
+WHERE rolname IN (
+  'kilo_lease_issuer',
+  (SELECT migration_role::text FROM kilo_mig_lease.config WHERE id = 1)
+)
+ORDER BY rolname;

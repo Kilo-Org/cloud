@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import { clientConfigurationFields } from './named-policy-ui';
+import { clientConfigurationFields, organizationLockField } from './named-policy-ui';
 
 const executionOsOptions = [
   { value: 'all', label: 'All OS' },
@@ -157,6 +157,18 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
     enabled: Boolean(selectedMember),
   });
   const inspection = diagnostics.data;
+  const clientConfiguration = inspection?.response.managed
+    ? inspection.response.policy.client_configuration
+    : undefined;
+  const clientConfigurationChecks = [
+    ...clientConfigurationFields.map(field => ({
+      ...field,
+      checked: clientConfiguration?.[field.key] === true,
+    })),
+    ...(inspection?.organizationLocksEnabled === true
+      ? [{ ...organizationLockField, checked: inspection.restrictsToOrganization }]
+      : []),
+  ];
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-5">
@@ -243,18 +255,16 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
             </PolicySection>
             <PolicySection title="Client configuration" icon={Monitor}>
               <p className="type-label text-muted-foreground">
-                Checked settings are enforced by Cloud.
+                This is the effective Cloud configuration for this member.
               </p>
               <div className="grid gap-3">
-                {clientConfigurationFields.map(field => (
+                {clientConfigurationChecks.map(field => (
                   <label
                     key={field.key}
                     className="flex items-start gap-3 rounded-md border bg-background px-3 py-2.5"
                   >
                     <Checkbox
-                      checked={
-                        inspection.response.policy.client_configuration?.[field.key] === true
-                      }
+                      checked={field.checked}
                       disabled
                       className="mt-0.5 shrink-0 disabled:opacity-100"
                     />

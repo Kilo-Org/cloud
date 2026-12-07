@@ -6,7 +6,6 @@ import Worker from '../src/index';
 import {
   ADMIN_ROUTES,
   O11Y_STS_AUDIENCE,
-  adminCredentialAcceptance,
   createAdminAuth,
   type AdminRoute,
 } from '../src/admin-middleware';
@@ -44,7 +43,7 @@ function stubFetch() {
 
 /**
  * An env bound to both secret sources; `reads` records every Secrets Store read and `bundleCalls`
- * every STS bundle call, so a test can prove which one the legacy check used.
+ * every STS bundle call, so a test can prove the routes never read the shared secret.
  * `sinkWrites` records every API-metrics write to Analytics Engine and the pipeline.
  */
 function makeEnv(vars: Record<string, string | undefined>) {
@@ -150,84 +149,10 @@ describe('the admin route contract', () => {
       alertingWrite: { scope: 'o11y:alerting.write', workloads: ['web'] },
     });
   });
-
-  it('reads an unset mode as legacy-only and refuses a value outside the closed set', () => {
-    expect(adminCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
-    expect(adminCredentialAcceptance('')).toEqual({ legacy: true, sts: false });
-    expect(adminCredentialAcceptance('sts')).toBeNull();
-    expect(adminCredentialAcceptance('LEGACY-ONLY')).toBeNull();
-  });
 });
 
-describe.each([undefined, 'legacy-only'])('mode %s (the default)', mode => {
-  it('accepts the shared secret from the bundle and makes no key-set fetch', async () => {
-    const fetches = stubFetch();
-    const { env, reads, bundleCalls } = makeEnv({ ADMIN_CREDENTIAL_ACCEPT: mode });
-    const response = await call(app(), 'apiMetricsWrite', env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    expect(response.status).toBe(204);
-    expect(reads).toEqual([]);
-    expect(bundleCalls()).toBe(1);
-    expect(fetches).toEqual([]);
-  });
-
-  it('ignores an STS bearer: the legacy check decides, with no key-set fetch', async () => {
-    const fetches = stubFetch();
-    const { env, reads, bundleCalls } = makeEnv({
-      ADMIN_CREDENTIAL_ACCEPT: mode,
-      STS_ENVIRONMENT: 'production',
-    });
-    const response = await call(app(), 'alertingRead', env, {
-      Authorization: `Bearer ${await token()}`,
-    });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ success: false, error: 'Unauthorized' });
-    expect(reads).toEqual([]);
-    expect(bundleCalls()).toBe(1);
-    expect(fetches).toEqual([]);
-  });
-
-  it('refuses a wrong shared secret as before', async () => {
-    stubFetch();
-    const { env } = makeEnv({ ADMIN_CREDENTIAL_ACCEPT: mode });
-    const response = await call(app(), 'alertingWrite', env, { 'X-O11Y-ADMIN-TOKEN': 'wrong' });
-    expect(response.status).toBe(401);
-  });
-});
-
-describe('a mode outside the set, and disabled', () => {
-  it('answers 500 for an unknown mode without reading the secret', async () => {
-    const fetches = stubFetch();
-    const { env, reads, bundleCalls } = makeEnv({ ADMIN_CREDENTIAL_ACCEPT: 'legacy-or-sts' });
-    const response = await call(app(), 'alertingRead', env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: 'server_misconfigured' });
-    expect(reads).toEqual([]);
-    expect(bundleCalls()).toBe(0);
-    expect(fetches).toEqual([]);
-  });
-
-  it('refuses both credentials when disabled', async () => {
-    const fetches = stubFetch();
-    const { env, reads } = makeEnv({
-      ADMIN_CREDENTIAL_ACCEPT: 'disabled',
-      STS_ENVIRONMENT: 'production',
-    });
-    const legacy = await call(app(), 'alertingRead', env, { 'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET });
-    const sts = await call(app(), 'alertingRead', env, {
-      Authorization: `Bearer ${await token()}`,
-    });
-    expect([legacy.status, sts.status]).toEqual([401, 401]);
-    expect(reads).toEqual([]);
-    expect(fetches).toEqual([]);
-  });
-});
-
-describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
-  const vars = { ADMIN_CREDENTIAL_ACCEPT: mode, STS_ENVIRONMENT: 'production' };
+describe('the admin routes', () => {
+  const vars = { STS_ENVIRONMENT: 'production' };
 
   it.each([
     ['apiMetricsWrite', 'ai-gateway'],
@@ -307,36 +232,36 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
       401,
       'invalid_token',
     ],
-  ])(
-    'refuses %s and never falls back to the shared secret',
-    async (_label, make, route, status, error) => {
-      stubFetch();
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const { env, reads, bundleCalls } = makeEnv(vars);
-      const bearer = await make();
-      const response = await call(app(), route, env, { Authorization: `Bearer ${bearer}` });
-      expect(response.status).toBe(status);
-      expect(await response.json()).toMatchObject({ error });
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(reads).toEqual([]);
-      expect(bundleCalls()).toBe(0);
-      const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-      expect(logged).toContain('o11y_admin_sts_refused');
-      expect(logged).not.toContain(bearer);
-    }
-  );
-
-  it('refuses a request that carries both credentials without reading the secret', async () => {
+  ])('refuses %s', async (_label, make, route, status, error) => {
     stubFetch();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env, reads, bundleCalls } = makeEnv(vars);
+    const bearer = await make();
+    const response = await call(app(), route, env, { Authorization: `Bearer ${bearer}` });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(reads).toEqual([]);
+    expect(bundleCalls()).toBe(0);
+    const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
+    expect(logged).toContain('internal_receiver_sts_refused');
+    expect(logged).not.toContain(bearer);
+  });
+
+  it('answers the shared secret with the bare STS challenge, never reading it', async () => {
+    const fetches = stubFetch();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env, reads } = makeEnv(vars);
-    const response = await call(app(), 'alertingRead', env, {
-      Authorization: `Bearer ${await token()}`,
+    const { env, reads, bundleCalls } = makeEnv(vars);
+    const response = await call(app(), 'alertingWrite', env, {
       'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
     });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      'Bearer resource_metadata="https://o11y.kiloapps.io/.well-known/oauth-protected-resource"'
+    );
     expect(reads).toEqual([]);
+    expect(bundleCalls()).toBe(0);
+    expect(fetches).toEqual([]);
   });
 
   it('answers 503 with Retry-After while the STS key set is unreachable', async () => {
@@ -358,51 +283,13 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     for (const environment of [undefined, 'prod', 'development']) {
-      const { env, reads } = makeEnv({
-        ADMIN_CREDENTIAL_ACCEPT: mode,
-        STS_ENVIRONMENT: environment,
-      });
+      const { env, reads } = makeEnv({ STS_ENVIRONMENT: environment });
       const response = await call(app(), 'alertingRead', env, {
         Authorization: `Bearer ${await token()}`,
       });
       expect(response.status).toBe(500);
       expect(reads).toEqual([]);
     }
-  });
-});
-
-describe('the shared secret header without a bearer', () => {
-  it('runs the legacy check in legacy-and-sts', async () => {
-    const fetches = stubFetch();
-    const { env, reads, bundleCalls } = makeEnv({
-      ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'production',
-    });
-    const response = await call(app(), 'alertingWrite', env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    expect(response.status).toBe(200);
-    expect(reads).toEqual([]);
-    expect(bundleCalls()).toBe(1);
-    expect(fetches).toEqual([]);
-  });
-
-  it('gets the bare STS challenge in sts-only, without reading the secret', async () => {
-    stubFetch();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env, reads, bundleCalls } = makeEnv({
-      ADMIN_CREDENTIAL_ACCEPT: 'sts-only',
-      STS_ENVIRONMENT: 'production',
-    });
-    const response = await call(app(), 'alertingWrite', env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe(
-      'Bearer resource_metadata="https://o11y.kiloapps.io/.well-known/oauth-protected-resource"'
-    );
-    expect(reads).toEqual([]);
-    expect(bundleCalls()).toBe(0);
   });
 });
 
@@ -420,39 +307,9 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
 
   it.each([
     ['unset', {}],
-    ['legacy-only', { ADMIN_CREDENTIAL_ACCEPT: 'legacy-only', STS_ENVIRONMENT: 'production' }],
-    ['disabled', { ADMIN_CREDENTIAL_ACCEPT: 'disabled', STS_ENVIRONMENT: 'production' }],
-    ['an unknown mode', { ADMIN_CREDENTIAL_ACCEPT: 'sts', STS_ENVIRONMENT: 'production' }],
-    ['an STS mode without STS_ENVIRONMENT', { ADMIN_CREDENTIAL_ACCEPT: 'sts-only' }],
-    [
-      'an STS mode in an unknown environment',
-      { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'development' },
-    ],
-    [
-      'the api-metrics override without STS_ENVIRONMENT',
-      { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only' },
-    ],
-    [
-      'the api-metrics override in an unknown environment',
-      { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'development' },
-    ],
-    [
-      'the api-metrics override disabled',
-      { API_METRICS_CREDENTIAL_ACCEPT: 'disabled', STS_ENVIRONMENT: 'production' },
-    ],
-    [
-      'an unknown api-metrics override',
-      { API_METRICS_CREDENTIAL_ACCEPT: 'sts', STS_ENVIRONMENT: 'production' },
-    ],
-    [
-      'an unknown mode under a valid api-metrics override',
-      {
-        ADMIN_CREDENTIAL_ACCEPT: 'sts',
-        API_METRICS_CREDENTIAL_ACCEPT: 'sts-only',
-        STS_ENVIRONMENT: 'production',
-      },
-    ],
-  ])('answers the ordinary 404 when %s', async (_label, vars) => {
+    ['an unknown environment', { STS_ENVIRONMENT: 'development' }],
+    ['a malformed environment', { STS_ENVIRONMENT: 'prod' }],
+  ])('answers the ordinary 404 when STS_ENVIRONMENT is %s', async (_label, vars) => {
     const fetches = stubFetch();
     const metadata = await get(METADATA_URL, vars);
     const unmatched = await get('https://o11y.kiloapps.io/no-such-route', vars);
@@ -463,14 +320,11 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     expect(fetches).toEqual([]);
   });
 
-  it.each([
-    ['legacy-and-sts', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
-    ['sts-only', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
-  ])(
-    'serves the document the %s challenge names in %s, from configuration only',
-    async (mode, environment, origin, issuer) => {
+  it.each([['production', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production]])(
+    'serves the document the challenge names in %s, from configuration only',
+    async (_label, environment, origin, issuer) => {
       const fetches = stubFetch();
-      const vars = { ADMIN_CREDENTIAL_ACCEPT: mode, STS_ENVIRONMENT: environment };
+      const vars = { STS_ENVIRONMENT: environment };
       const { response, reads, bundleCalls } = await get(METADATA_URL, vars);
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('public, max-age=300');
@@ -494,59 +348,37 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     }
   );
 
-  it.each([
-    [
-      'api-metrics sts-only, alerting unset',
-      { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only' },
-      ['o11y:api-metrics.write'],
-    ],
-    [
-      'api-metrics legacy-and-sts, alerting legacy-only',
-      { ADMIN_CREDENTIAL_ACCEPT: 'legacy-only', API_METRICS_CREDENTIAL_ACCEPT: 'legacy-and-sts' },
-      ['o11y:api-metrics.write'],
-    ],
-    [
-      'api-metrics rolled back to legacy-only, alerting sts-only',
-      { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', API_METRICS_CREDENTIAL_ACCEPT: 'legacy-only' },
-      ['o11y:alerting.read', 'o11y:alerting.write'],
-    ],
-    [
-      'an unknown api-metrics override, alerting sts-only',
-      { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', API_METRICS_CREDENTIAL_ACCEPT: 'sts' },
-      ['o11y:alerting.read', 'o11y:alerting.write'],
-    ],
-    [
-      'an empty api-metrics override, alerting sts-only',
-      { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', API_METRICS_CREDENTIAL_ACCEPT: '' },
-      ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'],
-    ],
-  ])('lists only the scopes of routes that admit STS: %s', async (_label, modes, scopes) => {
+  it('publishes only static metadata', async () => {
     const fetches = stubFetch();
     const { response, reads, bundleCalls } = await get(METADATA_URL, {
-      ...modes,
       STS_ENVIRONMENT: 'production',
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      resource: 'https://o11y.kiloapps.io',
-      authorization_servers: [STS_ISSUERS.production],
-      bearer_methods_supported: ['header'],
-      scopes_supported: scopes,
-    });
+    const text = await response.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(LEGACY_SECRET);
     expect(reads).toEqual([]);
     expect(bundleCalls()).toBe(0);
     expect(fetches).toEqual([]);
   });
 
-  it('names the local origin and issuer when the deployment names the local STS', async () => {
+  it.each([
+    [undefined, 'http://localhost:8829'],
+    ['http://localhost:13029', 'http://localhost:13029'],
+  ])('publishes the local STS issuer and loopback origin (%j)', async (configured, resource) => {
     const { response } = await get(METADATA_URL, {
-      ADMIN_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'staging',
       STS_ISSUER: 'http://localhost:8825',
+      STS_RESOURCE_ORIGIN: configured,
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      resource: 'http://localhost:8801',
+      resource,
       authorization_servers: ['http://localhost:8825'],
     });
   });
@@ -558,43 +390,98 @@ const METRICS_SCOPE = ADMIN_ROUTES.apiMetricsWrite.scope;
 function refusals(warn: { mock: { calls: unknown[][] } }): unknown[] {
   return warn.mock.calls
     .map(([line]) => String(line))
-    .filter(line => line.includes('"o11y_admin_sts_refused"'))
+    .filter(line => line.includes('"internal_receiver_sts_refused"'))
     .map(line => {
       const decoded: unknown = JSON.parse(line);
       return decoded;
     });
 }
 
-describe('API_METRICS_CREDENTIAL_ACCEPT, the api-metrics write alone', () => {
-  it.each([
-    [undefined, 'legacy-only', 204],
-    ['', undefined, 204],
-    ['', 'sts-only', 401],
-  ])(
-    'an override of %j follows ADMIN_CREDENTIAL_ACCEPT %j on the shared secret',
-    async (override, mode, status) => {
-      stubFetch();
-      const { env } = makeEnv({
-        ADMIN_CREDENTIAL_ACCEPT: mode,
-        API_METRICS_CREDENTIAL_ACCEPT: override,
-        STS_ENVIRONMENT: 'production',
-      });
+describe('the api-metrics write', () => {
+  it.each(['ai-gateway', 'web'])(
+    'accepts the api-metrics token from %s without reading the shared secret',
+    async workload => {
+      const fetches = stubFetch();
+      const { env, reads, bundleCalls } = makeEnv({ STS_ENVIRONMENT: 'production' });
       const response = await call(app(), 'apiMetricsWrite', env, {
-        'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
+        Authorization: `Bearer ${await token({}, workload, METRICS_SCOPE)}`,
       });
-      expect(response.status).toBe(status);
+      expect(response.status).toBe(204);
+      expect(reads).toEqual([]);
+      expect(bundleCalls()).toBe(0);
+      expect(fetches).toEqual([JWKS_URL]);
     }
   );
 
-  it.each(['sts', 'STS-ONLY', 'legacy-or-sts', ' sts-only'])(
-    'answers 500 on the api-metrics write for the unknown override %j and leaves alerting alone',
-    async override => {
-      const fetches = stubFetch();
-      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const { env, reads, bundleCalls } = makeEnv({
-        API_METRICS_CREDENTIAL_ACCEPT: override,
-        STS_ENVIRONMENT: 'production',
+  it.each([
+    ['an alerting.read token from web', 'web', ADMIN_ROUTES.alertingRead.scope, 'scope_mismatch'],
+    ['an alerting.write token from web', 'web', ADMIN_ROUTES.alertingWrite.scope, 'scope_mismatch'],
+    ['the metrics scope from usage-ingest', 'usage-ingest', METRICS_SCOPE, 'workload_not_allowed'],
+    ['the metrics scope from o11y itself', 'o11y', METRICS_SCOPE, 'workload_not_allowed'],
+  ])(
+    'refuses %s with 403 and never reads the shared secret',
+    async (_label, workload, scope, reason) => {
+      stubFetch();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { env, reads, bundleCalls } = makeEnv({ STS_ENVIRONMENT: 'production' });
+      const response = await call(app(), 'apiMetricsWrite', env, {
+        Authorization: `Bearer ${await token({}, workload, scope)}`,
       });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
+      expect(response.headers.get('www-authenticate')).toContain(`scope="${METRICS_SCOPE}"`);
+      expect(refusals(warn)).toEqual([
+        {
+          event: 'internal_receiver_sts_refused',
+          receiver: 'o11y',
+          route: 'api_metrics_write',
+          status: 403,
+          reason,
+        },
+      ]);
+      expect(reads).toEqual([]);
+      expect(bundleCalls()).toBe(0);
+    }
+  );
+
+  it('refuses a staging token: STS_ENVIRONMENT pins the issuer and env claim', async () => {
+    stubFetch();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env, reads } = makeEnv({ STS_ENVIRONMENT: 'production' });
+    const bearer = await token(
+      { env: 'staging', iss: STS_ISSUERS.staging },
+      'ai-gateway',
+      METRICS_SCOPE
+    );
+    const response = await call(app(), 'apiMetricsWrite', env, {
+      Authorization: `Bearer ${bearer}`,
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'invalid_token' });
+    expect(reads).toEqual([]);
+  });
+
+  it('keeps the alerting routes on STS and refuses the shared secret there', async () => {
+    const fetches = stubFetch();
+    const { env, reads, bundleCalls } = makeEnv({ STS_ENVIRONMENT: 'production' });
+    const hono = app();
+    const read = await call(hono, 'alertingRead', env, { 'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET });
+    const write = await call(hono, 'alertingWrite', env, { 'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET });
+    const bearer = await call(hono, 'alertingRead', env, {
+      Authorization: `Bearer ${await token()}`,
+    });
+    expect([read.status, write.status, bearer.status]).toEqual([401, 401, 200]);
+    expect(reads).toEqual([]);
+    expect(bundleCalls()).toBe(0);
+    expect(fetches).toEqual([JWKS_URL]);
+  });
+
+  it.each([undefined, 'development'])(
+    'answers 500 on the api-metrics write alone when STS_ENVIRONMENT is %j',
+    async environment => {
+      const fetches = stubFetch();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { env, reads } = makeEnv({ STS_ENVIRONMENT: environment });
       const hono = app();
       const legacy = await call(hono, 'apiMetricsWrite', env, {
         'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
@@ -603,238 +490,18 @@ describe('API_METRICS_CREDENTIAL_ACCEPT, the api-metrics write alone', () => {
         Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
       });
       expect([legacy.status, sts.status]).toEqual([500, 500]);
-      expect(await legacy.json()).toEqual({ error: 'server_misconfigured' });
-      const logged = error.mock.calls.map(([line]) => {
-        const decoded: unknown = JSON.parse(String(line));
-        return decoded;
-      });
-      expect(logged).toEqual([
-        { event: 'o11y_admin_auth_misconfigured', reason: 'api_metrics_accept_mode' },
-        { event: 'o11y_admin_auth_misconfigured', reason: 'api_metrics_accept_mode' },
-      ]);
       expect(reads).toEqual([]);
-      expect(bundleCalls()).toBe(0);
       expect(fetches).toEqual([]);
-
       const alerting = await call(hono, 'alertingRead', env, {
         'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
       });
-      expect(alerting.status).toBe(200);
-      expect(reads).toEqual([]);
-      expect(bundleCalls()).toBe(1);
+      expect(alerting.status).toBe(500);
     }
   );
-
-  it('answers 500 for an unknown ADMIN_CREDENTIAL_ACCEPT despite a valid override', async () => {
-    const fetches = stubFetch();
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { env, reads } = makeEnv({
-      ADMIN_CREDENTIAL_ACCEPT: 'sts',
-      API_METRICS_CREDENTIAL_ACCEPT: 'sts-only',
-      STS_ENVIRONMENT: 'production',
-    });
-    const response = await call(app(), 'apiMetricsWrite', env, {
-      Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
-    });
-    expect(response.status).toBe(500);
-    const logged = error.mock.calls.map(([line]) => {
-      const decoded: unknown = JSON.parse(String(line));
-      return decoded;
-    });
-    expect(logged).toEqual([{ event: 'o11y_admin_auth_misconfigured', reason: 'accept_mode' }]);
-    expect(reads).toEqual([]);
-    expect(fetches).toEqual([]);
-  });
-
-  describe('sts-only for the api-metrics write while alerting stays legacy-only', () => {
-    const vars = { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
-
-    it.each(['ai-gateway', 'web'])(
-      'accepts the api-metrics token from %s without reading the shared secret',
-      async workload => {
-        const fetches = stubFetch();
-        const { env, reads, bundleCalls } = makeEnv(vars);
-        const response = await call(app(), 'apiMetricsWrite', env, {
-          Authorization: `Bearer ${await token({}, workload, METRICS_SCOPE)}`,
-        });
-        expect(response.status).toBe(204);
-        expect(reads).toEqual([]);
-        expect(bundleCalls()).toBe(0);
-        expect(fetches).toEqual([JWKS_URL]);
-      }
-    );
-
-    it.each([
-      ['an alerting.read token from web', 'web', ADMIN_ROUTES.alertingRead.scope, 'scope_mismatch'],
-      [
-        'an alerting.write token from web',
-        'web',
-        ADMIN_ROUTES.alertingWrite.scope,
-        'scope_mismatch',
-      ],
-      [
-        'the metrics scope from usage-ingest',
-        'usage-ingest',
-        METRICS_SCOPE,
-        'workload_not_allowed',
-      ],
-      ['the metrics scope from o11y itself', 'o11y', METRICS_SCOPE, 'workload_not_allowed'],
-    ])(
-      'refuses %s with 403 and never reads the shared secret',
-      async (_label, workload, scope, reason) => {
-        stubFetch();
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const { env, reads, bundleCalls } = makeEnv(vars);
-        const response = await call(app(), 'apiMetricsWrite', env, {
-          Authorization: `Bearer ${await token({}, workload, scope)}`,
-        });
-        expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
-        expect(response.headers.get('www-authenticate')).toContain(`scope="${METRICS_SCOPE}"`);
-        expect(refusals(warn)).toEqual([
-          { event: 'o11y_admin_sts_refused', route: 'apiMetricsWrite', status: 403, reason },
-        ]);
-        expect(reads).toEqual([]);
-        expect(bundleCalls()).toBe(0);
-      }
-    );
-
-    it('refuses a staging token: STS_ENVIRONMENT pins the issuer and env claim', async () => {
-      stubFetch();
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const { env, reads } = makeEnv(vars);
-      const bearer = await token(
-        { env: 'staging', iss: STS_ISSUERS.staging },
-        'ai-gateway',
-        METRICS_SCOPE
-      );
-      const response = await call(app(), 'apiMetricsWrite', env, {
-        Authorization: `Bearer ${bearer}`,
-      });
-      expect(response.status).toBe(401);
-      expect(await response.json()).toMatchObject({ error: 'invalid_token' });
-      expect(reads).toEqual([]);
-    });
-
-    it('answers the shared secret alone with the bare challenge, never reading it', async () => {
-      const fetches = stubFetch();
-      const { env, reads, bundleCalls } = makeEnv(vars);
-      const response = await call(app(), 'apiMetricsWrite', env, {
-        'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-      });
-      expect(response.status).toBe(401);
-      expect(response.headers.get('www-authenticate')).toBe(
-        'Bearer resource_metadata="https://o11y.kiloapps.io/.well-known/oauth-protected-resource"'
-      );
-      expect(reads).toEqual([]);
-      expect(bundleCalls()).toBe(0);
-      expect(fetches).toEqual([]);
-    });
-
-    it('refuses both credentials together without reading the secret', async () => {
-      stubFetch();
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const { env, reads } = makeEnv(vars);
-      const response = await call(app(), 'apiMetricsWrite', env, {
-        Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
-        'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-      });
-      expect(response.status).toBe(400);
-      expect(reads).toEqual([]);
-    });
-
-    it('keeps the alerting routes on the shared secret, ignoring an STS bearer', async () => {
-      const fetches = stubFetch();
-      const { env, reads, bundleCalls } = makeEnv(vars);
-      const hono = app();
-      const read = await call(hono, 'alertingRead', env, { 'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET });
-      const write = await call(hono, 'alertingWrite', env, { 'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET });
-      const bearer = await call(hono, 'alertingRead', env, {
-        Authorization: `Bearer ${await token()}`,
-      });
-      expect([read.status, write.status, bearer.status]).toEqual([200, 200, 401]);
-      expect(await bearer.json()).toEqual({ success: false, error: 'Unauthorized' });
-      expect(reads).toEqual([]);
-      expect(bundleCalls()).toBe(1);
-      expect(fetches).toEqual([]);
-    });
-
-    it.each([undefined, 'development'])(
-      'answers 500 on the api-metrics write alone when STS_ENVIRONMENT is %j',
-      async environment => {
-        const fetches = stubFetch();
-        vi.spyOn(console, 'error').mockImplementation(() => {});
-        const { env, reads } = makeEnv({ ...vars, STS_ENVIRONMENT: environment });
-        const hono = app();
-        const legacy = await call(hono, 'apiMetricsWrite', env, {
-          'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-        });
-        const sts = await call(hono, 'apiMetricsWrite', env, {
-          Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
-        });
-        expect([legacy.status, sts.status]).toEqual([500, 500]);
-        expect(reads).toEqual([]);
-        expect(fetches).toEqual([]);
-        const alerting = await call(hono, 'alertingRead', env, {
-          'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-        });
-        expect(alerting.status).toBe(200);
-      }
-    );
-  });
-
-  it('legacy-and-sts admits both credentials on the api-metrics write alone', async () => {
-    const fetches = stubFetch();
-    const vars = { API_METRICS_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
-    const hono = app();
-    const legacyEnv = makeEnv(vars);
-    const legacy = await call(hono, 'apiMetricsWrite', legacyEnv.env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    const stsEnv = makeEnv(vars);
-    const sts = await call(hono, 'apiMetricsWrite', stsEnv.env, {
-      Authorization: `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`,
-    });
-    const alertingEnv = makeEnv(vars);
-    const alerting = await call(hono, 'alertingRead', alertingEnv.env, {
-      Authorization: `Bearer ${await token()}`,
-    });
-    expect([legacy.status, sts.status, alerting.status]).toEqual([204, 204, 401]);
-    expect(legacyEnv.reads).toEqual([]);
-    expect(legacyEnv.bundleCalls()).toBe(1);
-    expect(stsEnv.reads).toEqual([]);
-    expect(stsEnv.bundleCalls()).toBe(0);
-    expect(alertingEnv.reads).toEqual([]);
-    expect(alertingEnv.bundleCalls()).toBe(1);
-    expect(fetches).toEqual([JWKS_URL]);
-  });
-
-  it('legacy-only rolls the api-metrics write back while alerting stays sts-only', async () => {
-    stubFetch();
-    const vars = {
-      ADMIN_CREDENTIAL_ACCEPT: 'sts-only',
-      API_METRICS_CREDENTIAL_ACCEPT: 'legacy-only',
-      STS_ENVIRONMENT: 'production',
-    };
-    const hono = app();
-    const metricsEnv = makeEnv(vars);
-    const metrics = await call(hono, 'apiMetricsWrite', metricsEnv.env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    const alertingEnv = makeEnv(vars);
-    const alerting = await call(hono, 'alertingRead', alertingEnv.env, {
-      'X-O11Y-ADMIN-TOKEN': LEGACY_SECRET,
-    });
-    expect([metrics.status, alerting.status]).toEqual([204, 401]);
-    expect(metricsEnv.reads).toEqual([]);
-    expect(metricsEnv.bundleCalls()).toBe(1);
-    expect(alertingEnv.reads).toEqual([]);
-    expect(alertingEnv.bundleCalls()).toBe(0);
-  });
 });
 
-describe('POST /ingest/api-metrics on the Worker with the api-metrics write sts-only', () => {
-  const vars = { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
+describe('POST /ingest/api-metrics on the Worker', () => {
+  const vars = { STS_ENVIRONMENT: 'production' };
   const body = {
     kiloUserId: 'user_123',
     isAnonymous: false,
@@ -883,7 +550,13 @@ describe('POST /ingest/api-metrics on the Worker with the api-metrics write sts-
     const result = await ingest({ Authorization: `Bearer ${await token({}, workload, scope)}` });
     expect(result.response.status).toBe(403);
     expect(refusals(warn)).toEqual([
-      { event: 'o11y_admin_sts_refused', route: 'apiMetricsWrite', status: 403, reason },
+      {
+        event: 'internal_receiver_sts_refused',
+        receiver: 'o11y',
+        route: 'api_metrics_write',
+        status: 403,
+        reason,
+      },
     ]);
     expect(result.sinkWrites).toEqual([]);
     expect(result.reads).toEqual([]);

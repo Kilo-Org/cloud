@@ -5,6 +5,7 @@ import type { Root } from 'react-dom/client';
 
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => options);
+const mockFactoryQuery = jest.fn();
 const mockPush = jest.fn();
 const mockSignOut = jest.fn();
 const mockToastError = jest.fn();
@@ -16,6 +17,7 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({ userExports: { uiAccess: { queryOptions: mockQueryOptions } } }),
+  useRawTRPCClient: () => ({ factory: { uiAccess: { query: mockFactoryQuery } } }),
 }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
 jest.mock('next-auth/react', () => ({
@@ -50,19 +52,22 @@ jest.mock('@/components/ui/dropdown-menu', () => {
 });
 
 const user = {
+  id: 'oauth/sidebar-user',
   google_user_email: 'export-user@example.com',
   google_user_name: 'Export User',
   google_user_image_url: '',
 };
 
-describe('SidebarUserFooter export entry shared by personal and organization sidebars', () => {
+describe('SidebarUserFooter account menu shared by personal and organization sidebars', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  async function renderFooter(isLoading = false) {
+  async function renderFooter(isLoading = false, currentUser = user) {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
-    return renderToStaticMarkup(React.createElement(SidebarUserFooter, { user, isLoading }));
+    return renderToStaticMarkup(
+      React.createElement(SidebarUserFooter, { user: currentUser, isLoading })
+    );
   }
 
   it('shows the export entry only for a successful enabled result for this user', async () => {
@@ -121,6 +126,48 @@ describe('SidebarUserFooter export entry shared by personal and organization sid
       undefined,
       expect.objectContaining({ enabled: false })
     );
+  });
+
+  it('shows Factory only for visibility matching the current account and keeps the ID out of the request', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+
+    expect(await renderFooter()).toContain('>Factory</button>');
+    const options = mockUseQuery.mock.lastCall?.[0];
+    expect(options.queryKey).toEqual(['factory', 'uiAccess', user.id]);
+    const signal = new AbortController().signal;
+    await options.queryFn({ signal });
+    expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, {
+      signal,
+      context: { skipBatch: true },
+    });
+
+    const otherUser = { ...user, id: 'other-user', google_user_email: 'other@example.com' };
+    expect(await renderFooter(false, otherUser)).not.toContain('>Factory</button>');
+    expect(mockUseQuery.mock.lastCall?.[0].queryKey).toEqual(['factory', 'uiAccess', otherUser.id]);
+
+    expect(await renderFooter(true)).not.toContain('>Factory</button>');
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+  });
+
+  it.each([
+    { isSuccess: false },
+    { isSuccess: false, data: { enabled: true, email: user.google_user_email } },
+    { isSuccess: true, data: { enabled: false } },
+    {
+      isSuccess: true,
+      isPlaceholderData: true,
+      data: { enabled: true, email: user.google_user_email },
+    },
+  ])('hides Factory without affecting other account links for visibility %j', async visibility => {
+    mockUseQuery.mockReturnValue(visibility);
+
+    const html = await renderFooter();
+
+    expect(html).not.toContain('>Factory</button>');
+    expect(html).toContain('Connected Accounts');
   });
 });
 

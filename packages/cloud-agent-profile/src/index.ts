@@ -354,6 +354,11 @@ export {
   type EnvironmentSessionResolution,
   type EnvironmentTransaction,
 } from './environment-service';
+export {
+  networkSecretWrites,
+  type AwsNetworkSecretStore,
+  type NetworkSecretWrites,
+} from './network-secret-storage';
 
 // Repository environment setup runs
 export {

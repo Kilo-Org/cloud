@@ -6,7 +6,6 @@ import {
   type GetBotStatusResponse,
   type GetConversationStatusResponse,
 } from '@kilocode/kilo-chat';
-import { withDORetry } from '@kilocode/worker-utils';
 import { userOwnsSandbox } from '../services/sandbox-ownership';
 import { extractSandboxId } from '../services/event-push';
 import { handleRequestBotStatus } from '../services/bot-status-request';
@@ -22,11 +21,9 @@ async function handleGetBotStatus(c: HonoCtx): Promise<Response> {
   const owns = await userOwnsSandbox(c.env, userId, sandboxId);
   if (!owns) return c.json({ error: 'forbidden' }, 403);
 
-  const status = await withDORetry(
-    () => c.env.SANDBOX_STATUS_DO.get(c.env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-    stub => stub.getBotStatus(),
-    'SandboxStatusDO.getBotStatus'
-  );
+  const status = await c.env.SANDBOX_STATUS_DO.get(
+    c.env.SANDBOX_STATUS_DO.idFromName(sandboxId)
+  ).getBotStatus();
   return c.json({ status } satisfies GetBotStatusResponse);
 }
 
@@ -36,11 +33,9 @@ async function handleGetConversationStatus(c: HonoCtx): Promise<Response> {
   const conversationId = parsed.data;
   const userId = c.get('callerId');
 
-  const info = await withDORetry(
-    () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conversationId)),
-    stub => stub.getInfo(),
-    'ConversationDO.getInfo'
-  );
+  const info = await c.env.CONVERSATION_DO.get(
+    c.env.CONVERSATION_DO.idFromName(conversationId)
+  ).getInfo();
   if (!info) return c.json({ error: 'conversation_not_found' }, 404);
   const isMember = info.members.some(m => m.kind === 'user' && m.id === userId);
   if (!isMember) return c.json({ error: 'forbidden' }, 403);
@@ -48,11 +43,9 @@ async function handleGetConversationStatus(c: HonoCtx): Promise<Response> {
   const sandboxId = botMember ? extractSandboxId(botMember.id) : null;
   if (!sandboxId) return c.json({ error: 'conversation_not_found' }, 404);
 
-  const status = await withDORetry(
-    () => c.env.SANDBOX_STATUS_DO.get(c.env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-    stub => stub.getConversationStatus(conversationId),
-    'SandboxStatusDO.getConversationStatus'
-  );
+  const status = await c.env.SANDBOX_STATUS_DO.get(
+    c.env.SANDBOX_STATUS_DO.idFromName(sandboxId)
+  ).getConversationStatus(conversationId);
   return c.json({ status } satisfies GetConversationStatusResponse);
 }
 

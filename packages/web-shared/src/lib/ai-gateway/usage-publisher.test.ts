@@ -1,3 +1,4 @@
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
 }));
@@ -43,6 +44,7 @@ const payload: LlmUsageQueueMessage = {
     project_id: null,
   },
   metadata: {
+    ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
     message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
@@ -1530,7 +1532,9 @@ describe('publisher attempt diagnostics', () => {
       organizationId: 'b9e1f2a3-4b5c-4d6e-8f7a-1b2c3d4e5f6a',
       kiloUserId: 'oauth/synthetic',
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f',
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'blocked',
       creditsCost: 7,
       addedLatencyMs: 12,
@@ -1576,7 +1580,9 @@ describe('publisher attempt diagnostics', () => {
         organizationId: 'b9e1f2a3-4b5c-4d6e-8f7a-1b2c3d4e5f6a',
         kiloUserId: 'oauth/synthetic',
         sessionId: null,
-        apiKind: 'messages',
+        microdollarUsageId: 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f',
+        requestedModel: 'anthropic/claude-sonnet-4.5',
+        projectId: null,
         decision: 'allowed',
         creditsCost: 1,
         addedLatencyMs: null,
@@ -1599,7 +1605,9 @@ describe('publisher attempt diagnostics', () => {
       organizationId: 'b9e1f2a3-4b5c-4d6e-8f7a-1b2c3d4e5f6a',
       kiloUserId: 'oauth/synthetic',
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f',
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'allowed',
       creditsCost: 1,
       addedLatencyMs: null,

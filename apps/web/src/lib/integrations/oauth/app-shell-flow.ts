@@ -41,9 +41,11 @@ export async function createAppShellFlowToken(input: {
   session: AppShellSession;
   state: string;
 }): Promise<string> {
+  const { utsSessionId, ...binding } = input.session;
   return await createSignedToken({
     purpose: APP_SHELL_FLOW_PURPOSE,
-    ...input.session,
+    ...binding,
+    ...(utsSessionId === null ? {} : { utsSessionId }),
     stateHash: stateFingerprint(input.state),
   });
 }

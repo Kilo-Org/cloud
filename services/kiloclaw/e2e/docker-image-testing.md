@@ -22,16 +22,16 @@ Edit → Build locally → Test locally → Push to Fly → Test end-to-end → 
 
 ### Cloud backend setup
 
-Follow the [Cloud README](../../README.md) "Getting Started" section to set up:
+Follow the [Cloud README](../../../README.md) "Getting Started" section to set up:
 
-- Vercel env pull (step 1)
-- Postgres via Docker Compose (step 2)
-- Database migrations (step 3)
-- Dev server on localhost:3000 (step 4)
+- Root `.env.local` from `pnpm dev:setup-env`, which migrations read
+- Postgres via Docker Compose
+- Database migrations
+- Dev server on localhost:3000
 
 > **Important for KiloClaw:** The `.env.development.local` file must NOT override
-> `NEXTAUTH_SECRET` or `OPENROUTER_API_KEY` — these must come from the Vercel-pulled
-> `.env.local` so JWTs and API keys work correctly when Fly machines authenticate
+> `NEXTAUTH_SECRET` or `OPENROUTER_API_KEY` — these must come from
+> `apps/web/.env.local` so JWTs and API keys work correctly when Fly machines authenticate
 > back through ngrok.
 
 ### KiloClaw-specific setup
@@ -53,7 +53,7 @@ brew install ngrok
 ngrok config add-authtoken <your-token>
 ```
 
-See also: [Cloud README — Local development behind HTTPS tunnel](../../README.md#local-development-behind-https-tunnel)
+See also: [DEVELOPMENT.md](../../../DEVELOPMENT.md) for local development.
 
 **3. KiloClaw Worker**
 
@@ -456,7 +456,7 @@ docker rm -f $(docker ps -aq --filter "ancestor=kiloclaw:test")
 
 ### Prerequisites issues
 
-For Postgres or Cloud backend issues, see the [Cloud README](../../README.md).
+For Postgres or Cloud backend issues, see the [DEVELOPMENT.md](../../../DEVELOPMENT.md).
 General approach: check if the port is already in use with `lsof -i :<port>`.
 
 **Worker fails**

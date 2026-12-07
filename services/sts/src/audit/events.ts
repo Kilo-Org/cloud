@@ -3,7 +3,7 @@ import {
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
-  type LeaseGrant,
+  type DbMigrationLeaseTarget,
   type SecretName,
   type StsEnvironment,
   type WorkloadName,
@@ -11,12 +11,15 @@ import {
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
-import type {
-  BundleDenial,
-  DeployTokenDenial,
-  LeaseDenial,
-  MigrationAttestDenial,
-  TokenDenial,
+import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
+import {
+  denialOperation,
+  type BundleDenial,
+  type Denial,
+  type DbMigrationLeaseDenial,
+  type DeployTokenDenial,
+  type GithubAppTokenDenial,
+  type TokenDenial,
 } from './denials';
 
 /** Attributes hold at most 256 values; longer lists are cut and flagged. */
@@ -38,6 +41,24 @@ export function stsSource(environment: StsEnvironment): string {
   return `kilo:sts:${environment}`;
 }
 
+/** One CloudEvents 1.0 envelope around an OCSF payload; `time` overrides the append time. */
+function stsEvent(
+  environment: StsEnvironment,
+  type: string,
+  data: AuditEvent['data'],
+  time = new Date()
+): AuditEvent {
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(environment),
+    type,
+    time: time.toISOString(),
+    datacontenttype: 'application/json',
+    data,
+  });
+}
+
 export function bundleDeliveredEvent(input: {
   environment: StsEnvironment;
   workload: WorkloadName;
@@ -53,79 +74,162 @@ export function bundleDeliveredEvent(input: {
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
 }): AuditEvent {
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.bundle.delivered',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.read,
-      outcome: 'success',
-      actor: { kind: 'workload', id: input.workload },
-      attributes: {
-        workload: input.workload,
-        environment: input.environment,
-        etag: input.etag,
-        stale: input.stale,
-        secretCount: input.secrets.length,
-        secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
-        missing: [...input.missing],
-        sources: input.secrets.map(secret =>
-          secret.sharedTarget === undefined
-            ? (secret.source ?? 'unknown')
-            : `ref:/shared/${secret.sharedTarget}`
-        ),
-        ...runAttributes(input.run),
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.bundle.delivered', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.read,
+    outcome: 'success',
+    actor: { kind: 'workload', id: input.workload },
+    attributes: {
+      workload: input.workload,
+      environment: input.environment,
+      etag: input.etag,
+      stale: input.stale,
+      secretCount: input.secrets.length,
+      secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
+      missing: [...input.missing],
+      sources: input.secrets.map(secret =>
+        secret.sharedTarget === undefined
+          ? (secret.source ?? 'unknown')
+          : `ref:/shared/${secret.sharedTarget}`
+      ),
+      ...runAttributes(input.run),
+    },
+  });
+}
+
+/** The denials STS merges per minute, by the row kind `DenialDO` writes. */
+type DenialWindow = {
+  environment: StsEnvironment;
+  count: number;
+  windowStart: string;
+  overflow: boolean;
+};
+
+type DenialKinds = {
+  bundle: BundleDenial;
+  token: TokenDenial;
+  deploy_token: DeployTokenDenial;
+  github_app_token: GithubAppTokenDenial;
+  db_migration_lease: DbMigrationLeaseDenial;
+};
+
+/** What one denied-event type adds beyond the attributes every denial row carries. */
+type DeniedKind<D extends Denial> = {
+  type: string;
+  activityId: (denial: D) => number;
+  actorKind: (denial: D) => 'workload' | 'service';
+  attributes: (denial: D) => AuditEvent['data']['attributes'];
+};
+
+const DENIED_KINDS = {
+  bundle: {
+    type: 'ai.kilo.sts.bundle.denied',
+    activityId: () => OCSF_API_ACTIVITY.read,
+    actorKind: (denial: BundleDenial) =>
+      denial.channel === 'worker-binding' ? 'workload' : 'service',
+    attributes: () => ({}),
+  },
+  token: {
+    type: 'ai.kilo.sts.token.denied',
+    activityId: () => OCSF_API_ACTIVITY.create,
+    actorKind: (denial: TokenDenial) =>
+      denial.channel === 'worker-binding' ? 'workload' : 'service',
+    attributes: (denial: TokenDenial) => {
+      const attributes: AuditEvent['data']['attributes'] = { workload: denial.actor };
+      if (denial.audience !== undefined) attributes.audience = denial.audience;
+      if (denial.scope !== undefined) attributes.scope = denial.scope;
+      return attributes;
+    },
+  },
+  deploy_token: {
+    type: 'ai.kilo.sts.deploy_token.denied',
+    activityId: (denial: DeployTokenDenial) =>
+      denialOperation(denial) === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
+    actorKind: () => 'service',
+    attributes: (denial: DeployTokenDenial) => {
+      const attributes: AuditEvent['data']['attributes'] = {
+        workload: denial.actor,
+        provider: 'cloudflare',
+      };
+      if (denial.tokenId !== undefined) attributes.tokenId = denial.tokenId;
+      return attributes;
+    },
+  },
+  github_app_token: {
+    type: 'ai.kilo.sts.github_app_token.denied',
+    activityId: () => OCSF_API_ACTIVITY.create,
+    actorKind: () => 'service',
+    attributes: (denial: GithubAppTokenDenial) => ({
+      workload: denial.actor,
+      provider: 'github-app',
+    }),
+  },
+  db_migration_lease: {
+    type: 'ai.kilo.sts.db_migration_lease.denied',
+    activityId: (denial: DbMigrationLeaseDenial) =>
+      denialOperation(denial) === 'revoke' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.create,
+    actorKind: () => 'service',
+    attributes: (denial: DbMigrationLeaseDenial) => {
+      const attributes: AuditEvent['data']['attributes'] = {
+        workload: denial.actor,
+        provider: 'postgres',
+      };
+      if (denial.target !== undefined) attributes.target = denial.target;
+      if (denial.leaseId !== undefined) attributes.leaseId = denial.leaseId;
+      return attributes;
+    },
+  },
+} satisfies { [K in keyof DenialKinds]: DeniedKind<DenialKinds[K]> };
+
+function denialClaims(denial: Denial): string[] {
+  return Object.keys(denial.claims)
+    .sort()
+    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
+}
+
+function deniedFor<D extends Denial>(
+  kind: DeniedKind<D>,
+  window: DenialWindow,
+  denial: D
+): AuditEvent {
+  return stsEvent(window.environment, kind.type, {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: kind.activityId(denial),
+    outcome: 'denied',
+    outcomeDetail: denial.reason,
+    actor: { kind: kind.actorKind(denial), id: denial.actor },
+    attributes: {
+      environment: window.environment,
+      channel: denial.channel,
+      reason: denial.reason,
+      ...kind.attributes(denial),
+      count: window.count,
+      windowStart: window.windowStart,
+      overflow: window.overflow,
+      claims: denialClaims(denial),
     },
   });
 }
 
 /**
- * `count` identical refused reads in the minute starting at `windowStart` (design 4.3: STS refuses
- * and audits any other read). `overflow` marks the row that counts denials past the per-minute
- * distinct limit; it carries no claims.
+ * `count` identical denials in the minute starting at `windowStart` (design 4.3: STS refuses and
+ * audits any other read). `overflow` marks the row that counts denials past the per-minute
+ * distinct limit; it carries no claims. One table entry per denial kind supplies its event type,
+ * activity, actor kind and extra attributes, so every refusal audits through one shape.
  */
-export function bundleDeniedEvent(input: {
-  environment: StsEnvironment;
-  denial: BundleDenial;
-  count: number;
-  windowStart: string;
-  overflow: boolean;
-}): AuditEvent {
-  const claims = Object.keys(input.denial.claims)
-    .sort()
-    .map(name => `${name}=${input.denial.claims[name]}`.slice(0, 256));
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.bundle.denied',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.read,
-      outcome: 'denied',
-      outcomeDetail: input.denial.reason,
-      actor: {
-        kind: input.denial.channel === 'worker-binding' ? 'workload' : 'service',
-        id: input.denial.actor,
-      },
-      attributes: {
-        environment: input.environment,
-        channel: input.denial.channel,
-        reason: input.denial.reason,
-        count: input.count,
-        windowStart: input.windowStart,
-        overflow: input.overflow,
-        claims,
-      },
-    },
-  });
+export function deniedEvent(window: DenialWindow, denial: Denial): AuditEvent {
+  switch (denial.kind) {
+    case 'token':
+      return deniedFor(DENIED_KINDS.token, window, denial);
+    case 'deploy_token':
+      return deniedFor(DENIED_KINDS.deploy_token, window, denial);
+    case 'github_app_token':
+      return deniedFor(DENIED_KINDS.github_app_token, window, denial);
+    case 'db_migration_lease':
+      return deniedFor(DENIED_KINDS.db_migration_lease, window, denial);
+    default:
+      return deniedFor(DENIED_KINDS.bundle, window, denial);
+  }
 }
 
 /**
@@ -139,26 +243,18 @@ export function managerReferenceRefusedEvent(input: {
   version: number;
   keptLastGood: boolean;
 }): AuditEvent {
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.manager.reference_refused',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.read,
-      outcome: 'failure',
-      outcomeDetail: 'secret reference refused',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        path: input.path.slice(0, 512),
-        secret: input.name.slice(0, 512),
-        version: input.version,
-        keptLastGood: input.keptLastGood,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.manager.reference_refused', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.read,
+    outcome: 'failure',
+    outcomeDetail: 'secret reference refused',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      path: input.path.slice(0, 512),
+      secret: input.name.slice(0, 512),
+      version: input.version,
+      keptLastGood: input.keptLastGood,
     },
   });
 }
@@ -172,33 +268,25 @@ export function managerDuplicateValuesEvent(input: {
   const membersTruncated = members.length > 256 || members.some(row => row.length > 256);
   const referencesTruncated =
     input.resolvedReferences.length > 256 || input.resolvedReferences.some(row => row.length > 256);
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.manager.duplicate_values',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.read,
-      outcome: 'success',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        count: input.groups.length,
-        duplicateGroups: members.slice(0, 256).map(row => row.slice(0, 256)),
-        duplicateGroupsTruncated: membersTruncated,
-        resolvedReferences: input.resolvedReferences.slice(0, 256).map(row => row.slice(0, 256)),
-        resolvedReferencesTruncated: referencesTruncated,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.manager.duplicate_values', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.read,
+    outcome: 'success',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      count: input.groups.length,
+      duplicateGroups: members.slice(0, 256).map(row => row.slice(0, 256)),
+      duplicateGroupsTruncated: membersTruncated,
+      resolvedReferences: input.resolvedReferences.slice(0, 256).map(row => row.slice(0, 256)),
+      resolvedReferencesTruncated: referencesTruncated,
     },
   });
 }
 
 /**
- * `workload:<value>` for every value of one grant list, such as `o11y:O11Y_CF_AE_API_TOKEN`; a lease
- * grant carries its limits, `bouncer-watch:replica-read:9000:3600:2`, so a changed limit shows.
+ * `workload:<value>` for every value of one grant list, such as `o11y:O11Y_CF_AE_API_TOKEN`; a
+ * deploy-token grant carries its limits, so a changed limit shows.
  */
 function grantKeys(
   snapshot: PolicySnapshotEntry[],
@@ -243,49 +331,45 @@ export function policyChangedEvent(input: {
   );
   const scopes = diff(grantKeys(input.previous, 'scopes'), grantKeys(input.current, 'scopes'));
   const dynamic = diff(grantKeys(input.previous, 'dynamic'), grantKeys(input.current, 'dynamic'));
+  const dynamicTruncated =
+    dynamic.truncated ||
+    dynamic.added.some(entry => entry.length > 256) ||
+    dynamic.removed.some(entry => entry.length > 256);
   const aliases = diff(new Set(input.previousAliases ?? []), new Set(input.currentAliases));
   const aliasesTruncated =
     aliases.truncated ||
     aliases.added.some(entry => entry.length > 256) ||
     aliases.removed.some(entry => entry.length > 256);
 
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.policy.changed',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.accountChange,
-      activityId: OCSF_API_ACTIVITY.update,
-      outcome: 'success',
-      outcomeDetail: input.previousPolicyHash === null ? 'initial policy' : 'policy changed',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        policyHash: input.policyHash,
-        previousPolicyHash: input.previousPolicyHash ?? 'none',
-        addedWorkloads: workloads.added,
-        removedWorkloads: workloads.removed,
-        addedSecrets: secrets.added,
-        removedSecrets: secrets.removed,
-        addedAliases: aliases.added.map(entry => entry.slice(0, 256)),
-        removedAliases: aliases.removed.map(entry => entry.slice(0, 256)),
-        aliasesTruncated,
-        aliasBaselineUnknown: input.previousAliases === null,
-        addedAudiences: audiences.added,
-        removedAudiences: audiences.removed,
-        addedScopes: scopes.added,
-        removedScopes: scopes.removed,
-        addedDynamic: dynamic.added,
-        removedDynamic: dynamic.removed,
-        workloadsTruncated: workloads.truncated,
-        secretsTruncated: secrets.truncated,
-        audiencesTruncated: audiences.truncated,
-        scopesTruncated: scopes.truncated,
-        dynamicTruncated: dynamic.truncated,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.policy.changed', {
+    classUid: OCSF_CLASS.accountChange,
+    activityId: OCSF_API_ACTIVITY.update,
+    outcome: 'success',
+    outcomeDetail: input.previousPolicyHash === null ? 'initial policy' : 'policy changed',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      policyHash: input.policyHash,
+      previousPolicyHash: input.previousPolicyHash ?? 'none',
+      addedWorkloads: workloads.added,
+      removedWorkloads: workloads.removed,
+      addedSecrets: secrets.added,
+      removedSecrets: secrets.removed,
+      addedAliases: aliases.added.map(entry => entry.slice(0, 256)),
+      removedAliases: aliases.removed.map(entry => entry.slice(0, 256)),
+      aliasesTruncated,
+      aliasBaselineUnknown: input.previousAliases === null,
+      addedAudiences: audiences.added,
+      removedAudiences: audiences.removed,
+      addedScopes: scopes.added,
+      removedScopes: scopes.removed,
+      addedDynamic: dynamic.added.map(entry => entry.slice(0, 256)),
+      removedDynamic: dynamic.removed.map(entry => entry.slice(0, 256)),
+      workloadsTruncated: workloads.truncated,
+      secretsTruncated: secrets.truncated,
+      audiencesTruncated: audiences.truncated,
+      scopesTruncated: scopes.truncated,
+      dynamicTruncated,
     },
   });
 }
@@ -305,14 +389,10 @@ export function tokenIssuedEvent(input: {
   attestationCapped: boolean;
   tokens: { jti: string; audience: string; scope: string }[];
 }): AuditEvent {
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.token.issued',
-    time: new Date(input.issuedAt * 1000).toISOString(),
-    datacontenttype: 'application/json',
-    data: {
+  return stsEvent(
+    input.environment,
+    'ai.kilo.sts.token.issued',
+    {
       classUid: OCSF_CLASS.apiActivity,
       activityId: OCSF_API_ACTIVITY.create,
       outcome: 'success',
@@ -332,54 +412,8 @@ export function tokenIssuedEvent(input: {
         scopes: input.tokens.map(token => token.scope),
       },
     },
-  });
-}
-
-/**
- * `count` identical refused token requests in the minute starting at `windowStart`. A refusal of the
- * whole call (an identity that verified but maps to no usable policy) names no audience or scope.
- */
-export function tokenDeniedEvent(input: {
-  environment: StsEnvironment;
-  denial: TokenDenial;
-  count: number;
-  windowStart: string;
-  overflow: boolean;
-}): AuditEvent {
-  const { denial } = input;
-  const claims = Object.keys(denial.claims)
-    .sort()
-    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.token.denied',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.create,
-      outcome: 'denied',
-      outcomeDetail: denial.reason,
-      actor: {
-        kind: denial.channel === 'worker-binding' ? 'workload' : 'service',
-        id: denial.actor,
-      },
-      attributes: {
-        environment: input.environment,
-        channel: denial.channel,
-        reason: denial.reason,
-        workload: denial.actor,
-        ...(denial.audience === undefined ? {} : { audience: denial.audience }),
-        ...(denial.scope === undefined ? {} : { scope: denial.scope }),
-        count: input.count,
-        windowStart: input.windowStart,
-        overflow: input.overflow,
-        claims,
-      },
-    },
-  });
+    new Date(input.issuedAt * 1000)
+  );
 }
 
 /**
@@ -400,25 +434,17 @@ export function tokenKeyRotatedEvent(input: {
     detail.retiredKid = change.retiredKid;
   }
   if (change.change === 'removed') detail.lastTokenExpiresAt = change.lastTokenExp;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.token_key.rotated',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: change.change === 'removed' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.update,
-      outcome: 'success',
-      outcomeDetail: change.change,
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        change: change.change,
-        kid: change.kid,
-        ...detail,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.token_key.rotated', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: change.change === 'removed' ? OCSF_API_ACTIVITY.delete : OCSF_API_ACTIVITY.update,
+    outcome: 'success',
+    outcomeDetail: change.change,
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      change: change.change,
+      kid: change.kid,
+      ...detail,
     },
   });
 }
@@ -434,285 +460,24 @@ export function tokenKeyRevokedEvent(input: {
   revocation: KeyRevocation;
 }): AuditEvent {
   const { revocation } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.token_key.revoked',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: 'success',
-      outcomeDetail: 'emergency removal',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        kid: revocation.kid,
-        state: revocation.state,
-        cause: revocation.cause,
-        replacementKid: revocation.replacementKid ?? 'none',
-      },
-    },
-  });
-}
-
-/** Who asked for a lease: the policy workload, how it proved itself, and a CI caller's run. */
-export type LeaseAuditCaller = {
-  workload: WorkloadName;
-  /** `worker-binding`, or the OIDC provider. */
-  identity: string;
-  channel: 'worker-binding' | 'http';
-  run: GithubRun | null;
-};
-
-/**
- * One lease STS handed to its caller (design 4.5): the grant, Infisical's lease id and expiry, and
- * the lifetime it asked for. Never the role's name or password.
- */
-export function leaseCreatedEvent(input: {
-  environment: StsEnvironment;
-  caller: LeaseAuditCaller;
-  grant: LeaseGrant;
-  leaseId: string;
-  ttlSeconds: number;
-  /** The lifetime the caller asked for; null when it took the policy default. */
-  requestedTtlSeconds: number | null;
-  clamped: boolean;
-  expiresAt: number;
-}): AuditEvent {
-  const { caller } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.created',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.create,
-      outcome: 'success',
-      actor: { kind: 'workload', id: caller.workload },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        grant: input.grant,
-        leaseId: input.leaseId,
-        ttlSeconds: input.ttlSeconds,
-        ...(input.requestedTtlSeconds === null
-          ? {}
-          : { requestedTtlSeconds: input.requestedTtlSeconds }),
-        clamped: input.clamped,
-        expiresAt: new Date(input.expiresAt).toISOString(),
-        ...runAttributes(caller.run),
-      },
-    },
-  });
-}
-
-/**
- * Why a lease was revoked: its caller asked (`caller`), or STS revoked one it could not hand over
- * (`late`: the creation outlasted its budget; `expiry_mismatch`: Infisical's expiry is not the
- * lifetime asked for; `audit_failed`: the creation row could not be written).
- */
-export type LeaseRevokeCause = 'caller' | 'late' | 'expiry_mismatch' | 'audit_failed';
-
-/**
- * What the revocation at Infisical gave: `revoked`; `gone` (Infisical no longer had the lease: it
- * had expired and Infisical revoked it, or it was revoked before); `revoke_failed` (Infisical could
- * not be reached, refused, or answered that its revocation statement failed; the lease object
- * retries, past the lease's expiry, and a later row records success); `unconfirmed` (no attempt
- * succeeded within a day of the lease's expiry: the object stopped trying, and a person must end
- * the role's sessions).
- */
-export type LeaseRevocationResult = 'revoked' | 'gone' | 'revoke_failed' | 'unconfirmed';
-
-/**
- * Set on a `gone` that followed a recorded `revoke_failed`: Infisical deletes such a lease only once
- * a revocation succeeded, but a forced delete at Infisical looks the same, so the row says so.
- */
-export type LeaseRevocationDetail = 'gone_after_failure';
-
-export function leaseRevokedEvent(input: {
-  environment: StsEnvironment;
-  caller: LeaseAuditCaller;
-  grant: LeaseGrant;
-  leaseId: string;
-  cause: LeaseRevokeCause;
-  result: LeaseRevocationResult;
-  detail?: LeaseRevocationDetail;
-}): AuditEvent {
-  const { caller } = input;
-  const failed = input.result === 'revoke_failed' || input.result === 'unconfirmed';
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.revoked',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: failed ? 'failure' : 'success',
-      outcomeDetail: failed ? input.result : input.cause,
-      actor:
-        input.cause === 'caller'
-          ? { kind: 'workload', id: caller.workload }
-          : { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        grant: input.grant,
-        leaseId: input.leaseId,
-        cause: input.cause,
-        result: input.result,
-        ...(input.detail === undefined ? {} : { detail: input.detail }),
-        ...runAttributes(caller.run),
-      },
-    },
-  });
-}
-
-/**
- * One sweep of one replica that changed something (README "Replica sessions"): `ended` sessions of
- * lease roles that are gone, blocked or past `VALID UNTIL` (written when it ended at least one, or
- * when it is the first sweep to succeed after failures), or `failed` (the first failure of a
- * streak, and the one that is logged as an error). `replica` is the Hyperdrive binding name; no
- * row carries a role name, a host or a credential.
- */
-export type ReplicaSweepResult =
-  | { result: 'ended'; sessions: number; afterFailures: number }
-  | { result: 'failed'; consecutiveFailures: number; detail: string };
-
-export function leaseReplicaSweptEvent(input: {
-  environment: StsEnvironment;
-  replica: string;
-  sweep: ReplicaSweepResult;
-}): AuditEvent {
-  const { sweep } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.replica_swept',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: sweep.result === 'ended' ? 'success' : 'failure',
-      outcomeDetail: sweep.result,
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        replica: input.replica,
-        result: sweep.result,
-        ...(sweep.result === 'ended'
-          ? { sessions: sweep.sessions, afterFailures: sweep.afterFailures }
-          : { consecutiveFailures: sweep.consecutiveFailures, detail: sweep.detail.slice(0, 200) }),
-      },
-    },
-  });
-}
-
-/** `count` identical refused lease or revoke requests in the minute starting at `windowStart`. */
-export function leaseDeniedEvent(input: {
-  environment: StsEnvironment;
-  denial: LeaseDenial;
-  count: number;
-  windowStart: string;
-  overflow: boolean;
-}): AuditEvent {
-  const { denial } = input;
-  const claims = Object.keys(denial.claims)
-    .sort()
-    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.lease.denied',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId:
-        denial.leaseId === undefined ? OCSF_API_ACTIVITY.create : OCSF_API_ACTIVITY.delete,
-      outcome: 'denied',
-      outcomeDetail: denial.reason,
-      actor: {
-        kind: denial.channel === 'worker-binding' ? 'workload' : 'service',
-        id: denial.actor,
-      },
-      attributes: {
-        environment: input.environment,
-        channel: denial.channel,
-        reason: denial.reason,
-        workload: denial.actor,
-        ...(denial.grant === undefined ? {} : { grant: denial.grant }),
-        ...(denial.leaseId === undefined ? {} : { leaseId: denial.leaseId }),
-        count: input.count,
-        windowStart: input.windowStart,
-        overflow: input.overflow,
-        claims,
-      },
-    },
-  });
-}
-
-/**
- * `count` identical refused migration run attestations in the minute starting at `windowStart`
- * (README "Migration run attestation"). STS writes no row for an attestation it gave.
- */
-export function migrationAttestDeniedEvent(input: {
-  environment: StsEnvironment;
-  denial: MigrationAttestDenial;
-  count: number;
-  windowStart: string;
-  overflow: boolean;
-}): AuditEvent {
-  const { denial } = input;
-  const claims = Object.keys(denial.claims)
-    .sort()
-    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.migration_attest.denied',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.read,
-      outcome: 'denied',
-      outcomeDetail: denial.reason,
-      actor: {
-        kind: denial.reason === 'caller_not_allowed' ? 'workload' : 'service',
-        id: denial.actor,
-      },
-      attributes: {
-        environment: input.environment,
-        channel: denial.channel,
-        reason: denial.reason,
-        count: input.count,
-        windowStart: input.windowStart,
-        overflow: input.overflow,
-        claims,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.token_key.revoked', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.delete,
+    outcome: 'success',
+    outcomeDetail: 'emergency removal',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      kid: revocation.kid,
+      state: revocation.state,
+      cause: revocation.cause,
+      replacementKid: revocation.replacementKid ?? 'none',
     },
   });
 }
 
 /** Who asked for a Cloudflare deploy token: a verified GitHub job of a policy workload. */
-export type DeployTokenAuditCaller = LeaseAuditCaller & { run: GithubRun };
+export type DeployTokenAuditCaller = GithubHttpCaller;
 
 /**
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
@@ -733,34 +498,26 @@ export function deployTokenMintedEvent(input: {
   intendedScripts: string[];
 }): AuditEvent {
   const { caller } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.minted',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.create,
-      outcome: 'success',
-      actor: { kind: 'workload', id: caller.workload },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        provider: 'cloudflare',
-        permissionSet: input.permissionSet,
-        tokenId: input.tokenId,
-        tokenName: input.tokenName,
-        ttlSeconds: input.ttlSeconds,
-        expiresAt: new Date(input.expiresAt).toISOString(),
-        permissionGroups: [...input.permissionGroups],
-        zones: [...input.zones],
-        intendedScripts: [...input.intendedScripts],
-        ...runAttributes(caller.run),
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.minted', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.create,
+    outcome: 'success',
+    actor: { kind: 'workload', id: caller.workload },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'cloudflare',
+      permissionSet: input.permissionSet,
+      tokenId: input.tokenId,
+      tokenName: input.tokenName,
+      ttlSeconds: input.ttlSeconds,
+      expiresAt: new Date(input.expiresAt).toISOString(),
+      permissionGroups: [...input.permissionGroups],
+      zones: [...input.zones],
+      intendedScripts: [...input.intendedScripts],
+      ...runAttributes(caller.run),
     },
   });
 }
@@ -800,34 +557,26 @@ export function deployTokenRevokedEvent(input: {
 }): AuditEvent {
   const { caller } = input;
   const failed = input.result === 'delete_failed';
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.revoked',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: failed ? 'failure' : 'success',
-      outcomeDetail: failed ? 'delete_failed' : input.cause,
-      actor:
-        input.cause === 'caller'
-          ? { kind: 'workload', id: caller.workload }
-          : { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        provider: 'cloudflare',
-        permissionSet: input.permissionSet,
-        tokenId: input.tokenId,
-        cause: input.cause,
-        result: input.result,
-        ...runAttributes(caller.run),
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.revoked', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.delete,
+    outcome: failed ? 'failure' : 'success',
+    outcomeDetail: failed ? 'delete_failed' : input.cause,
+    actor:
+      input.cause === 'caller'
+        ? { kind: 'workload', id: caller.workload }
+        : { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'cloudflare',
+      permissionSet: input.permissionSet,
+      tokenId: input.tokenId,
+      cause: input.cause,
+      result: input.result,
+      ...runAttributes(caller.run),
     },
   });
 }
@@ -850,31 +599,23 @@ export function deployTokenReapedEvent(input: {
 }): AuditEvent {
   const { caller } = input;
   const failed = input.result === 'delete_failed';
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.reaped',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.delete,
-      outcome: failed ? 'failure' : 'success',
-      outcomeDetail: failed ? 'delete_failed' : 'expired',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        provider: 'cloudflare',
-        source: input.source,
-        tokenId: input.tokenId,
-        result: input.result,
-        ...(caller === null ? {} : { workload: caller.workload }),
-        ...(input.permissionSet === null ? {} : { permissionSet: input.permissionSet }),
-        ...(input.tokenName === null ? {} : { tokenName: input.tokenName.slice(0, 512) }),
-        ...(input.expiresAt === null ? {} : { expiresAt: new Date(input.expiresAt).toISOString() }),
-        ...(caller === null ? {} : runAttributes(caller.run)),
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.reaped', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.delete,
+    outcome: failed ? 'failure' : 'success',
+    outcomeDetail: failed ? 'delete_failed' : 'expired',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      source: input.source,
+      tokenId: input.tokenId,
+      result: input.result,
+      ...(caller === null ? {} : { workload: caller.workload }),
+      ...(input.permissionSet === null ? {} : { permissionSet: input.permissionSet }),
+      ...(input.tokenName === null ? {} : { tokenName: input.tokenName.slice(0, 512) }),
+      ...(input.expiresAt === null ? {} : { expiresAt: new Date(input.expiresAt).toISOString() }),
+      ...(caller === null ? {} : runAttributes(caller.run)),
     },
   });
 }
@@ -895,32 +636,24 @@ export function deployTokenMintFailedEvent(input: {
   httpStatus: number | null;
 }): AuditEvent {
   const { caller } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.mint_failed',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.create,
-      outcome: 'failure',
-      outcomeDetail: input.outcome,
-      actor: { kind: 'workload', id: caller.workload },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        identity: caller.identity,
-        channel: caller.channel,
-        provider: 'cloudflare',
-        permissionSet: input.permissionSet,
-        outcome: input.outcome,
-        slot: input.slot,
-        tokenName: input.tokenName.slice(0, 512),
-        ...(input.httpStatus === null ? {} : { httpStatus: input.httpStatus }),
-        ...runAttributes(caller.run),
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.mint_failed', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.create,
+    outcome: 'failure',
+    outcomeDetail: input.outcome,
+    actor: { kind: 'workload', id: caller.workload },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'cloudflare',
+      permissionSet: input.permissionSet,
+      outcome: input.outcome,
+      slot: input.slot,
+      tokenName: input.tokenName.slice(0, 512),
+      ...(input.httpStatus === null ? {} : { httpStatus: input.httpStatus }),
+      ...runAttributes(caller.run),
     },
   });
 }
@@ -931,10 +664,13 @@ export function deployTokenMintFailedEvent(input: {
  * deploy token can change any Worker of the account, so this may be a misused token, or a change
  * by someone else in that window. `unexpectedInCheck` is the number of such scripts in this check;
  * at most `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
+ * `scriptEnvironment` labels a staging Worker (its name ends in `-staging`) of the shared account,
+ * so a production deploy's review filters it out without any row being dropped.
  */
 export function deployTokenUnexpectedScriptEvent(input: {
   environment: StsEnvironment;
   script: string;
+  scriptEnvironment: 'staging' | 'production';
   modifiedAt: number;
   tokenIds: string[];
   workloads: string[];
@@ -942,30 +678,23 @@ export function deployTokenUnexpectedScriptEvent(input: {
   intendedScripts: string[];
   unexpectedInCheck: number;
 }): AuditEvent {
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.unexpected_script',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.other,
-      outcome: 'failure',
-      outcomeDetail: 'unexpected_script',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        provider: 'cloudflare',
-        script: input.script.slice(0, 256),
-        modifiedAt: new Date(input.modifiedAt).toISOString(),
-        tokenIds: input.tokenIds.slice(0, 256),
-        workloads: input.workloads.slice(0, 256),
-        runIds: input.runIds.slice(0, 256),
-        intendedScripts: input.intendedScripts.slice(0, 256),
-        unexpectedInCheck: input.unexpectedInCheck,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_script', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_script',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      script: input.script.slice(0, 256),
+      scriptEnvironment: input.scriptEnvironment,
+      modifiedAt: new Date(input.modifiedAt).toISOString(),
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
     },
   });
 }
@@ -992,36 +721,28 @@ export function deployTokenUnexpectedRouteEvent(input: {
   intendedScripts: string[];
   unexpectedInCheck: number;
 }): AuditEvent {
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.unexpected_route',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.other,
-      outcome: 'failure',
-      outcomeDetail: 'unexpected_route',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        environment: input.environment,
-        provider: 'cloudflare',
-        zone: input.zone.slice(0, 64),
-        routeId: input.routeId.slice(0, 64),
-        pattern: input.pattern.slice(0, 512),
-        script: input.script.slice(0, 256),
-        ...(input.previousScript === null
-          ? {}
-          : { previousScript: input.previousScript.slice(0, 256) }),
-        firstListOfZone: input.firstListOfZone,
-        tokenIds: input.tokenIds.slice(0, 256),
-        workloads: input.workloads.slice(0, 256),
-        runIds: input.runIds.slice(0, 256),
-        intendedScripts: input.intendedScripts.slice(0, 256),
-        unexpectedInCheck: input.unexpectedInCheck,
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_route', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_route',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      zone: input.zone.slice(0, 64),
+      routeId: input.routeId.slice(0, 64),
+      pattern: input.pattern.slice(0, 512),
+      script: input.script.slice(0, 256),
+      ...(input.previousScript === null
+        ? {}
+        : { previousScript: input.previousScript.slice(0, 256) }),
+      firstListOfZone: input.firstListOfZone,
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
     },
   });
 }
@@ -1040,71 +761,222 @@ export function deployTokenScriptCheckFailedEvent(input: {
   reason: string;
 }): AuditEvent {
   const { caller } = input;
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.script_check_failed',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.other,
-      outcome: 'failure',
-      outcomeDetail: 'script_check_failed',
-      actor: { kind: 'system', id: `sts:${input.environment}` },
-      attributes: {
-        workload: caller.workload,
-        environment: input.environment,
-        provider: 'cloudflare',
-        permissionSet: input.permissionSet,
-        tokenId: input.tokenId,
-        attempts: input.attempts,
-        reason: input.reason.slice(0, 256),
-        ...runAttributes(caller.run),
-      },
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.script_check_failed', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'script_check_failed',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      provider: 'cloudflare',
+      permissionSet: input.permissionSet,
+      tokenId: input.tokenId,
+      attempts: input.attempts,
+      reason: input.reason.slice(0, 256),
+      ...runAttributes(caller.run),
     },
   });
 }
 
-/** `count` identical refused deploy-token or revoke requests in the minute starting at `windowStart`. */
-export function deployTokenDeniedEvent(input: {
+/** Who asked for a GitHub App installation token: a verified GitHub job or Vercel deployment. */
+export type GithubAppTokenAuditCaller = GithubAppTokenCaller;
+
+/**
+ * One GitHub App installation token STS handed to its caller: the installation, the exact
+ * repositories and permissions the token carries, and its expiry. Never the token value, the App
+ * JWT or the App private key.
+ */
+export function githubAppTokenMintedEvent(input: {
   environment: StsEnvironment;
-  denial: DeployTokenDenial;
-  count: number;
-  windowStart: string;
-  overflow: boolean;
+  caller: GithubAppTokenAuditCaller;
+  installation: string;
+  repositories: string[];
+  permissions: Record<string, string>;
+  expiresAt: number;
 }): AuditEvent {
-  const { denial } = input;
-  const claims = Object.keys(denial.claims)
-    .sort()
-    .map(name => `${name}=${denial.claims[name]}`.slice(0, 256));
-  return AuditEventSchema.parse({
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: stsSource(input.environment),
-    type: 'ai.kilo.sts.deploy_token.denied',
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId:
-        denial.tokenId === undefined ? OCSF_API_ACTIVITY.create : OCSF_API_ACTIVITY.delete,
-      outcome: 'denied',
-      outcomeDetail: denial.reason,
-      actor: { kind: 'service', id: denial.actor },
-      attributes: {
-        environment: input.environment,
-        channel: denial.channel,
-        reason: denial.reason,
-        workload: denial.actor,
-        provider: 'cloudflare',
-        ...(denial.tokenId === undefined ? {} : { tokenId: denial.tokenId }),
-        count: input.count,
-        windowStart: input.windowStart,
-        overflow: input.overflow,
-        claims,
-      },
+  const { caller } = input;
+  return stsEvent(input.environment, 'ai.kilo.sts.github_app_token.minted', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.create,
+    outcome: 'success',
+    actor: { kind: 'workload', id: caller.workload },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'github-app',
+      installation: input.installation,
+      repositories: [...input.repositories],
+      permissions: Object.entries(input.permissions)
+        .map(([name, level]) => `${name}:${level}`)
+        .sort(),
+      expiresAt: new Date(input.expiresAt).toISOString(),
+      ...runAttributes(caller.run),
+    },
+  });
+}
+
+/**
+ * A mint that returned no token: GitHub refused the request (`refused`; `httpStatus` says how) or
+ * its answer could not be verified against what was asked (`invalid_response`, `problem`). The
+ * token, if one exists, is never handed over.
+ */
+export function githubAppTokenMintFailedEvent(input: {
+  environment: StsEnvironment;
+  caller: GithubAppTokenAuditCaller;
+  installation: string;
+  outcome: 'refused' | 'invalid_response' | 'late';
+  httpStatus: number | null;
+  problem: string | null;
+}): AuditEvent {
+  const { caller } = input;
+  return stsEvent(input.environment, 'ai.kilo.sts.github_app_token.mint_failed', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.create,
+    outcome: 'failure',
+    outcomeDetail: input.outcome,
+    actor: { kind: 'workload', id: caller.workload },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'github-app',
+      installation: input.installation,
+      outcome: input.outcome,
+      ...(input.httpStatus === null ? {} : { httpStatus: input.httpStatus }),
+      ...(input.problem === null ? {} : { problem: input.problem.slice(0, 256) }),
+      ...runAttributes(caller.run),
+    },
+  });
+}
+
+/** Who asked for a CI DB migration lease: a verified GitHub job of a policy workload. */
+export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
+
+/** Why STS drops a CI DB migration login. */
+export type DbMigrationLeaseDropCause = 'caller' | 'expired' | 'late' | 'audit_failed';
+
+/** Outcome of dropping a CI DB migration login. */
+export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';
+
+/**
+ * One CI DB migration login STS handed to its caller: target, lease id, role name, lifetime and
+ * expiry. Never the password, SCRAM verifier, or connection URL.
+ */
+export function dbMigrationLeaseIssuedEvent(input: {
+  environment: StsEnvironment;
+  caller: DbMigrationLeaseAuditCaller;
+  target: DbMigrationLeaseTarget;
+  leaseId: string;
+  roleName: string;
+  ttlSeconds: number;
+  expiresAt: number;
+  /** Operator-script leases only; never for a DDL-capable migration lease. */
+  statementTimeoutMs?: number;
+}): AuditEvent {
+  const { caller } = input;
+  return stsEvent(input.environment, 'ai.kilo.sts.db_migration_lease.issued', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.create,
+    outcome: 'success',
+    actor: { kind: 'workload', id: caller.workload },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'postgres',
+      target: input.target,
+      leaseId: input.leaseId,
+      roleName: input.roleName,
+      ttlSeconds: input.ttlSeconds,
+      expiresAt: new Date(input.expiresAt).toISOString(),
+      ...(input.statementTimeoutMs === undefined
+        ? {}
+        : { statementTimeoutMs: input.statementTimeoutMs }),
+      ...runAttributes(caller.run),
+    },
+  });
+}
+
+/** A CI DB migration lease creation that handed nothing over. Never logs passwords or URLs. */
+export function dbMigrationLeaseIssueFailedEvent(input: {
+  environment: StsEnvironment;
+  caller: DbMigrationLeaseAuditCaller;
+  target: DbMigrationLeaseTarget;
+  leaseId: string;
+  roleName: string;
+  outcome: 'auth_failed' | 'refused' | 'unavailable' | 'late';
+  detail: string;
+  errorClass?: string;
+  sqlState?: string;
+  errno?: string;
+}): AuditEvent {
+  const { caller } = input;
+  return stsEvent(input.environment, 'ai.kilo.sts.db_migration_lease.issue_failed', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.create,
+    outcome: 'failure',
+    outcomeDetail: input.outcome,
+    actor: { kind: 'workload', id: caller.workload },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'postgres',
+      target: input.target,
+      leaseId: input.leaseId,
+      roleName: input.roleName,
+      outcome: input.outcome,
+      detail: input.detail.slice(0, 256),
+      ...(input.errorClass === undefined ? {} : { errorClass: input.errorClass.slice(0, 64) }),
+      ...(input.sqlState === undefined ? {} : { sqlState: input.sqlState }),
+      ...(input.errno === undefined ? {} : { errno: input.errno.slice(0, 32) }),
+      ...runAttributes(caller.run),
+    },
+  });
+}
+
+/**
+ * Drop of a CI DB migration login (caller revoke, expiry alarm, or aborted hand-over).
+ */
+export function dbMigrationLeaseDroppedEvent(input: {
+  environment: StsEnvironment;
+  caller: DbMigrationLeaseAuditCaller;
+  target: DbMigrationLeaseTarget;
+  leaseId: string;
+  roleName: string;
+  cause: DbMigrationLeaseDropCause;
+  result: DbMigrationLeaseDropResult;
+}): AuditEvent {
+  const { caller } = input;
+  const failed = input.result === 'drop_failed' || input.result === 'unconfirmed';
+  return stsEvent(input.environment, 'ai.kilo.sts.db_migration_lease.dropped', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.delete,
+    outcome: failed ? 'failure' : 'success',
+    outcomeDetail: failed ? input.result : input.cause,
+    actor:
+      input.cause === 'caller'
+        ? { kind: 'workload', id: caller.workload }
+        : { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      workload: caller.workload,
+      environment: input.environment,
+      identity: caller.identity,
+      channel: caller.channel,
+      provider: 'postgres',
+      target: input.target,
+      leaseId: input.leaseId,
+      roleName: input.roleName,
+      cause: input.cause,
+      result: input.result,
+      ...runAttributes(caller.run),
     },
   });
 }

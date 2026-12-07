@@ -18,9 +18,24 @@ export type DecodedJws = {
   signature: Uint8Array<ArrayBuffer>;
 };
 
-/** Splits and decodes a compact JWS; null when it is not three base64url JSON parts. */
-export function decodeJws(compact: string): DecodedJws | null {
+export type InspectedJws = { parts: string[]; payload: unknown };
+
+export function inspectJwsPayload(compact: string): InspectedJws | null {
   const parts = compact.split('.');
+  const payloadPart = parts[1];
+  if (parts.length !== 3 || payloadPart === undefined) return null;
+  try {
+    const payload: unknown = JSON.parse(new TextDecoder().decode(base64url.decode(payloadPart)));
+    return { parts, payload };
+  } catch {
+    return null;
+  }
+}
+
+/** Decodes a compact JWS, reusing its payload if it was already inspected. */
+export function decodeJws(source: string | InspectedJws): DecodedJws | null {
+  const inspected = typeof source !== 'string';
+  const parts = inspected ? source.parts : source.split('.');
   if (parts.length !== 3) return null;
   const [headerPart = '', payloadPart = '', signaturePart = ''] = parts;
   const text = new TextDecoder();
@@ -29,7 +44,7 @@ export function decodeJws(compact: string): DecodedJws | null {
     if (!header.success) return null;
     return {
       header: header.data,
-      payload: JSON.parse(text.decode(base64url.decode(payloadPart))),
+      payload: inspected ? source.payload : JSON.parse(text.decode(base64url.decode(payloadPart))),
       signingInput: new Uint8Array(new TextEncoder().encode(`${headerPart}.${payloadPart}`)),
       signature: new Uint8Array(base64url.decode(signaturePart)),
     };

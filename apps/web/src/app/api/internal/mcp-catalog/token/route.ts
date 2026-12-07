@@ -7,10 +7,10 @@
  * workflows (`.github/workflows/kilo-app-release.yml` for a new build and
  * `.github/workflows/kilo-app-changelog-history.yml` for the one-time rewrite),
  * which ask the gateway for reader-facing release notes. The CLI and the notes
- * script authenticate against the gateway with a user API token. The workflows
- * hold `MCP_CATALOG_TOKEN_SECRET`, a shared secret whose only purpose is this
- * mint, and exchange it for a token that belongs to the benchmarking service
- * account instead of a maintainer's personal login.
+ * script authenticate against the gateway with a user API token for the benchmarking
+ * service account, not a maintainer's login. Production accepts only the scoped STS bearer of one
+ * of the three trusted CI jobs and never reads the shared secret; outside production,
+ * `MCP_CATALOG_TOKEN_RECEIVER_AUTH` keeps selecting the legacy shared secret or a dual arm.
  *
  * The minted token is a full user API token (includes `apiTokenPepper`) so the
  * gateway accepts it as a real user token. It expires in 1 hour — one catalog
@@ -52,6 +52,7 @@ import {
   isInternalBotOrganizationRole,
   type InternalBotAccountIssue,
 } from '@/lib/bot-users/eligibility';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
 
@@ -98,7 +99,7 @@ async function resolveCatalogServiceAccount(): Promise<
   }
 }
 
-export async function POST(req: NextRequest) {
+async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   const secret = extractBearerToken(req.headers.get('authorization'));
   const catalogSecret = secret
     ? await readServerSecret('MCP_CATALOG_TOKEN_SECRET').catch(() => '')
@@ -112,6 +113,17 @@ export async function POST(req: NextRequest) {
     'legacy_shared_secret',
     callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
   );
+  return null;
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await authorizeInternalServiceRequest(
+    req,
+    'mcp_catalog_token',
+    'mcp_catalog_token',
+    () => authorizeLegacy(req)
+  );
+  if (auth instanceof Response) return auth;
 
   const account = await resolveCatalogServiceAccount();
   if (!account.ok) {

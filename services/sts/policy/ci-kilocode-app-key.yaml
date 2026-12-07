@@ -20,5 +20,23 @@ identity:
     - workflow_dispatch
   jobWorkflowEvents:
     Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main: [schedule, workflow_dispatch]
-secrets:
-  - KILOCODE_MAINTAINER_APP_KEY
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      contents: write
+      metadata: read
+      pull_requests: write
+    maxPerHour: 12
+    maxPerRun: 4
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/cloud
+    permissions:
+      metadata: read
+    maxPerHour: 12
+    maxPerRun: 4

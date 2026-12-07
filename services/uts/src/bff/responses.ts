@@ -55,7 +55,7 @@ export function slowDown(retryAfterSeconds: number): Response {
 
 const seconds = (time: Date) => Math.floor(time.getTime() / 1000);
 
-/** The session members of a code exchange, a bridge exchange and a `read`. */
+/** The session members of a code exchange and a `read`. */
 export function sessionFields(session: WebSession) {
   return {
     session_id: session.sessionId,

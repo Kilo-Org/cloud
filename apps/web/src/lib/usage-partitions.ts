@@ -141,6 +141,10 @@ export async function provisionComputeUsageChargePartitions(
   return { created, errors };
 }
 
+/**
+ * Keeps the Enkrypt guardrail ledger, `enkrypt_usage_v2`, writable through the current and next
+ * two months.
+ */
 export async function provisionEnkryptUsagePartitions(
   fromDb: UsagePartitionDb,
   now: Date = new Date()
@@ -151,11 +155,11 @@ export async function provisionEnkryptUsagePartitions(
   for (let offset = 0; offset <= 2; offset++) {
     const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
     const nextMonth = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 1));
-    const name = `enkrypt_usage_${target.toISOString().slice(0, 7).replace('-', '_')}`;
+    const name = `enkrypt_usage_v2_${target.toISOString().slice(0, 7).replace('-', '_')}`;
     try {
       await fromDb.execute(
         sql.raw(
-          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."enkrypt_usage" FOR VALUES FROM ('${target.toISOString()}') TO ('${nextMonth.toISOString()}')`
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."enkrypt_usage_v2" FOR VALUES FROM ('${target.toISOString()}') TO ('${nextMonth.toISOString()}')`
         )
       );
       created.push(name);
@@ -182,6 +186,32 @@ export async function provisionUsageHourlyPartitions(
       await fromDb.execute(
         sql.raw(
           `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_hourly" FOR VALUES FROM ('${target.toISOString()}') TO ('${nextMonth.toISOString()}')`
+        )
+      );
+      created.push(name);
+    } catch (error) {
+      errors.push({ name, error });
+    }
+  }
+  return { created, errors };
+}
+
+/** Keeps the daily usage rollup writable through the current and next two months. */
+export async function provisionUsageDailyPartitions(
+  fromDb: UsagePartitionDb,
+  now: Date = new Date()
+): Promise<UsagePartitionProvisioningResult> {
+  const created: string[] = [];
+  const errors: Array<{ name: string; error: unknown }> = [];
+
+  for (let offset = 0; offset <= 2; offset++) {
+    const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
+    const nextMonth = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 1));
+    const name = `usage_daily_${target.toISOString().slice(0, 7).replace('-', '_')}`;
+    try {
+      await fromDb.execute(
+        sql.raw(
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."usage_daily" FOR VALUES FROM ('${target.toISOString().slice(0, 10)}') TO ('${nextMonth.toISOString().slice(0, 10)}')`
         )
       );
       created.push(name);

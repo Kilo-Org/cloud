@@ -46,6 +46,7 @@ type LinkAccountContext = {
 type VerifiedLinkToken = {
   contextKey: string;
   identity: PlatformIdentity;
+  installation?: LinkInstallation;
   thread: SerializedThread;
   message: SerializedMessage;
 };
@@ -186,9 +187,13 @@ const serializedMessageSchema = z.custom<SerializedMessage>(
   value => serializedMessageShape.safeParse(value).success
 );
 
+const linkInstallationSchema = z.object({ id: z.uuid(), organizationId: z.uuid().nullable() });
+type LinkInstallation = z.infer<typeof linkInstallationSchema>;
+
 const linkTokenPayloadSchema = z.object({
   identity: platformIdentitySchema,
   contextKey: z.string(),
+  installation: linkInstallationSchema.optional(),
 });
 
 const linkAccountContextSchema = z.object({
@@ -198,16 +203,18 @@ const linkAccountContextSchema = z.object({
 
 export async function createLinkAccountToken({
   identity,
+  installation,
   thread,
   message,
   state,
 }: LinkAccountContext & {
   identity: PlatformIdentity;
+  installation?: LinkInstallation;
   state: StateAdapter;
 }): Promise<string> {
   const contextKey = `${LINK_ACCOUNT_CONTEXT_KEY_PREFIX}${crypto.randomBytes(NONCE_BYTES).toString('base64url')}`;
   await state.set<LinkAccountContext>(contextKey, { thread, message }, LINK_ACCOUNT_CONTEXT_TTL_MS);
-  return await createSignedToken({ identity, contextKey });
+  return await createSignedToken({ identity, contextKey, installation });
 }
 
 export async function consumeLinkAccountContext(
@@ -228,7 +235,7 @@ export async function verifyLinkToken(
     parse: raw => {
       const parsed = linkTokenPayloadSchema.safeParse(raw);
       if (!parsed.success) return null;
-      return { identity: parsed.data.identity, contextKey: parsed.data.contextKey };
+      return parsed.data;
     },
   });
   if (!payload) return null;
@@ -238,8 +245,7 @@ export async function verifyLinkToken(
     const linkAccountContext = linkAccountContextSchema.parse(context);
 
     return {
-      contextKey: payload.contextKey,
-      identity: payload.identity,
+      ...payload,
       thread: linkAccountContext.thread,
       message: linkAccountContext.message,
     };

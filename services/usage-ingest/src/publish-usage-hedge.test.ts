@@ -44,6 +44,7 @@ function hedgeEnv(
   vars: Partial<Record<'mode' | 'delay' | 'percent', string>> = { mode: 'on' }
 ): Env {
   return {
+    STS_ENVIRONMENT: 'staging',
     USAGE_INGEST_PUBLISH_SECRET: 'secret',
     USAGE_INGEST_QUEUE: { send: main },
     ...(hedge ? { USAGE_INGEST_HEDGE_QUEUE: { send: hedge } } : {}),
@@ -178,7 +179,6 @@ describe('hedge off or ineligible keeps the single-queue path', () => {
     expect(hedge).not.toHaveBeenCalled();
     expect(logs().map(log => log.event)).toEqual([
       'usage_ingest_enqueue_start',
-      'usage_ingest_enqueue_observed',
       'usage_ingest_enqueue',
     ]);
   });
@@ -334,8 +334,20 @@ describe('hedge on, delay elapses first', () => {
       await Promise.all(pending);
       const outcome = late === 'accept' ? 'accepted' : 'unavailable';
       expect(events(logs(), 'usage_ingest_enqueue_start')).toHaveLength(1);
-      expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([{ outcome }]);
-      expect(events(logs(), 'usage_ingest_enqueue_observed')).toMatchObject([{ outcome }]);
+      expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([
+        {
+          outcome,
+          usage_id: usage.core.id,
+          after_send_at_ms: expect.any(Number),
+          send_duration_ms: expect.any(Number),
+          ...(late === 'accept'
+            ? { publisher_entry_at_ms: expect.any(Number), before_send_at_ms: expect.any(Number) }
+            : {}),
+        },
+      ]);
+      expect(events(logs(), 'usage_ingest_enqueue_observed')).toMatchObject(
+        late === 'reject' ? [{ outcome: 'unavailable' }] : []
+      );
       expect(events(logs(), 'usage_ingest_hedge')).toEqual([
         {
           level: 'info',

@@ -37,7 +37,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-orde
   getPreferredProviderOrderConfig: jest.fn().mockResolvedValue({ rules: [] }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
-  getCustomPricingConfig: jest.fn().mockResolvedValue({ models: [] }),
+  getCustomPricingConfig: jest.fn().mockResolvedValue({ free_models: [], expensive_models: [] }),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn().mockResolvedValue({ payer: {}, balance: 10 }),

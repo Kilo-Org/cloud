@@ -8,11 +8,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as z from 'zod';
 
-import { API_BASE_URL } from '@/lib/config';
-import { buildAuthHeaders } from '@/lib/auth/auth-header';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
-import { MobileUtsError } from '@/lib/auth/uts-error';
+import { WEB_BASE_URL } from '@/lib/config';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';
 import { formatShortModelDisplayName } from '@/lib/model-display-name';
@@ -256,17 +252,9 @@ export async function fetchModels(
   organizationId: string | undefined,
   audience: OrganizationModelAudience
 ): Promise<ModelResponse> {
-  const url = organizationId
-    ? `${API_BASE_URL}${organizationModelsPath(organizationId, audience)}`
-    : `${API_BASE_URL}/api/openrouter/models`;
-  const response = await (MOBILE_USES_UTS
-    ? fetchUtsModels(organizationId)
-    : fetch(url, {
-        headers: {
-          Accept: 'application/json',
-          ...buildAuthHeaders(await getAuthTokenForRequest()),
-        },
-      }));
+  const response = organizationId
+    ? await fetchOrganizationModels(organizationId, audience)
+    : await fetchPersonalModels();
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'models',
@@ -280,26 +268,38 @@ export async function fetchModels(
   return OpenRouterModelsResponseSchema.parse(await response.json());
 }
 
-async function fetchUtsModels(organizationId: string | undefined) {
-  if (organizationId) {
-    throw new MobileUtsError('route_not_available');
-  }
+/** The personal catalog on the AI gateway origin, under the gateway inference scope. */
+async function fetchPersonalModels(): Promise<Response> {
   // Loading the gateway adapter also loads the native UTS credential store.
   const { fetchPersonalGatewayModels } = await import('@/lib/auth/uts-gateway');
-  const response = await fetchPersonalGatewayModels();
-  return response;
+  return fetchPersonalGatewayModels();
+}
+
+/** The organization catalog on the Kilo API origin, under the caller's organization read scope. */
+async function fetchOrganizationModels(
+  organizationId: string,
+  audience: OrganizationModelAudience
+): Promise<Response> {
+  const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
+  const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
+  // The personal token serves the organization route: the receiver decides by
+  // membership, as it does for the organization tRPC procedures.
+  const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
+  return fetch(`${WEB_BASE_URL}${organizationModelsPath(organizationId, audience)}`, {
+    credentials: 'omit',
+    redirect: 'error',
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
 }
 
 export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
-  if (MOBILE_USES_UTS) {
-    throw new MobileUtsError('route_not_available');
-  }
-  const token = await getAuthTokenForRequest();
-  const response = await fetch(`${API_BASE_URL}/api/organizations/${organizationId}/defaults`, {
-    headers: {
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+  const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
+  const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
+  const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
+  const response = await fetch(`${WEB_BASE_URL}/api/organizations/${organizationId}/defaults`, {
+    credentials: 'omit',
+    redirect: 'error',
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
     throw new ModelCatalogFetchError({

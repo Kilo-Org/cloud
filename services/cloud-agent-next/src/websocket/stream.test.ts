@@ -6,6 +6,7 @@ import type { StoredEvent, StreamFilters } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
 import type { EventQueries, EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
+import { logger } from '../logger.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -14,7 +15,7 @@ const SESSION_ID = 'sess_test' as SessionId;
 function makeEvent(id: number, payload = '{}'): StoredEvent {
   return {
     id: id,
-    execution_id: 'exec_1',
+    execution_id: 'exc_1',
     session_id: SESSION_ID,
     stream_event_type: 'output',
     payload,
@@ -348,7 +349,7 @@ describe('worktree changes ready streaming', () => {
       live: true,
     },
     { query: 'eventTypes=kilocode', replayIds: [], live: false },
-    { query: 'executionIds=exec_1', replayIds: [], live: false },
+    { query: 'executionIds=exc_1', replayIds: [], live: false },
     { query: 'startTime=1007&endTime=1007', replayIds: [7], live: true },
     { query: 'endTime=1006', replayIds: [5], live: false },
   ])(
@@ -386,6 +387,40 @@ describe('worktree changes ready streaming', () => {
   );
 });
 
+describe('broadcastEvent closed sockets', () => {
+  it('skips a closed socket without throwing and still delivers to open clients', () => {
+    const closed = {
+      readyState: WebSocket.CLOSED,
+      send: vi.fn(() => {
+        throw new Error("Can't call WebSocket send() after close().");
+      }),
+      deserializeAttachment: vi.fn(() => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 })),
+    } as unknown as WebSocket;
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([closed, open]);
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+      expect(() => handler.broadcastEvent(makeEvent(7))).not.toThrow();
+
+      expect(closed.send).not.toHaveBeenCalled();
+      expect(closed.deserializeAttachment).not.toHaveBeenCalled();
+      expect(parseSentMessages(open)).toEqual([formatStreamEvent(makeEvent(7), SESSION_ID)]);
+      const loggedFields = fields.mock.calls.map(([record]) => record as Record<string, unknown>);
+      expect(loggedFields.filter(record => 'error' in record)).toEqual([]);
+      expect(loggedFields).toEqual(
+        expect.arrayContaining([expect.objectContaining({ readyState: WebSocket.CLOSED })])
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+});
+
 describe('stream handler handleStreamRequest', () => {
   const OriginalResponse = Response;
 
@@ -413,6 +448,59 @@ describe('stream handler handleStreamRequest', () => {
       return [{}, serverWs];
     });
   }
+
+  it('rejects invalid filter values before accepting the socket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=not-an-event', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('rethrows a transient handshake failure after closing the server socket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const transient = Object.assign(new Error('Durable Object reset'), { retryable: true });
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveCloudStatus: async () => {
+        throw transient;
+      },
+    });
+
+    await expect(
+      handler.handleStreamRequest(
+        new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+      )
+    ).rejects.toBe(transient);
+    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+  });
+
+  it('closes the server socket and answers 500 when a snapshot fails mid-handshake', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveCloudStatus: async () => {
+        throw new Error('status projection failed');
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expect(response.status).toBe(500);
+    await expect(response.text()).resolves.toBe('Stream handshake failed');
+    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+  });
 
   it('sends bare preparing cloud status in the synthetic connected event', async () => {
     const serverWs = makeFakeWebSocket();
@@ -1068,7 +1156,7 @@ describe('stream handler handleStreamRequest', () => {
   it.each([
     { query: 'eventTypes=kilocode', replayed: true },
     { query: 'eventTypes=output', replayed: false },
-    { query: 'executionIds=exec_1', replayed: false },
+    { query: 'executionIds=exc_1', replayed: false },
     { query: 'startTime=2001', replayed: false },
     { query: 'endTime=1999', replayed: false },
     { query: 'startTime=2000&endTime=2000', replayed: true },
@@ -1507,7 +1595,7 @@ describe('stream handler handleStreamRequest', () => {
     { query: 'eventTypes=cloud.message.queued', expected: ['cloud.message.queued'] },
     { query: 'eventTypes=cloud.message.sent', expected: ['cloud.message.sent'] },
     { query: 'eventTypes=output', expected: [] },
-    { query: 'executionIds=exec_other', expected: [] },
+    { query: 'executionIds=exc_other', expected: [] },
     { query: 'startTime=1001', expected: [] },
     { query: 'endTime=999', expected: [] },
   ])('preserves existing accepted snapshot filters for $query', async ({ query, expected }) => {

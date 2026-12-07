@@ -95,7 +95,6 @@ describe('Vercel function identity', () => {
       attestationExp: issuedAt + 7200,
       attestationIat: issuedAt,
       run: null,
-      github: null,
     });
   });
 

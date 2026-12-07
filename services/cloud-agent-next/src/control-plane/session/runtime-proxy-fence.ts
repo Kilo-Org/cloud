@@ -1,9 +1,8 @@
 import { TRPCError } from '@trpc/server';
 import {
-  RuntimeAuthorizationExpiredError,
-  RuntimeAuthorizationRevokedError,
-} from '@kilocode/worker-utils/runtime-authorization';
-import { withDORetry } from '../../utils/do-retry.js';
+  runtimeProxyAuthorizationDenial,
+  type RuntimeProxyAuthorizationDenial,
+} from '../../runtime-credential-proxy-rpc.js';
 import { logger } from '../../logger.js';
 import type {
   ControlRuntimeCredentialProxyFence,
@@ -12,6 +11,7 @@ import type {
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 
 /** Stable searchable tag for one failed runtime credential proxy fence read. */
 export const RUNTIME_PROXY_FENCE_LOG_TAG = 'runtime_proxy_fence_failed';
@@ -36,6 +36,7 @@ type RuntimeProxyFencePeer = {
     directory: string;
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
 };
 
@@ -80,42 +81,21 @@ export class RuntimeProxyFenceTransportError extends TRPCError {
  *   requires, so neither the scope view nor a shared-scope fallback is served.
  * - `retry`: rethrow, and the facade answers its retryable 503
  *   `Credential unavailable`.
- * - `fallback`: only a revoked or expired local runtime authorization, which a
+ * - A typed denial: only a revoked or expired local runtime authorization, which a
  *   surviving member of the canonical scope may still serve with its own
  *   backing credential.
  */
-export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | 'fallback';
+export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | RuntimeProxyAuthorizationDenial;
 
-/**
- * Classifies a failure from the local grant resolution. The exact contract:
- *
- * - `RuntimeProxyScopeViewDenialError` or `RuntimeTokenDestinationRequiredError` -> `deny`.
- * - `RuntimeProxyFenceTransportError` -> `retry`.
- * - `RuntimeAuthorizationRevokedError` or `RuntimeAuthorizationExpiredError` ->
- *   `fallback`.
- * - Every other value, including `null` and non-`Error` throws -> `retry`.
- *
- * The classification is exhaustive and the default is retryable. A storage or
- * database fault is not evidence about the credential, so it keeps the
- * retryable 503 `Credential unavailable` answer and is not reported as a
- * denial. Only the two authorization outcomes above use the scope fallback.
- *
- * Matching is by `instanceof`, so a value that merely carries one of these
- * names is not treated as an authorization failure.
- */
 export function classifyRuntimeProxyFenceError(error: unknown): RuntimeProxyFenceErrorOutcome {
   if (
     isRuntimeProxyScopeViewDenialError(error) ||
-    error instanceof RuntimeTokenDestinationRequiredError
+    error instanceof RuntimeTokenDestinationRequiredError ||
+    // A runtime lease's refused parent: terminal, never served through another scope member.
+    error instanceof SessionIngestRuntimeDeniedError
   )
     return 'deny';
-  if (error instanceof RuntimeProxyFenceTransportError) return 'retry';
-  if (
-    error instanceof RuntimeAuthorizationRevokedError ||
-    error instanceof RuntimeAuthorizationExpiredError
-  )
-    return 'fallback';
-  return 'retry';
+  return runtimeProxyAuthorizationDenial(error) ?? 'retry';
 }
 
 export function logRuntimeProxyFenceFailure(
@@ -148,18 +128,19 @@ export async function readRuntimeProxyFence(input: {
     directory: string;
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   };
   correlation: RuntimeProxyFenceCorrelation;
-}): Promise<{ fence: ControlRuntimeCredentialProxyFence; scopeView?: ScopeGrantView } | null> {
+}): Promise<{
+  fence: ControlRuntimeCredentialProxyFence;
+  scopeView?: ScopeGrantView;
+  verifiedAllocationId?: string;
+} | null> {
   const peer = input.getPeer();
   if (peer === null) return null;
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
   try {
-    resolution = await withDORetry(
-      () => input.getPeer() ?? peer,
-      current => current.getRuntimeCredentialProxyFence(input.request),
-      'getRuntimeCredentialProxyFence'
-    );
+    resolution = await (input.getPeer() ?? peer).getRuntimeCredentialProxyFence(input.request);
   } catch (error) {
     logRuntimeProxyFenceFailure({ ...input.correlation, stage: 'sandbox_rpc_failed' });
     throw new RuntimeProxyFenceTransportError(error);
@@ -174,6 +155,10 @@ export async function readRuntimeProxyFence(input: {
     });
     throw new RuntimeProxyScopeViewDenialError(resolution.scopeViewUnavailable);
   }
-  const { scopeView, ...fence } = resolution;
-  return scopeView === undefined ? { fence } : { fence, scopeView };
+  const { scopeView, verifiedAllocationId, ...fence } = resolution;
+  return {
+    fence,
+    ...(scopeView === undefined ? {} : { scopeView }),
+    ...(verifiedAllocationId === fence.allocationId ? { verifiedAllocationId } : {}),
+  };
 }

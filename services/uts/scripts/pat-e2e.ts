@@ -1,7 +1,7 @@
 /**
  * Local end-to-end run of PATs and org bot keys against `wrangler dev -c wrangler.dev.jsonc` and
- * the local identity store (README, "Local development"): sign in the CLI, create a PAT, use it
- * on the probe route, list it, revoke it and time how long until the probe refuses it; a create
+ * the local identity store (README, "Local development"): sign in the CLI, create, list and
+ * revoke a PAT, verify the local hash lookup before and after revocation, then check a create
  * refused by the tier B gate once the sign-in is 11 minutes old; an org bot key created, listed
  * and revoked; a web-app-only scope refused to the CLI at `/authorize`; an owner-or-member scope
  * refused to an org admin at `/authorize` and minted for a member with the `org` claim, then
@@ -15,19 +15,19 @@
  *                      the role and stale-session steps and the audit read
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
   BotKeyListSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
   PatListSchema,
-  PatProbeResponseSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
 import { isLoopbackHost } from './connection';
+import { lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -39,8 +39,6 @@ const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'dev:uts-local';
 const ORG = randomUUID();
 const CALLBACK = 'http://127.0.0.1:4100/callback';
-/** The address the probe route counts lookups by; wrangler dev passes the header through. */
-const CLIENT_ADDRESS = '192.0.2.44';
 const secrets: string[] = [];
 const failures: string[] = [];
 
@@ -172,13 +170,6 @@ async function api(path: string, token: string, init: { method?: string; json?: 
   };
 }
 
-async function probe(pat: string) {
-  const response = await fetch(new URL('probe/pat', base), {
-    headers: { Authorization: `Bearer ${pat}`, 'CF-Connecting-IP': CLIENT_ADDRESS },
-  });
-  return { status: response.status, body: (await response.json()) as unknown };
-}
-
 async function main() {
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
@@ -200,10 +191,10 @@ async function main() {
 
   const tokens = await signIn();
 
-  // PAT: create, use, list, revoke, use again.
+  // PAT: create, look up, list, revoke and check that the lookup no longer finds it.
   const createdResponse = await api('/account/pats', tokens.pats, {
     method: 'POST',
-    json: { name: 'e2e probe', scope: 'uts:probe.read', expires_in_days: 30 },
+    json: { name: 'e2e inference', scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in_days: 30 },
   });
   const created = CreatedPatSchema.parse(createdResponse.body);
   secrets.push(created.token, createHash('sha256').update(created.token).digest('hex'));
@@ -216,12 +207,8 @@ async function main() {
   });
   expectThat(createdResponse.status === 201, 'PAT created');
 
-  const used = await probe(created.token);
-  log('GET /probe/pat with the PAT', {
-    status: used.status,
-    body: PatProbeResponseSchema.safeParse(used.body).data ?? used.body,
-  });
-  expectThat(used.status === 200, 'PAT accepted');
+  const liveId = await lookupInferencePatId(admin, created.token);
+  expectThat(liveId === created.id, 'hash lookup finds the issued PAT');
 
   const listed = await api('/account/pats', tokens.pats);
   const pats = PatListSchema.parse(listed.body).pats;
@@ -232,28 +219,15 @@ async function main() {
   );
 
   const revoked = await api(`/account/pats/${created.id}`, tokens.pats, { method: 'DELETE' });
-  const revokedAt = performance.now();
   log('DELETE /account/pats/<id>', { status: revoked.status });
-  let refusedAfterMs: number | null = null;
-  let afterRevoke = await probe(created.token);
-  while (afterRevoke.status === 200 && performance.now() - revokedAt < 60_000) {
-    await sleep(250);
-    afterRevoke = await probe(created.token);
-  }
-  if (afterRevoke.status === 401) refusedAfterMs = Math.round(performance.now() - revokedAt);
-  log('GET /probe/pat after revoke', {
-    status: afterRevoke.status,
-    refusedAfterMs,
-    challenge: afterRevoke.body,
-  });
-  expectThat(refusedAfterMs !== null && refusedAfterMs < 60_000, 'revoked PAT refused within 60 s');
+  expectThat((await lookupInferencePatId(admin, created.token)) === null, 'revoked PAT not found');
   const listedAfter = PatListSchema.parse((await api('/account/pats', tokens.pats)).body).pats;
   expectThat(!listedAfter.some(pat => pat.id === created.id), 'revoked PAT not listed');
 
   // Org bot key while the sign-in is fresh.
   const keyResponse = await api(`/account/orgs/${ORG}/bot-keys`, tokens.botKeys, {
     method: 'POST',
-    json: { name: 'e2e bot', scope: 'uts:probe.read' },
+    json: { name: 'e2e bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
   });
   const key = CreatedBotKeySchema.parse(keyResponse.body);
   secrets.push(key.token, createHash('sha256').update(key.token).digest('hex'));
@@ -285,7 +259,7 @@ async function main() {
   );
   const gated = await api('/account/pats', tokens.pats, {
     method: 'POST',
-    json: { name: 'e2e late', scope: 'uts:probe.read' },
+    json: { name: 'e2e late', scope: KILO_GATEWAY_INFERENCE_SCOPE },
   });
   log('POST /account/pats, sign-in 11 min old', {
     status: gated.status,

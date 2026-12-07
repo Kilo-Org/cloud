@@ -1,0 +1,52 @@
+/* eslint-disable import/no-nodejs-modules -- the compile check shells out to the Swift toolchain, which only a Node test can do */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
+
+import { expect, it } from 'vitest';
+
+import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+
+const SOURCE = readFileSync(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url), 'utf8');
+
+// The widget target compiles this file beside the app module, so a decision
+// shared by both must not reach for a UI, security or Expo module.
+const FORBIDDEN_MODULES = ['UIKit', 'WidgetKit', 'SwiftUI', 'Security', 'ExpoModulesCore'] as const;
+
+const toolchain = swiftToolchain();
+
+it('keeps the policy free of UI, storage and Expo modules', () => {
+  for (const forbidden of FORBIDDEN_MODULES) {
+    expect(SOURCE, forbidden).not.toContain(forbidden);
+  }
+});
+
+function runSwiftPolicyChecks([command, ...compilerArgs]: SwiftToolchain): void {
+  const directory = mkdtempSync(join(tmpdir(), 'home-widget-uts-policy-'));
+  const binary = join(directory, 'policy-tests');
+  try {
+    execFileSync(command, [
+      ...compilerArgs,
+      '-parse-as-library',
+      fileURLToPath(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url)),
+      fileURLToPath(new URL('tests/HomeWidgetUtsPolicyTests.swift', import.meta.url)),
+      '-o',
+      binary,
+    ]);
+    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// The skip decision and the compiler the body receives come from the one probe
+// result, so a host with no usable toolchain skips instead of throwing.
+if (toolchain === undefined) {
+  it.skip('executes the native UTS policy checks');
+} else {
+  it('executes the native UTS policy checks', () => {
+    runSwiftPolicyChecks(toolchain);
+  });
+}

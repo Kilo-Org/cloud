@@ -1,0 +1,22 @@
+{
+  "contractVersion": 6,
+  "baseContractVersion": 5,
+  "procedures": {},
+  "requests": [
+    {
+      "procedure": "deleteHostedWorkspaceSession",
+      "fields": ["kiloSessionId", "operationKey", "sessionId", "workspaceId"],
+      "example": {
+        "workspaceId": "worktree_11111111-1111-4111-8111-111111111111",
+        "sessionId": "workspace_11111111-1111-4111-8111-111111111111",
+        "operationKey": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "kiloSessionId": "ses_12345678901234567890123456"
+      }
+    }
+  ],
+  "responses": [],
+  "errors": [
+    { "code": "CONFLICT", "message": "workspace_identity_conflict" },
+    { "code": "CONFLICT", "message": "session_deletion_in_progress" }
+  ]
+}

@@ -14,7 +14,6 @@ import type { MintBinding } from '@kilocode/service-token-client';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import * as z from 'zod';
-import type { CallbackCopyBindings } from './callback-secret-copy';
 
 export type { Owner, MCPServerConfig };
 export type { ReviewAgentSelection, ReviewAgentsConfig };
@@ -55,6 +54,8 @@ export interface SessionInput {
   bitbucketExpectedHeadSha?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** GitLab merge request IID the review must publish its summary to. */
+  gitlabMergeRequestIid?: number;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, MCPServerConfig>;
   /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
@@ -164,29 +165,24 @@ export interface CodeReviewResponse {
 /**
  * Environment bindings for the worker
  */
-export interface Env extends CallbackCopyBindings {
+export interface Env {
   // Durable Object bindings
   CODE_REVIEW_ORCHESTRATOR: DurableObjectNamespace<CodeReviewOrchestrator>;
 
   // Environment variables
   API_URL: string;
+  /** `production` pins the caller credential and the secret source; unset outside production. */
+  ENVIRONMENT?: string;
   CLOUD_AGENT_NEXT_URL: string;
   CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
   CLOUD_AGENT_NEXT?: Fetcher;
 
-  // Runtime secrets, read only through `src/secrets.ts`, which selects the source with
-  // `SECRETS_SOURCE`. They are optional so a direct `this.env.<secret>` read fails type-checking
-  // instead of silently skipping the flag.
+  // Runtime secrets, read only through `src/secrets.ts`: production always reads STS, and
+  // `SECRETS_SOURCE` names the source outside production. They are optional so a direct
+  // `this.env.<secret>` read fails type-checking instead of silently skipping the flag.
   INTERNAL_API_SECRET?: string;
   CALLBACK_TOKEN_SECRET?: string;
-  BACKEND_AUTH_TOKEN?: string;
   SECRETS_SOURCE?: string;
-  /**
-   * `true` turns on the once-per-isolate comparison of each runtime secret between the two
-   * sources after a review request is admitted with the legacy shared secret
-   * (`src/secrets-compare.ts`). Any other value reads nothing.
-   */
-  SECRETS_COMPARE_ENABLED?: string;
   /**
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).
@@ -194,12 +190,7 @@ export interface Env extends CallbackCopyBindings {
   STS?: BundleBinding & MintBinding;
   /** `legacy` (default) or `sts`: the credential of this Worker's own status writes. */
   CODE_REVIEW_STATUS_CALLBACK_AUTH?: string;
-  /**
-   * Which credentials web's calls to the review routes may carry (`src/backend-auth.ts`): unset or
-   * `legacy-only` (the `BACKEND_AUTH_TOKEN` bearer), `legacy-and-sts`, `sts-only` or `disabled`.
-   */
-  BACKEND_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment whose tokens the review routes accept; read only in an STS mode. */
+  /** The STS environment whose tokens the review routes accept. */
   STS_ENVIRONMENT?: string;
 
   // Optional Sentry

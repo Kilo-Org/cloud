@@ -5,17 +5,20 @@ import {
   startBrowserSignIn,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   createBrowserBinding,
   readBrowserAuthority,
   recoverBrowserAuthority,
-  storeBrowserContinuation,
   type BrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
 import { GET as start } from '../start/route';
 
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getBrowserSessionState: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: jest.fn(),
@@ -26,7 +29,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   createBrowserBinding: jest.fn(),
   readBrowserAuthority: jest.fn(),
   recoverBrowserAuthority: jest.fn(),
-  storeBrowserContinuation: jest.fn(),
 }));
 
 const origin = 'https://app.example.test';
@@ -65,6 +67,7 @@ function bind(headers: HeadersInit) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'none' });
   jest
     .mocked(browserSessionSetup)
     .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? serving : null));
@@ -171,10 +174,8 @@ test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lo
     }
     if (stage === 'store failed') {
       jest
-        .mocked(storeBrowserContinuation)
-        .mockRejectedValue(new Error('synthetic persistence failure'));
-    } else {
-      jest.mocked(storeBrowserContinuation).mockResolvedValue(undefined);
+        .mocked(recoverBrowserAuthority)
+        .mockRejectedValueOnce(new Error('Synthetic recovery persistence failure'));
     }
     const response = await start(
       new NextRequest(`${origin}/api/auth/uts/start`, {
@@ -182,22 +183,10 @@ test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lo
       })
     );
     expect(response.status).toBe(stage === 'saved' ? 303 : 503);
-    expect(response.headers.getSetCookie()).toEqual(
-      stage === 'saved' ? [transaction, clear] : stage === 'lost CAS' ? [] : [clear]
-    );
-    if (stage === 'saved' || stage === 'store failed') {
-      expect(storeBrowserContinuation).toHaveBeenCalledWith(
-        'synthetic-state',
-        successor,
-        { kind: 'uts_start' },
-        600
-      );
-    } else {
-      expect(storeBrowserContinuation).not.toHaveBeenCalled();
-    }
-    if (stage === 'lost CAS') expect(startBrowserSignIn).not.toHaveBeenCalled();
+    expect(response.headers.getSetCookie()).toEqual(stage === 'saved' ? [transaction, clear] : []);
+    expect(response.headers.get('location')).toBe(stage === 'saved' ? location : null);
 
-    if (stage === 'store failed') {
+    if (stage === 'saved') {
       const laterName = '__Host-kilo-web-authority-c8f8867f-0e74-4ab8-8406-7dba15a28f50';
       const issued = new Response(null, {
         headers: { 'set-cookie': `${laterName}=new; Path=/; Secure` },
@@ -233,39 +222,31 @@ test.each([true, false])(
     const cookie = `${scoped}; ${oldName}=old`;
     const clear = `${oldName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
     const original = { kind: 'recoverable', authority: live, retirement: 'expired' } as const;
+    const recovery = { ...ended, last_end_hash: 'browser-start-recovery' };
     jest
       .mocked(readBrowserAuthority)
       .mockResolvedValueOnce(original)
-      .mockResolvedValueOnce({ kind: 'ended', authority: ended });
-    jest
-      .mocked(recoverBrowserAuthority)
-      .mockResolvedValueOnce({ authority: ended, setCookies: [clear] });
+      .mockResolvedValueOnce({ kind: 'ended', authority: recovery });
+    const commit = jest.mocked(recoverBrowserAuthority);
+    const committed = { authority: recovery, setCookies: [clear] };
+    commit.mockResolvedValueOnce(committed);
+    if (saved) commit.mockResolvedValueOnce(committed);
+    else commit.mockRejectedValueOnce(new Error('Synthetic recovery persistence failure'));
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
     jest.mocked(startBrowserSignIn).mockReturnValue({
       location: 'https://issuer.example.test/authorize?state=synthetic-state',
       setCookie: transaction,
     });
-    jest.mocked(storeBrowserContinuation).mockRejectedValueOnce(new Error('lost first handoff'));
-    if (saved) jest.mocked(storeBrowserContinuation).mockResolvedValueOnce(undefined);
-    else
-      jest
-        .mocked(storeBrowserContinuation)
-        .mockRejectedValueOnce(new Error('retry handoff failed'));
     const request = () =>
       new NextRequest(`${origin}/api/auth/uts/start`, {
         headers: { 'sec-fetch-site': 'same-origin', cookie },
       });
     const lost = await start(request());
-    expect(lost.status).toBe(503);
-    expect(lost.headers.getSetCookie()).toEqual([clear]);
+    expect(lost.status).toBe(303);
+    expect(lost.headers.getSetCookie()).toEqual([transaction, clear]);
     const repeated = await start(request());
     expect(repeated.status).toBe(saved ? 303 : 503);
     expect(repeated.headers.getSetCookie()).toEqual(saved ? [transaction, clear] : [clear]);
-    expect(jest.mocked(readBrowserAuthority).mock.calls).toEqual([
-      [cookie, true],
-      [cookie, true],
-    ]);
-    expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
   }
 );
 

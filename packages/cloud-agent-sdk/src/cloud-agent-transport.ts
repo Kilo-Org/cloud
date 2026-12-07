@@ -286,7 +286,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           event.type === 'session.status')
       )
         background?.invalidate();
-      if (event.type === 'cloud.status') {
+      if (event.type === 'cloud.status' && event.cloudStatus !== null) {
         if (event.cloudStatus.type === 'preparing' || event.cloudStatus.type === 'error') {
           liveReadsShouldRun = false;
           applyLiveReadState();

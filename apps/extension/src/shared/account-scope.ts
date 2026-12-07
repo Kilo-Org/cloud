@@ -1,0 +1,42 @@
+/*
+ * Account-scoped stores are keyed by the account they belong to, so a panel that is already
+ * mounted can only ever write its own account's keys: a stale document or a stale result cannot
+ * put data back under another account's key, and a cleanup deletes exactly one account's key set.
+ */
+export const ACCOUNT_SCOPED_STORE_KEYS = [
+  'local:kiloAgentConversation',
+  'local:kiloAgentConversations',
+  'local:kiloAgentDrafts',
+  'local:kiloRemoteMcpServers',
+] as const;
+
+export type AccountScopedStoreKey = (typeof ACCOUNT_SCOPED_STORE_KEYS)[number];
+
+let currentAccount: string | null = null;
+
+/** The account the panel in this document is showing; `null` before admission. */
+export const setAccountScope = (subject: string | null): void => {
+  currentAccount = subject;
+};
+
+export const accountScope = (): string | null => currentAccount;
+
+/** The key this document writes for one store: its own account's key once admitted. */
+export const scopedStoreKey = (key: AccountScopedStoreKey): `local:${string}` =>
+  currentAccount === null ? key : accountStoreKey(key, currentAccount);
+
+/** One exact account's key, for cleanup and migration. */
+export const accountStoreKey = <Key extends string>(
+  key: Key,
+  subject: string
+): `${Key}:${string}` => `${key}:${subject}`;
+
+/** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
+export const scopedKeyAccount = (key: string): string | null => {
+  for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
+    if (key.startsWith(`${base}:`)) {
+      return key.slice(base.length + 1);
+    }
+  }
+  return null;
+};

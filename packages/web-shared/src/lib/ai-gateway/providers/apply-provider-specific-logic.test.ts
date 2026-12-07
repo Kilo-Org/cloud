@@ -9,7 +9,7 @@ import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
   applyReasoningDetailsTransform,
-  getIgnoredProviders,
+  remainingOnlyProviders,
   removeModelsFallback,
   removeUnsupportedRequestServiceTier,
   withIgnoredProviders,
@@ -23,13 +23,9 @@ import {
 import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
+import { DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
-import { getCustomPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-
-function customPricingFor(model: string) {
-  return getCustomPricing(TEST_CUSTOM_PRICING_CONFIG, model);
-}
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   applyVercelSettings: jest.fn(),
@@ -51,6 +47,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 const USER_GATEWAY_TEST_MODEL = 'vendor/user-gateway-test-model';
 const USER_GATEWAY_TEST_ORDER = ['google-vertex', 'amazon-bedrock'];
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'),
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: jest.fn(
+    async () =>
+      jest.requireActual<typeof ByokOnlyProviders>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+      ).DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG
+  ),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(async () => ({
     rules: [
@@ -99,21 +108,13 @@ function makeMessagesRequest(model: string): Extract<GatewayRequest, { kind: 'me
 }
 
 describe('removeUnsupportedRequestServiceTier', () => {
-  it.each([
-    {
-      model: 'google/gemini-3.8-flash',
-      reason: 'non-fallback custom pricing',
-    },
-    {
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      reason: 'auto small free model',
-    },
-  ])('removes and logs the request-level tier for $reason', ({ model, reason }) => {
+  it('removes and logs the request-level tier for the auto small free model', () => {
+    const model = GEMMA_4_26B_A4B_IT_FREE_ID;
     const request = makeRequest(model);
     request.body.service_tier = 'priority';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+    removeUnsupportedRequestServiceTier(model, request);
 
     expect(request.body.service_tier).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
@@ -122,7 +123,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
         model,
         requestKind: 'chat_completions',
         serviceTier: 'priority',
-        reason,
+        reason: 'auto small free model',
       }
     );
     warn.mockRestore();
@@ -131,12 +132,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['auto', 'default', 'flex', 'priority', 'scale'] as const)(
     'records the recognized tier verbatim (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -150,12 +151,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['unrecognized-tier', 'constructor', '__proto__', 42, null] as const)(
     'records only a recognized tier value (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier as unknown as typeof request.body.service_tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -164,20 +165,20 @@ describe('removeUnsupportedRequestServiceTier', () => {
           model,
           requestKind: 'chat_completions',
           serviceTier: 'unrecognized',
-          reason: 'non-fallback custom pricing',
+          reason: 'auto small free model',
         }
       );
       warn.mockRestore();
     }
   );
 
-  it.each(['moonshotai/kimi-k3', 'vendor/standard-model'])(
+  it.each(['google/gemini-3.8-flash', 'vendor/standard-model'])(
     'preserves the request-level tier for %s',
     model => {
       const request = makeRequest(model);
       request.body.service_tier = 'priority';
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBe('priority');
     }
@@ -1564,9 +1565,9 @@ describe('applyPreferredProvider', () => {
     model => {
       const request = makeRequest(model);
 
-      applyPreferredProvider(config, model, request.body, true);
+      applyPreferredProvider(config, DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, true);
 
-      expect(request.body.provider).toEqual({ order: ['openai'] });
+      expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
     }
   );
 
@@ -1574,16 +1575,22 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-oss-120b';
     const request = makeRequest(model);
 
-    applyPreferredProvider(config, model, request.body, false);
+    applyPreferredProvider(config, DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, false);
 
     expect(request.body.provider).toBeUndefined();
   });
 
   it('does not set a provider order without a stored config', () => {
-    const model = 'openai/gpt-5.5';
+    const model = 'moonshotai/kimi-k3';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, true);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1592,7 +1599,13 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-5.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['amazon-bedrock'] });
   });
@@ -1601,7 +1614,13 @@ describe('applyPreferredProvider', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['anthropic'] });
   });
@@ -1609,7 +1628,13 @@ describe('applyPreferredProvider', () => {
   it('prefers Vertex then Bedrock and ignores Anthropic for Fable', () => {
     const request = makeRequest('anthropic/claude-fable-5');
 
-    applyPreferredProvider(config, 'anthropic/claude-fable-5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-fable-5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1620,7 +1645,13 @@ describe('applyPreferredProvider', () => {
   it('does not ignore Anthropic for Claude when Anthropic is allowed', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toEqual({ order: ['google-vertex', 'amazon-bedrock'] });
   });
@@ -1629,7 +1660,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { order: ['anthropic'], ignore: ['azure', 'anthropic'] };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['anthropic'],
@@ -1640,23 +1677,41 @@ describe('applyPreferredProvider', () => {
   it('ignores Amazon Bedrock instead of Anthropic for OpenAI models', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
-  it('does not ignore Amazon Bedrock for OpenAI models when the organization is a non-trial enterprise', () => {
+  it('ignores Amazon Bedrock for OpenAI models even when the organization is a non-trial enterprise', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      true
+    );
 
-    expect(request.body.provider).toEqual({ order: ['openai'] });
+    expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
   it('does not ignore Amazon Bedrock for gpt-oss', () => {
     const request = makeRequest('openai/gpt-oss-120b');
 
-    applyPreferredProvider(config, 'openai/gpt-oss-120b', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-oss-120b',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1665,7 +1720,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { zdr: true };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       zdr: true,
@@ -1678,7 +1739,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('moonshotai/kimi-k3');
     request.body.provider = { only: ['alibaba'], order: ['alibaba'] };
 
-    applyPreferredProvider(config, 'moonshotai/kimi-k3', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'moonshotai/kimi-k3',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ only: ['alibaba'], order: ['alibaba'] });
   });
@@ -1687,7 +1754,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     Object.assign(request.body, { provider: 'lmstudio' });
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1771,18 +1844,15 @@ describe('withIgnoredProviders', () => {
   });
 });
 
-describe('getIgnoredProviders', () => {
+describe('remainingOnlyProviders', () => {
   it.each([
-    ['anthropic/claude-opus-5', false, ['anthropic']],
-    ['anthropic/claude-opus-5', true, []],
-    ['openai/gpt-5.5', false, ['amazon-bedrock']],
-    ['openai/gpt-5.5', true, []],
-    ['openai/gpt-oss-120b', false, []],
-    ['moonshotai/kimi-k3', false, []],
-  ] as const)(
-    'for %s with non-trial enterprise=%s returns %j',
-    (model, isNonTrialEnterprise, expected) => {
-      expect(getIgnoredProviders(model, isNonTrialEnterprise)).toEqual(expected);
-    }
-  );
+    ['no only list', undefined, ['amazon-bedrock'], null],
+    ['an empty only list', [], ['amazon-bedrock'], null],
+    ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
+    ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
+    ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
+  ] as const)('with %s', (_name, only, ignored, expected) => {
+    expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
 });

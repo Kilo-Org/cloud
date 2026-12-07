@@ -4,8 +4,8 @@
  * Neither deployed e2e Worker has a public address. CI reaches the Worker's and
  * the fake LLM's custom domains through two Access applications
  * (`cloud-agent-e2e-test`, `fake-llm-e2e-test`) whose only policy is Service
- * Auth for the same service token. The `tests` job reads the token from the STS
- * `ci-cloud-agent-e2e` bundle and passes it to the driver as
+ * Auth for the same service token. The operator sets the token from the e2e
+ * Worker's Access application and passes it to the driver as
  * `E2E_ACCESS_CLIENT_ID` and `E2E_ACCESS_CLIENT_SECRET`; this is the only place
  * the driver reads them. The driver sends the token on requests to the
  * `WORKER_URL` origin (tRPC, `/stream`, the `/__e2e/*` surface) and the

@@ -16,6 +16,8 @@ import {
   type BlockBlacklistedDomainsBackfillResponse,
 } from '@/lib/abuse/block-blacklisted-domains';
 
+export const maxDuration = 180;
+
 export type BlockBlacklistedDomainsCountsResponse = {
   unblocked: number;
 };
@@ -43,6 +45,7 @@ export const POST = auditedAdminRoute(
   async (
     request: Request
   ): Promise<NextResponse<BlockBlacklistedDomainsBackfillResponse | { error: string }>> => {
+    const deadlineAt = Date.now() + (maxDuration - 30) * 1000;
     const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
     if (authFailedResponse) return authFailedResponse;
     setAdminAuditActor(user);
@@ -51,6 +54,7 @@ export const POST = auditedAdminRoute(
     const domains = await listBlacklistedDomains();
     const result = await backfillBlockBlacklistedDomainsBatch({
       actorId: user.id,
+      deadlineAt,
       domains,
       onBlocked: userIds =>
         recordAdminActions(

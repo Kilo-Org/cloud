@@ -1,9 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TAXONOMY_ROUTE_KEYS, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  TAXONOMY_ROUTE_KEYS,
+  benchmarkPairKey,
+} from '@kilocode/auto-routing-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  stubUtsBotTokenFetch,
+  utsBotToken,
+  utsMintRequestBodies,
+} from './test-support/uts-bot-token';
 import type * as CliRunnerModule from './cli-runner';
 import type * as DbModule from './db';
 import type * as PaidStoreModule from './paid-case-store';
@@ -61,9 +77,6 @@ vi.mock('./probe/executor', () => ({
   runCancellableProbeCase: vi.fn(),
 }));
 vi.mock('./openrouter', () => ({ createSystemOneClient: vi.fn() }));
-// The comparison's own behaviour is covered by secrets-compare.test.ts; here only the hook call is
-// observed.
-vi.mock('./secrets-compare', () => ({ secretsComparison: { accepted: vi.fn() } }));
 
 // These suites publish a fully measured pool; the ineligible branch is covered by
 // `src/probe/eligibility.test.ts` and `src/probe/publish.test.ts`.
@@ -109,6 +122,7 @@ vi.mock('./db', async importOriginal => {
     recordLaneFailure: vi.fn(),
     existsNewerCompletedRun: vi.fn(),
     getCaseResults: vi.fn(),
+    getCaseResultsWithCopiedSlots: vi.fn(),
     getExistingCaseResultIds: vi.fn(),
     getPendingDeciderOutput: vi.fn(),
     claimDeciderGrading: vi.fn(),
@@ -169,6 +183,7 @@ import {
   readBenchmarkCutover,
   readOwnedCaseGeneration,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getSummaries,
   existsNewerCompletedRun,
   getExistingCaseResultIds,
@@ -242,8 +257,6 @@ import {
   SCHEDULER_MAX_THROTTLE_DEFERRALS,
   type SchedulerClaim,
 } from './scheduler';
-import { secretsComparison } from './secrets-compare';
-import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 
 const tokenGet = vi.fn<() => Promise<string>>();
 const queueSendBatch = vi.fn<(messages: unknown[]) => Promise<void>>();
@@ -342,7 +355,10 @@ const successfulCliResult = {
 
 const env = {
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
-  BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: mintingStsBinding({
+    BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
+    INTERNAL_API_SECRET: 'internal-secret',
+  }),
   KILO_CLI_API_URL: 'http://host.docker.internal:3000',
   KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
   BENCH_RESULT_URL: 'https://bench.test/container/case-result',
@@ -414,8 +430,8 @@ function mockRunSnapshot(
       min_accuracy: 0.7,
       switch_cost_factor: 3,
       best_accuracy_switch_threshold: 0.05,
-      benchmark_user_id: 'benchmark-user',
-      benchmark_org_id: 'benchmark-org',
+      benchmark_user_id: DEFAULT_BENCHMARK_USER_ID,
+      benchmark_org_id: DEFAULT_BENCHMARK_ORG_ID,
       repetitions: 1,
       classifier_max_p95_latency_ms: null,
       started_at: '2026-06-16T00:00:00.000Z',
@@ -522,23 +538,20 @@ beforeEach(async () => {
   vi.mocked(getLiveContainerLanes).mockResolvedValue(0);
   tokenGet.mockResolvedValue('internal-secret');
   queueSendBatch.mockResolvedValue(undefined);
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async url =>
-      String(url).endsWith('/models')
-        ? Response.json({
-            data: [
-              { id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } },
-            ],
-          })
-        : Response.json({ token: 'kilo-user-token', expiresAt: '2026-06-16T01:00:00.000Z' })
-    )
+  stubUtsBotTokenFetch(url =>
+    url.href.endsWith('/models')
+      ? Response.json({
+          data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
+        })
+      : undefined
   );
   mockRunSnapshot();
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
+  vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({ rows: [], copiedSlots: new Set() });
   vi.mocked(listLaneFailures).mockResolvedValue([]);
   vi.mocked(recordLaneFailure).mockResolvedValue(undefined);
   vi.mocked(markProfilesFailedForEntries).mockResolvedValue(undefined);
+  vi.mocked(failChunk).mockResolvedValue(true);
   vi.mocked(failScheduledEntry).mockResolvedValue(undefined);
   vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set());
   vi.mocked(getPendingDeciderOutput).mockResolvedValue(null);
@@ -685,32 +698,25 @@ function releasedUnbilledGeneration(): boolean {
     );
 }
 
-/** Answers each mint with a token named for the audience its body requests. */
+const gatewayCatalogToken = utsBotToken(
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
+);
+const apiCatalogToken = utsBotToken(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+
+/** Answers each mint with a token for the audience and scope its body names. */
 function stubAudienceMints() {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string | URL, init?: RequestInit) => {
-      if (String(url).endsWith('/models')) {
-        return Response.json({
+  return stubUtsBotTokenFetch(url =>
+    url.href.endsWith('/models')
+      ? Response.json({
           data: [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
-        });
-      }
-      const body = init?.body;
-      if (typeof body !== 'string') throw new Error('Expected a JSON mint request.');
-      const { audience } = JSON.parse(body) as { audience?: string };
-      return Response.json({
-        token: `token-for-${audience ?? 'unsplit'}`,
-        expiresAt: '2026-06-16T01:00:00.000Z',
-      });
-    })
+        })
+      : undefined
   );
 }
 
-function mintRequestBodies(): unknown[] {
-  return vi
-    .mocked(fetch)
-    .mock.calls.filter(([url]) => (url as URL).href.includes('/api/internal/bot-token'))
-    .map(([, init]) => JSON.parse(init?.body as string));
+function mintRequestBodies() {
+  return utsMintRequestBodies(vi.mocked(fetch));
 }
 
 afterEach(() => {
@@ -718,50 +724,63 @@ afterEach(() => {
 });
 
 describe('processJob — scheduler-owned execution', () => {
-  it('mints the CLI token as the run bot user and org with the dedicated mint secret', async () => {
+  it('mints the CLI tokens as the run bot user and org at UTS', async () => {
     mockClaim();
-
-    await processJob(env, deciderMessage());
-
-    const mintCalls = vi
-      .mocked(fetch)
-      .mock.calls.filter(([url]) => (url as URL).href.includes('/api/internal/bot-token'));
-    expect(mintCalls).toHaveLength(1);
-    const [url, init] = mintCalls[0]!;
-    expect((url as URL).href).toBe(`${env.KILO_WEB_API_BASE_URL}/api/internal/bot-token`);
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer mint-secret');
-    expect(JSON.parse(init?.body as string)).toEqual({
-      userId: 'benchmark-user',
-      organizationId: 'benchmark-org',
-      audience: KILO_GATEWAY_AUDIENCE,
-    });
-  });
-
-  it('gives the CLI container only the kilo-gateway token', async () => {
-    mockClaim();
-    stubAudienceMints();
 
     await processJob(env, deciderMessage());
 
     expect(mintRequestBodies()).toEqual([
       {
-        userId: 'benchmark-user',
-        organizationId: 'benchmark-org',
+        account: DEFAULT_BENCHMARK_USER_ID,
         audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      },
+      {
+        account: DEFAULT_BENCHMARK_USER_ID,
+        audience: KILO_API_AUDIENCE,
+        scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+      },
+    ]);
+    for (const [, init] of vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => (url as URL).href === UTS_TEST_MINT_URL)) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer uts-sts-fixture');
+    }
+  });
+
+  it('gives the CLI container the gateway token and its proxy the organization catalog token', async () => {
+    mockClaim();
+    stubAudienceMints();
+
+    await processJob(env, deciderMessage());
+
+    const identity = { account: DEFAULT_BENCHMARK_USER_ID };
+    expect(mintRequestBodies()).toEqual([
+      {
+        ...identity,
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      },
+      {
+        ...identity,
+        audience: KILO_API_AUDIENCE,
+        scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
       },
     ]);
     expect(warmUpCliContainer).toHaveBeenCalledWith(
       env,
-      expect.objectContaining({ kiloToken: 'token-for-kilo-gateway' })
+      expect.objectContaining({ kiloToken: gatewayCatalogToken })
     );
     expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
       env,
       expect.objectContaining({
-        kiloToken: 'token-for-kilo-gateway',
+        kiloToken: gatewayCatalogToken,
         inferenceProxy: expect.objectContaining({
           catalog: {
             url: env.KILO_CLI_API_URL,
-            authorization: `Bearer ${'token-for-kilo-gateway'}`,
+            authorization: `Bearer ${gatewayCatalogToken}`,
+            organizationId: DEFAULT_BENCHMARK_ORG_ID,
+            organizationAuthorization: `Bearer ${apiCatalogToken}`,
           },
         }),
       })
@@ -778,9 +797,9 @@ describe('processJob — scheduler-owned execution', () => {
     mockClaim();
 
     await processJob(env, deciderMessage());
-    expect(
-      vi.mocked(fetch).mock.calls.some(([u]) => (u as URL).href.includes('/api/internal/bot-token'))
-    ).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([u]) => (u as URL).href === UTS_TEST_MINT_URL)).toBe(
+      false
+    );
   });
 
   it('uses the stored exact pair, slot, repetition and input rather than message ownership', async () => {
@@ -807,7 +826,7 @@ describe('processJob — scheduler-owned execution', () => {
         instanceName: 'benchmark-slot:7',
         model,
         kiloApiUrl: env.KILO_CLI_API_URL,
-        orgId: 'benchmark-org',
+        orgId: DEFAULT_BENCHMARK_ORG_ID,
       })
     );
     expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
@@ -817,9 +836,9 @@ describe('processJob — scheduler-owned execution', () => {
         model,
         variant: 'low',
         benchCase,
-        kiloToken: 'kilo-user-token',
+        kiloToken: gatewayCatalogToken,
         kiloApiUrl: env.KILO_CLI_API_URL,
-        orgId: 'benchmark-org',
+        orgId: DEFAULT_BENCHMARK_ORG_ID,
         resultCallback: {
           url: env.BENCH_RESULT_URL,
           execution: expect.objectContaining({
@@ -998,19 +1017,23 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(mintRequestBodies()).toEqual([
-        { userId: 'benchmark-user', organizationId: 'benchmark-org', audience: KILO_API_AUDIENCE },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+        },
       ]);
       const catalogCalls = vi
         .mocked(fetch)
         .mock.calls.filter(([url]) => (url as URL).href.endsWith('/models'));
       expect(catalogCalls).toHaveLength(1);
       expect(new Headers(catalogCalls[0]![1]?.headers).get('authorization')).toBe(
-        `Bearer ${'token-for-kilo-api'}`
+        `Bearer ${apiCatalogToken}`
       );
       const probe = vi.mocked(runCancellableProbeCase).mock.calls[0]![1];
       expect(probe).not.toHaveProperty('kiloToken');
       expect(probe.inference).not.toHaveProperty('catalog');
-      expect(JSON.stringify(probe)).not.toContain('token-for-');
+      expect(JSON.stringify(probe)).not.toContain(apiCatalogToken);
       expect(warmUpCliContainer).not.toHaveBeenCalled();
     });
 
@@ -1026,32 +1049,42 @@ describe('processJob — scheduler-owned execution', () => {
 
       await processJob(env, deciderMessage());
 
-      const identity = { userId: 'benchmark-user', organizationId: 'benchmark-org' };
+      const identity = { account: DEFAULT_BENCHMARK_USER_ID };
       const mints = mintRequestBodies();
       expect(mints).toHaveLength(2);
       expect(mints).toEqual(
         expect.arrayContaining([
-          { ...identity, audience: KILO_API_AUDIENCE },
-          { ...identity, audience: KILO_GATEWAY_AUDIENCE },
+          {
+            ...identity,
+            audience: KILO_API_AUDIENCE,
+            scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+          },
+          {
+            ...identity,
+            audience: KILO_GATEWAY_AUDIENCE,
+            scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+          },
         ])
       );
       const probe = vi.mocked(runCancellableProbeCase).mock.calls[0]![1];
-      expect(JSON.stringify(probe)).not.toContain('token-for-');
+      expect(JSON.stringify(probe)).not.toContain(apiCatalogToken);
       expect(runDeciderCaseViaCli).toHaveBeenCalledWith(
         env,
         expect.objectContaining({
-          kiloToken: 'token-for-kilo-gateway',
+          kiloToken: gatewayCatalogToken,
           inferenceProxy: expect.objectContaining({
             catalog: {
               url: env.KILO_CLI_API_URL,
-              authorization: `Bearer ${'token-for-kilo-gateway'}`,
+              authorization: `Bearer ${gatewayCatalogToken}`,
+              organizationId: DEFAULT_BENCHMARK_ORG_ID,
+              organizationAuthorization: `Bearer ${apiCatalogToken}`,
             },
           }),
         })
       );
-      expect(JSON.stringify(vi.mocked(runDeciderCaseViaCli).mock.calls)).not.toContain(
-        'token-for-kilo-api'
-      );
+      // The container's own CLI credential is the gateway token; the organization token
+      // exists only inside the case proxy's catalog envelope, and a probe never gets one.
+      expect(probe.inference).not.toHaveProperty('catalog');
     });
 
     it('records a billed provider error as a failed case instead of deferring it for a paid retry', async () => {
@@ -1089,16 +1122,10 @@ describe('processJob — scheduler-owned execution', () => {
 
     it('defers a probe whose catalog fetch fails after the paid case started', async () => {
       mockClaim({ case_ids: JSON.stringify([probeCase.id]) });
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async url =>
-          String(url).endsWith('/models')
-            ? new Response('{"error":"unavailable"}', { status: 503 })
-            : Response.json({
-                token: 'kilo-user-token',
-                expiresAt: '2026-06-16T01:00:00.000Z',
-              })
-        )
+      stubUtsBotTokenFetch(url =>
+        url.href.endsWith('/models')
+          ? new Response('{"error":"unavailable"}', { status: 503 })
+          : undefined
       );
 
       await processJob(env, deciderMessage());
@@ -1148,10 +1175,11 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       // No container exists on this path, so nothing can deliver the reply later.
-      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-      expect(recordLaneFailure).toHaveBeenCalledWith(
+      expect(failChunk).toHaveBeenCalledWith(
         env.BENCH_DB,
-        expect.objectContaining({ failureClass: 'ambiguous_execution' })
+        'chunk-1',
+        'token-1',
+        'ambiguous_execution'
       );
       expect(upsertCaseResult).not.toHaveBeenCalled();
       expect(deferChunk).not.toHaveBeenCalled();
@@ -1168,7 +1196,12 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(runCancellableProbeCase).not.toHaveBeenCalled();
-      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(failChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        'ambiguous_execution'
+      );
       expect(deferChunk).not.toHaveBeenCalled();
       expect(queueSend).not.toHaveBeenCalledWith(
         expect.objectContaining({ claimId: 'chunk-1' }),
@@ -1498,6 +1531,30 @@ describe('processJob — scheduler-owned execution', () => {
       expect(deferThrottledChunk).not.toHaveBeenCalled();
     });
 
+    it('fails a misconfigured Gateway chunk without retrying or grading it', async () => {
+      vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+        ...successfulCliResult,
+        text: '',
+        exitCode: 1,
+        costUsd: 0,
+        stop: { reason: 'server_misconfigured', status: 500 },
+      });
+
+      await processJob(env, deciderMessage());
+
+      expect(failChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        'server_misconfigured'
+      );
+      expect(deferChunk).not.toHaveBeenCalled();
+      expect(restartPaidCase).not.toHaveBeenCalled();
+      expect(savePendingDeciderOutput).not.toHaveBeenCalled();
+      expect(upsertCaseResult).not.toHaveBeenCalled();
+      expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the ledger and stops without a grade when an infra stop already billed', async () => {
       vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
         ...successfulCliResult,
@@ -1738,7 +1795,7 @@ describe('processJob — scheduler-owned execution', () => {
             (id, kind, router, engine_identity, measurement_revision, status, started_at,
               min_accuracy, switch_cost_factor, max_concurrency, benchmark_user_id, repetitions,
               purpose, admission_marker)
-          VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bench-user', 1,
+          VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bot-internal-benchmark', 1,
             'platform', ?)`
         )
         .run(runId, computeEngineIdentity('decider', 'efficient'), at, at);
@@ -2130,11 +2187,52 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     });
     await processJob(env, deciderMessage());
     expect(deferCatalogChunk).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'catalog_load' })
-    );
+    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', 'catalog_load');
+  });
+
+  it('classifies a CLI organization catalog 404 in the scheduler wait', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail:
+        `Model not found: kilo/${model}. Failed to load the Kilo model catalog (HTTP 404). ` +
+        'Check your connection and credentials.',
+    });
+
+    await processJob(env, deciderMessage());
+
+    expect(deferCatalogChunk).toHaveBeenCalled();
+    expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
+      reason: 'catalog_load',
+      errorCategory: 'catalog_cli_http_404',
+    });
+  });
+
+  it('classifies a CLI catalog 503 as a catalog wait rather than a provider throttle', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail:
+        `Model not found: kilo/${model}. Failed to load the Kilo model catalog (HTTP 503). ` +
+        'Check your connection and credentials.',
+    });
+
+    await processJob(env, deciderMessage());
+
+    // A 5xx diagnostic matches both the catalog and the transient-provider matcher; the
+    // catalog failure owns the wait and keeps its safe detail code.
+    expect(deferCatalogChunk).toHaveBeenCalled();
+    expect(deferThrottledChunk).not.toHaveBeenCalled();
+    expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
+      reason: 'catalog_load',
+      errorCategory: 'catalog_cli_http_503',
+    });
   });
 
   it('defers an unbilled gateway model rejection instead of scoring it', async () => {
@@ -2722,10 +2820,11 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     });
     await processJob(env, deciderMessage());
     expect(deferThrottledChunk).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    expect(failChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'provider_unavailable' })
+      'chunk-1',
+      'token-1',
+      'provider_unavailable'
     );
   });
 
@@ -2773,16 +2872,12 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(warmUpCliContainer).not.toHaveBeenCalled();
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(upsertCaseResult).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(env.BENCH_DB, {
-      runId,
-      model,
-      variant: '',
-      rep: 0,
-      chunk: 0,
-      shard: 0,
-      failureClass: 'ambiguous_execution',
-    });
+    expect(failChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      'ambiguous_execution'
+    );
     expect(deferChunk).not.toHaveBeenCalled();
     expect(finishChunk).not.toHaveBeenCalled();
   });
@@ -2849,6 +2944,20 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       'UPDATE benchmark_case_runs SET started_at =',
     ]);
     const [firstInvocation, retryInvocation] = vi.mocked(runDeciderCaseViaCli).mock.calls;
+    // Both the initial call and the retry carry the organization catalog token in the case
+    // proxy envelope, and each carries the gateway token as its own CLI credential.
+    for (const invocation of [firstInvocation, retryInvocation]) {
+      expect(invocation?.[1].kiloToken).toBe(gatewayCatalogToken);
+      expect(invocation?.[1].inferenceProxy).toEqual(
+        expect.objectContaining({
+          catalog: expect.objectContaining({
+            authorization: `Bearer ${gatewayCatalogToken}`,
+            organizationId: DEFAULT_BENCHMARK_ORG_ID,
+            organizationAuthorization: `Bearer ${apiCatalogToken}`,
+          }),
+        })
+      );
+    }
     const firstExecution = firstInvocation?.[1].resultCallback?.execution;
     const retryExecution = retryInvocation?.[1].resultCallback?.execution;
     expect(firstExecution?.attemptStartedAt).toEqual(expect.any(Number));
@@ -3210,8 +3319,9 @@ describe('processJob — canonical registry publication', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model, variant, rep: 0, n: cases.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(
-      cases.map(c => ({
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      copiedSlots: new Set(),
+      rows: cases.map(c => ({
         run_id: runId,
         model,
         variant,
@@ -3239,8 +3349,8 @@ describe('processJob — canonical registry publication', () => {
         rep: 0,
         timed_out: 0,
         prompt_revision: MEASUREMENT_REVISION,
-      }))
-    );
+      })),
+    });
     vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([benchCase.id]));
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
       { model, variant, run_id: runId },
@@ -3484,7 +3594,7 @@ describe('processJob — retryable rubric grading', () => {
     expect(finishChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
     expect(hasUnsettledChunks).toHaveBeenCalledWith(env.BENCH_DB, runId);
     expect(countCaseResultsByLane).not.toHaveBeenCalled();
-    expect(getCaseResults).not.toHaveBeenCalled();
+    expect(getCaseResultsWithCopiedSlots).not.toHaveBeenCalled();
     expect(markRunCompleted).not.toHaveBeenCalled();
   });
 
@@ -3559,8 +3669,8 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
           (id, kind, router, engine_identity, measurement_revision, status, started_at,
             min_accuracy, switch_cost_factor, max_concurrency, benchmark_user_id,
             benchmark_org_id, repetitions, purpose, admission_marker)
-        VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bench-user',
-          'bench-org', 1, ?, ?)`
+        VALUES (?, 'decider', 'efficient', ?, 3, 'running', ?, 0.7, 1, 4, 'bot-internal-benchmark',
+          '9d278969-5453-4ae3-a51f-a8d2274a7b56', 1, ?, ?)`
       )
       .run(runId, engine, at, purpose, at);
     sqlite
@@ -3617,7 +3727,10 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
   function realEnv() {
     return {
       INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
-      BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+      STS: mintingStsBinding({
+        BENCHMARK_CASE_CAPABILITY_SECRET: 'capability-secret',
+        INTERNAL_API_SECRET: 'internal-secret',
+      }),
       KILO_CLI_API_URL: 'http://host.docker.internal:3000',
       KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',
@@ -3630,14 +3743,7 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
 
   /** The worker's own token mint, the only network call a claim needs before the CLI. */
   function stubMintOnly() {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string | URL) =>
-        String(input).includes('/api/internal/bot-token')
-          ? Response.json({ token: 'kilo-user-token', expiresAt: '2026-11-20T01:00:00.000Z' })
-          : Response.json({ data: [] })
-      )
-    );
+    stubUtsBotTokenFetch(() => Response.json({ data: [] }));
   }
 
   const deciderJob = {
@@ -4047,147 +4153,5 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
     expect(
       (sqlite.prepare('SELECT COUNT(*) AS c FROM case_results').get() as { c: number }).c
     ).toBe(0);
-  });
-});
-
-describe('processJob — classifier secrets comparison', () => {
-  const SERVING_KEY = 'serving-openrouter-key';
-  const classifierCase = CLASSIFIER_CASES[0];
-  const classifierMessage = {
-    runId,
-    kind: 'classifier' as const,
-    model,
-    rep: 0,
-    caseIds: [classifierCase.id],
-  };
-
-  function choice(selected: string, probabilities: Record<string, number>) {
-    return { type: 'choice', choice: selected, confidence: 0.7, probabilities };
-  }
-
-  /** A 2xx System One answer that decodes into a valid classification. */
-  function acceptedClassification() {
-    return Response.json({
-      id: 'gen-1',
-      model: 'typesafe/jev-1.13',
-      answers: {
-        routeKey: choice('debugging/test_repair', {
-          'debugging/test_repair': 0.8,
-          'implementation/feature_development': 0.2,
-        }),
-        contextComplexity: choice('medium', { small: 0.2, medium: 0.7, large: 0.1 }),
-        reasoningComplexity: choice('low', { low: 0.8, medium: 0.2, high: 0 }),
-        riskLevel: choice('medium', { low: 0.3, medium: 0.6, high: 0.1 }),
-        executionMode: choice('code_change', { code_change: 0.9, answer_only: 0.1 }),
-        requiresTools: { type: 'noul', noul: 0.92 },
-      },
-      usage: { input_tokens: 1, output_tokens: 0, cost: 0.0001 },
-    });
-  }
-
-  function stubSystemOne(answer: () => Response) {
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => answer());
-    vi.stubGlobal('fetch', fetchMock);
-    return fetchMock;
-  }
-
-  beforeEach(() => {
-    vi.mocked(createSystemOneClient).mockResolvedValue({
-      apiKey: SERVING_KEY,
-      attributionHeaders: {},
-    });
-  });
-
-  it('hands the comparison the exact key OpenRouter accepted, after the result is stored', async () => {
-    const fetchMock = stubSystemOne(acceptedClassification);
-    const ctx = { waitUntil: vi.fn() };
-
-    await processJob(env, classifierMessage, ctx);
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(OPENROUTER_SYSTEM_ONE_URL);
-    expect(init.headers).toMatchObject({ Authorization: `Bearer ${SERVING_KEY}` });
-    expect(secretsComparison.accepted).toHaveBeenCalledOnce();
-    expect(secretsComparison.accepted).toHaveBeenCalledWith(env, ctx, SERVING_KEY);
-    expect(upsertCaseResult).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ case_id: classifierCase.id, error: null })
-    );
-    expect(vi.mocked(upsertCaseResult).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(secretsComparison.accepted).mock.invocationCallOrder[0]
-    );
-  });
-
-  it('times the classification before the comparison hook runs', async () => {
-    stubSystemOne(acceptedClassification);
-    let clock = 1_000;
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
-    // Any time the hook takes would land in the stored latency if it were measured afterwards.
-    vi.mocked(secretsComparison.accepted).mockImplementationOnce(() => {
-      clock += 5_000;
-    });
-
-    try {
-      await processJob(env, classifierMessage, { waitUntil: vi.fn() });
-    } finally {
-      now.mockRestore();
-    }
-
-    expect(secretsComparison.accepted).toHaveBeenCalledOnce();
-    expect(upsertCaseResult).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
-    );
-  });
-
-  it('skips the comparison and keeps fallback latency when the result write fails', async () => {
-    stubSystemOne(acceptedClassification);
-    let clock = 1_000;
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
-    // A comparison started before the write would add this time to the fallback row.
-    vi.mocked(secretsComparison.accepted).mockImplementation(() => {
-      clock += 5_000;
-    });
-    vi.mocked(upsertCaseResult).mockRejectedValueOnce(new Error('D1 write rejected'));
-
-    try {
-      await processJob(env, classifierMessage, { waitUntil: vi.fn() });
-
-      expect(secretsComparison.accepted).not.toHaveBeenCalled();
-      expect(upsertCaseResult).toHaveBeenCalledTimes(2);
-      expect(upsertCaseResult).toHaveBeenNthCalledWith(
-        1,
-        env.BENCH_DB,
-        expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
-      );
-      expect(upsertCaseResult).toHaveBeenNthCalledWith(
-        2,
-        env.BENCH_DB,
-        expect.objectContaining({
-          case_id: classifierCase.id,
-          error: expect.stringContaining('D1 write rejected'),
-          latency_ms: 0,
-        })
-      );
-    } finally {
-      now.mockRestore();
-      vi.mocked(secretsComparison.accepted).mockReset();
-    }
-  });
-
-  it.each([
-    ['OpenRouter refuses the key', () => new Response('{"error":"unauthorized"}', { status: 401 })],
-    ['the 2xx answer is not a classification', () => Response.json({ id: 'gen-1' })],
-  ])('does not compare when %s', async (_case, answer) => {
-    stubSystemOne(answer);
-
-    await processJob(env, classifierMessage, { waitUntil: vi.fn() });
-
-    expect(secretsComparison.accepted).not.toHaveBeenCalled();
-    expect(upsertCaseResult).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ case_id: classifierCase.id, error: expect.any(String) })
-    );
   });
 });

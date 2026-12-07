@@ -38,6 +38,8 @@ import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as PendingUploadsModule from '@/lib/r2/cloud-agent-pending-uploads';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
+import type * as PreviewOpenUrlModule from '@/lib/cloud-agent/preview-open-url';
+import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type {
   organizationPrepareSessionNextSchema,
   SandboxStatusSnapshot,
@@ -107,7 +109,8 @@ const mockGenerateCloudAgentAttachmentUploadUrl = jest.fn<
   }) => Promise<{ signedUrl: string; key: string; expiresAt: string }>
 >(() => Promise.resolve({ signedUrl: 'signed', key: 'key', expiresAt: 'expires' }));
 
-const mockGetSession = jest.fn<(cloudAgentSessionId: string) => Promise<{ model?: string }>>();
+const mockGetSession =
+  jest.fn<(cloudAgentSessionId: string, organizationId?: string) => Promise<{ model?: string }>>();
 const mockGetPendingInteractions =
   jest.fn<
     (
@@ -141,7 +144,11 @@ const mockGetSandboxSelectionOptions =
 const mockListPreviewServices = jest.fn<CloudAgentNextClient['listPreviewServices']>();
 const mockDeleteWorkspaceArtifact = jest.fn<CloudAgentNextClient['deleteWorkspaceArtifact']>();
 
+const mockCreateTerminal = jest.fn<CloudAgentNextClient['createTerminal']>();
+const mockCloseTerminal = jest.fn<CloudAgentNextClient['closeTerminal']>();
+const mockInterruptSession = jest.fn<CloudAgentNextClient['interruptSession']>();
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
+  interruptSession: mockInterruptSession,
   getSandboxSelectionOptions: mockGetSandboxSelectionOptions,
   listPreviewServices: mockListPreviewServices,
   prepareSession: mockPrepareSession,
@@ -160,6 +167,8 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   refreshWorktreeChanges: mockRefreshWorktreeChanges,
   getWorktreeFile: mockGetWorktreeFile,
   deleteWorkspaceArtifact: mockDeleteWorkspaceArtifact,
+  createTerminal: mockCreateTerminal,
+  closeTerminal: mockCloseTerminal,
 }));
 
 const mockCreateCloudAgentNextClientForModel = jest.fn(
@@ -183,6 +192,7 @@ const mockVerifyOrgOwnsSessionV2ByCloudAgentId =
 const mockVerifyOrgOwnsPreviewWorktree =
   jest.fn<typeof PreviewWorktreeAccess.verifyOrgOwnsPreviewWorktree>();
 const mockSignPreviewTicket = jest.fn<typeof StreamTicketModule.signPreviewTicket>();
+const mockMintTerminalTicket = jest.fn<typeof UtsEntryTicketModule.mintTerminalTicket>();
 const mockFetchBitbucketRepositoriesForOrganization =
   jest.fn<
     (
@@ -255,6 +265,9 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   rethrowCloudAgentError: jest.requireActual<typeof CloudAgentClientModule>(
     '@/lib/cloud-agent-next/cloud-agent-client'
   ).rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError: jest.requireActual<typeof CloudAgentClientModule>(
+    '@/lib/cloud-agent-next/cloud-agent-client'
+  ).rethrowCloudAgentInterruptError,
 }));
 
 jest.mock('@/lib/cloud-agent-next/worktree-chat', () => ({
@@ -324,6 +337,50 @@ jest.mock('@/lib/cloud-agent/stream-ticket', () => {
   return { ...actual, signPreviewTicket: mockSignPreviewTicket };
 });
 
+// The router tests assert ownership checks and the signed ticket claims; the UTS browser
+// admission inside `issuePreviewOpen` is covered by its own suites, so here it mints through
+// the signed-ticket helper the assertions verify.
+jest.mock('@/lib/cloud-agent/preview-open-url', () => {
+  const actual = jest.requireActual<typeof PreviewOpenUrlModule>(
+    '@/lib/cloud-agent/preview-open-url'
+  );
+  const streamTicket = jest.requireActual<typeof StreamTicketModule>(
+    '@/lib/cloud-agent/stream-ticket'
+  );
+  mockSignPreviewTicket.mockImplementation(streamTicket.signPreviewTicket);
+  return {
+    ...actual,
+    issuePreviewOpen: async (
+      entry: Parameters<typeof actual.issuePreviewOpen>[0],
+      path?: string
+    ) => {
+      const { ticket, expiresAt } = await mockSignPreviewTicket(entry);
+      return { url: actual.buildPreviewOpenUrl(ticket, path), expiresAt };
+    },
+  };
+});
+
+jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
+  const actual = jest.requireActual<typeof UtsEntryTicketModule>(
+    '@/lib/cloud-agent/uts-entry-ticket'
+  );
+  // The router tests assert ticket plumbing, not the UTS browser mint (covered by its own
+  // suites), so the mock signs through the shared ticket helper instead of a browser session.
+  const { signStreamTicket } = jest.requireActual<typeof StreamTicketModule>(
+    '@/lib/cloud-agent/stream-ticket'
+  );
+  mockMintTerminalTicket.mockImplementation(async params =>
+    signStreamTicket({
+      purpose: 'terminal',
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
+      ptyId: params.ptyId,
+    })
+  );
+  return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
+});
+
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
   generateCloudAgentAttachmentUploadUrl: mockGenerateCloudAgentAttachmentUploadUrl,
 }));
@@ -340,14 +397,16 @@ jest.mock('@/lib/cloud-agent-next/release-refused-send', () => ({
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   const trpcInit = jest.requireActual<typeof TrpcInitModule>('@kilocode/web-shared/lib/trpc/init');
   const zod = jest.requireActual<typeof ZodModule>('zod');
+  const OrganizationIdInputSchema = zod.object({ organizationId: zod.uuid().toLowerCase() });
   const organizationProcedure = trpcInit.baseProcedure
-    .input(zod.object({ organizationId: zod.uuid() }))
+    .input(OrganizationIdInputSchema)
     .use(async ({ ctx, input, next }) => {
       await mockEnsureOrganizationAccess(ctx, input.organizationId);
       return next();
     });
 
   return {
+    OrganizationIdInputSchema,
     ensureOrganizationAccess: mockEnsureOrganizationAccess,
     organizationMemberProcedure: organizationProcedure,
     organizationMemberMutationProcedure: organizationProcedure.use(({ next }) => {
@@ -364,7 +423,14 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   };
 });
 
-let createCaller: (ctx: { user: User; headersList?: Headers; controlPlaneStartedAt?: number }) => {
+let createCaller: (ctx: {
+  user: User;
+  headersList?: Headers;
+  authViaToken?: boolean;
+  controlPlaneStartedAt?: number;
+}) => {
+  getSession: (input: { organizationId: string; cloudAgentSessionId: string }) => Promise<unknown>;
+  interruptSession: (input: { sessionId: string; organizationId: string }) => Promise<unknown>;
   getSessionMessagesPage: (
     input: Parameters<CloudAgentNextClient['getSessionMessagesPage']>[0] & {
       organizationId: string;
@@ -519,6 +585,28 @@ beforeAll(async () => {
 beforeEach(() => {
   mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
   mockRequireActiveSubscription.mockReset();
+});
+
+describe('organizationCloudAgentNextRouter.interruptSession', () => {
+  it.each([
+    ['CONFLICT', 'Could not stop workspace preparation. Try Stop again.', 'CONFLICT'],
+    ['CONFLICT', 'Unrelated conflict', 'INTERNAL_SERVER_ERROR'],
+    ['FORBIDDEN', 'Could not stop workspace preparation. Try Stop again.', 'INTERNAL_SERVER_ERROR'],
+  ])('maps Worker %s (%s) to %s', async (code, message, expectedCode) => {
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    const error = Object.assign(new TRPCClientError(message), { data: { code } });
+    mockInterruptSession.mockRejectedValueOnce(error);
+
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+    await expect(
+      caller.interruptSession({
+        sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+        organizationId: ORGANIZATION_ID,
+      })
+    ).rejects.toMatchObject({ code: expectedCode, message, cause: error });
+  });
 });
 
 describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
@@ -1107,6 +1195,35 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
         expect(mockSendMessage).not.toHaveBeenCalled();
       }
     });
+    if (procedure === 'getMessageResult') {
+      it('preserves authenticated bearer polling but never falls back for a refused browser', async () => {
+        const env = jest.replaceProperty(process, 'env', {
+          ...process.env,
+          CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER: 'uts',
+        });
+        try {
+          const headersList = new Headers({ authorization: 'Bearer synthetic' });
+          const ctx = { user: owner, headersList, scopedUtsBrowserSession: true as const };
+          const caller = createCaller(ctx);
+          const input = {
+            organizationId: organization.id,
+            cloudAgentSessionId: orgSessionId,
+            expectedWorktreeId: worktreeId,
+            messageId: reviewMessageId,
+          } satisfies Parameters<typeof caller.getMessageResult>[0];
+          await expect(caller.getMessageResult(input)).rejects.toMatchObject({
+            code: 'UNAUTHORIZED',
+          });
+          expect(mockGetMessageResult).not.toHaveBeenCalled();
+          await expect(
+            createCaller({ ...ctx, authViaToken: true }).getMessageResult(input)
+          ).resolves.toMatchObject({ messageId: reviewMessageId });
+          expect(mockGetMessageResult).toHaveBeenCalledTimes(1);
+        } finally {
+          env.restore();
+        }
+      });
+    }
 
     it('rejects the wrong worktree before any Worker call', async () => {
       await expect(
@@ -1297,6 +1414,32 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
     mockGetSession.mockResolvedValue({ model: 'kilo/paid-model' });
   });
 
+  it('forwards the canonical organization on a session read without delegated authority', async () => {
+    const user = { id: 'user-1', is_admin: false } as User;
+    const session = {
+      sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+      userId: user.id,
+      orgId: ORGANIZATION_ID,
+      model: 'kilo/paid-model',
+      execution: null,
+      timestamp: 1,
+      version: 1,
+    };
+    mockGetSession.mockResolvedValueOnce(session);
+    await expect(
+      createCaller({ user }).getSession({
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+        cloudAgentSessionId: session.sessionId,
+      })
+    ).resolves.toMatchObject(session);
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ organizationId: ORGANIZATION_ID })
+    );
+    expect(mockGetSession).toHaveBeenCalledWith(session.sessionId, ORGANIZATION_ID);
+  });
+
   it('denies an inaccessible organization session before calling the Worker', async () => {
     mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce(null);
     const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
@@ -1475,13 +1618,13 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
     const caller = createCaller({ user: { id: 'user-free', is_admin: false } as User });
 
     await caller.sendMessage({
-      organizationId: ORGANIZATION_ID,
+      organizationId: ORGANIZATION_ID.toUpperCase(),
       cloudAgentSessionId: 'agent_123',
       messageId: SEND_MESSAGE_ID,
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({
         modelId: 'kilo/free-model',
@@ -1505,7 +1648,7 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({
         modelId: 'kilo/paid-model',
@@ -1529,7 +1672,7 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClientForModel).toHaveBeenCalledWith('cloud-agent-token', {
       isFree: false,
@@ -1548,7 +1691,7 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClientForModel).toHaveBeenCalledWith('cloud-agent-token', {
       isFree: false,
@@ -1976,6 +2119,68 @@ describe('organizationCloudAgentNextRouter terminal ownership', () => {
   });
 });
 
+describe('organizationCloudAgentNextRouter.createTerminal ticket failure', () => {
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const user = { id: 'member-user', is_admin: false } as User;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    mockCreateTerminal.mockResolvedValue({
+      pty: {
+        id: 'pty_org_new',
+        title: 'Terminal',
+        command: 'bash',
+        args: [],
+        cwd: '/workspace',
+        status: 'running',
+        pid: 1,
+      },
+    });
+    mockCloseTerminal.mockResolvedValue({ success: true });
+  });
+
+  it.each(['UNAUTHORIZED', 'SERVICE_UNAVAILABLE'] as const)(
+    'closes the new PTY and fails when the ticket mint answers %s',
+    async code => {
+      mockMintTerminalTicket.mockRejectedValueOnce(new TRPCError({ code, message: 'refused' }));
+
+      await expect(
+        createCaller({ user }).createTerminal({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId,
+        })
+      ).rejects.toMatchObject({ code });
+      expect(mockCloseTerminal).toHaveBeenCalledWith({ cloudAgentSessionId, ptyId: 'pty_org_new' });
+    }
+  );
+
+  it('keeps the mint failure when closing the PTY also fails', async () => {
+    mockMintTerminalTicket.mockRejectedValueOnce(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Ticket issuance is unavailable' })
+    );
+    mockCloseTerminal.mockRejectedValueOnce(new Error('worker down'));
+
+    await expect(
+      createCaller({ user }).createTerminal({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('leaves the PTY open when its ticket is minted', async () => {
+    await createCaller({ user }).createTerminal({
+      organizationId: ORGANIZATION_ID,
+      cloudAgentSessionId,
+    });
+    expect(mockCloseTerminal).not.toHaveBeenCalled();
+  });
+});
+
 describe('organizationCloudAgentNextRouter.createPreview', () => {
   const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
   const user = { id: 'member-user', is_admin: false } as User;
@@ -2267,7 +2472,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
 
     await caller.prepareSession({
-      organizationId: ORGANIZATION_ID,
+      organizationId: ORGANIZATION_ID.toUpperCase(),
       prompt: 'Test prompt',
       mode: 'code',
       model: 'kilo/test-model',
@@ -2346,6 +2551,46 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     model: 'kilo/test-model',
     githubRepo: 'acme/repo',
   };
+
+  it('returns a non-retryable HTTP 503 when auto-initiated admission is unconfirmed', async () => {
+    const { organizationCloudAgentNextRouter } =
+      await import('./organization-cloud-agent-next-router');
+    const message = 'Initial session admission could not be confirmed';
+    mockPrepareSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: {
+            code: -32603,
+            message,
+            data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503, retryable: false },
+          },
+        },
+      })
+    );
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request('http://localhost/api/trpc/prepareSession', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...sandboxInput, autoInitiate: true }),
+      }),
+      router: organizationCloudAgentNextRouter,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        message,
+        data: { code: 'SERVICE_UNAVAILABLE', retryable: false, clientError: { retryable: false } },
+      },
+    });
+    expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+    expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect.objectContaining({ autoInitiate: true, kilocodeOrganizationId: ORGANIZATION_ID })
+    );
+  });
 
   it('forwards the GitHub connection that owns the selected repository', async () => {
     const integrationId = '123e4567-e89b-12d3-a456-426614174030';
@@ -2904,6 +3149,17 @@ describe('organizationCloudAgentNextRouter Worker error codes', () => {
     });
   });
 
+  it('preserves the prepared message-result 503 without retrying initiation', async () => {
+    const message = 'Message result is temporarily unavailable';
+    const error = workerError('SERVICE_UNAVAILABLE', 503, message);
+    const thrown = await callWithWorkerError('initiateFromPreparedSession', error).catch(
+      (e: unknown) => e
+    );
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(503);
+    expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
+  });
+
   describe.each(procedures)('%s', procedure => {
     it.each([
       ['BAD_REQUEST', 400, 'Session sandbox cleanup is scheduled'],
@@ -2969,6 +3225,11 @@ describe('organizationCloudAgentNextRouter.createWorktreeChat', () => {
       sourceKiloSessionId,
       operationKey: uuid,
       organizationId: ORGANIZATION_ID,
+      browser: {
+        scopedUtsBrowserSession: undefined,
+        webSessionId: undefined,
+        webSessionPepper: undefined,
+      },
     });
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
     expect(mockIsFeatureFlagEnabledOrDevelopment).not.toHaveBeenCalled();

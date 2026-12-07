@@ -9,11 +9,29 @@ import {
   SHADOW_ROUTING_TABLE_CONFIG_KEY,
 } from './classifier-config';
 import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
+import { stsBinding } from './test-support/sts-bundle';
 
-type ClassifierEnvStub = Pick<
-  Env,
-  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'
->;
+type ClassifierEnvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS'>;
+
+/** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
+function mintingSts(secrets: Record<string, string | undefined>) {
+  return {
+    ...stsBinding(secrets),
+    async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'minted-benchmark-token',
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+  };
+}
 
 const EXAMPLE_WINNER = {
   engine: 'system-one',
@@ -69,9 +87,7 @@ function makeEnv(opts: {
     BENCHMARK_SERVICE: {
       fetch: benchmarkFetch,
     },
-    INTERNAL_API_SECRET_PROD: {
-      get: vi.fn(async () => 'test-secret'),
-    },
+    STS: mintingSts({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as ClassifierEnvStub;
 
   return { env, configGet, configPut, benchmarkFetch };
@@ -110,9 +126,7 @@ describe('classifier config', () => {
         put: vi.fn(async () => {}),
       } as unknown as KVNamespace,
       BENCHMARK_SERVICE: { fetch: vi.fn() } as unknown as Fetcher,
-      INTERNAL_API_SECRET_PROD: {
-        get: vi.fn(async () => 'secret'),
-      } as unknown as SecretsStoreSecret,
+      STS: mintingSts({ INTERNAL_API_SECRET: 'secret' }),
     };
 
     await expect(getClassifierModel(env)).resolves.toBe(DEFAULT_CLASSIFIER_MODEL);

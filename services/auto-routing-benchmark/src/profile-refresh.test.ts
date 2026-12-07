@@ -351,7 +351,9 @@ describe('targeted benchmark refresh', () => {
     ).toEqual([
       {
         outcome: 'reset',
-        run_id: `admit:${refreshedAt}:vendor/selected:`,
+        run_id: expect.stringMatching(
+          new RegExp(`^admit:${refreshedAt}:[0-9a-f-]{36}:vendor/selected:$`)
+        ),
         attempted_at: refreshedAt,
       },
     ]);

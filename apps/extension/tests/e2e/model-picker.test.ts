@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -364,7 +365,7 @@ test('model preferences get omits input until an organization is selected', asyn
     }
 
     const urlsBeforeOrg = seenModelPreferencesGetUrls.length;
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByLabel('Credit account').selectOption(orgOneId);
     await sidePanel.getByLabel('Close settings').click();
 

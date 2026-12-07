@@ -2,13 +2,13 @@ import type { BenchmarkIdentity } from '@kilocode/auto-routing-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { fetchBenchmarkUserToken } from './benchmark-token';
+import { fetchBenchmarkUserToken, type BenchmarkBotTokenEnv } from './benchmark-token';
 import { BenchmarkModelCatalogSchema, catalogModelSupportsTools } from './platform-models';
 
 // The organization catalog verifies the `kilo-api` audience, so it gets only a `kilo-api`
 // token, never the gateway token the CLI container holds.
 export async function fetchExecutableBenchmarkModelCatalog(
-  env: Env,
+  env: BenchmarkBotTokenEnv,
   identity: BenchmarkIdentity,
   fetchImpl: typeof fetch = fetch,
   /** A `kilo-api` token the caller already minted, so one queue message mints it once. */
@@ -33,6 +33,7 @@ export async function fetchExecutableBenchmarkModelCatalog(
       'X-KiloCode-OrganizationId': benchmarkOrgId,
     },
     signal: AbortSignal.timeout(10_000),
+    redirect: 'manual',
   });
   if (!response.ok)
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);

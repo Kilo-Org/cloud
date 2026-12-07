@@ -35,6 +35,7 @@ import {
   type PaidCreditGrant,
   type PaidCreditTerms,
 } from '@kilocode/web-shared/lib/paidCreditPolicy';
+import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
   bridgeRatio,
   issuanceBasis,
@@ -450,6 +451,7 @@ export async function createPendingAgreement(input: {
   initialAllocations: readonly Allocation[];
 }) {
   return db.transaction(async tx => {
+    await lockOrganizationHierarchyMutations(tx, [input.parentOrganizationId]);
     await seedTerms(tx);
     await assertParentAndChildren(tx, input.parentOrganizationId, input.initialAllocations);
     const validation = validateAllocation(

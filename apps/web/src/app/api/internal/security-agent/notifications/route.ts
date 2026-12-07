@@ -1,6 +1,9 @@
 import {
   SECURITY_NOTIFICATIONS_SCOPES,
   authorizeInternalRouteRequest,
+  insufficientScope,
+  internalMetadataUrl,
+  webStsDeployment,
 } from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -219,6 +222,12 @@ export async function POST(req: NextRequest) {
           reason: 'body_kind',
         })
       );
+      // The body binds the scope after the token verified, so the refusal carries the same
+      // RFC 9728 challenge as a scope refusal from the verifier.
+      const deployment = await webStsDeployment();
+      if (deployment !== null) {
+        return insufficientScope(required, internalMetadataUrl(deployment.origin));
+      }
       return NextResponse.json(
         { error: 'insufficient_scope', scope: required },
         { status: 403, headers: { 'cache-control': 'no-store' } }
@@ -367,12 +376,6 @@ export async function POST(req: NextRequest) {
       }
     });
     return NextResponse.json({ outcome: 'sent' }, { status: 200 });
-  }
-  if (result.reason === 'neverbounce_rejected') {
-    return NextResponse.json(
-      { outcome: 'permanent_failure', reason: 'email_verification_rejected' },
-      { status: 422 }
-    );
   }
   return NextResponse.json(
     { outcome: 'retryable_failure', reason: 'provider_unavailable' },

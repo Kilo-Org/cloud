@@ -1,8 +1,6 @@
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION, kiloTokenPayload } from '@kilocode/worker-utils/kilo-token';
 import { isKiloResourceAudienceAllowed } from '@kilocode/worker-utils/kilo-token-policy';
-import { isKiloTokenAdmissionObservationEnabled } from '@kilocode/worker-utils/kilo-token-admission-observation';
-import { observeWebBearerAdmission } from '@kilocode/web-shared/lib/kilo-token-admission';
 import { CloudAgentNextRuntimeAuthorizationClaimSchema } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -13,12 +11,10 @@ import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-
-/**
- * @deprecated Use `KILO_TOKEN_VERSION`. One test file outside this change holds
- * the only remaining caller, so the name stays until that file moves.
- */
-export { KILO_TOKEN_VERSION as JWT_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import {
+  markStsSecretReadFailure,
+  stsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
 const jwtSigningAlgorithm = 'HS256';
 
@@ -37,10 +33,14 @@ export async function readNextAuthSecret(): Promise<string> {
   const secret = await readServerSecret('NEXTAUTH_SECRET').catch(async error => {
     // Keep the STS client out of the environment-only import graph, as in readServerSecret.
     const { SecretUnavailableError } = await import('@kilocode/secrets-client');
-    if (error instanceof SecretUnavailableError) {
-      throw new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' });
-    }
-    throw new Error('The Web token signer is not configured');
+    const failure =
+      error instanceof SecretUnavailableError
+        ? new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' })
+        : new Error('The Web token signer is not configured');
+    // This error replaces the read's own, so record the reason it failed with: a caller that
+    // answers the failure reads it back, and the message above still names no secret.
+    markStsSecretReadFailure(failure, stsSecretReadFailureReason(error));
+    throw failure;
   });
   if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
   return secret;
@@ -137,21 +137,6 @@ type AuthorizationHeaderOptions = {
   runtimeProxyAttestationVerified?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
-  /**
-   * Set only by the request's admission point (`getUserFromAuth`), so a
-   * second read of the same header, such as the gateway rate-limit key,
-   * does not report the decision twice.
-   */
-  observeAdmission?: boolean;
-  /**
-   * Set only for a route that opted in to UTS while the mode admits both families
-   * (`legacy-and-uts`). A token the audience policy admitted but that names more
-   * than one audience is then refused, even when the expected one is among them
-   * (design 9.1, Q40), and only that refusal carries `multipleAudiencesRefused`.
-   * A token without an audience stays accepted, as everywhere the legacy path
-   * accepts it today.
-   */
-  singleLegacyAudience?: boolean;
 };
 
 export async function validateAuthorizationHeader(
@@ -189,11 +174,7 @@ export async function validateAuthorizationHeader(
   }
 
   const policyAudience = options?.expectedAudience ?? KILO_API_AUDIENCE;
-  const result = admitVerifiedToken(payload, policyAudience, options);
-  if (options?.observeAdmission === true && isKiloTokenAdmissionObservationEnabled()) {
-    observeWebBearerAdmission(headers, payload, policyAudience, result.reason ?? 'admitted');
-  }
-  return result;
+  return admitVerifiedToken(payload, policyAudience, options);
 }
 
 /** Every check after the signature; the result is the caller's verdict. */
@@ -210,22 +191,6 @@ function admitVerifiedToken(
     return {
       error: `Invalid token (${traceability_logging_id})`,
       reason: 'audience_not_allowed',
-    };
-  }
-
-  // Q40 on a dual-mode route. The reason stays the existing audience refusal, so the
-  // admission telemetry gains no outcome; the flag tells the caller this refusal apart.
-  if (
-    options?.singleLegacyAudience === true &&
-    Array.isArray(payload.aud) &&
-    payload.aud.length > 1
-  ) {
-    const traceability_logging_id = crypto.randomUUID();
-    warnExceptInTest(`Invalid token (${traceability_logging_id})`);
-    return {
-      error: `Invalid token (${traceability_logging_id})`,
-      reason: 'audience_not_allowed',
-      multipleAudiencesRefused: true as const,
     };
   }
 

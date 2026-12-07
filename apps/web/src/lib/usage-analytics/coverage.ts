@@ -4,8 +4,8 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import { timedUsageQuery } from '@/lib/usage-query';
 
-// Hours are built by a 5-minute cron, so a short cache delays new data by at
-// most this much on top of the build lag.
+// Hours are built by a 15-minute cron. Reads cover the hours after the cached
+// end live, so a stale cache only shifts which hours are read live.
 const COVERAGE_CACHE_MS = 5 * 60 * 1000;
 
 /** The half-open window `[startDate, endDate)` of built usage history, as ISO strings. */

@@ -9,23 +9,30 @@ import {
   unrelayedAges,
 } from '../../src/audit/outbox';
 import { auditStreamName, relayShard, type AuditOutbox } from '../../src/audit/relay';
-import { type IdentityStore, withIdentityStore } from '../../src/db/client';
-import { TestDatabase, auditEvent, insertAudit, sqlStateOf } from './harness';
+import {
+  IdentityStore,
+  IdentityStoreError,
+  type IdentityStore as IdentityStoreType,
+  withIdentityStore,
+} from '../../src/db/client';
+import { TestDatabase, auditEvent, insertAudit } from './harness';
 
 const INVALID_PARAMETER = '22023';
 
 let db: TestDatabase;
 let app: pg.Client;
 let owner: pg.Client;
+let outbox: AuditOutbox;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   app = await db.connect('uts_app_a');
   owner = await db.connectAsOwner();
+  outbox = identityStoreOutbox(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
-function withStore<Result>(work: (store: IdentityStore) => Promise<Result>): Promise<Result> {
+function withStore<Result>(work: (store: IdentityStoreType) => Promise<Result>): Promise<Result> {
   return withIdentityStore(db.url('uts_app_b'), { waitUntil: () => undefined }, work);
 }
 
@@ -61,7 +68,7 @@ function archive(stream: string) {
   };
 }
 
-/** Relays one shard until a run finds nothing; other test files' writes can hold the horizon. */
+/** Relays one shard until a run finds nothing eligible; other test files' writes can hold the horizon. */
 async function relayUntilIdle(
   outbox: AuditOutbox,
   shard: number,
@@ -70,7 +77,7 @@ async function relayUntilIdle(
   const stream = auditStreamName('development', shard);
   for (;;) {
     const result = await relayShard({ outbox, shard, stream, send });
-    if (result.status === 'idle') return;
+    if (result.status === 'idle' || result.status === 'waiting_horizon') return;
   }
 }
 
@@ -93,7 +100,7 @@ describe('audit outbox relay against the identity store', () => {
         stream,
         send: batch => sink.send(batch),
       });
-      expect(result).toEqual({ status: 'idle', sent: 0 });
+      expect(result).toEqual({ status: 'waiting_horizon', sent: 0 });
     });
 
     await early.query('COMMIT');
@@ -219,9 +226,7 @@ describe('audit outbox relay against the identity store', () => {
   });
 });
 
-describe('uts.advance_audit_watermark', () => {
-  const ADVANCE = `SELECT uts.advance_audit_watermark($1, $2, $3::text::xid8, $4, $5) AS advanced`;
-
+describe('the relay watermark advance', () => {
   /**
    * Every row of `shard` past its watermark, oldest first, once all of them are below the horizon.
    * Earlier tests leave rows in every shard, so the count is read, not assumed.
@@ -252,13 +257,29 @@ describe('uts.advance_audit_watermark', () => {
     to: { txid: bigint; id: bigint },
     toSeq: number
   ) {
-    return await app.query<{ advanced: boolean }>(ADVANCE, [
-      shard,
-      fromSeq,
-      to.txid.toString(),
-      to.id,
-      toSeq,
-    ]);
+    const advanced = await outbox.advance(shard, BigInt(fromSeq), {
+      txid: to.txid,
+      id: to.id,
+      seq: BigInt(toSeq),
+    });
+    return { rows: [{ advanced }] };
+  }
+
+  async function advanceState(
+    shard: number,
+    fromSeq: number,
+    to: { txid: bigint; id: bigint },
+    toSeq: number
+  ): Promise<string> {
+    try {
+      await advance(shard, fromSeq, to, toSeq);
+    } catch (error) {
+      if (error instanceof IdentityStoreError && error.sqlState !== undefined) {
+        return error.sqlState;
+      }
+      throw error;
+    }
+    throw new Error('expected the advance to fail');
   }
 
   it('refuses a move that skips a row, goes back, targets no final row or moves too far', async () => {
@@ -267,17 +288,17 @@ describe('uts.advance_audit_watermark', () => {
     const [first, second, third] = await finalRows(shard);
 
     // Past two rows numbered as one: the skipped row would never be sent.
-    expect(await sqlStateOf(() => advance(shard, 0, second, 1))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, second, 1)).toBe(INVALID_PARAMETER);
     // A row that does not exist in the shard.
-    expect(
-      await sqlStateOf(() => advance(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3))
-    ).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, { txid: third.txid, id: third.id + 1_000_000n }, 3)).toBe(
+      INVALID_PARAMETER
+    );
     // More than one batch.
-    expect(await sqlStateOf(() => advance(shard, 0, third, 501))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 0, third, 501)).toBe(INVALID_PARAMETER);
 
     expect((await advance(shard, 0, first, 1)).rows).toEqual([{ advanced: true }]);
     // Back to the old position, and a stale starting sequence.
-    expect(await sqlStateOf(() => advance(shard, 1, first, 2))).toBe(INVALID_PARAMETER);
+    expect(await advanceState(shard, 1, first, 2)).toBe(INVALID_PARAMETER);
     expect((await advance(shard, 0, second, 2)).rows).toEqual([{ advanced: false }]);
     expect((await advance(shard, 1, third, 3)).rows).toEqual([{ advanced: true }]);
   }, 35_000);
@@ -289,7 +310,7 @@ describe('uts.advance_audit_watermark', () => {
     try {
       let row = await insertAudit(open, auditEvent());
       while (row.shard !== shard) row = await insertAudit(open, auditEvent());
-      expect(await sqlStateOf(() => advance(shard, 0, row, 1))).toBe(INVALID_PARAMETER);
+      expect(await advanceState(shard, 0, row, 1)).toBe(INVALID_PARAMETER);
     } finally {
       await open.query('ROLLBACK');
     }
@@ -316,9 +337,7 @@ describe('uts.advance_audit_watermark', () => {
       const fromSeq = Number(target.last_seq);
       const toSeq = fromSeq + pending.rows.length;
 
-      expect(await sqlStateOf(() => advance(shard, fromSeq, target, toSeq))).toBe(
-        INVALID_PARAMETER
-      );
+      expect(await advanceState(shard, fromSeq, target, toSeq)).toBe(INVALID_PARAMETER);
 
       await older.query('COMMIT');
       // Other test files' transactions can hold the server-wide horizon a little longer.

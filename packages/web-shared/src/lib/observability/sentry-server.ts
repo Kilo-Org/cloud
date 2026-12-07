@@ -257,7 +257,7 @@ export function initServerSentry(): void {
       }
 
       // A dispatch whose service credential could not be minted never reached
-      // the Worker: the sender logged the closed reason and the procedure
+      // the Worker: the client logged the closed reason and the procedure
       // answers with a retryable error. During an STS stall every retry
       // otherwise becomes an unhandled issue even though the request is
       // expected to succeed later.

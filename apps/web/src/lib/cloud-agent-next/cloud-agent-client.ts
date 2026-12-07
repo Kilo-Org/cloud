@@ -727,9 +727,9 @@ function normalizeCloudAgentProtocolError(error: unknown): unknown {
 
 /**
  * The retryable answer for a Cloud Agent procedure whose sender could not mint its service
- * credential. The mint fails before the Worker is asked, so a retry is safe. The sender logged
- * the closed reason; this line keeps the failed request countable per endpoint without opening
- * an issue for a known transient outage. The cause is kept so the server Sentry filter can
+ * credential. The mint fails before the Worker is asked, so a retry is safe. The warning below
+ * keeps the failed request countable per endpoint with its closed reason, without opening an
+ * issue for a known transient outage. The cause is kept so the server Sentry filter can
  * recognise the failure, and a refused sender configuration stays an ordinary error.
  */
 function credentialUnavailableError(

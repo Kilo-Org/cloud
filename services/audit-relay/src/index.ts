@@ -1,4 +1,3 @@
-import { withDORetry } from './do-retry';
 import {
   CREDENTIAL_ISSUANCE_METADATA_PATH,
   CREDENTIAL_ISSUANCE_PATH,
@@ -41,11 +40,7 @@ export function ageCheckpointKeysCacheForTest(byMs: number): void {
 async function checkpointPublicKeys(env: Env): Promise<CheckpointKeysCache> {
   const cached = checkpointKeysCache;
   if (cached !== null && Date.now() - cached.cachedAt < CHECKPOINT_KEYS_CACHE_TTL_MS) return cached;
-  const keys = await withDORetry(
-    () => getSignerDOStub(env),
-    stub => stub.publicKeys(),
-    'publicKeys'
-  );
+  const keys = await getSignerDOStub(env).publicKeys();
   const stored: CheckpointKeysCache = { keys, cachedAt: Date.now() };
   checkpointKeysCache = stored;
   return stored;

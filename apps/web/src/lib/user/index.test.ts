@@ -61,6 +61,8 @@ import {
   kiloclaw_image_catalog,
   security_findings,
   security_finding_notifications,
+  maintenance_window_notifications,
+  maintenance_windows,
   support_access_grants,
   support_access_grant_events,
   security_remediation_attempts,
@@ -436,6 +438,8 @@ describe('User', () => {
     await db.delete(security_agent_repository_sync_state);
     await db.delete(security_finding_notifications);
     await db.delete(security_findings);
+    await db.delete(maintenance_window_notifications);
+    await db.delete(maintenance_windows);
     await db.delete(security_analysis_owner_state);
     await db.delete(organization_invitations);
     await db.delete(organization_user_usage);
@@ -5113,6 +5117,43 @@ describe('User', () => {
       expect(notificationRows).toHaveLength(0);
       expect(findingRows).toHaveLength(1);
       expect(findingRows[0]?.owned_by_organization_id).toBe(organization.id);
+    });
+
+    it('deletes maintenance notice log rows addressed to the user', async () => {
+      const author = await insertTestUser();
+      const recipient = await insertTestUser({
+        google_user_email: 'maintenance-recipient@example.com',
+      });
+      const organization = await createTestOrganization('Maintenance Cleanup Org', author.id, 0);
+      const [window] = await db
+        .insert(maintenance_windows)
+        .values({
+          title: 'Database upgrade',
+          body: '',
+          affected_services: ['Web app'],
+          starts_at: '2026-12-03T12:00:00.000Z',
+          ends_at: '2026-12-03T14:00:00.000Z',
+          created_by: author.id,
+        })
+        .returning();
+      const [notification] = await db
+        .insert(maintenance_window_notifications)
+        .values({
+          window_id: window.id,
+          organization_id: organization.id,
+          kind: 'notice',
+          recipient: recipient.google_user_email!,
+          sent_at: '2026-12-02T12:00:00.000Z',
+        })
+        .returning();
+
+      await softDeleteUser(recipient.id);
+
+      const notificationRows = await db
+        .select()
+        .from(maintenance_window_notifications)
+        .where(eq(maintenance_window_notifications.id, notification.id));
+      expect(notificationRows).toHaveLength(0);
     });
 
     it('should anonymize the user row and preserve it', async () => {

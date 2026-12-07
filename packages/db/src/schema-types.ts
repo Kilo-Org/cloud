@@ -1129,6 +1129,8 @@ export const AdminActionAuditAction = z.enum([
   'organization.member.admin_add',
   'organization.sso.domain.set',
   'organization.sso.domain.clear',
+  'maintenance.create',
+  'maintenance.cancel',
   'coding_plan.inventory.upload_keys',
   'coding_plan.inventory.reduce',
   'coding_plan.inventory.replace_credential',
@@ -1317,6 +1319,21 @@ export const KiloClawScheduledActionNotificationKind = z.enum(['notice', 'cancel
 export type KiloClawScheduledActionNotificationKind = z.infer<
   typeof KiloClawScheduledActionNotificationKind
 >;
+
+// --- Maintenance window enums ---
+
+// 'scheduled' is live; the cron marks a window 'completed' once it has ended.
+export const MaintenanceWindowStatus = z.enum(['scheduled', 'cancelled', 'completed']);
+export type MaintenanceWindowStatus = z.infer<typeof MaintenanceWindowStatus>;
+
+// 'enterprise' limits notice emails to organizations on the enterprise plan.
+export const MaintenanceWindowAudience = z.enum(['all', 'enterprise']);
+export type MaintenanceWindowAudience = z.infer<typeof MaintenanceWindowAudience>;
+
+// 'notice' is the heads-up sent when the lead-time window opens; 'cancellation'
+// follows a notice when an admin cancels the window.
+export const MaintenanceWindowNotificationKind = z.enum(['notice', 'cancellation']);
+export type MaintenanceWindowNotificationKind = z.infer<typeof MaintenanceWindowNotificationKind>;
 
 // --- ContributorChampion enums ---
 

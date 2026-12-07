@@ -41,6 +41,7 @@ import { feedbackRouter } from '@/routers/feedback-router';
 import { cloudAgentNextFeedbackRouter } from '@/routers/cloud-agent-next-feedback-router';
 import { kiloChatRouter } from '@/routers/kilo-chat-router';
 import { appShellRouter } from '@/routers/app-shell-router';
+import { maintenanceRouter } from '@/routers/maintenance-router';
 import { kiloclawRouter } from '@/routers/kiloclaw-router';
 import { modelsRouter } from '@/routers/models-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
@@ -103,6 +104,7 @@ export const rootRouter = createTRPCRouter({
   // Installed native builds reach the hand-off bridge through /api/trpc; the shell tRPC entry
   // exposes the same procedure to its own bundled pages.
   appShell: appShellRouter,
+  maintenance: maintenanceRouter,
   kiloclaw: kiloclawRouter,
   models: modelsRouter,
   codingPlans: codingPlansRouter,

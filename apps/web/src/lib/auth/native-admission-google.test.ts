@@ -62,12 +62,17 @@ const mockMintVercelWifAccessToken = jestGlobal.fn<
     expiresAt: number;
   }>
 >();
-const mockInvalidateVercelWifAccessToken = jestGlobal.fn<(serviceAccountEmail: string) => void>();
+const mockInvalidateVercelWifAccessToken =
+  jestGlobal.fn<
+    (options: { serviceAccountEmail: string; scopes: string[] }, rejectedToken: string) => void
+  >();
 jest.mock('../gcp/vercel-wif-auth', () => ({
   mintVercelWifAccessToken: (options: { serviceAccountEmail: string; scopes: string[] }) =>
     mockMintVercelWifAccessToken(options),
-  invalidateVercelWifAccessToken: (serviceAccountEmail: string) =>
-    mockInvalidateVercelWifAccessToken(serviceAccountEmail),
+  invalidateVercelWifAccessToken: (
+    options: { serviceAccountEmail: string; scopes: string[] },
+    rejectedToken: string
+  ) => mockInvalidateVercelWifAccessToken(options, rejectedToken),
 }));
 
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -265,7 +270,11 @@ describe('verifyPlayIntegrity keyless production', () => {
       'Play Integrity API returned 403'
     );
     expect(mockInvalidateVercelWifAccessToken).toHaveBeenCalledWith(
-      'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com'
+      {
+        serviceAccountEmail: 'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com',
+        scopes: ['https://www.googleapis.com/auth/playintegrity'],
+      },
+      'wif-access-token'
     );
 
     mockFetch.mockResolvedValueOnce(verdictWithAppVerdict('PLAY_RECOGNIZED'));

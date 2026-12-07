@@ -5,6 +5,9 @@ import {
   invalidateVercelWifAccessToken,
   mintVercelWifAccessToken,
   resetVercelWifAuthCacheForTests,
+  VercelWifAuthError,
+  type VercelWifAuthOptions,
+  type VercelWifAuthStage,
 } from './vercel-wif-auth';
 
 jest.mock('@vercel/oidc', () => ({ getVercelOidcToken: jest.fn() }));
@@ -16,6 +19,10 @@ const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 const PROVIDER_AUDIENCE =
   '//iam.googleapis.com/projects/1000529458754/locations/global/workloadIdentityPools/vercel-oidc/providers/kilocode';
 const STS_URL = 'https://sts.googleapis.com/v1/token';
+const OPTIONS: VercelWifAuthOptions = {
+  serviceAccountEmail: SERVICE_ACCOUNT,
+  scopes: [PLAY_INTEGRITY_SCOPE],
+};
 const impersonationUrl = (serviceAccountEmail: string) =>
   `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${serviceAccountEmail}:generateAccessToken`;
 
@@ -37,6 +44,35 @@ function impersonationResponse(accessToken = 'gcp-fixture', lifetimeMs = 60 * 60
   };
 }
 
+async function rejectionOf(pending: Promise<unknown>): Promise<unknown> {
+  return pending.then(
+    () => {
+      throw new Error('expected a rejection');
+    },
+    (error: unknown) => error
+  );
+}
+
+function expectWifError(
+  error: unknown,
+  stage: VercelWifAuthStage,
+  status?: number
+): VercelWifAuthError {
+  expect(error).toBeInstanceOf(VercelWifAuthError);
+  if (!(error instanceof VercelWifAuthError)) throw new Error('expected VercelWifAuthError');
+  expect(error.stage).toBe(stage);
+  expect(error.status).toBe(status);
+  expect(error.cause).toBeUndefined();
+  return error;
+}
+
+/** The `Authorization` header of one transporter call, or null when it has none. */
+function authorizationHeader(options: unknown): string | null {
+  if (typeof options !== 'object' || options === null) return null;
+  const headers = Reflect.get(options, 'headers');
+  return headers instanceof Headers ? headers.get('authorization') : null;
+}
+
 beforeEach(() => {
   global.fetch = mockFetch as unknown as typeof fetch;
   mockFetch.mockReset();
@@ -47,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  jest.useRealTimers();
   jest.restoreAllMocks();
 });
 
@@ -55,10 +92,7 @@ it('exchanges the Vercel token through the provider audience and impersonates th
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce(impersonationResponse());
 
-  const token = await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  const token = await mintVercelWifAccessToken(OPTIONS);
 
   expect(token.accessToken).toBe('gcp-fixture');
   // The provider accepts only its default audience, so the Vercel token must be
@@ -93,14 +127,8 @@ it('reuses the cached token until the expiry margin', async () => {
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce(impersonationResponse());
 
-  await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
-  await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  await mintVercelWifAccessToken(OPTIONS);
+  await mintVercelWifAccessToken(OPTIONS);
 
   expect(mockFetch).toHaveBeenCalledTimes(2);
   expect(mockGetVercelOidcToken).toHaveBeenCalledTimes(1);
@@ -113,20 +141,14 @@ it('refreshes a cached token inside the expiry margin', async () => {
     // next call exchanges again.
     .mockResolvedValueOnce(impersonationResponse('gcp-one', 4 * 60 * 1000));
 
-  const first = await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  const first = await mintVercelWifAccessToken(OPTIONS);
   expect(first.accessToken).toBe('gcp-one');
 
   mockFetch
     .mockResolvedValueOnce(stsTokenResponse('federated-two'))
     .mockResolvedValueOnce(impersonationResponse('gcp-two'));
 
-  const second = await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  const second = await mintVercelWifAccessToken(OPTIONS);
   expect(second.accessToken).toBe('gcp-two');
   expect(mockFetch).toHaveBeenCalledTimes(4);
 });
@@ -136,14 +158,8 @@ it('shares one exchange between concurrent callers', async () => {
   mockFetch.mockImplementationOnce(() => stsResponse.promise);
   mockFetch.mockResolvedValueOnce(impersonationResponse());
 
-  const first = mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
-  const second = mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  const first = mintVercelWifAccessToken(OPTIONS);
+  const second = mintVercelWifAccessToken(OPTIONS);
   stsResponse.resolve(stsTokenResponse());
 
   await expect(first).resolves.toEqual(expect.objectContaining({ accessToken: 'gcp-fixture' }));
@@ -152,91 +168,115 @@ it('shares one exchange between concurrent callers', async () => {
   expect(mockFetch).toHaveBeenCalledTimes(2);
 });
 
-it('surfaces a provider 5xx and retries the exchange on the next call', async () => {
-  mockFetch.mockResolvedValueOnce({ ok: false, status: 503 });
+it('fails a stalled Vercel OIDC request at the deadline and clears the exchange', async () => {
+  jest.useFakeTimers();
+  const never = Promise.withResolvers<string>();
+  mockGetVercelOidcToken.mockImplementation(() => never.promise);
 
-  await expect(
-    mintVercelWifAccessToken({
-      serviceAccountEmail: SERVICE_ACCOUNT,
-      scopes: [PLAY_INTEGRITY_SCOPE],
-    })
-  ).rejects.toThrow('Google STS token exchange returned 503');
+  const stalled = rejectionOf(mintVercelWifAccessToken(OPTIONS));
+  await jest.advanceTimersByTimeAsync(10_000);
+  const error = await stalled;
 
-  // Nothing was cached, so the next caller retries the exchange.
+  expectWifError(error, 'oidc');
+  expect(mockFetch).not.toHaveBeenCalled();
+
+  // The exchange is gone, so the next caller retries instead of joining a
+  // permanently pending promise.
+  jest.useRealTimers();
+  mockGetVercelOidcToken.mockResolvedValue('oidc-fixture');
   mockFetch
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce(impersonationResponse());
-
-  await expect(
-    mintVercelWifAccessToken({
-      serviceAccountEmail: SERVICE_ACCOUNT,
-      scopes: [PLAY_INTEGRITY_SCOPE],
-    })
-  ).resolves.toEqual(expect.objectContaining({ accessToken: 'gcp-fixture' }));
-  expect(mockFetch).toHaveBeenCalledTimes(3);
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'gcp-fixture' })
+  );
 });
 
-it('surfaces a refused impersonation without caching a token', async () => {
+it('reports a Vercel OIDC failure without its message', async () => {
+  mockGetVercelOidcToken.mockRejectedValue(new Error('refused: super-secret-oidc'));
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'oidc');
+  expect(error.message).not.toContain('super-secret-oidc');
+  expect(mockFetch).not.toHaveBeenCalled();
+});
+
+it('reports the STS status without a response body', async () => {
+  mockFetch.mockResolvedValueOnce({ ok: false, status: 503 });
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'sts', 503);
+  expect(error.message).toBe('Vercel WIF sts failed (status 503)');
+  expect(error.message).not.toContain('oidc-fixture');
+});
+
+it('reports a malformed STS body without its contents', async () => {
+  mockFetch.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ error_description: 'super-secret-sts' }),
+  });
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'sts');
+  expect(error.message).not.toContain('super-secret-sts');
+});
+
+it('reports the impersonation status without a response body', async () => {
   mockFetch
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce({ ok: false, status: 403 });
 
-  // A 403 is a refused credential, not a provider fault: it fails the same way
-  // and leaves no token behind, so the next caller attempts a fresh exchange.
-  await expect(
-    mintVercelWifAccessToken({
-      serviceAccountEmail: SERVICE_ACCOUNT,
-      scopes: [PLAY_INTEGRITY_SCOPE],
-    })
-  ).rejects.toThrow('Google service account impersonation returned 403');
+  const error = expectWifError(
+    await rejectionOf(mintVercelWifAccessToken(OPTIONS)),
+    'impersonation',
+    403
+  );
+  expect(error.message).not.toContain('federated-fixture');
+});
 
+it('reports a malformed impersonation body without its contents', async () => {
+  mockFetch.mockResolvedValueOnce(stsTokenResponse()).mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ accessToken: 'super-secret-iam' }),
+  });
+
+  const error = expectWifError(
+    await rejectionOf(mintVercelWifAccessToken(OPTIONS)),
+    'impersonation'
+  );
+  expect(error.message).not.toContain('super-secret-iam');
+});
+
+it('reports a failed STS request without its message', async () => {
+  mockFetch.mockRejectedValueOnce(new Error('network: super-secret-network'));
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'sts');
+  expect(error.message).not.toContain('super-secret-network');
+});
+
+it.each([
+  ['a null', null],
+  ['an unparseable', 'not-a-timestamp'],
+  ['a past', new Date(Date.now() - 1000).toISOString()],
+])('rejects %s expireTime without caching a token', async (_label, expireTime) => {
+  mockFetch.mockResolvedValueOnce(stsTokenResponse()).mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ accessToken: 'gcp-fixture', expireTime }),
+  });
+
+  expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'impersonation');
+
+  // Nothing was cached, so the next caller exchanges again.
   mockFetch
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce(impersonationResponse());
-
-  await expect(
-    mintVercelWifAccessToken({
-      serviceAccountEmail: SERVICE_ACCOUNT,
-      scopes: [PLAY_INTEGRITY_SCOPE],
-    })
-  ).resolves.toEqual(expect.objectContaining({ accessToken: 'gcp-fixture' }));
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'gcp-fixture' })
+  );
   expect(mockFetch).toHaveBeenCalledTimes(4);
-});
-
-it('rejects a response without an access token without reporting the subject token', async () => {
-  mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-  const error: unknown = await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  }).catch((thrown: unknown) => thrown);
-
-  expect(error).toBeInstanceOf(Error);
-  const message = error instanceof Error ? error.message : '';
-  expect(message).not.toContain('oidc-fixture');
 });
 
 it('refuses an empty Vercel token before calling Google', async () => {
   mockGetVercelOidcToken.mockResolvedValue('');
 
-  await expect(
-    mintVercelWifAccessToken({
-      serviceAccountEmail: SERVICE_ACCOUNT,
-      scopes: [PLAY_INTEGRITY_SCOPE],
-    })
-  ).rejects.toThrow();
-  expect(mockFetch).not.toHaveBeenCalled();
-});
-
-it('propagates a Vercel OIDC failure without calling Google', async () => {
-  mockGetVercelOidcToken.mockRejectedValue(new Error('OIDC unavailable'));
-
-  await expect(
-    mintVercelWifAccessToken({
-      serviceAccountEmail: SERVICE_ACCOUNT,
-      scopes: [PLAY_INTEGRITY_SCOPE],
-    })
-  ).rejects.toThrow('OIDC unavailable');
+  expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'oidc');
   expect(mockFetch).not.toHaveBeenCalled();
 });
 
@@ -260,10 +300,7 @@ it('never logs the Vercel or GCP token', async () => {
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce(impersonationResponse());
 
-  await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  await mintVercelWifAccessToken(OPTIONS);
 
   for (const spy of spies) expect(spy).not.toHaveBeenCalled();
 });
@@ -273,10 +310,7 @@ it('builds a google-auth-library client that refreshes through the mint', async 
     .mockResolvedValueOnce(stsTokenResponse())
     .mockResolvedValueOnce(impersonationResponse());
 
-  const authClient = createVercelWifAuthClient({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  const authClient = createVercelWifAuthClient(OPTIONS);
 
   const headers = await authClient.getRequestHeaders();
   expect(headers.get('authorization')).toBe('Bearer gcp-fixture');
@@ -289,27 +323,96 @@ it('builds a google-auth-library client that refreshes through the mint', async 
   expect(mockFetch).toHaveBeenCalledTimes(2);
 });
 
+it.each([401, 403])('mints a fresh token when the publisher API answers %s', async status => {
+  mockFetch
+    .mockResolvedValueOnce(stsTokenResponse())
+    .mockResolvedValueOnce(impersonationResponse('token-one'))
+    .mockResolvedValueOnce(stsTokenResponse('federated-two'))
+    .mockResolvedValueOnce(impersonationResponse('token-two'));
+
+  const authClient = createVercelWifAuthClient(OPTIONS);
+  const request = jest.spyOn(authClient.transporter, 'request') as unknown as jest.Mock<
+    Promise<unknown>,
+    [unknown]
+  >;
+  // The client reuses its options object across the retry and rewrites the
+  // same headers, so capture what each attempt actually sent.
+  const sent: (string | null)[] = [];
+  request.mockImplementationOnce(async options => {
+    sent.push(authorizationHeader(options));
+    throw { response: { status, config: {} } };
+  });
+  request.mockImplementationOnce(async options => {
+    sent.push(authorizationHeader(options));
+    return { data: {} };
+  });
+
+  await authClient.request({
+    url: 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications',
+  });
+
+  // The refused request repeated with a freshly minted token, not the one
+  // Google just rejected.
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(sent).toEqual(['Bearer token-one', 'Bearer token-two']);
+
+  // Both caches hold the fresh token; the refused one is gone.
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'token-two' })
+  );
+  expect(mockFetch).toHaveBeenCalledTimes(4);
+});
+
+it('evicts only the exact refused token', async () => {
+  mockFetch
+    .mockResolvedValueOnce(stsTokenResponse())
+    // Inside the margin, so the next call replaces token A.
+    .mockResolvedValueOnce(impersonationResponse('token-a', 4 * 60 * 1000));
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'token-a' })
+  );
+
+  mockFetch
+    .mockResolvedValueOnce(stsTokenResponse())
+    .mockResolvedValueOnce(impersonationResponse('token-b'));
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'token-b' })
+  );
+
+  // A late refusal of token A must not evict the newer token B.
+  invalidateVercelWifAccessToken(OPTIONS, 'token-a');
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'token-b' })
+  );
+  expect(mockFetch).toHaveBeenCalledTimes(4);
+
+  // Refusing token B does evict it.
+  mockFetch
+    .mockResolvedValueOnce(stsTokenResponse())
+    .mockResolvedValueOnce(impersonationResponse('token-c'));
+  invalidateVercelWifAccessToken(OPTIONS, 'token-b');
+  await expect(mintVercelWifAccessToken(OPTIONS)).resolves.toEqual(
+    expect.objectContaining({ accessToken: 'token-c' })
+  );
+  expect(mockFetch).toHaveBeenCalledTimes(6);
+});
+
 it('invalidates only the refused service account', async () => {
   mockFetch.mockImplementation(async url =>
     url === STS_URL ? stsTokenResponse() : impersonationResponse()
   );
 
-  await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  await mintVercelWifAccessToken(OPTIONS);
   await mintVercelWifAccessToken({
     serviceAccountEmail: OTHER_SERVICE_ACCOUNT,
     scopes: [PLAY_INTEGRITY_SCOPE],
   });
   expect(mockFetch).toHaveBeenCalledTimes(4);
 
-  invalidateVercelWifAccessToken(SERVICE_ACCOUNT);
+  const first = await mintVercelWifAccessToken(OPTIONS);
+  invalidateVercelWifAccessToken(OPTIONS, first.accessToken);
 
-  await mintVercelWifAccessToken({
-    serviceAccountEmail: SERVICE_ACCOUNT,
-    scopes: [PLAY_INTEGRITY_SCOPE],
-  });
+  await mintVercelWifAccessToken(OPTIONS);
   await mintVercelWifAccessToken({
     serviceAccountEmail: OTHER_SERVICE_ACCOUNT,
     scopes: [PLAY_INTEGRITY_SCOPE],

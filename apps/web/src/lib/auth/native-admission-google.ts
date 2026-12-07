@@ -27,6 +27,10 @@ const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 const PLAY_INTEGRITY_SERVICE_ACCOUNT =
   'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com';
 const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
+const PLAY_INTEGRITY_WIF = {
+  serviceAccountEmail: PLAY_INTEGRITY_SERVICE_ACCOUNT,
+  scopes: [PLAY_INTEGRITY_SCOPE],
+};
 
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
@@ -338,10 +342,7 @@ export async function verifyPlayIntegrity(
   let clientEmail: string | null = null;
   try {
     if (config.auth === 'vercel-wif') {
-      const minted = await mintVercelWifAccessToken({
-        serviceAccountEmail: PLAY_INTEGRITY_SERVICE_ACCOUNT,
-        scopes: [PLAY_INTEGRITY_SCOPE],
-      });
+      const minted = await mintVercelWifAccessToken(PLAY_INTEGRITY_WIF);
       accessToken = minted.accessToken;
     } else {
       const saKey = parseServiceAccountKey(config.serviceAccountKey);
@@ -379,7 +380,7 @@ export async function verifyPlayIntegrity(
     // condition, so its token stays cached.
     if (response.status === 401 || response.status === 403) {
       if (config.auth === 'vercel-wif') {
-        invalidateVercelWifAccessToken(PLAY_INTEGRITY_SERVICE_ACCOUNT);
+        invalidateVercelWifAccessToken(PLAY_INTEGRITY_WIF, accessToken);
       } else if (clientEmail) {
         dropRejectedAccessToken(clientEmail, accessToken);
       }

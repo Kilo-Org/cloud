@@ -3819,13 +3819,15 @@ const ByokPrivateModelOverridesSchema = z.object({
 type ByokPrivateModelOverrides = z.infer<typeof ByokPrivateModelOverridesSchema>;
 
 /** The settings of a private provider, which every model follows unless it overrides them. */
-type ByokPrivateProviderModelDefaults = ByokPrivateModelOverrides &
-  Required<
-    Pick<
-      ByokPrivateModelOverrides,
-      'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'
-    >
-  >;
+type ByokPrivateProviderModelDefaults = Omit<
+  ByokPrivateModelOverrides,
+  'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'
+> & {
+  base_url: NonNullable<ByokPrivateModelOverrides['base_url']>;
+  api_kinds: NonNullable<ByokPrivateModelOverrides['api_kinds']>;
+  client_provider: NonNullable<ByokPrivateModelOverrides['client_provider']>;
+  reasoning_format: NonNullable<ByokPrivateModelOverrides['reasoning_format']>;
+};
 
 /**
  * The settings requests for a private model use: the model's own where it sets them, otherwise the
@@ -3929,11 +3931,12 @@ export const ByokPrivateProviderDefinitionSchema = z
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {
-    const settings = definition.models.map(model =>
-      resolveByokPrivateModelSettings(definition, model)
-    );
+    const models = definition.models.map(model => ({
+      model,
+      settings: resolveByokPrivateModelSettings(definition, model),
+    }));
     const seen = new Set<string>();
-    for (const [index, model] of definition.models.entries()) {
+    for (const [index, { model, settings }] of models.entries()) {
       if (seen.has(model.id)) {
         ctx.addIssue({
           code: 'custom',
@@ -3946,7 +3949,7 @@ export const ByokPrivateProviderDefinitionSchema = z
         api_kinds: apiKinds,
         client_api_kind: clientApiKind,
         request_format: requestFormat,
-      } = settings[index];
+      } = settings;
       if (!apiKinds.includes(clientApiKind)) {
         ctx.addIssue({
           code: 'custom',
@@ -3997,9 +4000,8 @@ export const ByokPrivateProviderDefinitionSchema = z
       });
     }
     let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
-    for (const [index, model] of definition.models.entries()) {
+    for (const [index, { model, settings: modelSettings }] of models.entries()) {
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
-      const modelSettings = settings[index];
       // The base URL is the request URL of one API only.
       if (
         modelSettings.request_format === 'standard' &&

@@ -219,6 +219,28 @@ describe('organization-unavailable settlement diagnostic', () => {
     expect(calls.calls).toBe(0);
   }, 20_000);
 
+  it('records once when the same outcome repeats', async () => {
+    using logs = vi.spyOn(console, 'log');
+    const { stub, peer, sessionId } = await setup({ organizationId: ORGANIZATION_ID });
+    peer.prepareView = peer.view('ready');
+    await stub.send(prompt('m1'));
+    await installVisibilityFacts(stub, async () => trialExpiredFacts);
+    peer.deliverResult = 'sent';
+
+    const outcome = {
+      sessionId,
+      status: 'failed' as const,
+      reason: 'assistant failure',
+      assistantReason: 'organization_unavailable' as const,
+      lastMessageId: 'm1',
+    };
+    await stub.onOutcome(outcome);
+    await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
+    await stub.onOutcome(outcome);
+
+    expect(diagnosticRecords(logs)).toHaveLength(1);
+  }, 20_000);
+
   it('counts every accepted turn an outcome settles', async () => {
     using logs = vi.spyOn(console, 'log');
     const { stub, peer, sessionId } = await setup({ organizationId: ORGANIZATION_ID });

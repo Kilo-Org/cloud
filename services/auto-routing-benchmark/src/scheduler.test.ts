@@ -2959,9 +2959,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
         .prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'prepend-replan'")
         .get() as { plan_fingerprint: string }
     ).plan_fingerprint;
-    const failed = storedChunks(sqlite).find(
-      row => row.case_ids === JSON.stringify(['case-3'])
-    );
+    const failed = storedChunks(sqlite).find(row => row.case_ids === JSON.stringify(['case-3']));
     if (!failed) throw new Error('Expected the partial case-3 chunk');
     sqlite
       .prepare("UPDATE scheduler_chunks SET status = 'failed', attempts = 1 WHERE id = ?")

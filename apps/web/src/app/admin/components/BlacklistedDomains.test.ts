@@ -1,9 +1,15 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { parseHTML } from 'linkedom';
+import React, { act, createElement, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { BlacklistedDomains } from './BlacklistedDomains';
 
-Object.assign(globalThis, { React });
+jest.mock('@/lib/admin/admin-fetch', () => ({ adminFetch: jest.fn() }));
+// Radix tabs schedule a timer on mount; the test only needs the edit tab content.
+jest.mock('@/components/ui/tabs', () => ({
+  Tabs: ({ children }: { children: ReactNode }) => children,
+  TabsContent: ({ children }: { children: ReactNode }) => children,
+  TabsList: () => null,
+  TabsTrigger: () => null,
+}));
 
 type SaveResult = {
   backfill: {
@@ -22,10 +28,7 @@ const mockData = {
   updated_by_email: null,
 };
 
-const mockNotCaptured = () => {
-  throw new Error('Save callback was not captured');
-};
-let mockSaveOnSuccess: (result: SaveResult) => void = mockNotCaptured;
+let mockSaveOnSuccess: ((result: SaveResult) => void) | undefined;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -54,7 +57,7 @@ jest.mock('next/navigation', () => ({
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: mockData, isLoading: false }),
   useMutation: (options: { onSuccess?: (result: SaveResult) => void }) => {
-    mockSaveOnSuccess = options.onSuccess ?? mockNotCaptured;
+    mockSaveOnSuccess = options.onSuccess;
     return { isPending: false, mutate: jest.fn() };
   },
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
@@ -64,40 +67,85 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-function save(result: SaveResult) {
-  mockSaveOnSuccess = mockNotCaptured;
-  renderToStaticMarkup(React.createElement(BlacklistedDomains));
-  mockSaveOnSuccess(result);
+async function withSave(
+  run: (container: HTMLElement, applySave: (result: SaveResult) => Promise<void>) => Promise<void>
+) {
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const globals = {
+    window,
+    React,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const { BlacklistedDomains } = await import('./BlacklistedDomains');
+    const container = document.getElementById('root');
+    if (!container) throw new Error('Missing root');
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(BlacklistedDomains));
+      });
+      await run(container, async result => {
+        await act(async () => {
+          mockSaveOnSuccess?.(result);
+        });
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
 }
 
-it('shows a separate warning when the save leaves unconfirmed closures', () => {
-  save({
-    backfill: {
-      blocked: 2,
-      remaining: false,
-      failed: false,
-      unconfirmedClosures: { 'session-ingest': 1, 'event-service': 2 },
-    },
-  });
+it('keeps the save toast readable and shows unconfirmed closures on the card', async () => {
+  await withSave(async (container, applySave) => {
+    await applySave({
+      backfill: {
+        blocked: 2,
+        remaining: false,
+        failed: false,
+        unconfirmedClosures: { 'session-ingest': 1, 'event-service': 2 },
+      },
+    });
 
-  expect(toast.success).toHaveBeenCalledWith('Saved. Blocked 2 existing accounts.');
-  expect(toast.warning).toHaveBeenCalledTimes(1);
-  expect(toast.warning).toHaveBeenCalledWith('Socket closures unconfirmed', {
-    description:
-      'Accounts with unconfirmed closures, by service: session-ingest (1), event-service (2). A timeout can also mean a service closed the sockets without confirming it, so some sessions may still be open.',
+    expect(toast.success).toHaveBeenCalledWith('Saved. Blocked 2 existing accounts.');
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Socket closures unconfirmed');
+    expect(container.textContent).toContain(
+      'Accounts with unconfirmed closures, by service: session-ingest (1), event-service (2).'
+    );
+    expect(container.textContent).toContain('some sessions may still be open');
   });
 });
 
-it('shows only the existing save toast when every closure is confirmed', () => {
-  save({
-    backfill: {
-      blocked: 1,
-      remaining: false,
-      failed: false,
-      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
-    },
-  });
+it('shows only the existing save toast when every closure is confirmed', async () => {
+  await withSave(async (container, applySave) => {
+    await applySave({
+      backfill: {
+        blocked: 1,
+        remaining: false,
+        failed: false,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      },
+    });
 
-  expect(toast.success).toHaveBeenCalledWith('Saved. Blocked 1 existing account.');
-  expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('Saved. Blocked 1 existing account.');
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Socket closures unconfirmed');
+  });
 });

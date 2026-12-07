@@ -21,10 +21,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { AlertTriangle, CheckCircle2, Shield, Users } from 'lucide-react';
-import {
-  UNCONFIRMED_CLOSURES_TITLE,
-  unconfirmedClosureWarning,
-} from '@/lib/abuse/unconfirmed-closures';
+import type { UnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
+import { UnconfirmedSocketClosuresWarning } from './UnconfirmedSocketClosuresWarning';
 
 function EditTab() {
   const trpc = useTRPC();
@@ -37,6 +35,12 @@ function EditTab() {
   const [loadedVersion, setLoadedVersion] = useState<string | null>(null);
   const [hasChanges, setHasChanges] = useState(false);
   const [tldHasChanges, setTldHasChanges] = useState(false);
+  // The save toast reports the committed accounts. The unconfirmed closures of
+  // the same save stay on the card, so a second toast cannot cover that count.
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedDeviceClosures>({
+    'session-ingest': 0,
+    'event-service': 0,
+  });
 
   useEffect(() => {
     if (data) {
@@ -80,10 +84,7 @@ function EditTab() {
           toast.success('Blacklisted domains updated');
         }
 
-        const unconfirmed = unconfirmedClosureWarning(result.backfill.unconfirmedClosures);
-        if (unconfirmed) {
-          toast.warning(UNCONFIRMED_CLOSURES_TITLE, { description: unconfirmed });
-        }
+        setUnconfirmed(result.backfill.unconfirmedClosures);
       },
       onError: error => {
         toast.error(error.message || 'Failed to update');
@@ -202,6 +203,8 @@ function EditTab() {
             </span>
           )}
         </div>
+
+        <UnconfirmedSocketClosuresWarning totals={unconfirmed} />
 
         <div className="text-muted-foreground text-xs">
           <p>

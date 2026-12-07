@@ -43,6 +43,29 @@ async function runStripe<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * The customer's own tax ID. The customer-scoped endpoint answers 404 for an ID that belongs to
+ * another customer, so it is also the ownership check, and a restricted key needs only
+ * `customer_read` (the top-level `/v1/tax_ids/{id}` route needs `tax_id_read`).
+ */
+async function retrieveCustomerTaxId(
+  client: Stripe,
+  customerId: string,
+  taxId: string
+): Promise<Stripe.TaxId> {
+  try {
+    return await client.customers.retrieveTaxId(customerId, taxId);
+  } catch (error) {
+    if (
+      error instanceof Stripe.errors.StripeInvalidRequestError &&
+      error.code === 'resource_missing'
+    ) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Tax ID not found for this customer' });
+    }
+    throw error;
+  }
+}
+
 type TaxIdView = { id: string; type: string; value: string };
 
 function toTaxIdView(taxId: Stripe.TaxId): TaxIdView {
@@ -146,18 +169,9 @@ export const organizationBillingDetailsRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
       const client = await getStripeClient();
-      const taxId = await runStripe(() => client.taxIds.retrieve(input.taxId));
+      const taxId = await retrieveCustomerTaxId(client, customerId, input.taxId);
 
-      const taxIdCustomer =
-        typeof taxId.customer === 'string' ? taxId.customer : (taxId.customer?.id ?? null);
-      if (taxIdCustomer !== customerId) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Tax ID not found for this customer',
-        });
-      }
-
-      await runStripe(() => client.taxIds.del(taxId.id));
+      await runStripe(() => client.customers.deleteTaxId(customerId, taxId.id));
 
       await createAuditLog({
         action: 'organization.billing.remove_tax_id',

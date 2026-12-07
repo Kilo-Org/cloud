@@ -38,6 +38,10 @@ import { getCache } from '@vercel/functions';
  *    token for an hour, every read treats a tombstoned entry as a miss and mints a replacement,
  *    and no instance ever deletes the shared entry. A late 401 for an older token therefore
  *    cannot remove a newer token another instance already published.
+ *
+ * A claim Redis takes after its deadline is released at once, and a fallback owner's marker is
+ * respected when Redis recovers mid-mint. A shared write that settles after a newer one restores
+ * the newer entry, and a token evicted while its mint or claim release ran is never served.
  */
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
 const MAX_TOKEN_AGE_MS = 45 * 60 * 1000;
@@ -49,6 +53,8 @@ const MINT_DEADLINE_MS = 35 * 1000;
 const INVALIDATE_TIMEOUT_MS = 5 * 1000;
 /** One Redis claim command slower than this means Redis is unavailable: fail open to the marker. */
 const CLAIM_LOCK_TIMEOUT_MS = 1 * 1000;
+/** A shared publish slower than this serves anyway; its late settlement reconciles when it lands. */
+const PUBLISH_TIMEOUT_MS = 5 * 1000;
 
 const CACHE_NAMESPACE = 'github-admin-stats-token';
 /** One token per deployment and region, so the key is a plain name and needs no hashing. */
@@ -57,6 +63,8 @@ const CLAIM_KEY = `${MAIN_KEY}:claim`;
 /** The Redis claim key; Redis holds only the owner's random id, never a token. */
 const REDIS_CLAIM_KEY = `kilo:${CACHE_NAMESPACE}:claim`;
 const REFUSED_PREFIX = 'refused:';
+/** A mint whose exact token was tombstoned while it ran is never published, served or remembered. */
+const REFUSED_MINT_MESSAGE = 'The minted GitHub App installation token was already refused';
 
 /** Deletes a claim only while it still holds this owner: a late owner cannot release another's. */
 const RELEASE_CLAIM_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
@@ -95,18 +103,38 @@ export type ClaimLock = {
 /** What an operation bounded by the claim deadline answers when the deadline comes first. */
 const LATE: unique symbol = Symbol('late');
 
-/** One Redis command under the claim deadline; a slow or failing Redis is no Redis. */
+/**
+ * One Redis command under the claim deadline; a slow or failing Redis is no Redis. A client that
+ * arrives after the deadline never sees the command, so a late acquisition cannot submit a claim
+ * the caller already gave up on; a command that lands after it hands its value to `settledLate`,
+ * so a claim Redis did take is released instead of blocking every peer for its whole 45 s life.
+ */
 async function redisWithin<T>(
-  operation: (redis: RedisClient) => Promise<T>
+  operation: (redis: RedisClient) => Promise<T>,
+  settledLate: (value: T) => void = () => {}
 ): Promise<T | typeof LATE> {
-  const late = Promise.withResolvers<typeof LATE>();
-  const handle = setTimeout(() => late.resolve(LATE), CLAIM_LOCK_TIMEOUT_MS);
-  const pending: Promise<T | typeof LATE> = Promise.resolve()
-    .then(() => getRedisClient())
-    .then(operation)
-    .catch(() => LATE);
+  let late = false;
+  const deadline = Promise.withResolvers<typeof LATE>();
+  const handle = setTimeout(() => {
+    late = true;
+    deadline.resolve(LATE);
+  }, CLAIM_LOCK_TIMEOUT_MS);
+  const pending = (async (): Promise<T | typeof LATE> => {
+    try {
+      const redis = await getRedisClient();
+      if (late) return LATE;
+      const answer = await operation(redis);
+      if (late) {
+        settledLate(answer);
+        return LATE;
+      }
+      return answer;
+    } catch {
+      return LATE;
+    }
+  })();
   try {
-    return await Promise.race<T | typeof LATE>([pending, late.promise]);
+    return await Promise.race<T | typeof LATE>([pending, deadline.promise]);
   } finally {
     clearTimeout(handle);
   }
@@ -119,7 +147,13 @@ async function redisWithin<T>(
  */
 export const redisClaimLock: ClaimLock = {
   async acquire(key, owner, ttlSeconds) {
-    const answer = await redisWithin(redis => redis.set(key, owner, { nx: true, ex: ttlSeconds }));
+    const answer = await redisWithin(
+      redis => redis.set(key, owner, { nx: true, ex: ttlSeconds }),
+      value => {
+        // Redis took the claim after the deadline: free it under the owner check at once.
+        if (value === 'OK') void redisClaimLock.release(key, owner);
+      }
+    );
     if (answer === LATE) return 'unavailable';
     return answer === 'OK' ? 'acquired' : 'held';
   },
@@ -141,6 +175,8 @@ type SharedInstallationTokenSettings = {
   waitDeadlineMs: number;
   /** One Runtime Cache call slower than this fails open. */
   cacheTimeoutMs: number;
+  /** How long a publish waits for the shared write before serving and reconciling later. */
+  publishTimeoutMs: number;
   /** The claim's life; longer than the wait deadline, so a live owner's claim never expires. */
   claimTtlSeconds: number;
   /** A refusal tombstone outlives every installation token GitHub can mint from it. */
@@ -154,6 +190,7 @@ const DEFAULT_SETTINGS: SharedInstallationTokenSettings = {
   pollMaxMs: 400,
   waitDeadlineMs: 40_000,
   cacheTimeoutMs: 1_000,
+  publishTimeoutMs: PUBLISH_TIMEOUT_MS,
   claimTtlSeconds: 45,
   refusedTtlSeconds: 60 * 60,
 };
@@ -192,6 +229,9 @@ export class SharedInstallationToken {
   private readonly refused = new Set<string>();
   private cached: CachedToken | null = null;
   private minting: Promise<string> | null = null;
+  /** The newest entry this instance published, so a slower older write cannot leave it replaced. */
+  private published: { seq: number; entry: CachedToken } | null = null;
+  private publishSeq = 0;
 
   constructor(
     cache: () => SharedCache,
@@ -251,14 +291,15 @@ export class SharedInstallationToken {
     if (claim.kind === 'published') return this.adopt(claim.entry);
     if (claim.kind === 'degraded') {
       // The cache kept no claim marker: it keeps nothing, so no peer could share a token.
-      return await this.publish(await this.mint());
+      return await this.servePublished(await this.publish(await this.mint()));
     }
     if (claim.kind === 'owned') {
       try {
-        const token = await this.publish(await this.mint());
-        // The token is published, so the claim has done its work and a later refresh may claim.
+        const entry = await this.publish(await this.mint());
+        // Released before the token reaches memory or the caller: an eviction during the release
+        // still wins, and the claim never outlives a mint that already published its token.
         await this.releaseClaim(claim.owner, claim.mode);
-        return token;
+        return await this.servePublished(entry);
       } catch (error) {
         if (error instanceof MintRateLimitedError) {
           return await this.pollForShared(error, claim);
@@ -291,6 +332,13 @@ export class SharedInstallationToken {
       // Another owner published between this read's miss and its claim: serve that token.
       await this.releaseClaim(owner, 'redis');
       return { kind: 'published', entry: published };
+    }
+    // Redis recovered while a fallback owner still holds the marker: its mint is the one in
+    // flight, so this read waits for it instead of minting an overlapping token.
+    const fallback = await this.readClaimMarker();
+    if (fallback !== null && fallback.owner !== owner) {
+      await this.releaseClaim(owner, 'redis');
+      return { kind: 'held' };
     }
     // The marker is the pollers' hint; it is not what admits the minter.
     await this.writeClaimMarker(owner);
@@ -345,6 +393,8 @@ export class SharedInstallationToken {
    * holder failed, in which case one poller claims. A holder that answered 429 keeps its claim: a
    * second mint would spend the same hourly budget, so it polls like the rest until the deadline.
    * The wait deadline is shorter than the claim's life, so a live owner's claim is never taken.
+   * A sleep never runs past the deadline and the wake re-checks it, so no takeover or mint starts
+   * after the wait; any claim this read holds is released before its answer, even a peer's token.
    */
   private async pollForShared(
     limited: MintRateLimitedError | null,
@@ -352,52 +402,74 @@ export class SharedInstallationToken {
   ): Promise<string> {
     const deadline = this.clock.now() + this.settings.waitDeadlineMs;
     let wait = this.settings.pollIntervalMs;
+    /** The claim this read holds, released however this wait ends. */
     let claim = held;
-    while (this.clock.now() < deadline) {
-      await this.clock.sleep(Math.floor(wait / 2 + this.clock.random() * (wait / 2)));
-      wait = Math.min(wait * 2, this.settings.pollMaxMs);
+    try {
+      while (this.clock.now() < deadline) {
+        const pause = Math.floor(wait / 2 + this.clock.random() * (wait / 2));
+        await this.clock.sleep(Math.min(pause, Math.max(0, deadline - this.clock.now())));
+        wait = Math.min(wait * 2, this.settings.pollMaxMs);
+        // Waking at the deadline ends the wait: no takeover or mint starts past it.
+        if (this.clock.now() >= deadline) break;
 
-      const shared = await this.readShared();
-      if (shared !== null) return this.adopt(shared);
-      if (claim !== null || (await this.readClaimMarker()) !== null) continue;
+        const shared = await this.readShared();
+        if (shared !== null) return this.adopt(shared);
+        if (claim !== null || (await this.readClaimMarker()) !== null) continue;
 
-      // The marker disappeared without a token: its holder failed, so this read claims instead.
-      const next = await this.claim();
-      if (next.kind === 'published') return this.adopt(next.entry);
-      if (next.kind === 'degraded') return await this.publish(await this.mint());
-      if (next.kind !== 'owned') continue;
-      claim = next;
-      try {
-        const token = await this.publish(await this.mint());
-        await this.releaseClaim(claim.owner, claim.mode);
-        return token;
-      } catch (error) {
-        if (!(error instanceof MintRateLimitedError)) {
+        // The marker disappeared without a token: its holder failed, so this read claims instead.
+        const next = await this.claim();
+        if (next.kind === 'published') return this.adopt(next.entry);
+        if (next.kind === 'degraded') {
+          return await this.servePublished(await this.publish(await this.mint()));
+        }
+        if (next.kind !== 'owned') continue;
+        claim = next;
+        try {
+          const entry = await this.publish(await this.mint());
           await this.releaseClaim(claim.owner, claim.mode);
-          throw error;
+          claim = null;
+          return await this.servePublished(entry);
+        } catch (error) {
+          if (!(error instanceof MintRateLimitedError)) {
+            // The claim may already be released when serving the published token failed.
+            if (claim !== null) {
+              await this.releaseClaim(claim.owner, claim.mode);
+              claim = null;
+            }
+            throw error;
+          }
         }
       }
+      throw (
+        limited ??
+        new Error('No shared GitHub App installation token before the coordination deadline')
+      );
+    } finally {
+      // A peer's token still ends this read's claim: the finally runs before it is served.
+      if (claim !== null) await this.releaseClaim(claim.owner, claim.mode);
     }
-    if (claim !== null) await this.releaseClaim(claim.owner, claim.mode);
-    throw (
-      limited ??
-      new Error('No shared GitHub App installation token before the coordination deadline')
-    );
   }
 
   /**
    * Publishes a freshly minted token before this instance serves it: the shared write has settled
    * (succeeded or failed open) before any caller can hold the token and report a 401 for it, and a
-   * tombstone a peer wrote while that write ran is checked again. A refused token is never served.
+   * tombstone a peer wrote while that write ran is checked again. A refused token is never served
+   * and never reaches memory; the caller serves it only after releasing the claim.
    */
-  private async publish(entry: CachedToken): Promise<string> {
-    if (await this.isRefused(entry.token)) {
-      throw new Error('The minted GitHub App installation token was already refused');
-    }
+  private async publish(entry: CachedToken): Promise<CachedToken> {
+    if (await this.isRefused(entry.token)) throw new Error(REFUSED_MINT_MESSAGE);
     await this.writeShared(entry);
-    if (await this.isRefused(entry.token)) {
-      throw new Error('The minted GitHub App installation token was already refused');
-    }
+    if (await this.isRefused(entry.token)) throw new Error(REFUSED_MINT_MESSAGE);
+    return entry;
+  }
+
+  /**
+   * Serves a token this instance published: after its claim is released, and only while that exact
+   * token is still live. An eviction during the mint or the release must not fill memory or answer
+   * the pending read with a token GitHub already refused.
+   */
+  private async servePublished(entry: CachedToken): Promise<string> {
+    if (await this.isRefused(entry.token)) throw new Error(REFUSED_MINT_MESSAGE);
     this.cached = entry;
     return entry.token;
   }
@@ -417,11 +489,57 @@ export class SharedInstallationToken {
     return parsed.data;
   }
 
-  /** Shares the token until its renewal point; a refusing cache costs another instance a mint. */
+  /**
+   * Shares the token until its renewal point; a refusing cache costs another instance a mint. The
+   * write is awaited up to the publish budget (and the token's remaining life), and a slower older
+   * write that settles after a newer one restores the newest entry instead of leaving it replaced.
+   */
   private async writeShared(entry: CachedToken): Promise<void> {
     const ttlSeconds = Math.ceil((entry.renewAtMs - this.clock.now()) / 1000);
     if (ttlSeconds <= 0) return;
-    await this.cacheCall(cache => cache.set(MAIN_KEY, entry, { ttl: ttlSeconds }), undefined);
+    const seq = (this.publishSeq += 1);
+    this.published = { seq, entry };
+    const write = Promise.resolve()
+      .then(() => this.cache().set(MAIN_KEY, entry, { ttl: ttlSeconds }))
+      .then(
+        () => {
+          // This write may have landed after a newer one: put the newest live entry back.
+          void this.restoreNewest(seq);
+        },
+        () => undefined
+      );
+    await this.settleWithin(
+      write,
+      Math.min(this.settings.publishTimeoutMs, entry.renewAtMs - this.clock.now())
+    );
+  }
+
+  /**
+   * Restores the newest entry this instance published when an older, slower write settled last, so
+   * a timed-out publish can never leave its own older token over its replacement. A tombstoned or
+   * expired entry is already a miss to every reader, so it is not restored.
+   */
+  private async restoreNewest(settledSeq: number): Promise<void> {
+    const newest = this.published;
+    if (newest === null || newest.seq === settledSeq) return;
+    if (await this.isRefused(newest.entry.token)) return;
+    const ttlSeconds = Math.ceil((newest.entry.renewAtMs - this.clock.now()) / 1000);
+    if (ttlSeconds <= 0) return;
+    await this.cacheCall(
+      cache => cache.set(MAIN_KEY, newest.entry, { ttl: ttlSeconds }),
+      undefined
+    );
+  }
+
+  /** Waits for a publish at most `budgetMs`; a slower write reconciles through its own hook. */
+  private async settleWithin(write: Promise<void>, budgetMs: number): Promise<void> {
+    const late = Promise.withResolvers<void>();
+    const handle = setTimeout(() => late.resolve(), Math.max(0, budgetMs));
+    try {
+      await Promise.race([write, late.promise]);
+    } finally {
+      clearTimeout(handle);
+    }
   }
 
   /** Whether this exact token was refused here or deployment-wide (a tombstone), bounded. */
@@ -500,8 +618,10 @@ async function mintFromSts(): Promise<CachedToken> {
   }
   if (result.status !== 'ok') {
     if (result.status === 'denied' && result.reason === 'identity_rejected') {
-      // The deployment's exchanged identity was refused: drop it so the next mint exchanges again.
-      await invalidateIdentity(source, identityToken, INVALIDATE_TIMEOUT_MS);
+      // The deployment's exchanged identity was refused: drop it so the next mint exchanges again,
+      // inside whatever is left of this mint's deadline instead of a fresh 5 s on top of it.
+      const invalidateMs = Math.min(INVALIDATE_TIMEOUT_MS, Math.max(0, deadline - Date.now()));
+      if (invalidateMs > 0) await invalidateIdentity(source, identityToken, invalidateMs);
     }
     const reason = 'reason' in result ? `: ${result.reason}` : '';
     const message = `STS refused the GitHub App token (${result.status}${reason})`;
@@ -591,8 +711,9 @@ export async function withGitHubAdminStatsToken(
   if (retryToken === token) return response;
   response = await request(retryToken);
   if (response.status !== 401) return response;
-  await evictToken(retryToken);
+  // The refused body is released before its tombstone write and before the answer is returned.
   await response.body?.cancel().catch(() => {});
+  await evictToken(retryToken);
   return response;
 }
 

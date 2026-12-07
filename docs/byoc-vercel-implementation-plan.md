@@ -501,9 +501,11 @@ under `src/persistence/vercel-snapshot-build/`.
 
 Export `getVercelSnapshotBuildStub(env, organizationId)` beside the class and
 route every caller through it. The helper uses deterministic `getByName`.
-Worker-to-DO calls rely on Cloudflare's native automatic retries: the stub's
-`retry` option bounds where a retry may start, and a caller-owned deadline wraps
-the call in `withCallScope`. No application-level retry loop.
+Worker-to-DO calls rely on Cloudflare's native automatic retries with default
+stub settings and no application-level retry loop. The mutating RPCs here stay
+unmarked: the runtime retries them only before delivery, and an ambiguous
+post-receipt failure surfaces to the caller without re-execution. These routes
+add no caller-side timeout wrapper.
 
 Public RPC surface:
 
@@ -937,8 +939,9 @@ Build-state tests:
 - persisted/logged state contains no token/envelope.
 - Workers-runtime alarm tests use `runDurableObjectAlarm` and verify replay from
   SQLite after object re-instantiation;
-- retryable Worker-to-DO calls are retried by the runtime under the stub
-  `retry` option, with no outer retry loop.
+- Worker-to-DO calls are retried by the runtime under default stub settings with
+  no outer retry loop; an unmarked mutating RPC is retried only before delivery,
+  and a post-receipt failure surfaces without replay.
 
 Lifecycle tests:
 

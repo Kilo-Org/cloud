@@ -318,6 +318,8 @@ let fixtureGrant = true;
  * spend; the fixture models that refusal.
  */
 let fixtureRetryRestart = true;
+/** Whether the next retry restart batch fails as a transient D1 error. */
+let fixtureRetryRestartError = false;
 const LEDGER_INSERT_SQL = 'INSERT INTO scheduler_executions';
 const LEDGER_RESTART_SQL = 'UPDATE scheduler_executions SET started_at';
 const CASE_RUN_RESTART_SQL = 'UPDATE benchmark_case_runs SET started_at';
@@ -603,6 +605,7 @@ beforeEach(async () => {
   caseStartedAt.clear();
   fixtureGrant = true;
   fixtureRetryRestart = true;
+  fixtureRetryRestartError = false;
   vi.mocked(getPaidCaseStartedAt).mockImplementation(
     async (_db, key) => caseStartedAt.get(caseSlotKey(key)) ?? null
   );
@@ -622,6 +625,13 @@ beforeEach(async () => {
     })) as never
   );
   dbBatch.mockImplementation(async (statements: FakeStatement[]) => {
+    if (
+      fixtureRetryRestartError &&
+      statements.some(statement => statement.sql.trim().startsWith(CASE_RUN_RESTART_SQL))
+    ) {
+      fixtureRetryRestartError = false;
+      throw new Error('D1 transient restart failure');
+    }
     const claim = vi.mocked(claimPaidCaseStatements).mock.calls.at(-1)?.[1];
     const results = statements.map(statement => {
       const sql = statement.sql.trim();
@@ -1538,7 +1548,9 @@ describe('processJob — scheduler-owned execution', () => {
         env.BENCH_DB,
         'chunk-1',
         'token-1',
-        expect.any(Number)
+        expect.any(Number),
+        false,
+        expect.anything()
       );
       expect(queueSend).toHaveBeenCalledWith(
         { runId, kind: 'decider', model, schedulerWake: true },
@@ -1901,7 +1913,14 @@ describe('processJob — scheduler-owned execution', () => {
     await processJob(env, deciderMessage());
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(upsertCaseResult).not.toHaveBeenCalled();
-    expect(deferChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
+    expect(deferChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      expect.anything()
+    );
     expect(finishChunk).not.toHaveBeenCalled();
   });
 
@@ -1927,7 +1946,14 @@ describe('processJob — scheduler-owned execution', () => {
   it('defers a transient run-snapshot read failure instead of parking an active slot', async () => {
     vi.mocked(getRunWithModels).mockRejectedValueOnce(new Error('D1 temporary read failure'));
     await processJob(env, deciderMessage());
-    expect(deferChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
+    expect(deferChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      expect.anything()
+    );
     expect(queueSend).toHaveBeenCalledWith(
       { runId, kind: 'decider', model, schedulerWake: true },
       { delaySeconds: 15 }
@@ -2218,9 +2244,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     vi.mocked(deferChunk).mockReset().mockResolvedValue('failed');
     await processJob(env, deciderMessage());
     expect(deferCatalogChunk).not.toHaveBeenCalled();
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    expect(deferChunk).toHaveBeenLastCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'catalog_load' })
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      'catalog_load'
     );
   });
 
@@ -2292,7 +2322,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       claim.id,
       claim.token,
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
     expect(queueSend).toHaveBeenCalledWith(
       { runId, kind: 'decider', model, schedulerWake: true },
@@ -2522,7 +2554,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       'chunk-1',
       'token-1',
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
     expect(deferChunk).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledWith(
@@ -2570,7 +2604,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       'chunk-1',
       'token-1',
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
     expect(queueSend).not.toHaveBeenCalledWith(deciderMessage(), expect.anything());
     expect(failChunk).not.toHaveBeenCalled();
@@ -2653,7 +2689,14 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(upsertCaseResult).not.toHaveBeenCalled();
     expect(failChunk).not.toHaveBeenCalled();
     expect(recordLaneFailure).not.toHaveBeenCalled();
-    expect(deferChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
+    expect(deferChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      expect.anything()
+    );
     expect(queueSend).not.toHaveBeenCalledWith(deciderMessage(), expect.anything());
   });
 
@@ -2683,7 +2726,14 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(failChunk).not.toHaveBeenCalled();
     expect(recordLaneFailure).not.toHaveBeenCalled();
     expect(finishChunk).not.toHaveBeenCalled();
-    expect(deferChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
+    expect(deferChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      expect.anything()
+    );
     const events = warn.mock.calls.map(([line]) => String(line));
     expect(events).toContain(
       JSON.stringify({
@@ -2731,7 +2781,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       claim.id,
       claim.token,
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
     // A wait, not a measurement: no deferral that spends the attempt, no lane death, no grade.
     expect(deferChunk).not.toHaveBeenCalled();
@@ -2743,9 +2795,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     // The same observation at the bound ends the block, so the run can finish.
     vi.mocked(deferNoModelCallChunk).mockResolvedValueOnce('failed');
     await processJob(env, deciderMessage());
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    expect(deferNoModelCallChunk).toHaveBeenLastCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ failureClass: 'container_capacity' })
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      'container_capacity'
     );
   });
 
@@ -2779,7 +2835,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       'chunk-1',
       'token-1',
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
     expect(queueSend).not.toHaveBeenCalledWith(deciderMessage(), expect.anything());
     expect(schedulerWaitEvent(warn.mock.calls)).toMatchObject({
@@ -2803,7 +2861,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       'chunk-1',
       'token-1',
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
     expect(failChunk).not.toHaveBeenCalled();
     expect(recordLaneFailure).not.toHaveBeenCalled();
@@ -2931,9 +2991,13 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     vi.mocked(deferChunk).mockReset().mockResolvedValue('failed');
     await processJob(env, deciderMessage());
     expect(deferThrottledChunk).not.toHaveBeenCalled();
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    expect(deferChunk).toHaveBeenLastCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'provider_unavailable' })
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      'provider_unavailable'
     );
   });
 
@@ -3399,7 +3463,9 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       env.BENCH_DB,
       'chunk-1',
       'token-1',
-      expect.any(Number)
+      expect.any(Number),
+      false,
+      expect.anything()
     );
   });
 
@@ -3426,6 +3492,36 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       expect.objectContaining({ cost_usd: 0.03, retried: true }),
       expect.anything()
     );
+  });
+
+  it('refunds the retry attempt when the ledger restart batch fails', async () => {
+    // The transient failure rolls the restart batch back, so neither start moved. The attempt
+    // the retry spent must go back before the block can hit its ordinary attempt cap.
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      costUsd: 0.01,
+    });
+    fixtureRetryRestartError = true;
+    await processJob(env, deciderMessage());
+    expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
+    expect(
+      vi
+        .mocked(dbBatch)
+        .mock.calls.some(([statements]) =>
+          (statements as FakeStatement[]).some(statement =>
+            statement.sql.includes('MAX(attempts - 1, 0)')
+          )
+        )
+    ).toBe(true);
+    expect(upsertCaseResult).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ cost_usd: 0.01, retried: false }),
+      expect.anything()
+    );
+    expect(failChunk).not.toHaveBeenCalled();
+    expect(deferChunk).not.toHaveBeenCalled();
+    expect(recordLaneFailure).not.toHaveBeenCalled();
   });
 
   it('refuses the in-process retry once the block’s automatic attempts are spent', async () => {
@@ -3456,12 +3552,15 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     vi.mocked(savePendingDeciderOutput).mockRejectedValueOnce(new Error('D1 unavailable'));
     vi.mocked(deferChunk).mockReset().mockResolvedValue('failed');
     await processJob(env, deciderMessage());
-    expect(deferChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', expect.any(Number));
-    // The lane records the failure the block actually hit: a grading retry it could not spend
-    // an attempt on.
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    // The terminal deferral carries the failure the block actually hit — a grading retry it
+    // could not spend an attempt on — so the cause commits with the terminal transition.
+    expect(deferChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'grader' })
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      'grader'
     );
     // No scheduler wake is queued for a block that is already terminal.
     expect(queueSend).not.toHaveBeenCalledWith(
@@ -4008,10 +4107,27 @@ describe('processJob — retryable rubric grading', () => {
     expect(countCaseResultsByLane).toHaveBeenCalled();
   });
 
-  it('does not call the model or persist a zero when the judge client is unavailable', async () => {
+  it('does not spend a user block’s sole attempt when the judge client cannot initialize', async () => {
+    const snapshot = await getRunWithModels(env.BENCH_DB, runId);
+    if (!snapshot) throw new Error('Run snapshot missing');
+    vi.mocked(getRunWithModels).mockResolvedValue({
+      ...snapshot,
+      run: { ...snapshot.run, purpose: 'user' },
+    });
     vi.mocked(createSystemOneClient).mockRejectedValueOnce(new Error('Missing credentials'));
     await processJob(env, judgedMessage());
-    expect(deferChunk).toHaveBeenCalled();
+    // The judge is initialized before the paid ledger opens or the model runs, so this is a
+    // no-model-call wait: it must not consume the user block's single billed attempt.
+    expect(deferNoModelCallChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      expect.anything()
+    );
+    expect(deferChunk).not.toHaveBeenCalled();
+    expect(failChunk).not.toHaveBeenCalled();
     expect(recordLaneFailure).not.toHaveBeenCalled();
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(upsertCaseResult).not.toHaveBeenCalled();

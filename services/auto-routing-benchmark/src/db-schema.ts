@@ -317,6 +317,11 @@ export const schedulerChunks = sqliteTable(
     uniqueIndex('UQ_scheduler_chunks_live_slot')
       .on(table.slot)
       .where(sql`${table.status} IN ('queued', 'active')`),
+    // The legacy exhausted-pending sweep starts from `attempts >= 1`, so unstarted backlog
+    // rows are never read. The maintenance window upstream keeps it off every dispatch pass.
+    index('IX_scheduler_chunks_pending_attempts')
+      .on(table.status, table.attempts)
+      .where(sql`${table.status} = 'pending'`),
   ]
 );
 
@@ -371,7 +376,7 @@ export const schedulerDispatchLock = sqliteTable('scheduler_dispatch_lock', {
 export const schedulerCooldowns = sqliteTable(
   'scheduler_cooldowns',
   {
-    scope: text('scope').$type<'model' | 'provider' | 'catalog'>().notNull(),
+    scope: text('scope').$type<'model' | 'provider' | 'catalog' | 'maintenance'>().notNull(),
     key: text('key').notNull(),
     until: integer('until').notNull(),
   },

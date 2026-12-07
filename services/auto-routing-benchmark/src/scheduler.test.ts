@@ -34,6 +34,7 @@ import {
   SCHEDULER_MAX_PLATFORM_ATTEMPTS,
   SCHEDULER_MAX_USER_ATTEMPTS,
   SCHEDULER_MATERIALIZED_PAGE_SIZE,
+  SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS,
   consumeRetryAttemptStatement,
   refundUnspentRetryAttempt,
   restartPaidCaseStatement,
@@ -1016,6 +1017,100 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(await claimMany(db, config, 2, 'after-user-defer', NOW + 10)).toEqual([]);
   });
 
+  it('commits an exhausted block’s lane cause with its terminal transition', async () => {
+    insertRun(sqlite, 'atomic-cause');
+    await scheduleRunChunks(db, {
+      runId: 'atomic-cause',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    const config = schedulerConfig('{"slots":1}');
+    const [first] = await claimMany(db, config, 1, 'atomic-cause-1', NOW);
+    if (!first) throw new Error('Expected the first claim');
+    expect(await deferChunk(db, first.id, first.token, NOW)).toBe('deferred');
+    const [second] = await claimMany(db, config, 1, 'atomic-cause-2', NOW + 1);
+    if (!second) throw new Error('Expected the second claim');
+    expect(second.attempts).toBe(SCHEDULER_MAX_PLATFORM_ATTEMPTS);
+
+    // Abort the terminal update: the cause INSERT must roll back with it, not survive as a
+    // lane failure for a block that is still queued.
+    sqlite.exec(`
+      CREATE TRIGGER reject_failed_chunk BEFORE UPDATE OF status ON scheduler_chunks
+      WHEN NEW.status = 'failed'
+      BEGIN SELECT RAISE(ABORT, 'chunk write failed'); END
+    `);
+    await expect(
+      deferChunk(db, second.id, second.token, NOW + 2, false, 'provider_unavailable')
+    ).rejects.toThrow('chunk write failed');
+    expect(storedChunk(sqlite, second.id).status).toBe('queued');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([]);
+    sqlite.exec('DROP TRIGGER reject_failed_chunk');
+
+    expect(
+      await deferChunk(db, second.id, second.token, NOW + 3, false, 'provider_unavailable')
+    ).toBe('failed');
+    expect(storedChunk(sqlite, second.id).status).toBe('failed');
+    expect(sqlite.prepare('SELECT failure_class FROM run_lane_failures').all()).toEqual([
+      { failure_class: 'provider_unavailable' },
+    ]);
+  });
+
+  it('refunds a user block’s sole attempt for a no-model-call deferral', async () => {
+    insertRun(sqlite, 'user-no-model', { purpose: 'user' });
+    await scheduleRunChunks(db, {
+      runId: 'user-no-model',
+      entries: independentEntries(1),
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    const config = schedulerConfig('{"slots":1}');
+    const [claim] = await claimMany(db, config, 1, 'user-no-model-1', NOW);
+    if (!claim) throw new Error('Expected the user claim');
+    expect(claim.attempts).toBe(SCHEDULER_MAX_USER_ATTEMPTS);
+    expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
+
+    expect(
+      await deferNoModelCallChunk(db, claim.id, claim.token, NOW + 1, false, 'unknown')
+    ).toBe('deferred');
+    expect(storedChunk(sqlite, claim.id)).toMatchObject({ status: 'pending', attempts: 0 });
+
+    const [again] = await claimMany(db, config, 1, 'user-no-model-2', NOW + 2);
+    if (!again) throw new Error('Expected the re-admitted user claim');
+    expect(again.attempts).toBe(SCHEDULER_MAX_USER_ATTEMPTS);
+  });
+
+  it('sweeps legacy exhausted pending chunks at a maintenance cadence', async () => {
+    insertRun(sqlite, 'legacy-sweep');
+    const insertLegacy = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids,
+        status, attempts)
+      VALUES (?, 'legacy-sweep', 'cap/model', '', '[]', 0, ?, '["case"]', 'pending', ?)`);
+
+    // The first recovery pass runs the sweep and opens the maintenance window.
+    insertLegacy.run('legacy-1', 0, SCHEDULER_MAX_PLATFORM_ATTEMPTS);
+    await recoverChunks(db, NOW);
+    expect(storedChunk(sqlite, 'legacy-1').status).toBe('failed');
+    expect(
+      sqlite
+        .prepare(
+          "SELECT until FROM scheduler_cooldowns WHERE scope = 'maintenance' AND key = 'exhausted_pending'"
+        )
+        .get()
+    ).toMatchObject({ until: NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS });
+
+    // Inside the window, a newly written legacy row is not scanned by every dispatch pass.
+    insertLegacy.run('legacy-2', 1, SCHEDULER_MAX_PLATFORM_ATTEMPTS);
+    await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS / 2);
+    expect(storedChunk(sqlite, 'legacy-2').status).toBe('pending');
+
+    // The expired window admits the next sweep.
+    await recoverChunks(db, NOW + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS + 1);
+    expect(storedChunk(sqlite, 'legacy-2').status).toBe('failed');
+  });
+
   it("refunds a refused retry's attempt and ledger start against a real database", async () => {
     // The refund addresses the chunk by the CLAIM's id: a chunk id is the JSON of the block's
     // position, so binding the run id there matched nothing and silently left the block at its
@@ -1853,8 +1948,10 @@ describe('scheduler (production migrations and real SQLite)', () => {
     // a queue slot (and a paid request) forever. The recovery pass moves them to `failed`, which
     // is where the lane-failure record and run finalization pick them up — the same terminal
     // state the cap path produces, with no deploy script involved.
-    for (const purpose of ['platform', 'user'] as const) {
+    for (const [purposeIndex, purpose] of (['platform', 'user'] as const).entries()) {
       const runId = `over-cap-${purpose}`;
+      // The legacy sweep is cadence-bound; each run's recovery pass gets its own window.
+      const recoverAt = NOW + 1 + purposeIndex * (SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS + 1);
       insertRun(sqlite, runId, { purpose });
       await scheduleRunChunks(db, {
         runId,
@@ -1879,7 +1976,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
       expect(claims.map(claim => claim.model)).toEqual(['normal/model']);
       expect(await hasUnsettledChunks(db, runId)).toBe(true);
 
-      const failed = await recoverChunks(db, NOW + 1);
+      const failed = await recoverChunks(db, recoverAt);
 
       expect(
         sqlite
@@ -1898,7 +1995,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
           VALUES (?, 'over/model', '', 0, 0, ?, 'unknown')`
         )
         .run(runId, new Date(NOW).toISOString());
-      expect(await recoverChunks(db, NOW + 2)).toEqual([]);
+      expect(await recoverChunks(db, recoverAt + 1)).toEqual([]);
       // The healthy block completes normally and the run has nothing unsettled left.
       const healthyClaim = claims[0];
       if (!healthyClaim) throw new Error('Expected the healthy claim');
@@ -2693,46 +2790,131 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
     ]);
   });
 
-  it('keeps the cap when an interrupted re-plan pass resumes, and never double-schedules a case', async () => {
-    // kilobot's shape: an interrupted pass leaves the plan fingerprint unrecorded, so the
-    // resumed pass must read the run's rows again. Without that it would resume as "unchanged"
-    // and could place a residual chunk on a free id holding a case that already has a row.
+  it('resumes a deadline-interrupted pass from its recorded plan prefix without rescanning', async () => {
+    insertRun(sqlite, 'resume-prefix', { purpose: 'user' });
+    const block = { model: 'cap/model', variant: '' };
+    const laneKey = JSON.stringify([block.model, block.variant, 0]);
+    const caseIds = Array.from({ length: 60 }, (_, index) => `case-${index}`);
+    const reads = { chunkRows: 0 };
+    let interrupt = true;
+    const counted = {
+      prepare(sqlText: string) {
+        if (sqlText.includes('SELECT id, model, variant, rep, case_ids FROM scheduler_chunks'))
+          reads.chunkRows += 1;
+        return db.prepare(sqlText);
+      },
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await db.batch(statements);
+        if (interrupt) {
+          interrupt = false;
+          vi.setSystemTime(NOW + SCHEDULER_INIT_BUDGET_MS + 1);
+        }
+        return results;
+      },
+    } as unknown as D1Database;
+
+    expect(
+      await scheduleRunChunks(counted, {
+        runId: 'resume-prefix',
+        entries: [block],
+        repetitions: 1,
+        caseIds,
+        chunkSize: 1,
+        laneCaseIds: new Map([[laneKey, caseIds]]),
+      })
+    ).toBe(false);
+    expect(storedChunks(sqlite)).toHaveLength(50);
+    expect(
+      sqlite.prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'resume-prefix'").get()
+    ).toMatchObject({ plan_fingerprint: expect.any(String) });
+    expect(
+      sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'resume-prefix'").get()
+    ).toBeUndefined();
+
+    // The plan version committed with the interrupted batch, so the resumed pass takes the
+    // prefix cursor and reads no rows at all.
+    const before = reads.chunkRows;
+    expect(
+      await scheduleRunChunks(counted, {
+        runId: 'resume-prefix',
+        entries: [block],
+        repetitions: 1,
+        caseIds,
+        chunkSize: 1,
+        laneCaseIds: new Map([[laneKey, caseIds]]),
+      })
+    ).toBe(true);
+    expect(reads.chunkRows).toBe(before);
+    expect(storedChunks(sqlite)).toHaveLength(60);
+    expect(
+      sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'resume-prefix'").get()
+    ).toEqual({ run_id: 'resume-prefix' });
+  });
+
+  it('keeps the cap when a deadline-interrupted pass resumes into a re-plan', async () => {
+    // The first pass records its plan version with the first 50-row batch, then stops at its
+    // deadline. A re-plan hashes differently, so the resumed pass still reads every row and
+    // guards each case by id instead of trusting a moved position.
     insertRun(sqlite, 'interrupted', { purpose: 'user' });
     const block = { model: 'cap/model', variant: '' };
     const laneKey = JSON.stringify([block.model, block.variant, 0]);
-    await scheduleRunChunks(db, {
-      runId: 'interrupted',
-      entries: [block],
-      repetitions: 1,
-      caseIds: ['case-a', 'case-b', 'case-c'],
-      chunkSize: 1,
-      laneCaseIds: new Map([[laneKey, ['case-a', 'case-b', 'case-c']]]),
-    });
-    // The pass that would have recorded the fingerprint was interrupted: no marker, and no
-    // fingerprint on the run either.
-    sqlite.prepare("DELETE FROM scheduler_runs WHERE run_id = 'interrupted'").run();
+    const caseIds = Array.from({ length: 51 }, (_, index) => `case-${index}`);
+    // The initializer checks its deadline after each committed batch. Moving the clock past
+    // it once the first batch lands is the real interruption the production path sees.
+    const advancing = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await db.batch(statements);
+        vi.setSystemTime(NOW + SCHEDULER_INIT_BUDGET_MS + 1);
+        return results;
+      },
+    } as unknown as D1Database;
+    expect(
+      await scheduleRunChunks(advancing, {
+        runId: 'interrupted',
+        entries: [block],
+        repetitions: 1,
+        caseIds,
+        chunkSize: 1,
+        laneCaseIds: new Map([[laneKey, caseIds]]),
+      })
+    ).toBe(false);
+    vi.setSystemTime(NOW);
+
+    const partial = storedChunks(sqlite);
+    expect(partial).toHaveLength(50);
+    expect(
+      sqlite.prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'interrupted'").get()
+    ).toMatchObject({ plan_fingerprint: expect.any(String) });
+    expect(
+      sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'interrupted'").get()
+    ).toBeUndefined();
+
+    // One written case is a failed measurement and keeps the attempt it spent.
+    const failed = partial.find(row => row.case_ids === JSON.stringify(['case-3']));
+    if (!failed) throw new Error('Expected the failed partial chunk');
     sqlite
-      .prepare("UPDATE benchmark_runs SET plan_fingerprint = NULL WHERE id = 'interrupted'")
-      .run();
-    // The re-plan prepends a new case, so every existing one moves one position: [d,a,b,c].
+      .prepare("UPDATE scheduler_chunks SET status = 'failed', attempts = 1 WHERE id = ?")
+      .run(failed.id);
+
+    const replanned = ['case-new', ...caseIds];
     await scheduleRunChunks(db, {
       runId: 'interrupted',
       entries: [block],
       repetitions: 1,
-      caseIds: ['case-d', 'case-a', 'case-b', 'case-c'],
+      caseIds: replanned,
       chunkSize: 1,
-      laneCaseIds: new Map([[laneKey, ['case-d', 'case-a', 'case-b', 'case-c']]]),
+      laneCaseIds: new Map([[laneKey, replanned]]),
     });
 
-    // Every case has exactly one row: the new case-d is scheduled, and no existing case was
+    // Every case has exactly one row: the new case is scheduled, and no existing case was
     // written twice while its position moved.
-    const rows = storedChunks(sqlite).map(row => JSON.parse(row.case_ids) as string[]);
-    const scheduled = rows.flat();
-    expect(scheduled.sort()).toEqual(['case-a', 'case-b', 'case-c', 'case-d']);
-    // Exactly one row per case: the check above would still pass if one case held two rows
-    // and another none, so count them.
+    const scheduled = storedChunks(sqlite).flatMap(row => JSON.parse(row.case_ids) as string[]);
     expect(new Set(scheduled).size).toBe(scheduled.length);
-    expect(rows.every(cases => cases.length === 1)).toBe(true);
+    expect(scheduled.sort()).toEqual([...caseIds, 'case-new'].sort());
+    expect(
+      storedChunks(sqlite).find(row => row.case_ids === JSON.stringify(['case-3']))
+    ).toMatchObject({ status: 'failed', attempts: 1 });
   });
 
   it('hashes every repetition, so a plan that fills a reused lane still reads as changed', async () => {

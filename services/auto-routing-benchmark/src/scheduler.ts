@@ -439,33 +439,36 @@ export async function scheduleRunChunks(
       cursor = last.id;
     }
   }
+  let fingerprintPersisted = !planChanged;
   const writeBatch = async (final: boolean): Promise<boolean> => {
     const status = await db
       .prepare('SELECT status FROM benchmark_runs WHERE id = ?')
       .bind(run.runId)
       .first<{ status: string }>();
     if (status?.status !== 'running') return false;
+    // The plan version commits with the first batch that writes rows. A pass that then stops
+    // at its deadline resumes from its lane prefixes on the next call instead of re-reading
+    // every row written so far; the prefix cursor is exact while the plan is unchanged, and a
+    // changed plan hashes differently and still rescans.
+    const persistFingerprint = planChanged && !fingerprintPersisted;
     await db.batch([
+      ...(persistFingerprint
+        ? [
+            db
+              .prepare('UPDATE benchmark_runs SET plan_fingerprint = ? WHERE id = ?')
+              .bind(planFingerprint, run.runId),
+          ]
+        : []),
       ...statements,
-      // The fingerprint commits only with the initialization marker. A pass that flushes a
-      // batch and then stops at its deadline is not a pass that finished the plan, so the
-      // next one must still read the run's rows: recording the fingerprint early would make
-      // it resume as "unchanged" and could write a second chunk for a scheduled case.
       ...(final
         ? [
             db
               .prepare('INSERT INTO scheduler_runs (run_id) VALUES (?) ON CONFLICT DO NOTHING')
               .bind(run.runId),
-            ...(planChanged
-              ? [
-                  db
-                    .prepare('UPDATE benchmark_runs SET plan_fingerprint = ? WHERE id = ?')
-                    .bind(planFingerprint, run.runId),
-                ]
-              : []),
           ]
         : []),
     ]);
+    if (persistFingerprint) fingerprintPersisted = true;
     statements.length = 0;
     return true;
   };
@@ -865,16 +868,36 @@ export async function deferChunk(
   id: string,
   token: string,
   availableAt: number,
-  onlyQueued = false
+  onlyQueued = false,
+  failureClass?: BenchmarkLaneFailureClass
 ): Promise<'deferred' | 'failed'> {
-  const row = await db
+  const update = db
     .prepare(`UPDATE scheduler_chunks SET status = CASE WHEN attempts >= ${chunkAttemptCapSql('scheduler_chunks')} THEN 'failed' ELSE 'pending' END,
     available_at = ?, slot = NULL, token = NULL, lease_until = 0
     WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
     RETURNING status`)
-    .bind(availableAt, id, token, onlyQueued ? 1 : 0)
-    .first<{ status: string }>();
-  return row?.status === 'failed' ? 'failed' : 'deferred';
+    .bind(availableAt, id, token, onlyQueued ? 1 : 0);
+  if (failureClass === undefined) {
+    const row = await update.first<{ status: string }>();
+    return row?.status === 'failed' ? 'failed' : 'deferred';
+  }
+  // The cause commits in the same batch as the terminal transition. A later writer cannot
+  // then observe the failed row first and record `unknown` against it.
+  const [, row] = await db.batch<{ status: string }>([
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status IN ('queued', 'active')
+          AND (? = 0 OR status = 'queued')
+          AND attempts >= ${chunkAttemptCapSql('scheduler_chunks')}
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(new Date().toISOString(), failureClass, id, token, onlyQueued ? 1 : 0),
+    update,
+  ]);
+  return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';
 }
 
 /**
@@ -891,7 +914,8 @@ export async function deferNoModelCallChunk(
   id: string,
   token: string,
   availableAt: number,
-  onlyQueued = false
+  onlyQueued = false,
+  failureClass?: BenchmarkLaneFailureClass
 ): Promise<'deferred' | 'failed'> {
   // The wait is counted on `lease_reclaims`, the counter that already bounds automatic
   // re-attempts for a block's lease losses. A wait that made no model call is exactly as
@@ -899,7 +923,7 @@ export async function deferNoModelCallChunk(
   // re-attempts are allowed and the next one fails the block. Without the bound, a generation
   // attached to a lost executor or a permanently unreachable gateway would re-queue the block
   // forever at the constant backoff.
-  const row = await db
+  const update = db
     .prepare(`UPDATE scheduler_chunks SET
     status = CASE WHEN lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}
       THEN 'failed' ELSE 'pending' END,
@@ -908,9 +932,28 @@ export async function deferNoModelCallChunk(
     available_at = ?, slot = NULL, token = NULL, lease_until = 0
     WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
     RETURNING status`)
-    .bind(availableAt, id, token, onlyQueued ? 1 : 0)
-    .first<{ status: string }>();
-  return row?.status === 'failed' ? 'failed' : 'deferred';
+    .bind(availableAt, id, token, onlyQueued ? 1 : 0);
+  if (failureClass === undefined) {
+    const row = await update.first<{ status: string }>();
+    return row?.status === 'failed' ? 'failed' : 'deferred';
+  }
+  // The cause commits in the same batch as the terminal transition, so no later writer can
+  // observe the failed row first and attribute it to `unknown`.
+  const [, row] = await db.batch<{ status: string }>([
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status IN ('queued', 'active')
+          AND (? = 0 OR status = 'queued')
+          AND lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(new Date().toISOString(), failureClass, id, token, onlyQueued ? 1 : 0),
+    update,
+  ]);
+  return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';
 }
 
 export async function deferThrottledChunk(
@@ -1030,13 +1073,21 @@ export async function failScheduledEntry(
  * Bounded per pass: the remaining rows are swept on the next one, so a large backlog cannot
  * hold the recovery pass open. The rows are not read back here — the select below finds them
  * by status.
+ *
+ * The sweep runs at a maintenance cadence, not on every recovery pass: it is cleanup for rows
+ * an earlier build wrote, and a pending backlog can hold six figures. The maintenance
+ * cooldown in `scheduler_cooldowns` keeps steady-state dispatch off the scan entirely.
  */
+export const SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS = 60_000;
+const EXHAUSTED_PENDING_SWEEP_SCOPE = 'maintenance';
+const EXHAUSTED_PENDING_SWEEP_KEY = 'exhausted_pending';
 export const SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL = `
   UPDATE scheduler_chunks SET status = 'failed', slot = NULL, token = NULL, lease_until = 0
   WHERE rowid IN (
     SELECT rowid FROM scheduler_chunks
-    WHERE status = 'pending' AND attempts >= ${chunkAttemptCapSql('scheduler_chunks')}
-    LIMIT 250
+    WHERE status = 'pending' AND attempts >= 1
+      AND attempts >= ${chunkAttemptCapSql('scheduler_chunks')}
+    LIMIT 1000
   )
 `;
 
@@ -1116,7 +1167,14 @@ export const SCHEDULER_PRUNE_MARKERS_SQL = `
 
 export async function recoverChunks(db: D1Database, now: number): Promise<SchedulerClaim[]> {
   const pruneBefore = new Date(now - 24 * 3600_000).toISOString();
-  const results = await db.batch<SchedulerClaim>([
+  // Read the maintenance window first: when it is open, the legacy sweep statement is not
+  // part of the batch at all, so a completion's recovery pass never scans pending rows.
+  const sweepWindow = await db
+    .prepare('SELECT until FROM scheduler_cooldowns WHERE scope = ? AND key = ?')
+    .bind(EXHAUSTED_PENDING_SWEEP_SCOPE, EXHAUSTED_PENDING_SWEEP_KEY)
+    .first<{ until: number }>();
+  const sweepDue = sweepWindow === null || sweepWindow.until <= now;
+  const statements: D1PreparedStatement[] = [
     db.prepare(`WITH RECURSIVE busy_run(run_id) AS (
         SELECT * FROM (
           SELECT c.run_id FROM scheduler_chunks AS c WHERE c.status = 'pending'
@@ -1150,14 +1208,32 @@ export async function recoverChunks(db: D1Database, now: number): Promise<Schedu
       slot = NULL, token = NULL, lease_until = 0
       WHERE status IN ('queued', 'active') AND lease_until <= ?`)
       .bind(now),
-    db.prepare(SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL),
+  ];
+  if (sweepDue) {
+    // The sweep and its window commit in the same batch, so a crash cannot run the scan
+    // again on the very next pass.
+    statements.push(
+      db.prepare(SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL),
+      db
+        .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES (?, ?, ?)
+          ON CONFLICT (scope, key) DO UPDATE SET until = excluded.until`)
+        .bind(
+          EXHAUSTED_PENDING_SWEEP_SCOPE,
+          EXHAUSTED_PENDING_SWEEP_KEY,
+          now + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS
+        )
+    );
+  }
+  const unrecordedFailedIndex = statements.length;
+  statements.push(
     db.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL),
     db.prepare(SCHEDULER_PRUNE_EXECUTIONS_SQL).bind(pruneBefore),
     db.prepare(SCHEDULER_PRUNE_CHUNKS_SQL).bind(pruneBefore),
     db.prepare(SCHEDULER_PRUNE_MARKERS_SQL).bind(pruneBefore),
-    db.prepare('DELETE FROM scheduler_cooldowns WHERE until <= ?').bind(now),
-  ]);
-  return results[3]?.results ?? [];
+    db.prepare('DELETE FROM scheduler_cooldowns WHERE until <= ?').bind(now)
+  );
+  const results = await db.batch<SchedulerClaim>(statements);
+  return results[unrecordedFailedIndex]?.results ?? [];
 }
 
 /**

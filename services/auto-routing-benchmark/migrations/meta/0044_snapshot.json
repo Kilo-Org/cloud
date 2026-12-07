@@ -4175,6 +4175,15 @@
           ],
           "isUnique": true,
           "where": "\"scheduler_chunks\".\"status\" IN ('queued', 'active')"
+        },
+        "IX_scheduler_chunks_pending_attempts": {
+          "name": "IX_scheduler_chunks_pending_attempts",
+          "columns": [
+            "status",
+            "attempts"
+          ],
+          "isUnique": false,
+          "where": "\"scheduler_chunks\".\"status\" = 'pending'"
         }
       },
       "foreignKeys": {

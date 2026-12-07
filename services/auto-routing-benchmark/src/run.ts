@@ -2796,28 +2796,6 @@ async function queueChunkOutputRecovery(env: Env, claim: SchedulerClaim): Promis
   }
 }
 
-/**
- * Records the lane death of a block whose chunk row is already terminal and queues recovery
- * for its output. A terminal path that failed the row through `failChunk` already recorded
- * the lane failure atomically, so it only queues recovery.
- */
-async function recordTerminalChunk(
-  env: Env,
-  claim: SchedulerClaim,
-  failureClass: BenchmarkProfileFailureClass
-): Promise<void> {
-  await recordLaneFailure(env.BENCH_DB, {
-    runId: claim.run_id,
-    model: claim.model,
-    variant: claim.variant,
-    rep: claim.rep,
-    chunk: claim.chunk,
-    shard: 0,
-    failureClass,
-  });
-  await queueChunkOutputRecovery(env, claim);
-}
-
 async function processScheduledChunk(
   env: Env,
   id: string,
@@ -2930,10 +2908,15 @@ async function processScheduledChunk(
     } else if (error instanceof ChunkClaimLostError) {
       // No execution of ours ran: the claim is released without spending an attempt, and the
       // block is bounded like every other no-model-call wait so a lost-claim loop ends.
-      const outcome = await deferNoModelCallChunk(env.BENCH_DB, id, token, Date.now());
-      if (outcome === 'failed') {
-        await recordTerminalChunk(env, claim, LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]);
-      }
+      const outcome = await deferNoModelCallChunk(
+        env.BENCH_DB,
+        id,
+        token,
+        Date.now(),
+        false,
+        LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]
+      );
+      if (outcome === 'failed') await queueChunkOutputRecovery(env, claim);
     } else if (
       error instanceof BenchmarkInfraUnavailableError ||
       error instanceof BenchmarkCaseNotStartedError ||
@@ -2952,10 +2935,12 @@ async function processScheduledChunk(
         env.BENCH_DB,
         id,
         token,
-        Date.now() + delaySeconds * 1000
+        Date.now() + delaySeconds * 1000,
+        false,
+        LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]
       );
       if (outcome === 'failed') {
-        await recordTerminalChunk(env, claim, LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]);
+        await queueChunkOutputRecovery(env, claim);
       } else {
         await env.BENCH_QUEUE.send(
           { runId: claim.run_id, kind: 'decider', model: claim.model, schedulerWake: true },
@@ -3047,12 +3032,19 @@ async function processScheduledChunk(
       // The block's fate is decided from the row's own counter inside the statement, so a
       // platform block whose last automatic attempt just happened fails here instead of
       // being deferred again, and the manual CTA is what admits it after that.
-      const outcome = await deferChunk(env.BENCH_DB, id, token, Date.now() + delaySeconds * 1000);
+      const outcome = await deferChunk(
+        env.BENCH_DB,
+        id,
+        token,
+        Date.now() + delaySeconds * 1000,
+        false,
+        LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]
+      );
       if (error instanceof BenchmarkThrottleError) {
         await cooldownModel(env.BENCH_DB, claim.model, Date.now() + delaySeconds * 1000);
       }
       if (outcome === 'failed') {
-        await recordTerminalChunk(env, claim, LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]);
+        await queueChunkOutputRecovery(env, claim);
       } else {
         await env.BENCH_QUEUE.send(
           {
@@ -3766,7 +3758,10 @@ async function processDeciderJob(
       try {
         judge = createDeciderJudge(await createSystemOneClient(env, ctx));
       } catch {
-        throw new DeciderGraderRetryError('Decider judge client initialization failed');
+        // Initialization happens before the paid ledger opens or any inference runs, so a
+        // transient secret read here is a no-model-call wait: it must not spend a block's
+        // billed attempt. `processScheduledChunk` classifies it on the bounded no-model path.
+        throw new BenchmarkInfraUnavailableError('Decider judge client initialization failed');
       }
     }
     // Short-lived user tokens are minted at most once per audience per queue message and
@@ -4137,30 +4132,47 @@ async function processDeciderJob(
         // transaction: RunnerCancel's live check compares `benchmark_case_runs.started_at`
         // to ISO(attemptStartedAt), so a ledger-only move would refuse every retry. The spend
         // succeeded, so a refusal here refunds it and leaves both rows as they were.
-        const restarted = await env.BENCH_DB.batch([
-          restartPaidCaseStatement(env.BENCH_DB, { ...execution, attemptStartedAt }, startedAt),
-          restartPaidCaseRunStatement(env.BENCH_DB, {
-            key: caseKey,
-            executor: { runId: execution.runId, token: execution.token },
-            startedAt,
-          }),
-        ]);
-        if ((restarted[0]?.meta.changes ?? 0) === 0) {
-          await refundUnspentRetryAttempt(env.BENCH_DB, {
-            claim: { id: claim.id, token: claim.token },
-            engineIdentity: caseKey.engineIdentity,
-            execution: { ...execution, attemptStartedAt: firstAttemptStartedAt },
-            startedAt,
-            onError: error =>
-              console.warn(
-                JSON.stringify({
-                  event: 'benchmark_retry_attempt_refund_failed',
-                  runId: message.runId,
-                  caseId: benchCase.id,
-                  errorCategory: benchmarkErrorCategory(error),
-                })
-              ),
-          });
+        const retryRefund = {
+          claim: { id: claim.id, token: claim.token },
+          engineIdentity: caseKey.engineIdentity,
+          execution: { ...execution, attemptStartedAt: firstAttemptStartedAt },
+          startedAt,
+          onError: (error: unknown) =>
+            console.warn(
+              JSON.stringify({
+                event: 'benchmark_retry_attempt_refund_failed',
+                runId: message.runId,
+                caseId: benchCase.id,
+                errorCategory: benchmarkErrorCategory(error),
+              })
+            ),
+        };
+        try {
+          const restarted = await env.BENCH_DB.batch([
+            restartPaidCaseStatement(env.BENCH_DB, { ...execution, attemptStartedAt }, startedAt),
+            restartPaidCaseRunStatement(env.BENCH_DB, {
+              key: caseKey,
+              executor: { runId: execution.runId, token: execution.token },
+              startedAt,
+            }),
+          ]);
+          if ((restarted[0]?.meta.changes ?? 0) === 0) {
+            await refundUnspentRetryAttempt(env.BENCH_DB, retryRefund);
+            return { result: first, retried: false, promptRevision };
+          }
+        } catch (restartError) {
+          // The restart batch is transactional: a transient D1 failure moved neither start,
+          // so the attempt the retry spent must go back before the block can be deferred into
+          // the ordinary attempt cap.
+          await refundUnspentRetryAttempt(env.BENCH_DB, retryRefund);
+          console.warn(
+            JSON.stringify({
+              event: 'benchmark_retry_restart_failed',
+              runId: message.runId,
+              caseId: benchCase.id,
+              errorCategory: benchmarkErrorCategory(restartError),
+            })
+          );
           return { result: first, retried: false, promptRevision };
         }
 

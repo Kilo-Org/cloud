@@ -20,6 +20,8 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
+import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -41,6 +43,7 @@ import {
   makeErrorReadable,
   modelDoesNotExistResponse,
   credentialUnreadableResponse,
+  byokKiloCreditsFallbackRefusedResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   freeModelRateLimitRejection,
@@ -144,8 +147,12 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
+    /** The owner's `resolveByokKiloCreditsFallback` setting. */
+    kiloCreditsFallback: boolean;
   }): Promise<
-    { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+    | { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }
+    | ByokKeysUnreadable
+    | NonChatKiloCreditsFallbackRefused
   >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
@@ -275,8 +282,19 @@ export async function handleUsageEndpointRequest<Body>(
     organizationId,
     organizationDecision,
     gatewaySettings,
+    kiloCreditsFallback:
+      caller.kind === 'signed-in' &&
+      resolveByokKiloCreditsFallback(
+        organizationId
+          ? { kind: 'organization', organizationId, settings: account?.settings }
+          : { kind: 'user', user: caller.user }
+      ),
   });
-  if ('kind' in resolved) return credentialUnreadableResponse('byok');
+  if ('kind' in resolved) {
+    return resolved.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', organizationId)
+      : byokKiloCreditsFallbackRefusedResponse(resolved.reasons, organizationId);
+  }
   const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);

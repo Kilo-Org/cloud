@@ -37,6 +37,16 @@ function byokProviderIds(route: ProviderRoute) {
   return route.userByok?.map(byok => byok.providerId) ?? [];
 }
 
+function attemptRoute(
+  route: ProviderRoute
+): Pick<ByokFailoverAttempt, 'provider_type' | 'byok_provider_ids' | 'kilo_credits_fallback'> {
+  return {
+    provider_type: route.provider.type,
+    byok_provider_ids: byokProviderIds(route),
+    ...(route.kiloCreditsFallback ? { kilo_credits_fallback: true } : {}),
+  };
+}
+
 /** Reads a bounded error body, giving up on a slow or oversized one. Consumes the response. */
 async function readErrorBody(response: Response): Promise<unknown> {
   const reader = response.body?.getReader();
@@ -107,8 +117,9 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
 /**
  * Sends the request through its first route and, while a route's upstream fails with an
  * unsuccessful status, through the next of `failoverRoutes`. When every route fails, the last
- * failure is returned. `getProvider` lists only the owner's BYOK keys after a BYOK key, so
- * failover never reaches Kilo's route or another payer's connection from one. A partner route
+ * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
+ * failover never reaches another payer's connection from one, and reaches Kilo's route only as
+ * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
  * fails over to Kilo's gateway route, which Kilo pays for as well.
  */
 export async function sendUpstreamAttemptWithByokFailover(
@@ -179,8 +190,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       nextProviderIds: byokProviderIds(next),
     });
     pending.push({
-      provider_type: providerContext.provider.type,
-      byok_provider_ids: byokProviderIds(providerContext),
+      ...attemptRoute(providerContext),
       status: failed.status,
       errorCode: readErrorCode(failed),
       duration_ms: attemptDurationMs,
@@ -203,8 +213,7 @@ export async function sendUpstreamAttemptWithByokFailover(
   }
   const failed = failedResponse(attempt);
   pending.push({
-    provider_type: providerContext.provider.type,
-    byok_provider_ids: byokProviderIds(providerContext),
+    ...attemptRoute(providerContext),
     status: attemptStatus(attempt),
     // The client still reads the failure, so the code comes from a copy.
     errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(undefined),

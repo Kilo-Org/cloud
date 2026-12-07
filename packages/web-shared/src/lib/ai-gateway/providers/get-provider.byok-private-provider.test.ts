@@ -963,6 +963,7 @@ describe('previewByokRouting with private providers', () => {
     ]);
 
     const preview = await previewByokRouting({
+      kiloCreditsFallback: false,
       fromDb: db,
       owner: { type: 'organization', id: organizationId },
       requestedModel: CATALOG_MODEL,
@@ -987,6 +988,7 @@ describe('previewByokRouting with private providers', () => {
     ]);
 
     const preview = await previewByokRouting({
+      kiloCreditsFallback: false,
       fromDb: db,
       owner: { type: 'organization', id: organizationId },
       requestedModel: CATALOG_MODEL,
@@ -1010,6 +1012,7 @@ describe('previewByokRouting with private providers', () => {
     ]);
 
     const preview = await previewByokRouting({
+      kiloCreditsFallback: false,
       fromDb: db,
       owner: { type: 'organization', id: organizationId },
       requestedModel: `${PRIVATE_PROVIDER_ID}/acme/coder`,

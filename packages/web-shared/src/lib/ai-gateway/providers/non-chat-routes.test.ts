@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
+  type NonChatKiloCreditsFallbackRefused,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   getEmbeddingProvider,
@@ -87,11 +88,19 @@ function vercelServes(type: string, ...ids: string[]) {
 }
 
 /** Narrows a route that the test expects to be readable. */
-function readable<Route extends object>(result: Route | ByokKeysUnreadable): Route {
-  if ('kind' in result && result.kind === 'unreadable') {
-    throw new Error('Expected a readable route');
+function readable<Route extends object>(
+  result: Route | ByokKeysUnreadable | NonChatKiloCreditsFallbackRefused
+): Route {
+  if ('kind' in result) {
+    throw new Error(`Expected a readable route, got ${result.kind}`);
   }
   return result as Route;
+}
+
+function refused(
+  ...reasons: NonChatKiloCreditsFallbackRefused['reasons']
+): NonChatKiloCreditsFallbackRefused {
+  return { kind: 'byok-kilo-credits-fallback-refused', reasons };
 }
 
 function resolveEmbeddingOrUnreadable(
@@ -104,6 +113,7 @@ function resolveEmbeddingOrUnreadable(
     organizationId: undefined,
     allowedProviders: undefined,
     openRouterDisabled: false,
+    kiloCreditsFallback: false,
     ...overrides,
   });
 }
@@ -154,10 +164,10 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
     });
 
-    it('is ignored when disabled', async () => {
+    it('is not decrypted when disabled, and Kilo’s route takes the request when allowed', async () => {
       const decrypt = storeKeys(key('openrouter', { isEnabled: false }));
 
-      const route = await resolveEmbedding();
+      const route = await resolveEmbedding({ kiloCreditsFallback: true });
 
       expect(route).toEqual({ provider: OPENROUTER, userByok: null });
       expect(decrypt).not.toHaveBeenCalled();
@@ -476,14 +486,17 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       expect(await resolveEmbedding()).toEqual({ provider: OPENROUTER, userByok: null });
     });
 
-    it('runs through OpenRouter when the keys are all disabled', async () => {
+    it('runs through OpenRouter when the keys are all disabled and falling back is allowed', async () => {
       storeKeys(
         key('openrouter', { isEnabled: false }),
         key('vercel-ai-gateway', { isEnabled: false })
       );
       vercelServes('embedding', vercelModelId);
 
-      expect(await resolveEmbedding()).toEqual({ provider: OPENROUTER, userByok: null });
+      expect(await resolveEmbedding({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
     });
 
     it('stays on OpenRouter when Vercel serves the model but OpenRouter is not disabled', async () => {
@@ -534,6 +547,261 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
   });
 });
 
+describe('resolveEmbeddingOrDecisionRoute and the Kilo-credits fallback setting', () => {
+  const orDisabled = { route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' } as const;
+  const vercelDisabled = {
+    route: 'byok-key',
+    provider_id: 'vercel-ai-gateway',
+    reason: 'disabled',
+  } as const;
+
+  describe.each([false, true])('with falling back to Kilo credits %s', kiloCreditsFallback => {
+    it('serves with an enabled key regardless of the setting', async () => {
+      storeKeys(key('openrouter'));
+
+      const route = await resolveEmbedding({ kiloCreditsFallback });
+
+      expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+      expect(route.userByok).toEqual([credential('openrouter')]);
+    });
+
+    it('serves with a later enabled key after a disabled one, without reaching Kilo', async () => {
+      storeKeys(key('vercel-ai-gateway', { isEnabled: false }), key('openrouter'));
+      vercelServes('embedding', vercelModelId);
+
+      const route = await resolveEmbedding({ kiloCreditsFallback });
+
+      expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+    });
+
+    it('serves with the remaining provider keys when one is disabled', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
+      storeKeys(key('mistral', { isEnabled: false }), key('codestral'));
+      vercelServes('embedding', vercelModelId);
+
+      const route = await resolveEmbedding({ kiloCreditsFallback });
+
+      expect(route.provider).toBe(VERCEL_AI_GATEWAY);
+      expect(route.userByok).toEqual([credential('codestral')]);
+    });
+
+    it.each([
+      ['no key', []],
+      ['a key no inference provider of the model matches', [key('openai')]],
+      [
+        'a disabled key no inference provider of the model matches',
+        [key('openai', { isEnabled: false })],
+      ],
+    ])('is unaffected with %s', async (_label, keys) => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      storeKeys(...keys);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('is unaffected by a disabled Vercel AI Gateway key when Vercel does not serve the model', async () => {
+      storeKeys(key('vercel-ai-gateway', { isEnabled: false }));
+      vercelServes('language', vercelModelId);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('is unaffected by disabled provider keys when Vercel does not serve the model', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      storeKeys(key('mistral', { isEnabled: false }));
+      vercelServes('language', vercelModelId);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('is unaffected for an anonymous caller', async () => {
+      storeKeys(key('openrouter', { isEnabled: false }));
+
+      expect(await resolveEmbedding({ user: anonymous, kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('is unaffected for a free model', async () => {
+      storeKeys(key('openrouter', { isEnabled: false }));
+
+      expect(await resolveEmbedding({ requestedModel: freeModel, kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+  });
+
+  describe('off', () => {
+    it('refuses when the OpenRouter key is disabled', async () => {
+      const decrypt = storeKeys(key('openrouter', { isEnabled: false }));
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(refused(orDisabled));
+      expect(decrypt).not.toHaveBeenCalled();
+    });
+
+    it('refuses when a disabled OpenRouter key would serve although OpenRouter is disabled for Kilo', async () => {
+      storeKeys(key('openrouter', { isEnabled: false }));
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable({ openRouterDisabled: true })).resolves.toEqual(
+        refused(orDisabled)
+      );
+    });
+
+    it('refuses when the Vercel AI Gateway key is disabled and Vercel serves the model', async () => {
+      storeKeys(key('vercel-ai-gateway', { isEnabled: false }));
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(refused(vercelDisabled));
+    });
+
+    it('lists every disabled key that would serve, in route order', async () => {
+      storeKeys(
+        key('vercel-ai-gateway', { isEnabled: false, priority: 0 }),
+        key('openrouter', { isEnabled: false, priority: 1 })
+      );
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(
+        refused(vercelDisabled, orDisabled)
+      );
+    });
+
+    it('refuses when every key is disabled, never reaching Kilo', async () => {
+      storeKeys(
+        key('openrouter', { isEnabled: false }),
+        key('vercel-ai-gateway', { isEnabled: false })
+      );
+      vercelServes('embedding', vercelModelId);
+
+      const result = await resolveEmbeddingOrUnreadable();
+
+      expect(result).toMatchObject({ kind: 'byok-kilo-credits-fallback-refused' });
+    });
+
+    it('refuses when every disabled provider key would serve through Vercel', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
+      storeKeys(key('mistral', { isEnabled: false }), key('codestral', { isEnabled: false }));
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(
+        refused(
+          { route: 'byok-key', provider_id: 'mistral', reason: 'disabled' },
+          { route: 'byok-key', provider_id: 'codestral', reason: 'disabled' }
+        )
+      );
+    });
+
+    it('keeps the unreadable result for an OpenRouter key that does not decrypt', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(unreadable);
+    });
+
+    it('keeps the unreadable result when no provider key decrypts', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      storeKeys(key('mistral')).mockResolvedValue(unreadable);
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(unreadable);
+    });
+
+    it('does not refuse when a disabled key is followed by an enabled provider key', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      storeKeys(
+        key('openrouter', { isEnabled: false, priority: 0 }),
+        key('mistral', { priority: 1 })
+      );
+      vercelServes('embedding', vercelModelId);
+
+      const route = await resolveEmbedding();
+
+      expect(route.provider).toBe(VERCEL_AI_GATEWAY);
+      expect(route.userByok).toEqual([credential('mistral')]);
+    });
+  });
+
+  describe('on', () => {
+    it('takes OpenRouter when the OpenRouter key is disabled', async () => {
+      const decrypt = storeKeys(key('openrouter', { isEnabled: false }));
+
+      expect(await resolveEmbedding({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+      expect(decrypt).not.toHaveBeenCalled();
+    });
+
+    it('takes Kilo’s Vercel AI Gateway when OpenRouter is disabled and Vercel serves the model', async () => {
+      storeKeys(key('openrouter', { isEnabled: false }));
+      vercelServes('embedding', vercelModelId);
+
+      expect(
+        await resolveEmbedding({ kiloCreditsFallback: true, openRouterDisabled: true })
+      ).toEqual({ provider: VERCEL_AI_GATEWAY, userByok: null });
+    });
+
+    it('takes Kilo’s route when an OpenRouter key does not decrypt', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('tries the next key when a key does not decrypt', async () => {
+      const decrypt = storeKeys(
+        key('vercel-ai-gateway', { priority: 0 }),
+        key('openrouter', { priority: 1 })
+      );
+      decrypt.mockImplementation(async providerId =>
+        providerId === 'vercel-ai-gateway'
+          ? unreadable
+          : { kind: 'decrypted', credential: credential(providerId) }
+      );
+      vercelServes('embedding', vercelModelId);
+
+      const route = await resolveEmbedding({ kiloCreditsFallback: true });
+
+      expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+    });
+
+    it('takes Kilo’s route when no provider key decrypts', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      storeKeys(key('mistral')).mockResolvedValue(unreadable);
+      vercelServes('embedding', vercelModelId);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('takes Kilo’s route when provider keys fail unexpectedly', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      storeKeys(key('mistral')).mockRejectedValue(new Error('no encryption envelope'));
+      vercelServes('embedding', vercelModelId);
+
+      expect(await resolveEmbedding({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+  });
+});
+
 describe('resolveTranscriptionRoute', () => {
   function resolveTranscriptionOrUnreadable(
     overrides: Partial<Parameters<typeof resolveTranscriptionRoute>[0]> = {}
@@ -542,6 +810,7 @@ describe('resolveTranscriptionRoute', () => {
       requestedModel: 'openai/whisper-1',
       user,
       organizationId: undefined,
+      kiloCreditsFallback: false,
       ...overrides,
     });
   }
@@ -584,8 +853,11 @@ describe('resolveTranscriptionRoute', () => {
 
   it.each([
     { label: 'no key', keys: [] },
-    { label: 'a disabled OpenRouter key', keys: [key('openrouter', { isEnabled: false })] },
     { label: 'only other keys', keys: [key('vercel-ai-gateway'), key('openai'), key('mistral')] },
+    {
+      label: 'only disabled other keys',
+      keys: [key('vercel-ai-gateway', { isEnabled: false }), key('openai', { isEnabled: false })],
+    },
   ])('runs on Kilo’s OpenRouter account with $label', async ({ keys }) => {
     const decrypt = storeKeys(...keys);
 
@@ -610,22 +882,101 @@ describe('resolveTranscriptionRoute', () => {
     expect(route).toEqual({ provider: OPENROUTER, userByok: null });
     expect(mockedGetStoredByokKeys).not.toHaveBeenCalled();
   });
+
+  describe.each([false, true])('with falling back to Kilo credits %s', kiloCreditsFallback => {
+    it('serves with an enabled OpenRouter key regardless of the setting', async () => {
+      storeKeys(key('openrouter'));
+
+      const route = await resolveTranscription({ kiloCreditsFallback });
+
+      expect(route.provider).toMatchObject({ type: 'openrouter', apiKey: 'sk-openrouter' });
+      expect(route.userByok).toEqual([credential('openrouter')]);
+    });
+
+    it.each([
+      ['no key', []],
+      ['only other keys', [key('vercel-ai-gateway', { isEnabled: false }), key('openai')]],
+    ])('is unaffected with %s', async (_label, keys) => {
+      storeKeys(...keys);
+
+      expect(await resolveTranscription({ kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+
+    it('is unaffected for an anonymous caller and a free model', async () => {
+      storeKeys(key('openrouter', { isEnabled: false }));
+
+      expect(await resolveTranscription({ user: anonymous, kiloCreditsFallback })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+      expect(
+        await resolveTranscription({ requestedModel: 'openai/whisper-1:free', kiloCreditsFallback })
+      ).toEqual({ provider: OPENROUTER, userByok: null });
+    });
+  });
+
+  describe('with falling back to Kilo credits off', () => {
+    it('refuses when the OpenRouter key is disabled', async () => {
+      const decrypt = storeKeys(key('openrouter', { isEnabled: false }));
+
+      await expect(resolveTranscriptionOrUnreadable()).resolves.toEqual(
+        refused({ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' })
+      );
+      expect(decrypt).not.toHaveBeenCalled();
+    });
+
+    it('keeps the unreadable result when the OpenRouter key does not decrypt', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+
+      await expect(resolveTranscriptionOrUnreadable()).resolves.toEqual(unreadable);
+    });
+  });
+
+  describe('with falling back to Kilo credits on', () => {
+    it('takes Kilo’s OpenRouter account when the OpenRouter key is disabled', async () => {
+      const decrypt = storeKeys(key('openrouter', { isEnabled: false }));
+
+      expect(await resolveTranscription({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+      expect(decrypt).not.toHaveBeenCalled();
+    });
+
+    it('takes Kilo’s OpenRouter account when the OpenRouter key does not decrypt', async () => {
+      storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+
+      expect(await resolveTranscription({ kiloCreditsFallback: true })).toEqual({
+        provider: OPENROUTER,
+        userByok: null,
+      });
+    });
+  });
 });
 
 describe('getEmbeddingProvider', () => {
   it('forwards an unreadable key', async () => {
     storeKeys(key('openrouter')).mockResolvedValue(unreadable);
 
-    await expect(getEmbeddingProvider(model, user, undefined)).resolves.toEqual(unreadable);
+    await expect(
+      getEmbeddingProvider(model, user, undefined, { kiloCreditsFallback: false })
+    ).resolves.toEqual(unreadable);
   });
 
   it('reports whether the model is free next to the route', async () => {
-    expect(await getEmbeddingProvider(model, user, undefined)).toEqual({
+    expect(
+      await getEmbeddingProvider(model, user, undefined, { kiloCreditsFallback: false })
+    ).toEqual({
       provider: OPENROUTER,
       userByok: null,
       isFree: false,
     });
-    expect(await getEmbeddingProvider(freeModel, user, undefined)).toEqual({
+    expect(
+      await getEmbeddingProvider(freeModel, user, undefined, { kiloCreditsFallback: false })
+    ).toEqual({
       provider: OPENROUTER,
       userByok: null,
       isFree: true,
@@ -640,16 +991,53 @@ describe('getEmbeddingProvider', () => {
     const denied = await getEmbeddingProvider(model, user, 'org-123', {
       allowedProviders: new Set(['azure']),
       openRouterDisabled: true,
+      kiloCreditsFallback: false,
     });
     expect(denied).toEqual({ provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false });
 
     const allowed = readable(
       await getEmbeddingProvider(model, user, 'org-123', {
         allowedProviders: new Set(['openai']),
+        kiloCreditsFallback: false,
       })
     );
     expect(allowed.provider).toBe(VERCEL_AI_GATEWAY);
     expect(allowed.userByok).toEqual([credential('openai')]);
+  });
+});
+
+describe('getEmbeddingProvider and the Kilo-credits fallback setting', () => {
+  it('forwards the refusal when off and takes Kilo’s route with an isFree flag when on', async () => {
+    storeKeys(key('openrouter', { isEnabled: false }));
+
+    await expect(
+      getEmbeddingProvider(model, user, undefined, { kiloCreditsFallback: false })
+    ).resolves.toEqual(
+      refused({ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' })
+    );
+    await expect(
+      getEmbeddingProvider(model, user, undefined, { kiloCreditsFallback: true })
+    ).resolves.toEqual({ provider: OPENROUTER, userByok: null, isFree: false });
+  });
+});
+
+describe('getTranscriptionProvider and the Kilo-credits fallback setting', () => {
+  const input = { requestedModel: 'openai/whisper-1', user, organizationId: undefined };
+
+  it('forwards the refusal when off and takes Kilo’s route when on', async () => {
+    storeKeys(key('openrouter', { isEnabled: false }));
+
+    await expect(
+      getTranscriptionProvider({ ...input, kiloCreditsFallback: false })
+    ).resolves.toEqual(
+      refused({ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' })
+    );
+    await expect(
+      getTranscriptionProvider({ ...input, kiloCreditsFallback: true })
+    ).resolves.toEqual({
+      provider: OPENROUTER,
+      userByok: null,
+    });
   });
 });
 
@@ -662,6 +1050,7 @@ describe('getTranscriptionProvider', () => {
         requestedModel: 'openai/whisper-1',
         user,
         organizationId: undefined,
+        kiloCreditsFallback: false,
       })
     );
 
@@ -677,6 +1066,7 @@ describe('getTranscriptionProvider', () => {
         requestedModel: 'openai/whisper-1',
         user,
         organizationId: undefined,
+        kiloCreditsFallback: false,
       })
     ).resolves.toEqual(unreadable);
   });
@@ -686,6 +1076,7 @@ describe('getTranscriptionProvider', () => {
       requestedModel: 'openai/whisper-1',
       user,
       organizationId: undefined,
+      kiloCreditsFallback: false,
     });
 
     expect(result).toEqual({ provider: OPENROUTER, userByok: null });

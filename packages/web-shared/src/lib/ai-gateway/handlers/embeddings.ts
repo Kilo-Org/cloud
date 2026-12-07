@@ -85,6 +85,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     organizationId,
     organizationDecision,
     gatewaySettings,
+    kiloCreditsFallback,
   }) {
     const decision = await organizationDecision();
     return await getEmbeddingProvider(requestedModelLowerCased, user, organizationId, {
@@ -92,6 +93,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       allowedProviders:
         decision && !decision.allowed ? new Set() : decision?.eligibleProviderRoutes,
       openRouterDisabled: gatewaySettings.openRouterDisabled,
+      kiloCreditsFallback,
     });
   },
 

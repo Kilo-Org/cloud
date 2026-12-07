@@ -12290,6 +12290,277 @@ describe('BYOK failover', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
+  describe('with the owner’s Kilo-credits fallback setting', () => {
+    const KILO_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+
+    function kiloFallbackRoute(): ProviderRoute {
+      return {
+        provider: byokProvider('kilo-key'),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        kiloCreditsFallback: true,
+      };
+    }
+
+    function setOwner({
+      organizationId,
+      settings,
+      userSetting = false,
+    }: {
+      organizationId?: string;
+      settings?: OrganizationSettings;
+      userSetting?: boolean;
+    }) {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: {
+          id: 'user-123',
+          google_user_email: 'test@example.com',
+          microdollars_used: 0,
+          byok_kilo_credits_fallback: userSetting,
+        } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings,
+        plan: organizationId ? 'enterprise' : undefined,
+      });
+      mockedGetProvider.mockResolvedValue(providerResult(byokRoute('openai', byokProvider('k'))));
+      mockedUpstreamRequest.mockResolvedValue(upstreamWithStatus(200));
+    }
+
+    function passedSetting() {
+      return mockedGetProvider.mock.calls[0]?.[0].byokKiloCreditsFallback;
+    }
+
+    it.each([true, false])(
+      'passes the user’s setting for a personal request: %s',
+      async userSetting => {
+        setOwner({ userSetting });
+
+        await handleLlmProxyRequest(makeRequest(makeBody()));
+
+        expect(passedSetting()).toBe(userSetting);
+      }
+    );
+
+    it.each([
+      ['turned on', { byok_kilo_credits_fallback: true }, true],
+      ['turned off', { byok_kilo_credits_fallback: false }, false],
+      ['never changed', {}, false],
+      ['missing settings', undefined, false],
+    ])('passes the organization’s setting when it is %s', async (_label, settings, expected) => {
+      // The user’s own setting never applies to an organization request.
+      setOwner({ organizationId: 'org-1', settings, userSetting: !expected });
+
+      await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(passedSetting()).toBe(expected);
+    });
+
+    it('defaults to on for the Kilo organization, and lets its explicit value win', async () => {
+      setOwner({ organizationId: KILO_ORG, settings: {} });
+      await handleLlmProxyRequest(makeRequest(makeBody()));
+      expect(passedSetting()).toBe(true);
+
+      mockedGetProvider.mockClear();
+      setOwner({ organizationId: KILO_ORG, settings: { byok_kilo_credits_fallback: false } });
+      await handleLlmProxyRequest(makeRequest(makeBody()));
+      expect(passedSetting()).toBe(false);
+    });
+
+    it('retries a 429 from the BYOK key on Kilo’s route and bills Kilo for it', async () => {
+      setOwner({ userSetting: true });
+      const primary = byokRoute('openai', byokProvider('primary-byok-key'));
+      const kilo = kiloFallbackRoute();
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [async () => primary, async () => kilo],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(sentApiKeys()).toEqual(['primary-byok-key', 'kilo-key']);
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ user_byok: false, status_code: 200 }),
+        expect.anything(),
+        kilo.provider
+      );
+    });
+
+    it('bills the BYOK key, not Kilo, when the key serves', async () => {
+      setOwner({ userSetting: true });
+      const primary = byokRoute('openai', byokProvider('primary-byok-key'));
+      const kiloResolver = jest.fn(async () => kiloFallbackRoute());
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [async () => primary, kiloResolver],
+      });
+      mockedUpstreamRequest.mockReset().mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(kiloResolver).not.toHaveBeenCalled();
+      expect(sentApiKeys()).toEqual(['primary-byok-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: true,
+      });
+    });
+
+    it('returns the BYOK error when falling back is off, as the provider lists no Kilo route', async () => {
+      setOwner({ userSetting: false });
+      mockedGetProvider.mockResolvedValue(
+        providerResult(byokRoute('openai', byokProvider('primary-byok-key')))
+      );
+      mockedUpstreamRequest.mockReset().mockResolvedValueOnce(upstreamWithStatus(429));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(429);
+      expect(sentApiKeys()).toEqual(['primary-byok-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: true,
+        status_code: 429,
+      });
+    });
+
+    it('returns Kilo’s failure when the BYOK key and the Kilo route both fail', async () => {
+      setOwner({ userSetting: true });
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [
+          async () => byokRoute('openai', byokProvider('primary-byok-key')),
+          async () => kiloFallbackRoute(),
+        ],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(502));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(502);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: false,
+        status_code: 502,
+      });
+    });
+
+    describe('when routing refuses a BYOK route that cannot serve', () => {
+      const disabledKey = { route: 'byok-key', provider_id: 'openai', reason: 'disabled' } as const;
+
+      it('answers 400 naming the key and the personal setting, without any upstream call', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [disabledKey],
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { error_type: string; message: string };
+
+        expect(response.status).toBe(400);
+        expect(body.error_type).toBe('byok_error');
+        expect(body.message).toContain('The BYOK key for openai is disabled.');
+        expect(body.message).toContain(
+          'Falling back to Kilo credits is off; you can turn it on at'
+        );
+        expect(body.message).toContain('/byok');
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+      });
+
+      it('names the organization setting for an organization request', async () => {
+        setOwner({ organizationId: 'org-1', settings: {} });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [disabledKey],
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { message: string };
+
+        expect(response.status).toBe(400);
+        expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+        expect(body.message).toContain('/organizations/org-1/byok');
+      });
+
+      it('answers a retryable reason as a 503 with Retry-After', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [{ route: 'chatgpt', reason: 'refresh-failed' }],
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { error_type: string };
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('30');
+        expect(body.error_type).toBe('temporarily_unavailable');
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [
+          { kind: 'chatgpt-reconnect', message: 'Reconnect ChatGPT.' } as const,
+          400,
+          'Reconnect ChatGPT.',
+        ],
+        [{ kind: 'chatgpt-connection-unreadable' } as const, 503, 'Your ChatGPT connection'],
+        [{ kind: 'byok-key-unreadable' } as const, 503, 'Your BYOK API key'],
+        [
+          {
+            kind: 'claude-billing-unavailable',
+            message: 'Cannot bill.',
+            retryable: false,
+          } as const,
+          400,
+          'Cannot bill.',
+        ],
+      ])('appends the setting hint to %j', async (refusal, status, text) => {
+        setOwner({ organizationId: 'org-1', settings: {} });
+        mockedGetProvider.mockResolvedValue(refusal);
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { message: string };
+
+        expect(response.status).toBe(status);
+        expect(body.message).toContain(text);
+        expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+        expect(body.message).toContain('/organizations/org-1/byok');
+      });
+
+      it('appends the personal setting hint to the Claude billing reconnect response', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'claude-billing-reconnect',
+          message: 'Link Claude billing again.',
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { message: string };
+
+        expect(response.status).toBe(400);
+        expect(body.message).toContain('Link Claude billing again.');
+        expect(body.message).toContain(
+          'Falling back to Kilo credits is off; you can turn it on at'
+        );
+      });
+    });
+  });
+
   describe('provider metadata archive', () => {
     const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
       '@kilocode/web-shared/lib/r2/create-client'
@@ -12394,6 +12665,42 @@ describe('BYOK failover', () => {
         },
       ]);
       expect(raw).not.toMatch(/exceeded your current quota|primary-byok-key|failover-byok-key/);
+    });
+
+    it('archives the Kilo-credits fallback attempt that follows a failed BYOK attempt', async () => {
+      const { result } = withFailover(byokRoute('openai', byokProvider('primary-byok-key')), {
+        provider: byokProvider('kilo-key'),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        kiloCreditsFallback: true,
+      });
+      mockedUpstreamRequest
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const { response, raw, record } = await archivedRecord(result);
+
+      expect(response.status).toBe(200);
+      expect(record.byok_failover_attempts).toEqual([
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: ['openai'],
+          status: 429,
+          duration_ms: expect.any(Number),
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: [],
+          status: 200,
+          duration_ms: expect.any(Number),
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        },
+      ]);
+      expect(record.byok_failover_attempts?.[0]).not.toHaveProperty('kilo_credits_fallback');
+      expect(raw).not.toMatch(/primary-byok-key|kilo-key/);
     });
 
     it('archives a final failure while the client still receives its body', async () => {

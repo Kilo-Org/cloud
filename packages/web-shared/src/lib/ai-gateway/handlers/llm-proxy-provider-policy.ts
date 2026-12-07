@@ -35,9 +35,11 @@ import {
   normalizeInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
   allowedInferenceProviders,
   apiKindNotSupportedResponse,
+  byokKiloCreditsFallbackRefusedResponse,
   chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
@@ -207,6 +209,17 @@ export async function resolveProviderAndPolicy(
   const organizationAccount = input.organizationId
     ? await input.balanceAndSettingsPromise
     : undefined;
+  const byokKiloCreditsFallback = isAnonymousContext(user)
+    ? false
+    : resolveByokKiloCreditsFallback(
+        input.organizationId
+          ? {
+              kind: 'organization',
+              organizationId: input.organizationId,
+              settings: organizationAccount?.settings,
+            }
+          : { kind: 'user', user }
+      );
   const organizationGatewaySettings = await resolveOrganizationGatewaySettings({
     organizationId: input.organizationId,
     plan: organizationAccount?.plan,
@@ -232,17 +245,24 @@ export async function resolveProviderAndPolicy(
     managedRoutesOnly: input.managedRoutesOnly,
     onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
     loadStoredByokKeys: input.loadStoredByokKeys,
+    byokKiloCreditsFallback,
   });
   if (getProviderResult.kind === 'chatgpt-reconnect') {
     // The person's enabled ChatGPT connection is terminally dead. Fail readably
     // instead of silently serving the request through another billing path.
-    return reject(chatGptReconnectResponse(getProviderResult.message));
+    return reject(chatGptReconnectResponse(getProviderResult.message, input.organizationId));
   }
   if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
-    return reject(credentialUnreadableResponse('chatgpt'));
+    return reject(credentialUnreadableResponse('chatgpt', input.organizationId));
   }
   if (getProviderResult.kind === 'byok-key-unreadable') {
-    return reject(credentialUnreadableResponse('byok'));
+    return reject(credentialUnreadableResponse('byok', input.organizationId));
+  }
+  if (getProviderResult.kind === 'byok-kilo-credits-fallback-refused') {
+    // A configured BYOK route could not serve, and the owner does not allow Kilo credits instead.
+    return reject(
+      byokKiloCreditsFallbackRefusedResponse(getProviderResult.reasons, input.organizationId)
+    );
   }
   if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
     // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
@@ -257,7 +277,11 @@ export async function resolveProviderAndPolicy(
     // The owner's Claude billing connection cannot bill. Never serve it on
     // another payer's allowance without telling them.
     return reject(
-      claudeBillingUnavailableResponse(getProviderResult.message, getProviderResult.retryable)
+      claudeBillingUnavailableResponse(
+        getProviderResult.message,
+        getProviderResult.retryable,
+        input.organizationId
+      )
     );
   }
   if (getProviderResult.kind === 'byok-private-provider-unavailable' && orgAutoRouteTarget) {

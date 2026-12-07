@@ -133,6 +133,31 @@ Deliberate limitations until users ask:
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.
 
+## BYOK fallback to Kilo credits
+
+Whether a request a BYOK route cannot serve may continue on Kilo credits is the owner's
+"fall back to Kilo credits" setting (`byok/kilo-credits-fallback.ts`): the organization's
+`settings.byok_kilo_credits_fallback` for organization requests, the user's
+`kilocode_users.byok_kilo_credits_fallback` for personal ones. Both are read from rows the request
+already loads, so the setting adds no database read. It defaults to off, except that the Kilo
+organization defaults to on while it is unset (temporary).
+
+- It governs every BYOK form: pasted keys (direct, Vercel, gateway, catalog mode, coding plans),
+  private providers, the ChatGPT connection and Claude billing links, on chat, embeddings, System
+  One, transcriptions and FIM.
+- A request is a BYOK request only when one of the owner's routes was configured for it and
+  could not serve it. No key for the model, no ChatGPT connection row, a pending or removed Claude
+  link, a key outside catalog mode, a gateway key whose gateway does not offer the model, and a key
+  the organization policy excludes do not count, so ordinary Kilo-credits requests are unaffected.
+- Off, routing refuses with a specific error (`byokKiloCreditsFallbackRefusedResponse`, or the
+  route's own reconnect, unreadable or Claude billing error). On, routing continues to Kilo's
+  route, and Kilo's gateway route also follows chat BYOK routes as the last failover route
+  (`ProviderRoute.kiloCreditsFallback`), billed with normal balance checks.
+- Failover between the owner's own routes (keys, and the organization's shared ChatGPT connection
+  to the caller's own) is not a fallback and works either way.
+- `getProvider` records the outcome as a `kilo-credits-fallback` routing step, the
+  `byok-kilo-credits-fallback-refused` result, and `kilo_credits_fallback` on a failover attempt.
+
 ## Providers Kilo does not route to
 
 `ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists

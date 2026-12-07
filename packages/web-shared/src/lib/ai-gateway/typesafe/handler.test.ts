@@ -75,6 +75,7 @@ import type * as BouncerInference from '@kilocode/web-shared/lib/bouncer/inferen
 import type { DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { handleSystemOneRequest } from './handler';
 
 jest.mock('next/server', () => ({
@@ -221,6 +222,7 @@ const user = {
   id: 'oauth/test-user',
   google_user_email: 'test@example.com',
   microdollars_used: 123,
+  byok_kilo_credits_fallback: false,
 } as User;
 const questions = {
   billing: noul('Is this about billing?'),
@@ -1935,6 +1937,82 @@ describe('handleSystemOneRequest', () => {
         organizationId: 'org-123',
         allowedProviders: eligibleProviderRoutes,
         openRouterDisabled: false,
+        kiloCreditsFallback: false,
+      });
+    });
+
+    describe('the Kilo-credits fallback setting', () => {
+      const routeCall = () => jest.mocked(resolveEmbeddingOrDecisionRoute).mock.calls[0]?.[0];
+
+      it.each([
+        { value: true, expected: true },
+        { value: false, expected: false },
+        { value: undefined, expected: false },
+      ])('is read from the organization settings: $value', async ({ value, expected }) => {
+        setAuth('org-123');
+        jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
+          balance: 1_000_000,
+          settings: value === undefined ? {} : { byok_kilo_credits_fallback: value },
+        });
+
+        await handleSystemOneRequest(makeRequest());
+
+        expect(routeCall()?.kiloCreditsFallback).toBe(expected);
+      });
+
+      it('defaults to on for the Kilo organization', async () => {
+        setAuth(KILO_ORGANIZATION_ID);
+        jest
+          .mocked(getBalanceAndOrgSettings)
+          .mockResolvedValue({ balance: 1_000_000, settings: {} });
+
+        await handleSystemOneRequest(makeRequest());
+
+        expect(routeCall()?.kiloCreditsFallback).toBe(true);
+      });
+
+      it.each([true, false])('is read from the user for a personal request: %s', async value => {
+        jest.mocked(getUserFromAuth).mockResolvedValue({
+          user: { ...user, byok_kilo_credits_fallback: value },
+          authFailedResponse: null,
+          organizationId: undefined,
+          botId: 'bot-123',
+          tokenSource: 'api-key',
+        });
+
+        await handleSystemOneRequest(makeRequest());
+
+        expect(routeCall()?.kiloCreditsFallback).toBe(value);
+      });
+
+      it('refuses a request readably when a BYOK key cannot serve and falling back is off', async () => {
+        setAuth('org-123');
+        jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' }],
+        });
+
+        const response = await handleSystemOneRequest(makeRequest());
+
+        expect(response.status).toBe(400);
+        const body = await response.json();
+        expect(body).toMatchObject({ error_type: 'byok_error' });
+        expect(body.message).toContain('The BYOK key for openrouter is disabled.');
+        expect(body.message).toContain('/organizations/org-123/byok');
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(deferredUsageCallbacks()).toHaveLength(0);
+      });
+
+      it('answers an unreadable key as temporarily unavailable', async () => {
+        jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({ kind: 'unreadable' });
+
+        const response = await handleSystemOneRequest(makeRequest());
+
+        expect(response.status).toBe(503);
+        const body = await response.json();
+        expect(body).toMatchObject({ error_type: 'temporarily_unavailable' });
+        expect(body.message).toContain('Falling back to Kilo credits is off');
+        expect(mockedFetch).not.toHaveBeenCalled();
       });
     });
 

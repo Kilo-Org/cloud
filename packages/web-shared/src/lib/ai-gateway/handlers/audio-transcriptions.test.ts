@@ -137,12 +137,13 @@ function makeMultipartRequest(
   });
 }
 
-function setUserAuth() {
+function setUserAuth(byokKiloCreditsFallback = false) {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {
       id: 'user-123',
       google_user_email: 'test@example.com',
       microdollars_used: 0,
+      byok_kilo_credits_fallback: byokKiloCreditsFallback,
     } as User,
     authFailedResponse: null,
     organizationId: undefined,
@@ -160,6 +161,7 @@ function setOrganizationMemberAuth(eligibleProviderRoutes: ReadonlySet<string>) 
       id: 'user-123',
       google_user_email: 'test@example.com',
       microdollars_used: 0,
+      byok_kilo_credits_fallback: false,
     } as User,
     authFailedResponse: null,
     organizationId: 'org-123',
@@ -418,8 +420,8 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(mockedFetch).toHaveBeenCalledTimes(1);
     });
 
-    it('still blocks a zero balance when the key is disabled', async () => {
-      setUserAuth();
+    it('still blocks a zero balance when the key is disabled and falling back is on', async () => {
+      setUserAuth(true);
       mockedGetBalanceAndOrgSettings.mockResolvedValue({
         balance: 0,
         settings: undefined,
@@ -471,11 +473,14 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       });
     });
 
-    it('does not exempt Kilo’s route when the key is disabled', async () => {
+    it('does not exempt Kilo’s route when the key is disabled and falling back is on', async () => {
       setOrganizationMemberAuth(new Set(['openai']));
       mockedGetBalanceAndOrgSettings.mockResolvedValue({
         balance: 1000,
-        settings: { disable_openrouter: true } satisfies OrganizationSettings,
+        settings: {
+          disable_openrouter: true,
+          byok_kilo_credits_fallback: true,
+        } satisfies OrganizationSettings,
         plan: 'enterprise',
       });
       enableGatewaySettings();
@@ -485,6 +490,128 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
       expect(response.status).toBe(403);
       expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    describe('when the key cannot serve', () => {
+      it('refuses a personal request readably when the key is disabled and falling back is off', async () => {
+        setUserAuth(false);
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(400);
+        const body = await response.json();
+        expect(body).toMatchObject({ error_type: ProxyErrorType.byok_error });
+        expect(body.message).toContain('The BYOK key for openrouter is disabled.');
+        expect(body.message).toContain('Falling back to Kilo credits is off; you can turn it on');
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(countAndStoreTranscriptionUsage).not.toHaveBeenCalled();
+      });
+
+      it('refuses an organization request when the setting is unset', async () => {
+        setOrganizationMemberAuth(new Set(['openai']));
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(400);
+        const body = await response.json();
+        expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+        expect(body.message).toContain('/organizations/org-123/byok');
+        expect(mockedFetch).not.toHaveBeenCalled();
+      });
+
+      it('refuses an organization request when the organization turned the setting off', async () => {
+        setOrganizationMemberAuth(new Set(['openai']));
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 1000,
+          settings: { byok_kilo_credits_fallback: false } satisfies OrganizationSettings,
+          plan: 'enterprise',
+        });
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+
+        expect((await transcribe()).status).toBe(400);
+        expect(mockedFetch).not.toHaveBeenCalled();
+      });
+
+      it('refuses a zero-balance request before the balance check', async () => {
+        setUserAuth(false);
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 0,
+          settings: undefined,
+          plan: undefined,
+        });
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+
+        expect((await transcribe()).status).toBe(400);
+      });
+
+      it('transcribes on Kilo’s account when a disabled key and falling back is on', async () => {
+        setUserAuth(true);
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(200);
+        const headers = mockedFetch.mock.calls[0]?.[1]?.headers as Headers;
+        expect(headers.get('Authorization')).not.toBe('Bearer sk-openrouter');
+        expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
+          user_byok: false,
+        });
+      });
+
+      it('transcribes on Kilo’s account for an organization that turned falling back on', async () => {
+        setOrganizationMemberAuth(new Set(['openai']));
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 1000,
+          settings: { byok_kilo_credits_fallback: true } satisfies OrganizationSettings,
+          plan: 'enterprise',
+        });
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+        expect((await transcribe()).status).toBe(200);
+        expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
+          user_byok: false,
+        });
+      });
+
+      it('names the setting when the key cannot be decrypted and falling back is off', async () => {
+        setUserAuth(false);
+        mockedGetStoredByokKeys.mockResolvedValue({
+          keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+          decrypt: async () => ({ kind: 'unreadable' }),
+        });
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(503);
+        expect((await response.json()).message).toContain('Falling back to Kilo credits is off');
+        expect(mockedFetch).not.toHaveBeenCalled();
+      });
+
+      it('transcribes on Kilo’s account when the key cannot be decrypted and falling back is on', async () => {
+        setUserAuth(true);
+        mockedGetStoredByokKeys.mockResolvedValue({
+          keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+          decrypt: async () => ({ kind: 'unreadable' }),
+        });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+        expect((await transcribe()).status).toBe(200);
+        expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
+          user_byok: false,
+        });
+      });
+
+      it('is unaffected without an OpenRouter key', async () => {
+        setUserAuth(false);
+        storeKeys({ providerId: 'openai', isEnabled: false });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+        expect((await transcribe()).status).toBe(200);
+      });
     });
 
     it('is not used for a free model', async () => {

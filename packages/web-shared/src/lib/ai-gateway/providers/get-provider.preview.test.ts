@@ -260,12 +260,34 @@ function routedSteps(decision: ProviderRoutingDecision | undefined): RoutedSteps
   };
 }
 
+/** The keys the owner configured for the model that cannot serve it, in plan order. */
+function unservableReasonsOfPreview(
+  steps: ByokRoutePreviewStep[]
+): Extract<ProviderRoutingDecision['steps'][number], { step: 'kilo-credits-fallback' }>['reasons'] {
+  return steps.filter(isPreviewKeyStep).flatMap(step =>
+    step.reason === 'disabled' ||
+    step.reason === 'provider-settings' ||
+    step.reason === 'unsupported-api-kind'
+      ? [
+          {
+            route: 'byok-key' as const,
+            provider_id: UserByokProviderIdSchema.parse(previewProviderId(step)),
+            reason: step.reason,
+          },
+        ]
+      : []
+  );
+}
+
 /**
  * The decision `getProvider` must record when it follows the preview's steps without a usable
  * ChatGPT connection: every step above the used one is passed with the preview's reason, and none
  * below it is reached.
  */
-function routedStepsOfPreview(steps: ByokRoutePreviewStep[]): RoutedSteps {
+function routedStepsOfPreview(
+  steps: ByokRoutePreviewStep[],
+  kiloCreditsFallback: boolean
+): RoutedSteps {
   const usedIndex = steps.findIndex(step => step.outcome === 'used');
   const used = steps[usedIndex];
   const keySteps = steps.filter(isPreviewKeyStep);
@@ -304,15 +326,28 @@ function routedStepsOfPreview(steps: ByokRoutePreviewStep[]): RoutedSteps {
       });
       break;
     case 'unsupported-api-kind':
-      routed.push(noKeyServed, {
-        step: 'unsupported-api-kind',
-        outcome: 'selected',
-        provider_id: used.providerId,
-        supported_api_kinds: used.supportedApiKinds,
-      });
+      routed.push(
+        noKeyServed,
+        {
+          step: 'unsupported-api-kind',
+          outcome: 'selected',
+          provider_id: used.providerId,
+          supported_api_kinds: used.supportedApiKinds,
+        },
+        {
+          step: 'kilo-credits-fallback',
+          outcome: 'refused',
+          reasons: unservableReasonsOfPreview(steps),
+        }
+      );
       break;
-    case 'kilo':
-      routed.push(noKeyServed, {
+    case 'kilo': {
+      routed.push(noKeyServed);
+      const reasons = unservableReasonsOfPreview(steps);
+      if (kiloCreditsFallback && reasons.length > 0) {
+        routed.push({ step: 'kilo-credits-fallback', outcome: 'fell-back', reasons });
+      }
+      routed.push({
         step: 'kilo',
         outcome: 'selected',
         gateway: used.gateway,
@@ -320,6 +355,7 @@ function routedStepsOfPreview(steps: ByokRoutePreviewStep[]): RoutedSteps {
         kilo_ignored_providers: [],
       });
       break;
+    }
     case 'chatgpt':
       throw new Error('a ChatGPT step is never used');
   }
@@ -358,55 +394,91 @@ describe('previewByokRouting', () => {
         );
       }
 
-      for (const { apiKind, vercelServes, gatewayProviders } of SCENARIOS) {
-        jest.mocked(canRouteToVercel).mockResolvedValue(vercelServes);
-        jest.mocked(shouldRouteToVercel).mockResolvedValue(vercelServes);
-        jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(gatewayProviders);
-        const scenario = { keys, apiKind, vercelServes, gatewayProviders };
+      for (const byokKiloCreditsFallback of [false, true]) {
+        for (const { apiKind, vercelServes, gatewayProviders } of SCENARIOS) {
+          jest.mocked(canRouteToVercel).mockResolvedValue(vercelServes);
+          jest.mocked(shouldRouteToVercel).mockResolvedValue(vercelServes);
+          jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(gatewayProviders);
+          const scenario = {
+            keys,
+            apiKind,
+            vercelServes,
+            gatewayProviders,
+            byokKiloCreditsFallback,
+          };
 
-        const decisions: ProviderRoutingDecision[] = [];
-        const routed = await getProvider(
-          getProviderInput({
+          const decisions: ProviderRoutingDecision[] = [];
+          const routed = await getProvider(
+            getProviderInput({
+              requestedModel: MODEL,
+              request: request(apiKind),
+              user,
+              organizationId: owner.type === 'organization' ? owner.id : undefined,
+              byokKiloCreditsFallback,
+              onDecision: decision => decisions.push(decision),
+            })
+          );
+          const refused = routed.kind === 'byok-kilo-credits-fallback-refused';
+          expect(decisions.map(decision => decision.result)).toEqual([
+            refused
+              ? { kind: 'byok-kilo-credits-fallback-refused' }
+              : expect.objectContaining({ route: (await routeOf(routed, apiKind)).route }),
+          ]);
+
+          jest.mocked(decryptApiKey).mockClear();
+          jest.mocked(getByokCredentials).mockClear();
+          jest.mocked(getStoredByokKeys).mockClear();
+          const preview = await previewByokRouting({
+            kiloCreditsFallback: byokKiloCreditsFallback,
+            fromDb: db,
+            owner,
             requestedModel: MODEL,
-            request: request(apiKind),
-            user,
-            organizationId: owner.type === 'organization' ? owner.id : undefined,
-            onDecision: decision => decisions.push(decision),
-          })
-        );
-        expect(decisions.map(decision => decision.result)).toEqual([
-          expect.objectContaining({ route: (await routeOf(routed, apiKind)).route }),
-        ]);
+            apiKind,
+          });
+          expect(decryptApiKey).not.toHaveBeenCalled();
+          expect(getByokCredentials).not.toHaveBeenCalled();
+          expect(getStoredByokKeys).not.toHaveBeenCalled();
 
-        jest.mocked(decryptApiKey).mockClear();
-        jest.mocked(getByokCredentials).mockClear();
-        jest.mocked(getStoredByokKeys).mockClear();
-        const preview = await previewByokRouting({
-          fromDb: db,
-          owner,
-          requestedModel: MODEL,
-          apiKind,
-        });
-        expect(decryptApiKey).not.toHaveBeenCalled();
-        expect(getByokCredentials).not.toHaveBeenCalled();
-        expect(getStoredByokKeys).not.toHaveBeenCalled();
-
-        if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
-        expect({ scenario, route: previewRouteOf(preview.steps) }).toEqual({
-          scenario,
-          route: await routeOf(routed, apiKind),
-        });
-        expect({ scenario, decision: routedSteps(decisions[0]) }).toEqual({
-          scenario,
-          decision: routedStepsOfPreview(preview.steps),
-        });
-        const used = preview.steps.find(step => step.outcome === 'used');
-        expect({ scenario, used }).not.toMatchObject({ used: { reason: 'disabled' } });
-        if (!keys.some(({ isEnabled }) => isEnabled)) {
-          expect({ scenario, used }).toMatchObject({ used: { route: 'kilo' } });
-        }
-        if (preview.steps.some(step => step.route === 'direct-byok' && step.reason === 'serves')) {
-          expect(preview.steps.map(step => step.route)).not.toContain('unsupported-api-kind');
+          if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
+          if (refused) {
+            // Kilo's route never serves a request a configured key could not; the preview shows no
+            // serving step, and the decision lists the keys the preview shows as unable to serve.
+            expect({
+              scenario,
+              used: preview.steps.filter(step => step.outcome === 'used'),
+            }).toEqual({ scenario, used: [] });
+            expect({ scenario, kilo: preview.steps.at(-1) }).toMatchObject({
+              kilo: { route: 'kilo', outcome: 'skipped', byokFallback: 'refused' },
+            });
+            expect({ scenario, reasons: routed.reasons }).toEqual({
+              scenario,
+              reasons: unservableReasonsOfPreview(preview.steps),
+            });
+            expect(decisions[0].steps.at(-1)).toEqual({
+              step: 'kilo-credits-fallback',
+              outcome: 'refused',
+              reasons: routed.reasons,
+            });
+            continue;
+          }
+          expect({ scenario, route: previewRouteOf(preview.steps) }).toEqual({
+            scenario,
+            route: await routeOf(routed, apiKind),
+          });
+          expect({ scenario, decision: routedSteps(decisions[0]) }).toEqual({
+            scenario,
+            decision: routedStepsOfPreview(preview.steps, byokKiloCreditsFallback),
+          });
+          const used = preview.steps.find(step => step.outcome === 'used');
+          expect({ scenario, used }).not.toMatchObject({ used: { reason: 'disabled' } });
+          if (!keys.some(({ isEnabled }) => isEnabled)) {
+            expect({ scenario, used }).toMatchObject({ used: { route: 'kilo' } });
+          }
+          if (
+            preview.steps.some(step => step.route === 'direct-byok' && step.reason === 'serves')
+          ) {
+            expect(preview.steps.map(step => step.route)).not.toContain('unsupported-api-kind');
+          }
         }
       }
     }
@@ -441,6 +513,7 @@ describe('previewByokRouting', () => {
         })
       );
       const preview = await previewByokRouting({
+        kiloCreditsFallback: false,
         fromDb: db,
         owner: { type: 'user', id: user.id },
         requestedModel: MODEL,
@@ -517,6 +590,7 @@ describe('previewByokRouting', () => {
             })
           );
           const preview = await previewByokRouting({
+            kiloCreditsFallback: false,
             fromDb: db,
             owner: { type: 'user', id: user.id },
             requestedModel: MODEL,
@@ -538,32 +612,39 @@ describe('previewByokRouting', () => {
     }
   );
 
-  test('places the conditional ChatGPT connection ahead of a serving catalog key', async () => {
-    const user = await insertTestUser();
-    await db.insert(byok_api_keys).values({
-      kilo_user_id: user.id,
-      provider_id: 'zai-coding',
-      encrypted_api_key_envelope: testByokEnvelope('zai-coding-secret'),
-      created_by: user.id,
-      settings: { serve_catalog_models: true },
-    });
-    jest.mocked(getOpenAiChatGptCandidateModel).mockResolvedValueOnce('gpt-test');
-    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+  test.each([
+    { kiloCreditsFallback: true, kilo: 'unreached' },
+    { kiloCreditsFallback: false, kilo: 'skipped' },
+  ] as const)(
+    'places the conditional ChatGPT connection ahead of a serving catalog key with falling back $kiloCreditsFallback',
+    async ({ kiloCreditsFallback, kilo }) => {
+      const user = await insertTestUser();
+      await db.insert(byok_api_keys).values({
+        kilo_user_id: user.id,
+        provider_id: 'zai-coding',
+        encrypted_api_key_envelope: testByokEnvelope('zai-coding-secret'),
+        created_by: user.id,
+        settings: { serve_catalog_models: true },
+      });
+      jest.mocked(getOpenAiChatGptCandidateModel).mockResolvedValueOnce('gpt-test');
+      jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
 
-    const preview = await previewByokRouting({
-      fromDb: db,
-      owner: { type: 'user', id: user.id },
-      requestedModel: MODEL,
-      apiKind: 'responses',
-    });
+      const preview = await previewByokRouting({
+        kiloCreditsFallback,
+        fromDb: db,
+        owner: { type: 'user', id: user.id },
+        requestedModel: MODEL,
+        apiKind: 'responses',
+      });
 
-    if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
-    expect(preview.steps.map(({ route, outcome }) => ({ route, outcome }))).toEqual([
-      { route: 'chatgpt', outcome: 'conditional' },
-      { route: 'direct-byok', outcome: 'used' },
-      { route: 'kilo', outcome: 'unreached' },
-    ]);
-  });
+      if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
+      expect(preview.steps.map(({ route, outcome }) => ({ route, outcome }))).toEqual([
+        { route: 'chatgpt', outcome: 'conditional' },
+        { route: 'direct-byok', outcome: 'used' },
+        { route: 'kilo', outcome: kilo },
+      ]);
+    }
+  );
 
   test.each([
     { catalogPriority: 0, expected: 'serves' },
@@ -709,6 +790,7 @@ describe('previewByokRouting', () => {
       })
     );
     const preview = await previewByokRouting({
+      kiloCreditsFallback: false,
       fromDb: db,
       owner: { type: 'user', id: user.id },
       requestedModel: MODEL,
@@ -809,36 +891,43 @@ describe('previewByokRouting', () => {
     });
   });
 
-  test('puts the ChatGPT connection ahead of a gateway key the owner ranked above a catalog key', async () => {
-    const user = await insertTestUser();
-    await db.insert(byok_api_keys).values(
-      (['openrouter', 'zai-coding'] as const).map((providerId, priority) => ({
-        kilo_user_id: user.id,
-        provider_id: providerId,
-        encrypted_api_key_envelope: testByokEnvelope(`${providerId}-secret`),
-        created_by: user.id,
-        settings: { serve_catalog_models: providerId === 'zai-coding', priority },
-      }))
-    );
-    jest.mocked(getOpenAiChatGptCandidateModel).mockResolvedValueOnce('gpt-test');
-    jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['openrouter']);
-    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+  test.each([
+    { kiloCreditsFallback: true, kilo: 'unreached' },
+    { kiloCreditsFallback: false, kilo: 'skipped' },
+  ] as const)(
+    'puts the ChatGPT connection ahead of a gateway key the owner ranked above a catalog key with falling back $kiloCreditsFallback',
+    async ({ kiloCreditsFallback, kilo }) => {
+      const user = await insertTestUser();
+      await db.insert(byok_api_keys).values(
+        (['openrouter', 'zai-coding'] as const).map((providerId, priority) => ({
+          kilo_user_id: user.id,
+          provider_id: providerId,
+          encrypted_api_key_envelope: testByokEnvelope(`${providerId}-secret`),
+          created_by: user.id,
+          settings: { serve_catalog_models: providerId === 'zai-coding', priority },
+        }))
+      );
+      jest.mocked(getOpenAiChatGptCandidateModel).mockResolvedValueOnce('gpt-test');
+      jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['openrouter']);
+      jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
 
-    const preview = await previewByokRouting({
-      fromDb: db,
-      owner: { type: 'user', id: user.id },
-      requestedModel: MODEL,
-      apiKind: 'responses',
-    });
+      const preview = await previewByokRouting({
+        kiloCreditsFallback,
+        fromDb: db,
+        owner: { type: 'user', id: user.id },
+        requestedModel: MODEL,
+        apiKind: 'responses',
+      });
 
-    if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
-    expect(preview.steps.map(({ route, outcome }) => ({ route, outcome }))).toEqual([
-      { route: 'chatgpt', outcome: 'conditional' },
-      { route: 'gateway-byok', outcome: 'used' },
-      { route: 'direct-byok', outcome: 'unreached' },
-      { route: 'kilo', outcome: 'unreached' },
-    ]);
-  });
+      if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
+      expect(preview.steps.map(({ route, outcome }) => ({ route, outcome }))).toEqual([
+        { route: 'chatgpt', outcome: 'conditional' },
+        { route: 'gateway-byok', outcome: 'used' },
+        { route: 'direct-byok', outcome: 'unreached' },
+        { route: 'kilo', outcome: kilo },
+      ]);
+    }
+  );
 });
 
 describe('getProvider with an organization provider allow-list', () => {

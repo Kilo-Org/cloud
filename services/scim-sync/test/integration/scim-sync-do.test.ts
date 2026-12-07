@@ -1151,6 +1151,54 @@ describe('scheduling', () => {
 });
 
 /**
+ * `getStatus` is marked retryable, which permits the runtime to run it a
+ * second time after an ambiguous delivery. That is only safe while the whole
+ * read leaves no effect behind: the same answer, the same rows, the same KV
+ * entries, and the same alarm.
+ */
+describe('getStatus', () => {
+  it('repeats identically on an empty object and writes nothing', async () => {
+    const target = stub('status-empty');
+    const before = await storageSnapshot(target);
+
+    const first = await target.getStatus();
+    const second = await target.getStatus();
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      cursor: null,
+      cursorSource: 'none',
+      eventFailure: null,
+      parkedCount: 0,
+      nextAlarmAt: null,
+      lastPoll: null,
+    });
+    expect(await storageSnapshot(target)).toEqual(before);
+  });
+
+  it('repeats identically on populated state and writes nothing', async () => {
+    const target = stub('status-populated');
+    harness({ pages: [[directoryEvent('evt_1')]] });
+    await runInDurableObject(target, instance => instance.alarm());
+
+    const before = await storageSnapshot(target);
+    const first = await target.getStatus();
+    const second = await target.getStatus();
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      cursor: 'evt_1',
+      cursorSource: 'stored',
+      eventFailure: null,
+      parkedCount: 0,
+      nextAlarmAt: expect.any(Number),
+    });
+    expect(first.lastPoll?.cursor).toBe('evt_1');
+    expect(await storageSnapshot(target)).toEqual(before);
+  });
+});
+
+/**
  * Retention is decided by `parked_at`, so these tests seed rows through the
  * Durable Object's own drizzle handle: only a seeded date puts a row outside
  * the window without waiting 30 days, and the loop's park path always writes
@@ -1475,4 +1523,27 @@ async function withCursorVar(value: string, body: () => Promise<void>): Promise<
   } finally {
     vars.WORKOS_EVENT_CURSOR = previous;
   }
+}
+
+/**
+ * Everything a status read must not change: the alarm, the KV entries (which
+ * carry `lastPoll`), and every table. SQLite-backed storage keeps the tables
+ * outside `list()`, so both are read through the object's own handle.
+ */
+async function storageSnapshot(target: DurableObjectStub<ScimSyncDO>) {
+  return runInDurableObject(target, async (_instance, state) => {
+    const db = drizzle(state.storage);
+    const keys = [...(await state.storage.list()).entries()].sort(([a], [b]) =>
+      a.localeCompare(b)
+    );
+    return {
+      alarm: await state.storage.getAlarm(),
+      keys,
+      sync: db.select().from(syncState).all(),
+      failures: db.select().from(eventFailures).all(),
+      parked: db.select().from(parkedEvents).all(),
+      conflicts: db.select().from(directoryConflicts).all(),
+      activations: db.select().from(parkedActivations).all(),
+    };
+  });
 }

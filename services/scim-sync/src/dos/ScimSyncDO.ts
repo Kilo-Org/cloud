@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { WorkOS } from '@workos-inc/node';
 import { getCachedSecret } from '@kilocode/worker-utils';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -41,6 +42,12 @@ type ParkDecision = {
 };
 
 export class ScimSyncDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getStatus);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private db: state.Db;
 
   constructor(ctx: DurableObjectState, env: Env) {

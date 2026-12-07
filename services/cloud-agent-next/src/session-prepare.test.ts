@@ -649,7 +649,8 @@ describe('prepareSession endpoint', () => {
         vi.stubGlobal(
           'fetch',
           vi.fn(async (target: RequestInfo | URL) =>
-            String(target) === `${issuer}/.well-known/jwks.json`
+            (target instanceof Request ? target.url : String(target)) ===
+            `${issuer}/.well-known/jwks.json`
               ? Response.json(signer.jwks)
               : new Response(null, { status: 500 })
           )

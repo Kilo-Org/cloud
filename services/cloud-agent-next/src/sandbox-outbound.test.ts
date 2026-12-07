@@ -2358,7 +2358,7 @@ describe('handleManagedScmOutbound container outbound body limit', () => {
       new Request('https://github.com/acme/repo.git/info/lfs/objects/batch', {
         method: 'POST',
         headers: {
-          Authorization: basicCredential(CAPABILITY),
+          Authorization: basicCredential('kgh2.opaque'),
           'Content-Type': 'application/vnd.git-lfs+json',
           'Content-Length': String(BODY_LIMIT_BYTES + 1),
         },

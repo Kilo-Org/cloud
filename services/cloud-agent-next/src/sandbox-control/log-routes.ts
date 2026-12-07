@@ -219,11 +219,9 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     if (denied) return denied;
     const putStartedAt = Date.now();
     try {
-      await c.env.R2_BUCKET.put(
-        `${archivePrefix(authorized.identity)}${archiveName}`,
-        body,
-        { httpMetadata: { contentType: 'application/gzip' } }
-      );
+      await c.env.R2_BUCKET.put(`${archivePrefix(authorized.identity)}${archiveName}`, body, {
+        httpMetadata: { contentType: 'application/gzip' },
+      });
     } catch (error) {
       reportStorageFailure(CONTROL_LOG_STORE_FAILED, 'control-log-upload', 'archive', error, {
         bytes: body.byteLength,

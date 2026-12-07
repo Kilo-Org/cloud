@@ -8,7 +8,10 @@ import {
   reportStsSecretReadFailure,
   stsSecretReadFailureReason,
 } from '@kilocode/web-shared/lib/sts-secret-read-failure';
-import type { StsSecretReader } from '@kilocode/web-shared/lib/sts-secret-transport';
+import type {
+  StsSecretReader,
+  StsSecretSnapshot,
+} from '@kilocode/web-shared/lib/sts-secret-transport';
 
 const EMPTY_NAMES: ReadonlySet<string> = new Set();
 
@@ -49,19 +52,9 @@ export function lazyStsSecretReader(
     const loaded = await reader();
     const readMany = loaded.readMany;
     if (readMany !== undefined) return await readMany(names);
-    // A transport without a snapshot read keeps serving single reads, and a name its bundle lacks
-    // is left out of the result rather than thrown: the shipped transport has the snapshot read.
-    const values: Record<string, string> = {};
-    await Promise.all(
-      names.map(async name => {
-        try {
-          values[name] = await loaded(name);
-        } catch (error) {
-          if (stsSecretReadFailureReason(error) !== 'missing') throw error;
-        }
-      })
-    );
-    return values;
+    // A transport without a snapshot read (a test stub) keeps serving single reads; a name the
+    // reader reports missing stays marked, so an optional caller can still fall back.
+    return await readSelected(loaded, names);
   };
   return read;
 }
@@ -112,42 +105,64 @@ export function createStsSecretRead(options: {
   read.many = async (names, envValues) => {
     const selected = names.filter(name => options.names.has(name));
     if (selected.length === 0) return [...envValues];
-    let values: Record<string, string>;
+    let snapshot: StsSecretSnapshot;
     try {
-      values = await readSelected(options.readSts, selected);
+      snapshot = await readSelected(options.readSts, selected);
     } catch (error) {
       reportStsSecretReadFailure(stsSecretReadFailureReason(error));
       throw error;
     }
-    return names.map((name, index) => {
-      if (!options.names.has(name)) return envValues[index];
-      const value = values[name];
-      if (value !== undefined) return value;
-      // Absent from this snapshot: an optional name keeps the caller's environment value, and a
-      // required name answers empty, which the caller's selected-read check fails as `missing`.
-      return optional.has(name) ? envValues[index] : '';
-    });
+    const values: string[] = [];
+    for (const [index, name] of names.entries()) {
+      if (!options.names.has(name)) {
+        values.push(envValues[index]);
+        continue;
+      }
+      const value = snapshot.values[name];
+      if (value !== undefined) {
+        values.push(value);
+        continue;
+      }
+      // Absent from this snapshot. Only a name the bundle marks `missing` may keep the caller's
+      // environment value, and only when it is optional: a name STS did not grant is a
+      // configuration failure, never a fallback.
+      if (snapshot.missing.has(name)) {
+        values.push(optional.has(name) ? envValues[index] : '');
+        continue;
+      }
+      reportStsSecretReadFailure('not_granted');
+      // Static import cannot work here: the light reader must not load the STS client into the
+      // instrumentation graph, so the error class loads only on this failure.
+      const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+      throw new SecretUnavailableError('not_granted', { secretName: name });
+    }
+    return values;
   };
   return read;
 }
 
-/** The values one bundle snapshot holds for `names`; a name it lacks is left out. */
+/** One bundle snapshot for `names`; a name the reader reports missing stays marked, not dropped. */
 async function readSelected(
   readSts: StsSecretReader,
   names: readonly string[]
-): Promise<Record<string, string>> {
+): Promise<StsSecretSnapshot> {
   const readMany = readSts.readMany;
   if (readMany !== undefined) return await readMany(names);
-  // A reader without a snapshot read (a test stub) keeps the single reads and their absence rule.
+  // A reader without a snapshot read (a test stub) keeps the single reads and their reasons.
   const values: Record<string, string> = {};
-  for (const name of names) {
-    try {
-      values[name] = await readSts(name);
-    } catch (error) {
-      if (stsSecretReadFailureReason(error) !== 'missing') throw error;
-    }
-  }
-  return values;
+  const missing = new Set<string>();
+  await Promise.all(
+    names.map(async name => {
+      try {
+        values[name] = await readSts(name);
+      } catch (error) {
+        const reason = stsSecretReadFailureReason(error);
+        if (reason === 'missing') missing.add(name);
+        else if (reason !== 'not_granted') throw error;
+      }
+    })
+  );
+  return { values, missing };
 }
 
 /**

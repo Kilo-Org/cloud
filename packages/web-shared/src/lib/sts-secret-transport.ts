@@ -19,15 +19,25 @@ import { deploymentStsIdentity } from './sts-deployment-identity';
  * Runtime Cache.
  */
 
+/**
+ * One bundle version's answer for several names: the values it holds and the requested names it
+ * marks `missing` (granted, with no value yet). A requested name in neither is not granted, which
+ * a caller must refuse: only an explicitly missing optional name may fall back.
+ */
+export type StsSecretSnapshot = {
+  values: Readonly<Partial<Record<string, string>>>;
+  missing: ReadonlySet<string>;
+};
+
 /** Reads one secret from the deployment's STS bundle and returns it as stored. */
 export type StsSecretReader = {
   (name: string): Promise<string>;
   /**
-   * Reads several names from one bundle snapshot and returns the values the bundle holds, keyed
-   * by name. A name the bundle lacks is absent from the result, so a caller that tolerates an
-   * unpublished value can tell it apart from a bundle failure, which still rejects.
+   * Reads several names from one bundle snapshot and returns the values the bundle holds plus the
+   * names it marks missing, so a caller can tell an unpublished value from an ungranted name. A
+   * bundle failure still rejects.
    */
-  readMany?: (names: readonly string[]) => Promise<Record<string, string>>;
+  readMany?: (names: readonly string[]) => Promise<StsSecretSnapshot>;
 };
 
 /**
@@ -128,12 +138,12 @@ export function createStsSecretReader(options: {
           throw new SecretUnavailableError('missing', { secretName: requiredName });
         }
       } else {
-        // The client's own reason for a name this bundle omits (`missing` or `not_granted`).
-        // A concurrent rotation can complete that name between this read and the next; the
-        // bundle validated here is still incomplete, so it refuses as `missing` and does not
-        // become the checked version.
-        await client().get(requiredName, ctx);
-        throw new SecretUnavailableError('missing', { secretName: requiredName });
+        // This bundle version names the reason: `missing` is a granted name the manager holds no
+        // value for, and an unlisted absent name is not granted to this workload.
+        throw new SecretUnavailableError(
+          read.missing.has(requiredName) ? 'missing' : 'not_granted',
+          { secretName: requiredName }
+        );
       }
     }
     checkedEtag = read.etag;
@@ -154,10 +164,11 @@ export function createStsSecretReader(options: {
       await verifyRequired(read);
       const value = read.values[name];
       if (Object.hasOwn(read.values, name) && value !== undefined) return value;
-      // The checked bundle omits this name. A rotation may complete it before this call, but the
-      // value would come from another bundle version, so it refuses as missing instead.
-      await secrets.get(name, ctx);
-      throw new SecretUnavailableError('missing', { secretName: name });
+      // The checked bundle omits this name. Only the bundle's own `missing` mark lets the caller
+      // fall back, and a rotation that completes it would serve another bundle version.
+      throw new SecretUnavailableError(read.missing.has(name) ? 'missing' : 'not_granted', {
+        secretName: name,
+      });
     } catch (error) {
       if (error instanceof SecretUnavailableError && error.cause !== undefined) {
         throw new SecretUnavailableError(error.reason, { secretName: name });
@@ -169,18 +180,20 @@ export function createStsSecretReader(options: {
   read.readMany = async names => {
     const secrets = client();
     // One `getMany` serves the snapshot read and the required-name check, so every returned value
-    // comes from the bundle version whose completeness was verified.
+    // and every `missing` mark comes from the bundle version whose completeness was verified.
     const read = await secrets.getMany(
       [...new Set([...(options.requiredNames ?? []), ...names])],
       ctx
     );
     await verifyRequired(read);
     const values: Record<string, string> = {};
+    const missing = new Set<string>();
     for (const name of names) {
       const value = read.values[name];
       if (Object.hasOwn(read.values, name) && value !== undefined) values[name] = value;
+      else if (read.missing.has(name)) missing.add(name);
     }
-    return values;
+    return { values, missing };
   };
 
   return read;

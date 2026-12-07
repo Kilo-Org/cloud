@@ -805,6 +805,7 @@ describe('createSecrets', () => {
       fetchedAt: '2026-11-25T00:00:00.000Z',
       stale: false,
       values: { [SECRET]: 'ae-token', O11Y_OTHER_TOKEN: 'other-token' },
+      missing: new Set(['O11Y_MISSING_TOKEN']),
     });
     expect(transport).toHaveBeenCalledTimes(1);
   });

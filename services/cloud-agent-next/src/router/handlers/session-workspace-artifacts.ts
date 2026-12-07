@@ -21,8 +21,7 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
 import {
-  readCloudAgentNextAttachmentsAccessKeyId,
-  readCloudAgentNextSecret,
+  readCloudAgentNextAttachmentsR2Credentials,
   type CloudAgentNextSecretsEnv,
 } from '../../secrets.js';
 import { withDORetry } from '../../utils/do-retry.js';
@@ -243,18 +242,18 @@ export function createSessionWorkspaceArtifactsHandlers() {
             sandboxId,
           });
 
-          // Both key halves are read for this request, so a rotated pair takes effect without a
-          // redeploy, and the key id keeps the phase-one value until the bundle projects the
-          // grant. A missing or unreadable secret keeps the explicit configuration error.
-          const [accessKeyId, secretAccessKey] = await Promise.all([
-            readCloudAgentNextAttachmentsAccessKeyId(ctx.env, ctx.executionCtx),
-            readCloudAgentNextSecret(
-              ctx.env,
-              'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
-              ctx.executionCtx
-            ).catch(() => undefined),
-          ]);
-          const config = requireDownloadConfig(ctx.env, accessKeyId, secretAccessKey);
+          // Both key halves come from one bundle snapshot, so a rotation takes effect without a
+          // redeploy and never pairs the old id with the new secret. A missing or unreadable
+          // secret keeps the explicit configuration error.
+          const credentials = await readCloudAgentNextAttachmentsR2Credentials(
+            ctx.env,
+            ctx.executionCtx
+          );
+          const config = requireDownloadConfig(
+            ctx.env,
+            credentials?.accessKeyId,
+            credentials?.secretAccessKey
+          );
           const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
             stub.getWorkspaceArtifact(input.relativePath)
           );

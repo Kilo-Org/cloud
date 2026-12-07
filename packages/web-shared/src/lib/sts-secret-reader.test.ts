@@ -2,7 +2,7 @@
 // whether the STS/OIDC module graph was loaded at all, not only whether a function was called.
 let mockTransportLoads = 0;
 const mockReadSts = jest.fn<Promise<string>, [string]>();
-const mockReadMany = jest.fn<Promise<Record<string, string>>, [readonly string[]]>();
+const mockReadMany = jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>();
 const mockCreateTransportReader = jest.fn((_requiredNames?: ReadonlySet<string>) =>
   Object.assign(mockReadSts, { readMany: mockReadMany })
 );
@@ -29,6 +29,7 @@ import {
   installStsSecretRead,
   lazyStsSecretReader,
 } from './sts-secret-reader';
+import type { StsSecretSnapshot } from './sts-secret-transport';
 
 const DELIVERED = 'sts-delivered-secret';
 const originalEnv = process.env;
@@ -167,7 +168,10 @@ describe('optional names', () => {
 
 describe('snapshot reads', () => {
   it('reads a pair from one transport snapshot', async () => {
-    mockReadMany.mockResolvedValue({ PAIR_ID: 'id-value', PAIR_SECRET: 'secret-value' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_ID: 'id-value', PAIR_SECRET: 'secret-value' },
+      missing: new Set(),
+    });
     installFor(PRODUCTION_TARGET, ['PAIR_ID', 'PAIR_SECRET'], { requireCompleteBundle: true });
 
     await expect(readServerSecrets(['PAIR_ID', 'PAIR_SECRET'])).resolves.toEqual([
@@ -178,9 +182,12 @@ describe('snapshot reads', () => {
     expect(mockReadSts).not.toHaveBeenCalled();
   });
 
-  it('answers an optional name the snapshot omits from the environment', async () => {
+  it('answers an optional name the snapshot reports missing from the environment', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
-    mockReadMany.mockResolvedValue({ PAIR_SECRET: 'secret-value' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(['PAIR_OPTIONAL']),
+    });
     installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], { optionalNames: ['PAIR_OPTIONAL'] });
 
     await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).resolves.toEqual([
@@ -193,7 +200,10 @@ describe('snapshot reads', () => {
 
   it('leaves the optional name out of the complete-bundle check', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
-    mockReadMany.mockResolvedValue({ PAIR_SECRET: 'secret-value' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(['PAIR_OPTIONAL']),
+    });
     installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], {
       requireCompleteBundle: true,
       optionalNames: ['PAIR_OPTIONAL'],
@@ -208,12 +218,31 @@ describe('snapshot reads', () => {
     expect(mockCreateTransportReader).toHaveBeenCalledWith(new Set(['PAIR_SECRET']));
   });
 
-  it('fails a required name the snapshot omits', async () => {
-    mockReadMany.mockResolvedValue({ PAIR_ID: 'id-value' });
+  it('fails a required name the snapshot marks missing', async () => {
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_ID: 'id-value' },
+      missing: new Set(['PAIR_SECRET']),
+    });
     installFor(PRODUCTION_TARGET, ['PAIR_ID', 'PAIR_SECRET']);
 
     await expect(readServerSecrets(['PAIR_ID', 'PAIR_SECRET'])).rejects.toMatchObject({
       reason: 'missing',
+    });
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the snapshot does not grant an optional name', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, PAIR_OPTIONAL: 'env-optional-id' });
+    mockReadMany.mockResolvedValue({
+      values: { PAIR_SECRET: 'secret-value' },
+      missing: new Set(),
+    });
+    installFor(PRODUCTION_TARGET, ['PAIR_SECRET'], { optionalNames: ['PAIR_OPTIONAL'] });
+
+    // An ungranted name is a configuration failure: the environment value must not stand in,
+    // unlike an explicitly missing (granted, unpublished) one.
+    await expect(readServerSecrets(['PAIR_OPTIONAL', 'PAIR_SECRET'])).rejects.toMatchObject({
+      reason: 'not_granted',
     });
     expect(mockReadSts).not.toHaveBeenCalled();
   });

@@ -8,8 +8,7 @@ import {
 } from '../utils/attachment-download.js';
 import type { WrapperBootstrapAttachment } from '../shared/wrapper-bootstrap.js';
 import {
-  readCloudAgentNextAttachmentsAccessKeyId,
-  readCloudAgentNextSecret,
+  readCloudAgentNextAttachmentsR2Credentials,
   type CloudAgentNextSecretsEnv,
 } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -117,18 +116,13 @@ export async function buildSignedPromptAttachments({
   if (!attachments) return [];
 
   // A missing or unreadable secret keeps the existing fail-closed configuration error. Both key
-  // halves are read for this request, so a rotated pair takes effect without a redeploy, and the
-  // key id keeps the phase-one value while the bundle has not projected the grant.
-  const [accessKeyId, secretAccessKey] = await Promise.all([
-    readCloudAgentNextAttachmentsAccessKeyId(env, ctx),
-    readCloudAgentNextSecret(env, 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY', ctx).catch(
-      () => undefined
-    ),
-  ]);
+  // halves come from one bundle snapshot, so a rotation takes effect without a redeploy and never
+  // pairs the old id with the new secret.
+  const credentials = await readCloudAgentNextAttachmentsR2Credentials(env, ctx);
   const config = {
     ...env,
-    R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: accessKeyId,
-    R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: secretAccessKey,
+    R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID: credentials?.accessKeyId,
+    R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY: credentials?.secretAccessKey,
   };
   assertR2AttachmentDownloadConfigured(config);
 

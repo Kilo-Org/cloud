@@ -425,7 +425,8 @@ async function drainCommittedEffects(subject: string) {
     if (!pending) return;
     // A pass claims one operation per subject, so a replaced method and its session end take two.
     await drainWebAuthority({ lookupSso: async () => null, send: async () => ({ state: 'done' }) });
-    if (pass === 9) throw new Error(`The authority outbox did not drain: ${JSON.stringify(pending)}`);
+    if (pass === 9)
+      throw new Error(`The authority outbox did not drain: ${JSON.stringify(pending)}`);
   }
 }
 
@@ -530,10 +531,9 @@ it.each([
 
 it('does not join a WorkOS member whose primary address left the proven domain', async () => {
   const input = await seedWorkosSignup();
-  const id = await seedDomainAccount(
-    { email: `member@${randomUUID()}.example.test` },
-    [{ provider: 'workos', subject: input.subject }]
-  );
+  const id = await seedDomainAccount({ email: `member@${randomUUID()}.example.test` }, [
+    { provider: 'workos', subject: input.subject },
+  ]);
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
   expect(mockSend).not.toHaveBeenCalled();
@@ -566,10 +566,9 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
 
 it('reconciles a pre-SSO account whose stored address differs only in case', async () => {
   const input = await seedWorkosSignup();
-  const id = await seedDomainAccount(
-    { email: input.email.replace('member@', 'Member@') },
-    [{ provider: 'google', subject: randomUUID() }]
-  );
+  const id = await seedDomainAccount({ email: input.email.replace('member@', 'Member@') }, [
+    { provider: 'google', subject: randomUUID() },
+  ]);
   expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });

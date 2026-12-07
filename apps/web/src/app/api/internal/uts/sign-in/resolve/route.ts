@@ -224,7 +224,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
     });
     return raced
       ? ({ outcome: 'linked', id: raced.kilo_user_id } as const)
-      : { outcome: 'email_in_use' } as const;
+      : ({ outcome: 'email_in_use' } as const);
   }
   return result.error === 'SIGNUP-UNAVAILABLE'
     ? retry

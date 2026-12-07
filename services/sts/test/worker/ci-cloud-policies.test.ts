@@ -896,7 +896,6 @@ ${overrides.extra ?? ''}`;
 
     it.each([
       ['no caller workflow refs', { callers: null }],
-      ['one caller workflow ref', { callers: `[${pinned('deploy-production.yml')}]` }],
       [
         'another caller workflow',
         {

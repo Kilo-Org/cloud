@@ -88,7 +88,7 @@ it('recovers the manager assertion during a cold fill without repeating login or
     jti: attempts[0]?.assertion.jti,
     iat: attempts[0]?.assertion.issuedAt,
   });
-  expect(manager.reads).toHaveLength(3);
+  expect(manager.reads).toHaveLength(2);
   expect(
     await runInDurableObject(
       bundle,

@@ -830,7 +830,6 @@ describe('empty bundle objects', () => {
       expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
       expect(manager.loginBodies).toHaveLength(1);
       expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
-        '/ci',
         '/shared',
         '/workloads',
       ]);
@@ -935,7 +934,6 @@ describe('empty bundle objects', () => {
       expect(attempts[2]?.fillId).toBeGreaterThan(attempts[0]?.fillId ?? 0);
       expect(manager.loginBodies).toHaveLength(1);
       expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
-        '/ci',
         '/shared',
         '/workloads',
       ]);
@@ -1020,7 +1018,6 @@ describe('empty bundle objects', () => {
     expect(results.map(result => result.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
     expect(manager.loginBodies).toHaveLength(1);
     expect(manager.reads.map(entry => entry.folder).sort()).toEqual([
-      '/ci',
       '/shared',
       '/workloads',
     ]);

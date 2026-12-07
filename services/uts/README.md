@@ -1934,7 +1934,12 @@ GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSE
 `SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY`,
 `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` and `UTS_RUNTIME_DELEGATION_PEPPER`) come only from the
 UTS STS bundle, `/workloads/uts` of the environment, over the `STS` binding (`SecretsBroker`,
-caller `uts`, policy `services/sts/policy/uts.yaml`). `@kilocode/secrets-client` keeps one bundle per isolate,
+caller `uts`, policy `services/sts/policy/uts.yaml`). In production the five names that duplicate a
+Web credential — `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
+`UTS_MAILGUN_SENDING_KEY`, `SIGNIN_WORKOS_API_KEY` and `SIGNIN_LINKEDIN_CLIENT_SECRET` — are
+references to their canonical `/shared` rows, approved per name by the policy's `aliases`; every
+other name is a plain row of `/workloads/uts`.
+`@kilocode/secrets-client` keeps one bundle per isolate,
 revalidates it in the background after 4 minutes, waits for STS only on a cold isolate or past the
 5-minute cache life, and serves the held copy for up to 24 hours while STS fails.
 
@@ -2001,7 +2006,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Both environments set all five (Production sign-in providers) |
 | `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_APPLE_ENABLED` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, UTS's own Anaconda client, and the Apple switch (Production sign-in providers) |
-| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
+| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET`, `SIGNIN_OPENAI_CLIENT_SECRET`, `SIGNIN_ANACONDA_CLIENT_SECRET`, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` | runtime secret | The client secrets and keys of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. In production the five that duplicate a Web credential reference their canonical `/shared` rows (Runtime secrets) |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
 
 ### Production sign-in providers (runbook)
@@ -2010,8 +2015,14 @@ Production offers GitHub, Google, GitLab, Discord, LinkedIn, OpenAI, Anaconda, A
 sign-in through the client id vars (and `SIGNIN_APPLE_ENABLED`) in the top level of
 `wrangler.jsonc`. OpenAI, Apple, Claude and LinkedIn reuse the Web app's registrations, each with
 the UTS callback added beside Web's; Anaconda uses a separate UTS client. Their client secrets and
-keys exist only in production's `/workloads/uts` folder, never as Worker secrets; STS is the only
-source of runtime secrets (Runtime secrets), so a client id needs no other switch.
+keys live in production's `/workloads/uts` folder, never as Worker secrets; the five that duplicate
+a Web credential — `SIGNIN_OPENAI_CLIENT_SECRET` (`/shared/OPENAI_CLIENT_SECRET`),
+`SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY` (`/shared/CLAUDE_FEDERATION_PRIVATE_KEY`),
+`UTS_MAILGUN_SENDING_KEY` (`/shared/MAILGUN_API_KEY`), `SIGNIN_WORKOS_API_KEY`
+(`/shared/WORKOS_API_KEY`) and `SIGNIN_LINKEDIN_CLIENT_SECRET`
+(`/shared/LINKEDIN_CLIENT_SECRET`) — reference their canonical `/shared` rows through the approved
+aliases instead of holding a second copy. STS is the only source of runtime secrets (Runtime
+secrets), so a client id needs no other switch.
 
 The changes land in this order, each only after the one before it passed:
 

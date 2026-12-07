@@ -203,6 +203,13 @@ export class TriggerDO extends DurableObject<Env> {
    */
   private schemaDropped = false;
 
+  /**
+   * Monotonic counter bumped by `deleteTrigger()`. An alarm or scheduled capture that was mid-await
+   * when the trigger was deleted compares it afterwards and stops before touching SQL or arming
+   * another alarm.
+   */
+  private generation = 0;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage, { logger: false });
@@ -223,6 +230,11 @@ export class TriggerDO extends DurableObject<Env> {
       await migrate(this.db, migrations);
       this.schemaDropped = false;
     });
+  }
+
+  /** True when `deleteTrigger()` ran during an await: nothing left to update or reschedule. */
+  private wasDeletedSince(generation: number): boolean {
+    return this.schemaDropped || this.generation !== generation;
   }
 
   async configure(
@@ -1156,31 +1168,48 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    const generation = this.generation;
+    // A wiped object has no trigger left; getConfig() would rebuild the schema just to read null.
+    if (this.schemaDropped) {
+      return;
+    }
     const config = await this.getConfig();
-    if (!config || !config.isActive || config.activationMode !== 'scheduled') {
+    if (
+      !config ||
+      this.wasDeletedSince(generation) ||
+      !config.isActive ||
+      config.activationMode !== 'scheduled'
+    ) {
       return;
     }
 
     // If this is a DST retry alarm (no cron occurrence matched), just try to reschedule
     // without creating a request. The flag is cleared by scheduleNextAlarm on success.
     const isRetry = (await this.ctx.storage.get<boolean>('alarmRetry')) ?? false;
+    if (this.wasDeletedSince(generation)) {
+      return;
+    }
     if (isRetry) {
       await this.ctx.storage.delete('alarmRetry');
-      await this.scheduleNextAlarm(config);
+      await this.scheduleNextAlarm(config, generation);
       return;
     }
 
     const timestamp = new Date().toISOString();
     const captureResult = await this.captureScheduledRequest(config, timestamp);
+    // The awaited delivery let a delete land: there is no trigger to mark or reschedule.
+    if (this.wasDeletedSince(generation)) {
+      return;
+    }
     if (!captureResult.success && captureResult.error === 'INFLIGHT_LIMIT') {
       logger.warn('Scheduled run skipped: too many in-flight', {
         triggerId: config.triggerId,
       });
-      await this.scheduleNextAlarm(config);
+      await this.scheduleNextAlarm(config, generation);
       return;
     }
     if (!captureResult.success && captureResult.error === 'RUN_IN_PROGRESS') {
-      await this.scheduleNextAlarm(config);
+      await this.scheduleNextAlarm(config, generation);
       return;
     }
 
@@ -1196,13 +1225,14 @@ export class TriggerDO extends DurableObject<Env> {
       requestId: captureResult.success ? captureResult.requestId : undefined,
     });
 
-    await this.scheduleNextAlarm(updatedConfig);
+    await this.scheduleNextAlarm(updatedConfig, generation);
   }
 
   private async captureScheduledRequest(
     config: TriggerConfig,
     timestamp: string
   ): Promise<ScheduledInvocationResult> {
+    const generation = this.generation;
     if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
       return { success: false, error: 'INFLIGHT_LIMIT' };
     }
@@ -1259,6 +1289,10 @@ export class TriggerDO extends DurableObject<Env> {
         requestId,
       });
     } catch {
+      // The delete can land while the failed send is in flight; the rows it would mark are gone.
+      if (this.wasDeletedSince(generation)) {
+        return { success: false, error: 'NOT_FOUND' };
+      }
       logger.error('Failed to enqueue scheduled delivery, marking request as failed', {
         requestId,
       });
@@ -1273,6 +1307,12 @@ export class TriggerDO extends DurableObject<Env> {
         .where(eq(requestsTable.id, requestId))
         .run();
       return { success: false, error: 'QUEUE_FAILED' };
+    }
+
+    // A delete during the send wiped the trigger and its rows: report it as gone, so the
+    // alarm neither marks `last_scheduled_at` nor arms the next occurrence.
+    if (this.wasDeletedSince(generation)) {
+      return { success: false, error: 'NOT_FOUND' };
     }
 
     return { success: true, requestId };
@@ -1314,7 +1354,14 @@ export class TriggerDO extends DurableObject<Env> {
     return activeRun !== undefined;
   }
 
-  private async scheduleNextAlarm(config: TriggerConfig): Promise<void> {
+  /**
+   * Arms the next cron occurrence. `generation` is the caller's snapshot: a delete during any of
+   * the writes below leaves no alarm and no row update behind.
+   */
+  private async scheduleNextAlarm(
+    config: TriggerConfig,
+    generation = this.generation
+  ): Promise<void> {
     if (!config.cronExpression || config.activationMode !== 'scheduled') return;
 
     // Compute strictly after the later of "now" and the occurrence we most recently
@@ -1343,6 +1390,7 @@ export class TriggerDO extends DurableObject<Env> {
         triggerId: config.triggerId,
       });
       await this.ctx.storage.put('alarmRetry', true);
+      if (this.wasDeletedSince(generation)) return;
       await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
       return;
     }
@@ -1350,6 +1398,7 @@ export class TriggerDO extends DurableObject<Env> {
     // Successfully computed next time — clear any stale retry flag so it doesn't
     // cause alarm() to skip the next real cron fire.
     await this.ctx.storage.delete('alarmRetry');
+    if (this.wasDeletedSince(generation)) return;
 
     // Add jitter to prevent thundering herd on popular cron times. This must be a
     // delay only (0-30s) — never negative — otherwise the alarm could fire before
@@ -1358,6 +1407,7 @@ export class TriggerDO extends DurableObject<Env> {
     const jitterMs = Math.floor(Math.random() * 30_000);
     const alarmTime = Math.max(nextTime.getTime() + jitterMs, Date.now() + 60_000);
     await this.ctx.storage.setAlarm(alarmTime);
+    if (this.wasDeletedSince(generation)) return;
 
     // Persist for UI display (use original cron time, not jittered time)
     const nextScheduledAt = nextTime.toISOString();
@@ -1371,7 +1421,9 @@ export class TriggerDO extends DurableObject<Env> {
   async deleteTrigger(): Promise<{ success: boolean }> {
     // The alarm is its own key: cancel it before the wipe. `deleteAll()` also drops the SQLite
     // tables and Drizzle's migration table, so arm the lazy re-migration instead of migrating
-    // here, which would recreate an empty database and keep it with the object forever.
+    // here, which would recreate an empty database and keep it with the object forever. The
+    // generation bump makes an alarm or scheduled capture already in flight stop.
+    this.generation += 1;
     this.schemaDropped = true;
     await this.ctx.blockConcurrencyWhile(async () => {
       await this.ctx.storage.deleteAlarm();

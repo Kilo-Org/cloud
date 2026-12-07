@@ -630,7 +630,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   }
 
   private async runFreshCloudAgentNextFallback(previousSessionId: string): Promise<void> {
-    this.state.previousCloudAgentSessionId = undefined;
+    // Persist the cleared continuation before the cache sees it: the fresh run must not resurrect
+    // the replaced session from memory if the write fails.
+    const nextState: CodeReview = { ...this.state, previousCloudAgentSessionId: undefined };
+    await this.ctx.storage.put('state', nextState);
+    this.reviewState = nextState;
 
     try {
       await this.runWithCloudAgentNext();
@@ -639,7 +643,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       // is only for unexpected throws that bypass its internal error handling.
       const freshErrorMessage = freshError instanceof Error ? freshError.message : 'Unknown error';
       console.error('[CodeReviewOrchestrator] Fresh session fallback also failed', {
-        reviewId: this.state.reviewId,
+        reviewId: nextState.reviewId,
         previousCloudAgentSessionId: previousSessionId,
         error: freshErrorMessage,
       });
@@ -713,13 +717,6 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         status: storedState.status,
       });
     }
-  }
-
-  /**
-   * Save current state to durable storage.
-   */
-  private async saveState(): Promise<void> {
-    await this.ctx.storage.put('state', this.state);
   }
 
   /**
@@ -1020,7 +1017,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     // Forward plumbing: today execution consumes only the standard reviewer settings
     // (agents[0] / sessionInput). Log the full selection for observability ahead of
     // council (multi-agent) mode, which will consume the rest. This is a pure
-    // observability log sitting between saveState() and setAlarm(): a malformed
+    // observability log sitting between the state write and setAlarm(): a malformed
     // payload (non-array agents, null entries, etc.) must never throw here, or the
     // review would be persisted as queued but never scheduled. Keep it total.
     if (params.reviewAgents) {
@@ -1123,28 +1120,30 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     this.reviewState = retryState;
     const retryDelayMs = CodeReviewOrchestrator.getAutoRetryDelayMs();
 
+    // Everything below reads the local snapshot: a cleanup alarm during the child RPC can clear
+    // this object's cache, and the retry was already decided and persisted.
     const retryId = this.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
-      doNameForAttempt(this.state.reviewId, params.retryAttemptId)
+      doNameForAttempt(retryState.reviewId, params.retryAttemptId)
     );
     const retryStub = this.env.CODE_REVIEW_ORCHESTRATOR.get(retryId);
     const started = await retryStub.start({
-      reviewId: this.state.reviewId,
+      reviewId: retryState.reviewId,
       attemptId: params.retryAttemptId,
-      authToken: this.state.authToken,
-      sessionInput: this.state.sessionInput,
-      owner: this.state.owner,
-      skipBalanceCheck: this.state.skipBalanceCheck,
+      authToken: retryState.authToken,
+      sessionInput: retryState.sessionInput,
+      owner: retryState.owner,
+      skipBalanceCheck: retryState.skipBalanceCheck,
       previousCloudAgentSessionId: undefined,
-      repositorySize: this.state.repositorySize,
-      reviewAgents: this.state.reviewAgents,
+      repositorySize: retryState.repositorySize,
+      reviewAgents: retryState.reviewAgents,
       runReviewDelayMs: retryDelayMs,
     });
 
     console.warn(
       '[CodeReviewOrchestrator] Retrying review with fresh session after infra failure',
       {
-        reviewId: this.state.reviewId,
-        failedAttemptId: this.state.attemptId,
+        reviewId: retryState.reviewId,
+        failedAttemptId: retryState.attemptId,
         retryAttemptId: params.retryAttemptId,
         reason: params.reason,
         status: started.status,
@@ -1227,8 +1226,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     try {
       await this.updateStatus('cancelled', { errorMessage });
     } catch (error) {
+      // Restore storage first, then the cache: a failed rollback write must not leave the object
+      // believing a cancellation that storage never held.
+      await this.ctx.storage.put('state', previousState);
       this.reviewState = previousState;
-      await this.saveState();
 
       if (previousAlarm === null) {
         await this.ctx.storage.deleteAlarm();

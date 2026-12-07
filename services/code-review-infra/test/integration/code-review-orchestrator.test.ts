@@ -3529,12 +3529,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       });
 
       await runInDurableObject(stub, async (instance, state) => {
-        const put = state.storage.put.bind(state.storage);
-        const fault = vi.spyOn(state.storage, 'put').mockImplementation(async (key, value) => {
-          if (key === 'state') throw new Error('state write failed');
-          if (typeof key === 'string') await put(key, value);
-          else await put(key);
-        });
+        const fault = vi
+          .spyOn(state.storage, 'put')
+          .mockRejectedValue(new Error('state write failed'));
         try {
           await expect(instance.runReview()).rejects.toThrow('state write failed');
           // A failed write leaves storage and the cache on the previous state.
@@ -3580,6 +3577,17 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     // The object stays warm; it must not answer for the deleted review from memory.
     await expect(stub.getStatus()).resolves.toBeNull();
-    await expect(stub.status()).rejects.toThrow('Review not found');
+    // Read the rejection in-process: a rejected RPC promise warns as an unhandled rejection in
+    // workerd even when the assertion catches it.
+    await expect(
+      runInDurableObject(stub, async instance => {
+        try {
+          await instance.status();
+          return null;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      })
+    ).resolves.toBe('Review not found');
   });
 });

@@ -1798,6 +1798,20 @@ describe('TriggerDO', () => {
         }))
       ).resolves.toEqual({ keys: [], alarm: null });
 
+      // deleteTrigger() itself must not migrate: the wiped database has no application tables
+      // until the first later RPC re-runs ensureSchema().
+      await expect(
+        runInDurableObject(stub, async (_instance, state) =>
+          state.storage.sql
+            .exec<{ name: string }>(
+              `SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+            )
+            .toArray()
+            .map(row => row.name)
+        )
+      ).resolves.toEqual([]);
+
       // The schema is rebuilt lazily on the warm instance, so requests still answer.
       await expect(stub.isActive()).resolves.toBe(false);
       await expect(stub.listRequests()).resolves.toEqual({ requests: [] });

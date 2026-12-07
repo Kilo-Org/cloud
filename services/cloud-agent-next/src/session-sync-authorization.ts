@@ -31,6 +31,25 @@ const runnerRequestSchema = z.strictObject({
   originProof: z.string().max(256),
 });
 
+const PRESENCE_RUNNER_GRANT_METHOD = 'resolvePresenceRunnerGrant';
+
+/** workerd rejects a call to a method the RPC receiver's version does not have. */
+function isRpcMethodUnavailable(error: unknown, method: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('does not implement the method') &&
+    error.message.includes(method)
+  );
+}
+
+/** A receiver that predates the method is a rolling-deploy condition, not a fault. */
+class PresenceRunnerGrantUnavailableError extends Error {
+  constructor() {
+    super('Presence runner grant RPC is not available on the receiver');
+    this.name = 'PresenceRunnerGrantUnavailableError';
+  }
+}
+
 /** Binding-only authorization. No human credential or general service secret enters the sandbox. */
 export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
   async authorizePresenceRunner(input: unknown): Promise<CloudAgentRunnerAuthorization | null> {
@@ -77,6 +96,15 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         'Cloud Agent runner authorization timed out'
       );
     } catch (error) {
+      if (isRpcMethodUnavailable(error, PRESENCE_RUNNER_GRANT_METHOD)) {
+        // The caller answers 503 and retries, so a receiver that updates during the deploy
+        // recovers without a permanent denial. Count the skew apart from real dependency faults.
+        console.warn({
+          event: 'session_sync_runner_authorization_skew',
+          code: 'presence_runner_grant_rpc_unimplemented',
+        });
+        throw new PresenceRunnerGrantUnavailableError();
+      }
       console.warn({
         event: 'session_sync_runner_authorization_failed',
         reason: 'dependency_failure',

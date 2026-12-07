@@ -30,16 +30,16 @@ out of scope; old session IDs are rejected.
 
 ## 2. Components
 
-| Component                                                           | Owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Does not own                                                                                                           |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Worker                                                              | Authentication, organization and worktree access, billing eligibility on send, tRPC, `/stream` and terminal WebSocket upgrade, preview on/off (`PREVIEW_HOST_SUFFIX`), `/preview/open` hop, preview hostname dispatch, entry-ticket validation, session-token cookie, entry 303, per-request access checks, and preview request/response header sanitisation (`src/shared/preview-headers.ts`), runtime artifact downloads by grant, startup-failure report admission | Message, route or sandbox state                                                                                        |
-| Session DO, one per session                                         | Message queue and message states, route view, event log and client stream, question/permission projection, per-message reports and batch callback, current runtime authorization and delegated Kilo token renewal, preview eligibility and sandbox lookup                                                                                                                                                                                                             | Sandbox lifecycle, preparation steps, Kilo health, turn outcome                                                        |
-| Sandbox DO, one per `sandboxId`                                     | Allocation lifecycle through the provider adapter, startup mode and startup command, wrapper socket, per-session routes, forwarding in both directions, activity, idle stop and provider lease, billing admission and attribution, wrapper and session credentials, preview target coordinates                                                                                                                                                                        | Message states, Kilo health, turn outcome, workspace steps, physical billing intervals (container lifecycle owns them) |
-| PreviewTunnel DO, one per allocation (`<sandboxId>:<allocationId>`) | The wrapper's preview tunnel socket, HTTP and WebSocket preview streams on it, stream slots, the tunnel demand                                                                                                                                                                                                                                                                                                                                                        | Access checks, allocation state, activity, any control path                                                            |
-| Bootstrap, inside the container, `downloaded` mode only             | Verify and install the selected runtime, exec the supervisor, report one startup failure                                                                                                                                                                                                                                                                                                                                                                              | Allocation decisions, retries                                                                                          |
-| Supervisor, inside the container                                    | Restart a crashed wrapper, bounded                                                                                                                                                                                                                                                                                                                                                                                                                                    | Anything else                                                                                                          |
-| Wrapper, one per sandbox                                            | Connection to the Sandbox DO, route preparation (clone, checkout, setup commands, Kilo runtime, Kilo session), Kilo supervision and restart, prompt submission, event streaming, turn outcome, finalization (auto-commit, condense), activity heartbeat, terminals, worktree changes, the preview tunnel client (open on demand, forward to loopback)                                                                                                                 | Sandbox lifecycle, message states                                                                                      |
-| Kilo                                                                | Agent execution, provider retries, native history published to session-ingest                                                                                                                                                                                                                                                                                                                                                                                         | Infrastructure                                                                                                         |
+| Component | Owns | Does not own |
+|---|---|---|
+| Worker | Authentication, organization and worktree access, billing eligibility on send, tRPC, `/stream` and terminal WebSocket upgrade, preview on/off (`PREVIEW_HOST_SUFFIX`), `/preview/open` hop, preview hostname dispatch, entry-ticket validation, session-token cookie, entry 303, per-request access checks, and preview request/response header sanitisation (`src/shared/preview-headers.ts`), runtime artifact downloads by grant, startup-failure report admission | Message, route or sandbox state |
+| Session DO, one per session | Message queue and message states, route view, event log and client stream, question/permission projection, per-message reports and batch callback, current runtime authorization and delegated Kilo token renewal, preview eligibility and sandbox lookup | Sandbox lifecycle, preparation steps, Kilo health, turn outcome |
+| Sandbox DO, one per `sandboxId` | Allocation lifecycle through the provider adapter, startup mode and startup command, wrapper socket, per-session routes, forwarding in both directions, activity, idle stop and provider lease, billing admission and attribution, wrapper and session credentials, preview target coordinates | Message states, Kilo health, turn outcome, workspace steps, physical billing intervals (container lifecycle owns them) |
+| PreviewTunnel DO, one per allocation (`<sandboxId>:<allocationId>`) | The wrapper's preview tunnel socket, HTTP and WebSocket preview streams on it, stream slots, the tunnel demand | Access checks, allocation state, activity, any control path |
+| Bootstrap, inside the container, `downloaded` mode only | Verify and install the selected runtime, exec the supervisor, report one startup failure | Allocation decisions, retries |
+| Supervisor, inside the container | Restart a crashed wrapper, bounded | Anything else |
+| Wrapper, one per sandbox | Connection to the Sandbox DO, route preparation (clone, checkout, setup commands, Kilo runtime, Kilo session), Kilo supervision and restart, prompt submission, event streaming, turn outcome, finalization (auto-commit, condense), activity heartbeat, terminals, worktree changes, the preview tunnel client (open on demand, forward to loopback) | Sandbox lifecycle, message states |
+| Kilo | Agent execution, provider retries, native history published to session-ingest | Infrastructure |
 
 Wrapper upgrades are authenticated before Sandbox DO stub lookup. The Worker validates a bounded
 HS256 launch envelope using the existing signing secret, with a domain-separated
@@ -54,13 +54,13 @@ unavailable signing secret returns 503, so ordinary bounded-backoff reconnect re
 
 ### Sandbox provider owners
 
-| Concern                                                                                                                                             | Owner                                                                                                                         |
-| --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Feature support                                                                                                                                     | `SANDBOX_PROVIDER_CAPABILITIES` in `packages/worker-utils/src/sandbox-provider-capabilities.ts`, read with `providerSupports` |
-| Each unsupported feature and its class (`gap`, `intentional`, `retired`)                                                                            | `src/sandbox-control/provider-gaps.test.ts`                                                                                   |
-| Provider facts that are not features: label, reserved ports, launch env, customer credential, unique allocation name, credential transport, retired | `PROVIDER_DESCRIPTORS` in `src/shared/sandbox-provider.ts`                                                                    |
-| Adapter construction                                                                                                                                | `createProviderAdapter` in `src/control-plane/sandbox/provider-adapters.ts`                                                   |
-| Shared adapter behavior                                                                                                                             | `src/sandbox-control/provider-contract.test.ts`                                                                               |
+| Concern | Owner |
+|---|---|
+| Feature support | `SANDBOX_PROVIDER_CAPABILITIES` in `packages/worker-utils/src/sandbox-provider-capabilities.ts`, read with `providerSupports` |
+| Each unsupported feature and its class (`gap`, `intentional`, `retired`) | `src/sandbox-control/provider-gaps.test.ts` |
+| Provider facts that are not features: label, reserved ports, launch env, customer credential, unique allocation name, credential transport, retired | `PROVIDER_DESCRIPTORS` in `src/shared/sandbox-provider.ts` |
+| Adapter construction | `createProviderAdapter` in `src/control-plane/sandbox/provider-adapters.ts` |
+| Shared adapter behavior | `src/sandbox-control/provider-contract.test.ts` |
 
 Code gates a feature with `providerSupports`, not with a provider-name comparison. A new provider
 adds a table row, a descriptor, a `case` in `createProviderAdapter` and a contract harness. The type
@@ -192,21 +192,21 @@ terminal. It may also store a billing failure, container metadata and a settleme
 The settlement record holds the failure and gate facts, the final assistant message ID and
 the last seen branch available when the message settles.
 
-| Event                                     | Effect                                                                                                                                                                                                                                                                                 |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Send                                      | Before a fresh admission with existing preparing work, confirm the owner and settle a known failed old attempt's existing work. Append `queued`. Route `ready`: deliver. Otherwise: `prepare`, and act on the view it returns.                                                         |
-| Route ready                               | Deliver all `queued` in order.                                                                                                                                                                                                                                                         |
-| Deliver returns `sent`                    | Those messages become `accepted`.                                                                                                                                                                                                                                                      |
-| Deliver returns `not_ready`               | Keep `queued`; call `prepare` and act on the view it returns.                                                                                                                                                                                                                          |
-| Route progress                            | Show the preparation step. No message change.                                                                                                                                                                                                                                          |
-| Route reconnecting                        | Store the view. No message change and no client-visible change.                                                                                                                                                                                                                        |
-| Route failed (reason)                     | All `queued` and `accepted` → `failed` with the reason.                                                                                                                                                                                                                                |
-| Route lost (reason)                       | All `accepted` → `failed` with the reason. `queued` stay; if any, call `prepare`.                                                                                                                                                                                                      |
-| Owner view names a replacement attempt    | Before storing the new view, all old `accepted` → `failed` (`agent_restarted`). Never replay them; keep `queued` for the new owner.                                                                                                                                                    |
-| Outcome (status, reason, `lastMessageId`) | Every `accepted` message up to and including `lastMessageId` takes the status. If `lastMessageId` is unknown, every `accepted` message does.                                                                                                                                           |
-| Stop                                      | If any route in the workspace is `preparing`, confirm a workspace Stop with the Sandbox DO before cancelling local work: every chat in the workspace is cancelled and the sandbox stops. Otherwise cancel this chat's `queued` and `accepted` messages and send `abort` (best effort). |
-| Cancel one queued message                 | That message → `cancelled`.                                                                                                                                                                                                                                                            |
-| Backstop alarm                            | `queued` older than its queued backstop → `failed` (`preparation_timeout`). `accepted` older than its accepted backstop → `failed` (`no_outcome`).                                                                                                                                     |
+| Event | Effect |
+|---|---|
+| Send | Before a fresh admission with existing preparing work, confirm the owner and settle a known failed old attempt's existing work. Append `queued`. Route `ready`: deliver. Otherwise: `prepare`, and act on the view it returns. |
+| Route ready | Deliver all `queued` in order. |
+| Deliver returns `sent` | Those messages become `accepted`. |
+| Deliver returns `not_ready` | Keep `queued`; call `prepare` and act on the view it returns. |
+| Route progress | Show the preparation step. No message change. |
+| Route reconnecting | Store the view. No message change and no client-visible change. |
+| Route failed (reason) | All `queued` and `accepted` → `failed` with the reason. |
+| Route lost (reason) | All `accepted` → `failed` with the reason. `queued` stay; if any, call `prepare`. |
+| Owner view names a replacement attempt | Before storing the new view, all old `accepted` → `failed` (`agent_restarted`). Never replay them; keep `queued` for the new owner. |
+| Outcome (status, reason, `lastMessageId`) | Every `accepted` message up to and including `lastMessageId` takes the status. If `lastMessageId` is unknown, every `accepted` message does. |
+| Stop | If any route in the workspace is `preparing`, confirm a workspace Stop with the Sandbox DO before cancelling local work: every chat in the workspace is cancelled and the sandbox stops. Otherwise cancel this chat's `queued` and `accepted` messages and send `abort` (best effort). |
+| Cancel one queued message | That message → `cancelled`. |
+| Backstop alarm | `queued` older than its queued backstop → `failed` (`preparation_timeout`). `accepted` older than its accepted backstop → `failed` (`no_outcome`). |
 
 Environment preparation is workspace work, not chat work: one sandbox serves one
 workspace, and its preparation, runtime and physical allocation are shared by every
@@ -384,10 +384,10 @@ lookup, then the Sandbox DO checks the credential hash and the current allocatio
 `startup-failed` only in `creating` or `starting`. The first accepted report leaves those states,
 so a later report changes nothing.
 
-| Code (exit)                                                                                                 | Kind      |
-| ----------------------------------------------------------------------------------------------------------- | --------- |
+| Code (exit) | Kind |
+|---|---|
 | `artifact_unavailable` (70), `base_incompatible` (72), `install_interrupted` (74), `deadline_exceeded` (75) | Retryable |
-| `artifact_unauthorized` (71), `artifact_invalid` (73), `cli_probe_failed` (76), `supervisor_missing` (77)   | Permanent |
+| `artifact_unauthorized` (71), `artifact_invalid` (73), `cli_probe_failed` (76), `supervisor_missing` (77) | Permanent |
 
 - A permanent code fails the preparing routes at once with `runtime_<code>`. A retryable code keeps
   them `preparing` for a new allocation within the route deadline, like a transient create error.
@@ -410,20 +410,20 @@ so a later report changes nothing.
 
 ### Allocation state
 
-| State                    | Leaves to               | On                                                                                                                               | Timer                                                |
-| ------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `stopped`                | `creating`              | `prepare` for a session or pending retry work after reconstruction                                                               | Existing route retry interval when work remains      |
-| `creating`               | `starting`              | Provider created the sandbox and launched the startup command                                                                    | Provider call 2 min                                  |
-| `creating` or `starting` | `stopping`              | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing`       | Existing ladder                                      |
-| `creating`               | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop                            | —                                                    |
-| `creating`               | `stopping` or `stopped` | Classified permanent create/launch error: fail preparing routes immediately; an owned physical ref uses the existing stop ladder | Existing ladder when a ref exists                    |
-| `starting`               | `connected`             | Wrapper `hello` accepted                                                                                                         | 5 min without `hello` → `stopping`                   |
-| `connected`              | `disconnected`          | Socket closed, or no heartbeat for 45 s                                                                                          | —                                                    |
-| `connected`              | `stopping`              | Inactive heartbeat after 1 min for unattended routes, no activity for 10 min otherwise, or explicit stop or delete               | Unattended idle 1 min; existing idle backstop 10 min |
-| `disconnected`           | `connected`             | Wrapper `hello`, same or new `wrapperId`                                                                                         | —                                                    |
-| `disconnected`           | `stopping`              | No activity for 10 min, or 90 s after the last frame received, or explicit stop or delete                                        | Idle 10 min, or reconnect 90 s, whichever is earlier |
-| `stopping`               | `stopped`               | Provider confirms stop, or the existing stop ladder ends                                                                         | Existing ladder                                      |
-| any                      | `stopped`               | Provider reports the sandbox gone                                                                                                | —                                                    |
+| State | Leaves to | On | Timer |
+|---|---|---|---|
+| `stopped` | `creating` | `prepare` for a session or pending retry work after reconstruction | Existing route retry interval when work remains |
+| `creating` | `starting` | Provider created the sandbox and launched the startup command | Provider call 2 min |
+| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` | Existing ladder |
+| `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop | — |
+| `creating` | `stopping` or `stopped` | Classified permanent create/launch error: fail preparing routes immediately; an owned physical ref uses the existing stop ladder | Existing ladder when a ref exists |
+| `starting` | `connected` | Wrapper `hello` accepted | 5 min without `hello` → `stopping` |
+| `connected` | `disconnected` | Socket closed, or no heartbeat for 45 s | — |
+| `connected` | `stopping` | Inactive heartbeat after 1 min for unattended routes, no activity for 10 min otherwise, or explicit stop or delete | Unattended idle 1 min; existing idle backstop 10 min |
+| `disconnected` | `connected` | Wrapper `hello`, same or new `wrapperId` | — |
+| `disconnected` | `stopping` | No activity for 10 min, or 90 s after the last frame received, or explicit stop or delete | Idle 10 min, or reconnect 90 s, whichever is earlier |
+| `stopping` | `stopped` | Provider confirms stop, or the existing stop ladder ends | Existing ladder |
+| any | `stopped` | Provider reports the sandbox gone | — |
 
 - A `hello` from a stale `allocationId`, an older protocol version or a bad credential gets
   `shutdown`. The wrapper exits with code 0 and the supervisor does not restart it.
@@ -495,21 +495,21 @@ ready and the wrapper is connected, `reconnecting` when the route is ready but t
 otherwise `preparing` or `failed`. The Session DO acts on this return value exactly as on a
 notification, so a lost notification never leaves it waiting.
 
-| Event                                                                         | Effect                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prepare`, no route                                                           | Add route `preparing`; send `session.prepare` once connected.                                                                                                                                                                                                                                                                                                                                    |
-| `prepare`, route `failed`                                                     | New attempt with a new deadline.                                                                                                                                                                                                                                                                                                                                                                 |
-| `prepare`, route `preparing` or `ready`                                       | No change; return the current view.                                                                                                                                                                                                                                                                                                                                                              |
-| Wrapper progress                                                              | Forward to the session.                                                                                                                                                                                                                                                                                                                                                                          |
-| Allocation enters `creating`, `starting` or `stopping`                        | Notify each preparing route of the sandbox step (`sandbox_create`, `sandbox_start`; a create retry or a pending stop adds a detail). `prepare` and `status` return the same step while the allocation is in one of those states (`creating`, `starting`, `stopping`, `stopped`).                                                                                                                 |
-| Wrapper `session.ready`                                                       | `ready`; notify.                                                                                                                                                                                                                                                                                                                                                                                 |
-| Wrapper `session.failed` (while preparing, or later when Kilo is unavailable) | `failed`; notify.                                                                                                                                                                                                                                                                                                                                                                                |
-| Deadline while `preparing`                                                    | `failed` (`preparation_timeout`); send `session.release` to cancel preparation; notify.                                                                                                                                                                                                                                                                                                          |
-| Socket lost                                                                   | Notify `reconnecting`. Route state unchanged.                                                                                                                                                                                                                                                                                                                                                    |
-| `hello`, same `wrapperId`                                                     | Notify `ready` again for ready routes; send `session.prepare` again for preparing routes.                                                                                                                                                                                                                                                                                                        |
-| `hello`, new `wrapperId`                                                      | Ready routes → `preparing`; notify `route lost` (`agent_restarted`); send `session.prepare` again.                                                                                                                                                                                                                                                                                               |
-| `release` (session deleted)                                                   | Remove the route; send `session.release`.                                                                                                                                                                                                                                                                                                                                                        |
-| `cancelWorkspace(sessionId, requestedAt)`                                     | Workspace Stop during preparation. A fresh call retires every route that exists now, persists each retired session's `workspace_stopped` payload before deleting the route, notifies the Session DO, and stops the allocation when no newer route remains. The Sandbox alarm replays unacknowledged payloads. The same `requestedAt` is idempotent and preserves routes that started afterwards. |
+| Event | Effect |
+|---|---|
+| `prepare`, no route | Add route `preparing`; send `session.prepare` once connected. |
+| `prepare`, route `failed` | New attempt with a new deadline. |
+| `prepare`, route `preparing` or `ready` | No change; return the current view. |
+| Wrapper progress | Forward to the session. |
+| Allocation enters `creating`, `starting` or `stopping` | Notify each preparing route of the sandbox step (`sandbox_create`, `sandbox_start`; a create retry or a pending stop adds a detail). `prepare` and `status` return the same step while the allocation is in one of those states (`creating`, `starting`, `stopping`, `stopped`). |
+| Wrapper `session.ready` | `ready`; notify. |
+| Wrapper `session.failed` (while preparing, or later when Kilo is unavailable) | `failed`; notify. |
+| Deadline while `preparing` | `failed` (`preparation_timeout`); send `session.release` to cancel preparation; notify. |
+| Socket lost | Notify `reconnecting`. Route state unchanged. |
+| `hello`, same `wrapperId` | Notify `ready` again for ready routes; send `session.prepare` again for preparing routes. |
+| `hello`, new `wrapperId` | Ready routes → `preparing`; notify `route lost` (`agent_restarted`); send `session.prepare` again. |
+| `release` (session deleted) | Remove the route; send `session.release`. |
+| `cancelWorkspace(sessionId, requestedAt)` | Workspace Stop during preparation. A fresh call retires every route that exists now, persists each retired session's `workspace_stopped` payload before deleting the route, notifies the Session DO, and stops the allocation when no newer route remains. The Sandbox alarm replays unacknowledged payloads. The same `requestedAt` is idempotent and preserves routes that started afterwards. |
 
 On wrapper connection, the Sandbox DO resends `session.release` for failed routes. This cancels
 preparation that continued while the wrapper was disconnected.
@@ -1052,10 +1052,10 @@ workspace identity, so sibling sessions share one index and one `/artifacts` fol
 lives in the Sandbox DO SQLite database. `workspace_artifacts_revision` in `storage.kv` holds the
 monotonic revision.
 
-| Table                        | Columns                                                                                        | Notes                                              |
-| ---------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `workspace_artifacts`        | `relative_path` (PK), `object_key`, `content_hash`, `size_bytes`, `content_type`, `updated_at` | Normalized `/`-separated path; hash is hex SHA-256 |
-| `workspace_artifact_orphans` | `object_key` (PK), `queued_at`                                                                 | Objects to delete from R2                          |
+| Table | Columns | Notes |
+|---|---|---|
+| `workspace_artifacts` | `relative_path` (PK), `object_key`, `content_hash`, `size_bytes`, `content_type`, `updated_at` | Normalized `/`-separated path; hash is hex SHA-256 |
+| `workspace_artifact_orphans` | `object_key` (PK), `queued_at` | Objects to delete from R2 |
 
 `object_key` is `<sandboxId>/<uuid>` in the private `WORKSPACE_ARTIFACTS_BUCKET`. Each upload
 uses a new key. An object carries `contentType` and `customMetadata: { sandboxId, sha256 }`.
@@ -1122,9 +1122,9 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   `session.prepare` carries the names as frame-only `secretEnvKeys`, never written to the route row; a
   frame with no secrets omits the field and stays valid for a version-3 wrapper. A secret-bearing
   prepare is never sent to a wrapper that did not advertise the capability: the attempt fails
-  `workspace_setup_failed`. Worktree chats inherit their source chat's profile, environment, and
-  secrets and share its directory runtime and HOME. Separate worktree directories retain separate
-  runtimes; read-only Bitbucket reviews carry no profile secrets, like the withheld MCP snapshot.
+   `workspace_setup_failed`. Worktree chats inherit their source chat's profile, environment, and
+   secrets and share its directory runtime and HOME. Separate worktree directories retain separate
+   runtimes; read-only Bitbucket reviews carry no profile secrets, like the withheld MCP snapshot.
 - A wrapper that accepts profile instructions advertises `x-kilo-runtime-instructions: 1` on the
   WebSocket upgrade. The Sandbox DO retains this capability in the socket attachment across
   hibernation and omits `runtimeInstructions` from both `session.prepare` and `session.attach` for
@@ -1179,14 +1179,14 @@ each root, in order. The clone and restore bounds are totals for the whole prepa
 root, so a slow second repository still fails with its own subtype before the Sandbox DO's route
 attempt deadline:
 
-| Step                                                                                                         | Bound                                                                                  | Retry                                                                            |
-| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Clone or fetch                                                                                               | 6 min total for all roots                                                              | Network errors: 3 attempts with backoff                                          |
-| Use a prepared repository (`restore`)                                                                        | 2 min total for all roots                                                              | Network errors: 3 attempts; failures preserve the workspace and fail preparation |
-| Checkout, branch restore                                                                                     | In the clone budget                                                                    | No                                                                               |
-| Setup commands                                                                                               | Current per-command limits; once, at the route directory, after every root is in place | No; a failure fails preparation                                                  |
-| Kilo runtime start                                                                                           | 2 min                                                                                  | 1 retry                                                                          |
-| Kilo session: use the one Kilo has on disk; if missing (new sandbox), restore from the snapshot; else create | 2 min                                                                                  | 1 retry                                                                          |
+| Step | Bound | Retry |
+|---|---|---|
+| Clone or fetch | 6 min total for all roots | Network errors: 3 attempts with backoff |
+| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors: 3 attempts; failures preserve the workspace and fail preparation |
+| Checkout, branch restore | In the clone budget | No |
+| Setup commands | Current per-command limits; once, at the route directory, after every root is in place | No; a failure fails preparation |
+| Kilo runtime start | 2 min | 1 retry |
+| Kilo session: use the one Kilo has on disk; if missing (new sandbox), restore from the snapshot; else create | 2 min | 1 retry |
 
 Each step sends progress. With several roots, the `detail` of a clone, checkout or restore line
 starts with the repository (`acme/web: ...`). A failure is logged with the repository name, while
@@ -1230,12 +1230,12 @@ beside the root when there is no repository). The route directory of several roo
 reader also accepts the older `capturedAt` and `generation` fields. At `session.prepare` the wrapper
 decides from the filesystem alone, for each root:
 
-| Found                         | Meaning                                | Work                                    |
-| ----------------------------- | -------------------------------------- | --------------------------------------- |
-| No `.git`                     | Image start                            | Clone, checkout, setup, stamp           |
-| `.git`, no stamp              | A preparation that did not finish      | Reuse the clone: checkout, setup, stamp |
-| Stamp from this allocation    | A sibling session or a wrapper restart | Nothing                                 |
-| Stamp from another allocation | A restored environment snapshot        | **Adopt**                               |
+| Found | Meaning | Work |
+|---|---|---|
+| No `.git` | Image start | Clone, checkout, setup, stamp |
+| `.git`, no stamp | A preparation that did not finish | Reuse the clone: checkout, setup, stamp |
+| Stamp from this allocation | A sibling session or a wrapper restart | Nothing |
+| Stamp from another allocation | A restored environment snapshot | **Adopt** |
 
 The workspace is `same` (`session.ready` reports `workspace: 'same'`, with no setup) only when every
 root has a stamp from this allocation. Otherwise a `same` root is left as it is, the others are
@@ -1474,6 +1474,7 @@ late events and callbacks are fenced by process/feed identity and cancelled on r
 Credential replacement uses the same native activity plus the existing Cloud-work and PTY
 protections.
 
+
 - SSE silence for 30 s: send one health request (`GET /global/health`, 5 s timeout). No answer:
   Kilo is hung; restart it at once. An answer: reconnect the event stream; after 6 reconnects in 2
   minutes, restart Kilo. A reconnected stream gets 12 s to deliver a real event, because Kilo's
@@ -1575,44 +1576,44 @@ native-only and are not an upload substitute either.
 Each timer has one owner. All values live in one constants module per side. Local E2E may shorten
 them through one development-only override.
 
-| Owner                | Timer                                                          | Value                                                                                                                               | On expiry                                                                                                                                                                                |
-| -------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Session DO           | Queued backstop                                                | From send: reconnect window + one preparation attempt + 3 min                                                                       | `failed` (`preparation_timeout`)                                                                                                                                                         |
-| Session DO           | Accepted backstop                                              | 12 h 5 min from accept                                                                                                              | `failed` (`no_outcome`)                                                                                                                                                                  |
-| Session DO           | Cloud wakeup                                                   | 10 s minimum, 7 days maximum, due before delegation expiry                                                                          | Admit a platform prompt with a reserved message ID; retry admission every 5 s for up to 2 min                                                                                            |
-| Sandbox DO           | Cloud wakeup idle hold                                         | Delays under 10 min: due time plus 30 s                                                                                             | Resume normal idle policy                                                                                                                                                                |
-| Session DO           | Sandbox transport pass / best-effort abort                     | 2 s including RPC retries, not scaled                                                                                               | Retain queued intent / return from abort                                                                                                                                                 |
-| Session DO           | Queued transport recovery                                      | 15 s, 30 s, then 60 s apart inside one 90 s window of unanswered passes; development-only scaling                                   | Passive status then bounded prepare/deliver; an unanswered pass arms the next one, and the first unanswered pass at least 90 s into the window fails queued work (`sandbox_unreachable`) |
-| Session DO           | Queued status check                                            | 60 s while work is queued and no recovery pass is due; development-only scaling                                                     | Passive status; act on a changed view, arm the next check for the same preparing/reconnecting attempt, open a recovery window if unanswered                                              |
-| Sandbox DO           | Provider create call                                           | 2 min                                                                                                                               | Retry after the pause below while a route deadline remains                                                                                                                               |
-| Sandbox DO           | Native billing admission                                       | 1 min across meter retries, durable per route attempt                                                                               | Route `failed` (`billing_unavailable`)                                                                                                                                                   |
-| Sandbox DO           | Provider create retry pause                                    | 10 s after a transient failed create                                                                                                | Create again within the unchanged route attempt; classified permanent errors fail promptly                                                                                               |
-| Sandbox DO           | Wrapper first connect                                          | 5 min from launch; includes the `downloaded` install                                                                                | Stop the sandbox                                                                                                                                                                         |
-| Sandbox DO           | Unbound wrapper hello                                          | 30 s from socket admission, not scaled                                                                                              | Close candidate only; attachment deadline survives hibernation and participates in the existing alarm even while stopped                                                                 |
-| Sandbox DO           | Heartbeat                                                      | 45 s                                                                                                                                | Treat the socket as lost                                                                                                                                                                 |
-| Sandbox DO           | Reconnect                                                      | 90 s from the last frame received                                                                                                   | Stop the sandbox                                                                                                                                                                         |
-| Sandbox DO           | Route preparation                                              | Sum of one preparation attempt's step bounds (see Preparation)                                                                      | Route `failed` (`preparation_timeout`)                                                                                                                                                   |
-| Sandbox DO           | Session notification                                           | 2 s from enqueue including queue wait and RPC retries, not scaled                                                                   | Drop expired queued work before RPC; bounded best-effort loss, existing Session backstop                                                                                                 |
-| Sandbox DO           | Idle                                                           | 10 min without activity                                                                                                             | Stop the sandbox                                                                                                                                                                         |
-| Sandbox DO           | Provider lease                                                 | Existing lease length, renewed while active                                                                                         | Provider may stop an inactive sandbox                                                                                                                                                    |
-| Sandbox DO           | Credential grant                                               | 4 h; re-issued below 1 h by `deliver` or the Sandbox alarm, which retries a failed renewal every 5 min, once per grant scope        | Route `failed` (`workspace_setup_failed`) when the grant expired and re-issue failed                                                                                                     |
-| Sandbox DO           | Artifact grant                                                 | `createDeadlineAt` plus first connect                                                                                               | Downloads are rejected                                                                                                                                                                   |
-| Bootstrap            | Install                                                        | Until the first-connect deadline, rendered by the Worker                                                                            | Report `deadline_exceeded` and exit                                                                                                                                                      |
-| Sandbox DO           | Provider stop                                                  | Existing ladder                                                                                                                     | Log unconfirmed stop; routing state `stopped`                                                                                                                                            |
-| Sandbox DO           | Environment snapshot lookup                                    | 15 s, capped by the launch deadline                                                                                                 | Start from the image                                                                                                                                                                     |
-| Sandbox DO           | Snapshot launch attempt (workspace or environment)             | 5 min per attempt, 2 attempts with a confirmed stop (repeated 30-s stops, up to 4 min) between; the retry moves the create deadline | Route `failed` (`workspace_snapshot_start_failed` or `environment_snapshot_required`)                                                                                                    |
-| Wrapper              | Preparation steps                                              | Section 7                                                                                                                           | Route `failed` with the step reason                                                                                                                                                      |
-| Wrapper              | Adopt an environment snapshot                                  | 2 min                                                                                                                               | Preserve the workspace and fail preparation                                                                                                                                              |
-| Environment build DO | One build                                                      | 30 min including capture                                                                                                            | Build `failed` (`deadline`); stop the builder                                                                                                                                            |
-| Wrapper              | SSE silence                                                    | 30 s                                                                                                                                | Health request                                                                                                                                                                           |
-| Wrapper              | Kilo health request                                            | 5 s                                                                                                                                 | Restart Kilo                                                                                                                                                                             |
-| Wrapper              | SSE reconnects                                                 | 6 in 2 min                                                                                                                          | Restart Kilo                                                                                                                                                                             |
-| Wrapper              | Kilo restart budget                                            | 3 in 10 min                                                                                                                         | Routes `failed` (`agent_unavailable`)                                                                                                                                                    |
-| Wrapper              | Native execution without real progress, including silent tools | 20 min excluding user waits                                                                                                         | Bounded tree abort; `no_progress` outcome or routed error, or the retried assistant failure when Kilo is retrying the model request                                                      |
-| Wrapper              | Native execution hard cap                                      | 12 h including user waits                                                                                                           | Bounded tree abort; `execution_limit` outcome or routed error                                                                                                                            |
-| Wrapper              | Reconnect backoff                                              | 1 s to 30 s, forever                                                                                                                | —                                                                                                                                                                                        |
-| Wrapper              | Connect attempt (upgrade, `hello`, `welcome`, outbox flush)    | 30 s from socket creation                                                                                                           | Detach the socket and use the reconnect backoff; Kilo keeps running                                                                                                                      |
-| Supervisor           | Wrapper restarts                                               | 5 in 10 min                                                                                                                         | Stop restarting                                                                                                                                                                          |
+| Owner | Timer | Value | On expiry |
+|---|---|---|---|
+| Session DO | Queued backstop | From send: reconnect window + one preparation attempt + 3 min | `failed` (`preparation_timeout`) |
+| Session DO | Accepted backstop | 12 h 5 min from accept | `failed` (`no_outcome`) |
+| Session DO | Cloud wakeup | 10 s minimum, 7 days maximum, due before delegation expiry | Admit a platform prompt with a reserved message ID; retry admission every 5 s for up to 2 min |
+| Sandbox DO | Cloud wakeup idle hold | Delays under 10 min: due time plus 30 s | Resume normal idle policy |
+| Session DO | Sandbox transport pass / best-effort abort | 2 s including RPC retries, not scaled | Retain queued intent / return from abort |
+| Session DO | Queued transport recovery | 15 s, 30 s, then 60 s apart inside one 90 s window of unanswered passes; development-only scaling | Passive status then bounded prepare/deliver; an unanswered pass arms the next one, and the first unanswered pass at least 90 s into the window fails queued work (`sandbox_unreachable`) |
+| Session DO | Queued status check | 60 s while work is queued and no recovery pass is due; development-only scaling | Passive status; act on a changed view, arm the next check for the same preparing/reconnecting attempt, open a recovery window if unanswered |
+| Sandbox DO | Provider create call | 2 min | Retry after the pause below while a route deadline remains |
+| Sandbox DO | Native billing admission | 1 min across meter retries, durable per route attempt | Route `failed` (`billing_unavailable`) |
+| Sandbox DO | Provider create retry pause | 10 s after a transient failed create | Create again within the unchanged route attempt; classified permanent errors fail promptly |
+| Sandbox DO | Wrapper first connect | 5 min from launch; includes the `downloaded` install | Stop the sandbox |
+| Sandbox DO | Unbound wrapper hello | 30 s from socket admission, not scaled | Close candidate only; attachment deadline survives hibernation and participates in the existing alarm even while stopped |
+| Sandbox DO | Heartbeat | 45 s | Treat the socket as lost |
+| Sandbox DO | Reconnect | 90 s from the last frame received | Stop the sandbox |
+| Sandbox DO | Route preparation | Sum of one preparation attempt's step bounds (see Preparation) | Route `failed` (`preparation_timeout`) |
+| Sandbox DO | Session notification | 2 s from enqueue including queue wait and RPC retries, not scaled | Drop expired queued work before RPC; bounded best-effort loss, existing Session backstop |
+| Sandbox DO | Idle | 10 min without activity | Stop the sandbox |
+| Sandbox DO | Provider lease | Existing lease length, renewed while active | Provider may stop an inactive sandbox |
+| Sandbox DO | Credential grant | 4 h; re-issued below 1 h by `deliver` or the Sandbox alarm, which retries a failed renewal every 5 min, once per grant scope | Route `failed` (`workspace_setup_failed`) when the grant expired and re-issue failed |
+| Sandbox DO | Artifact grant | `createDeadlineAt` plus first connect | Downloads are rejected |
+| Bootstrap | Install | Until the first-connect deadline, rendered by the Worker | Report `deadline_exceeded` and exit |
+| Sandbox DO | Provider stop | Existing ladder | Log unconfirmed stop; routing state `stopped` |
+| Sandbox DO | Environment snapshot lookup | 15 s, capped by the launch deadline | Start from the image |
+| Sandbox DO | Snapshot launch attempt (workspace or environment) | 5 min per attempt, 2 attempts with a confirmed stop (repeated 30-s stops, up to 4 min) between; the retry moves the create deadline | Route `failed` (`workspace_snapshot_start_failed` or `environment_snapshot_required`) |
+| Wrapper | Preparation steps | Section 7 | Route `failed` with the step reason |
+| Wrapper | Adopt an environment snapshot | 2 min | Preserve the workspace and fail preparation |
+| Environment build DO | One build | 30 min including capture | Build `failed` (`deadline`); stop the builder |
+| Wrapper | SSE silence | 30 s | Health request |
+| Wrapper | Kilo health request | 5 s | Restart Kilo |
+| Wrapper | SSE reconnects | 6 in 2 min | Restart Kilo |
+| Wrapper | Kilo restart budget | 3 in 10 min | Routes `failed` (`agent_unavailable`) |
+| Wrapper | Native execution without real progress, including silent tools | 20 min excluding user waits | Bounded tree abort; `no_progress` outcome or routed error, or the retried assistant failure when Kilo is retrying the model request |
+| Wrapper | Native execution hard cap | 12 h including user waits | Bounded tree abort; `execution_limit` outcome or routed error |
+| Wrapper | Reconnect backoff | 1 s to 30 s, forever | — |
+| Wrapper | Connect attempt (upgrade, `hello`, `welcome`, outbox flush) | 30 s from socket creation | Detach the socket and use the reconnect backoff; Kilo keeps running |
+| Supervisor | Wrapper restarts | 5 in 10 min | Stop restarting |
 
 The Kilo v2 wrapper replaces the native timers only for eligible workspace chats. The Session DO owns one durable pending wakeup per chat and serializes fire, cancel and deletion. A wakeup enters normal message admission with a fixed ID and uses native queue delivery. A later user prompt sees the pending wakeup in the Kilo instruction entry; it does not cancel it. Active `/goal` turns cannot schedule one in v1.
 
@@ -1620,43 +1621,43 @@ The Kilo v2 wrapper replaces the native timers only for eligible workspace chats
 
 ## 9. Failures
 
-| Failure                                                        | Detected by                                                                                | Recovery                                                                                               | Message effect                                                                                                                                                 |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wakeup authorization expired                                   | Session DO                                                                                 | Send a message to continue                                                                             | Wakeup failed; no message admitted                                                                                                                             |
-| Wakeup admission retries exhausted                             | Session DO                                                                                 | Send a message to continue                                                                             | Wakeup failed; no message admitted                                                                                                                             |
-| Wakeup early capture failed or was fenced                      | Sandbox DO                                                                                 | Keep normal idle policy                                                                                | Wakeup stays pending                                                                                                                                           |
-| Transient provider create error                                | Sandbox DO                                                                                 | One retry after a 10 s pause, within the unchanged route deadline                                      | A second create error fails queued promptly (`sandbox_create_failed`)                                                                                          |
-| Native billing meter or database unavailable                   | Sandbox DO                                                                                 | Retry within one minute; new message after service recovery                                            | Queued fail (`billing_unavailable`)                                                                                                                            |
-| Actual compute credit denial                                   | Provider adapter / existing Vercel billing admission                                       | New message after adding credits                                                                       | Queued fail promptly (`billing_blocked`)                                                                                                                       |
-| Native compute budget exhausted                                | Native container through Sandbox DO                                                        | Add credits, then send a new message in the same session                                               | Accepted fail promptly (`billing_blocked`) with payer and available balance                                                                                    |
-| Native meter verdict unreadable                                | Heartbeat contract validation through Sandbox DO                                           | Try a new message after billing service recovery                                                       | Accepted fail (`billing_unavailable`); retain the safety stop                                                                                                  |
-| Proven invalid/unsupported provider configuration              | Provider adapter                                                                           | New message after correcting configuration                                                             | Queued fail promptly (`invalid_configuration`)                                                                                                                 |
-| Wrapper never connects                                         | Sandbox DO, 5 min                                                                          | Stop; new allocation within the route deadline                                                         | Queued fail at the deadline                                                                                                                                    |
-| Startup configuration, release descriptor or payload missing   | `startup-selection.ts`, `downloaded-startup.ts`                                            | New message after the configuration is corrected                                                       | Queued fail promptly (`invalid_configuration`)                                                                                                                 |
-| Runtime install fails permanently                              | Bootstrap report                                                                           | None until the next message                                                                            | Queued fail promptly (`runtime_<code>`)                                                                                                                        |
-| Runtime install fails transiently, or the base is incompatible | Bootstrap report                                                                           | Stop; new allocation within the route deadline, from the image after a restore                         | Queued fail at the deadline                                                                                                                                    |
-| Startup report lost                                            | Sandbox DO, 5 min                                                                          | Same as "Wrapper never connects"                                                                       | Queued fail at the deadline                                                                                                                                    |
-| Clone network error                                            | Wrapper                                                                                    | 3 attempts                                                                                             | Queued fail (`workspace_setup_failed`)                                                                                                                         |
-| Environment snapshot cannot be used (lookup, start)            | Sandbox DO, container DO                                                                   | Start from the image                                                                                   | None; a cold start                                                                                                                                             |
-| Environment snapshot git preparation fails                     | Wrapper                                                                                    | Bounded network retries; preserve workspace, no clone                                                  | Queued fail (`workspace_setup_failed`) with classified subtype for git command failures; budget timeouts have no subtype                                       |
-| Setup command fails                                            | Wrapper                                                                                    | None                                                                                                   | Queued fail with the command output visible                                                                                                                    |
-| Socket drops, wrapper returns                                  | Sandbox DO                                                                                 | Wrapper reconnects                                                                                     | None                                                                                                                                                           |
-| Socket down 90 s                                               | Sandbox DO                                                                                 | Stop the sandbox                                                                                       | Accepted fail (`connection_lost`); queued re-prepare                                                                                                           |
-| Wrapper crash                                                  | Supervisor                                                                                 | Restart wrapper; routes re-prepared                                                                    | Accepted fail (`agent_restarted`)                                                                                                                              |
-| Kilo hang (no events, no HTTP answer)                          | Wrapper, about 35 s; up to two extra minutes while the workload reclaims at its memory cap | Restart Kilo, at most 3 in 10 min                                                                      | Busy turn without real progress: submitted again once; otherwise accepted fail (`agent_unresponsive`, or `sandbox_out_of_memory` when the memory hold expired) |
-| Kilo crash                                                     | Wrapper                                                                                    | Restart Kilo, at most 3 in 10 min                                                                      | Same as Kilo hang, but the reason is `agent_restarted`                                                                                                         |
-| Dead event stream (Kilo still answers health)                  | Wrapper, after 6 reconnects in 2 min                                                       | Restart Kilo, at most 3 in 10 min                                                                      | Same as Kilo hang (`agent_unresponsive`, or `sandbox_out_of_memory` when the memory hold expired)                                                              |
-| Kilo restart budget used up                                    | Wrapper                                                                                    | None until the next message                                                                            | Queued and accepted fail (`agent_unavailable`)                                                                                                                 |
-| Kilo final error                                               | Wrapper                                                                                    | None (Kilo already retried)                                                                            | Accepted fail with Kilo's reason                                                                                                                               |
-| No real progress for 20 min, including silent tools            | Native session supervisor                                                                  | Bounded tree abort; runtime recovery if unconfirmed                                                    | Accepted fail (`no_progress`, or the retried assistant failure during a Kilo model retry), or routed error without a current turn                              |
-| Native execution over 12 h                                     | Native session supervisor                                                                  | Bounded tree abort                                                                                     | Accepted fail (`execution_limit`), or routed error without a current turn                                                                                      |
-| Idle 10 min, question pending                                  | Sandbox DO                                                                                 | Stop the sandbox                                                                                       | Accepted fail (`sandbox_stopped`); a later answer is a new message                                                                                             |
-| Sandbox gone                                                   | Provider via Sandbox DO                                                                    | New allocation on next `prepare`                                                                       | Accepted fail (`sandbox_lost`); queued re-prepare                                                                                                              |
-| Notification lost                                              | Session DO queued status check; backstops                                                  | Status read every 60 s while work is queued                                                            | Queued: act on the Sandbox view at the next check; accepted: fail at the accepted backstop                                                                     |
-| Sandbox DO does not answer (RPC error, reset or timeout)       | Session DO transport recovery                                                              | Passes 15 s, 30 s and 60 s apart                                                                       | Queued fail (`sandbox_unreachable`) about 111 s after the first failure; accepted work keeps its backstop                                                      |
-| User Stop while preparing                                      | Session DO + Sandbox DO                                                                    | Cancel every chat in the workspace and stop the allocation; a ready route aborts the Kilo session only | Queued and accepted `cancelled`; preparation closes as `preparation_cancelled`                                                                                 |
-| Auto-commit or condense fails                                  | Wrapper                                                                                    | None                                                                                                   | Warning event; turn `completed`                                                                                                                                |
-| Provider stop not confirmed                                    | Sandbox DO                                                                                 | Logged; next `prepare` may create again                                                                | None; worktree deletion reports incomplete                                                                                                                     |
+| Failure | Detected by | Recovery | Message effect |
+|---|---|---|---|
+| Wakeup authorization expired | Session DO | Send a message to continue | Wakeup failed; no message admitted |
+| Wakeup admission retries exhausted | Session DO | Send a message to continue | Wakeup failed; no message admitted |
+| Wakeup early capture failed or was fenced | Sandbox DO | Keep normal idle policy | Wakeup stays pending |
+| Transient provider create error | Sandbox DO | One retry after a 10 s pause, within the unchanged route deadline | A second create error fails queued promptly (`sandbox_create_failed`) |
+| Native billing meter or database unavailable | Sandbox DO | Retry within one minute; new message after service recovery | Queued fail (`billing_unavailable`) |
+| Actual compute credit denial | Provider adapter / existing Vercel billing admission | New message after adding credits | Queued fail promptly (`billing_blocked`) |
+| Native compute budget exhausted | Native container through Sandbox DO | Add credits, then send a new message in the same session | Accepted fail promptly (`billing_blocked`) with payer and available balance |
+| Native meter verdict unreadable | Heartbeat contract validation through Sandbox DO | Try a new message after billing service recovery | Accepted fail (`billing_unavailable`); retain the safety stop |
+| Proven invalid/unsupported provider configuration | Provider adapter | New message after correcting configuration | Queued fail promptly (`invalid_configuration`) |
+| Wrapper never connects | Sandbox DO, 5 min | Stop; new allocation within the route deadline | Queued fail at the deadline |
+| Startup configuration, release descriptor or payload missing | `startup-selection.ts`, `downloaded-startup.ts` | New message after the configuration is corrected | Queued fail promptly (`invalid_configuration`) |
+| Runtime install fails permanently | Bootstrap report | None until the next message | Queued fail promptly (`runtime_<code>`) |
+| Runtime install fails transiently, or the base is incompatible | Bootstrap report | Stop; new allocation within the route deadline, from the image after a restore | Queued fail at the deadline |
+| Startup report lost | Sandbox DO, 5 min | Same as "Wrapper never connects" | Queued fail at the deadline |
+| Clone network error | Wrapper | 3 attempts | Queued fail (`workspace_setup_failed`) |
+| Environment snapshot cannot be used (lookup, start) | Sandbox DO, container DO | Start from the image | None; a cold start |
+| Environment snapshot git preparation fails | Wrapper | Bounded network retries; preserve workspace, no clone | Queued fail (`workspace_setup_failed`) with classified subtype for git command failures; budget timeouts have no subtype |
+| Setup command fails | Wrapper | None | Queued fail with the command output visible |
+| Socket drops, wrapper returns | Sandbox DO | Wrapper reconnects | None |
+| Socket down 90 s | Sandbox DO | Stop the sandbox | Accepted fail (`connection_lost`); queued re-prepare |
+| Wrapper crash | Supervisor | Restart wrapper; routes re-prepared | Accepted fail (`agent_restarted`) |
+| Kilo hang (no events, no HTTP answer) | Wrapper, about 35 s; up to two extra minutes while the workload reclaims at its memory cap | Restart Kilo, at most 3 in 10 min | Busy turn without real progress: submitted again once; otherwise accepted fail (`agent_unresponsive`, or `sandbox_out_of_memory` when the memory hold expired) |
+| Kilo crash | Wrapper | Restart Kilo, at most 3 in 10 min | Same as Kilo hang, but the reason is `agent_restarted` |
+| Dead event stream (Kilo still answers health) | Wrapper, after 6 reconnects in 2 min | Restart Kilo, at most 3 in 10 min | Same as Kilo hang (`agent_unresponsive`, or `sandbox_out_of_memory` when the memory hold expired) |
+| Kilo restart budget used up | Wrapper | None until the next message | Queued and accepted fail (`agent_unavailable`) |
+| Kilo final error | Wrapper | None (Kilo already retried) | Accepted fail with Kilo's reason |
+| No real progress for 20 min, including silent tools | Native session supervisor | Bounded tree abort; runtime recovery if unconfirmed | Accepted fail (`no_progress`, or the retried assistant failure during a Kilo model retry), or routed error without a current turn |
+| Native execution over 12 h | Native session supervisor | Bounded tree abort | Accepted fail (`execution_limit`), or routed error without a current turn |
+| Idle 10 min, question pending | Sandbox DO | Stop the sandbox | Accepted fail (`sandbox_stopped`); a later answer is a new message |
+| Sandbox gone | Provider via Sandbox DO | New allocation on next `prepare` | Accepted fail (`sandbox_lost`); queued re-prepare |
+| Notification lost | Session DO queued status check; backstops | Status read every 60 s while work is queued | Queued: act on the Sandbox view at the next check; accepted: fail at the accepted backstop |
+| Sandbox DO does not answer (RPC error, reset or timeout) | Session DO transport recovery | Passes 15 s, 30 s and 60 s apart | Queued fail (`sandbox_unreachable`) about 111 s after the first failure; accepted work keeps its backstop |
+| User Stop while preparing | Session DO + Sandbox DO | Cancel every chat in the workspace and stop the allocation; a ready route aborts the Kilo session only | Queued and accepted `cancelled`; preparation closes as `preparation_cancelled` |
+| Auto-commit or condense fails | Wrapper | None | Warning event; turn `completed` |
+| Provider stop not confirmed | Sandbox DO | Logged; next `prepare` may create again | None; worktree deletion reports incomplete |
 
 ## 10. Interfaces
 
@@ -1782,10 +1783,10 @@ that grant expires.
 
 **HTTP contract.**
 
-| Route                                                                                                                | Success                                                                | Errors                                                                                                                                                                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PUT .../artifacts/objects?path=<p>` with `Content-Length` and `X-Content-SHA256` (content type comes from the path) | `200` `{ status: 'committed' \| 'unchanged', revision }`               | `400` path, hash or length, `401`/`403` authorization, `409` stale, `411` missing length, `413` file or quota, `415` content encoding, `422` hash mismatch, `429` too many uploads in flight, `503` storage or missing/expired reservation |
-| `DELETE .../artifacts/objects?path=<p>&hash=<h>`                                                                     | `200` `{ status: 'deleted' \| 'absent' \| 'hash_mismatch', revision }` | `400` path or hash, `401`/`403` authorization, `409` stale, `503` not connected                                                                                                                                                            |
+| Route | Success | Errors |
+|---|---|---|
+| `PUT .../artifacts/objects?path=<p>` with `Content-Length` and `X-Content-SHA256` (content type comes from the path) | `200` `{ status: 'committed' \| 'unchanged', revision }` | `400` path, hash or length, `401`/`403` authorization, `409` stale, `411` missing length, `413` file or quota, `415` content encoding, `422` hash mismatch, `429` too many uploads in flight, `503` storage or missing/expired reservation |
+| `DELETE .../artifacts/objects?path=<p>&hash=<h>` | `200` `{ status: 'deleted' \| 'absent' \| 'hash_mismatch', revision }` | `400` path or hash, `401`/`403` authorization, `409` stale, `503` not connected |
 
 `PUT` validates the path and length, reserves a key, streams to R2, then commits. A rejected
 commit leaves the object queued as an orphan. The Sandbox DO checks the current allocation and
@@ -1860,20 +1861,20 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 
 **Supported**
 
-| Case                        | Current authority and transport                                                                                                                                                                                                                                                                                                                                                        |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub `kgh2`               | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies.                                                                                     |
-| GitHub operations           | REST/PR, GraphQL, identity, upload/npm, Git read/write, LFS, archive requests, and runner operations pass destination validation. Redirects still need separate admission.                                                                                                                                                                                                             |
-| GitHub credential selection | Native installation and selected-user sources retain their current identity pins and renewal checks. User-source failure never falls back to installation authority. Installation tokens select repository names but do not narrow App permissions, including organization-level permissions. Selected-user tokens have no broker-side cross-repository path fence.                    |
-| Legacy GitHub `kgh1`        | Legacy unbound capabilities no longer redeem; the credential broker accepts only container-bound `kgh2` values.                                                                                                                                                                                                                                                                        |
-| GitLab `kgl2`               | Exact configured HTTPS origin and base path, including configured non-default ports. Project REST accepts the encoded project path; numeric selectors require the matching project-source capability. Matching REST subpaths have no method restriction.                                                                                                                               |
-| GitLab Git/LFS              | Enumerated refs, upload/receive-pack, batch, locks, verify, and unlock paths. Modern validation does not constrain their methods or queries. Legacy unbound capabilities no longer redeem.                                                                                                                                                                                             |
-| Bitbucket `kbb1`            | Exact Git/API origins and repository path boundaries. No method/body policy. Encoded slashes remain valid in query data, not paths. Credential-source and repository identity fences remain unchanged.                                                                                                                                                                                 |
-| Carriers                    | Canonical Basic uses `x-access-token`, `oauth2`, or `x-token-auth` for its provider. API `Bearer`/`token` supports existing casing and whitespace; GitLab permits only `Bearer` or `PRIVATE-TOKEN`. Matching duplicate GitLab carriers redeem once.                                                                                                                                    |
-| Header replacement          | Managed requests replace `Authorization` and use manual redirects. GitLab replaces both authorization surfaces. Mixed managed and caller-owned carriers fail closed before resolution or forwarding.                                                                                                                                                                                   |
-| Native adapters             | SDK containment classes register `MANAGED_SCM_OUTBOUND_HANDLER` through the inherited setter. Other SDK classes keep HTTPS interception disabled. Native Containers passes trusted identity through unchanged props, after installing HTTPS `*` and all-HTTP interception before contained startup.                                                                                    |
-| Optional egress restriction | Native Containers checks its trusted allowlist before credential handling. Unrestricted native requests without managed carriers retain their original headers and redirect policy. Containment does not require restricted general egress.                                                                                                                                            |
-| Retry and bounds            | Only eligible GitHub upload-pack reads retry 429 responses: three retries, 30 seconds per scheduled wait, and 60 seconds of total scheduled waits. An excessive next wait returns the current response. POST replay includes exactly 1 MiB; over-cap or unavailable bodies forward once. This is not a total request deadline. Diagnostics read at most 2 KiB within 100 milliseconds. |
+| Case | Current authority and transport |
+|---|---|
+| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. |
+| GitHub operations | REST/PR, GraphQL, identity, upload/npm, Git read/write, LFS, archive requests, and runner operations pass destination validation. Redirects still need separate admission. |
+| GitHub credential selection | Native installation and selected-user sources retain their current identity pins and renewal checks. User-source failure never falls back to installation authority. Installation tokens select repository names but do not narrow App permissions, including organization-level permissions. Selected-user tokens have no broker-side cross-repository path fence. |
+| Legacy GitHub `kgh1` | Legacy unbound capabilities no longer redeem; the credential broker accepts only container-bound `kgh2` values. |
+| GitLab `kgl2` | Exact configured HTTPS origin and base path, including configured non-default ports. Project REST accepts the encoded project path; numeric selectors require the matching project-source capability. Matching REST subpaths have no method restriction. |
+| GitLab Git/LFS | Enumerated refs, upload/receive-pack, batch, locks, verify, and unlock paths. Modern validation does not constrain their methods or queries. Legacy unbound capabilities no longer redeem. |
+| Bitbucket `kbb1` | Exact Git/API origins and repository path boundaries. No method/body policy. Encoded slashes remain valid in query data, not paths. Credential-source and repository identity fences remain unchanged. |
+| Carriers | Canonical Basic uses `x-access-token`, `oauth2`, or `x-token-auth` for its provider. API `Bearer`/`token` supports existing casing and whitespace; GitLab permits only `Bearer` or `PRIVATE-TOKEN`. Matching duplicate GitLab carriers redeem once. |
+| Header replacement | Managed requests replace `Authorization` and use manual redirects. GitLab replaces both authorization surfaces. Mixed managed and caller-owned carriers fail closed before resolution or forwarding. |
+| Native adapters | SDK containment classes register `MANAGED_SCM_OUTBOUND_HANDLER` through the inherited setter. Other SDK classes keep HTTPS interception disabled. Native Containers passes trusted identity through unchanged props, after installing HTTPS `*` and all-HTTP interception before contained startup. |
+| Optional egress restriction | Native Containers checks its trusted allowlist before credential handling. Unrestricted native requests without managed carriers retain their original headers and redirect policy. Containment does not require restricted general egress. |
+| Retry and bounds | Only eligible GitHub upload-pack reads retry 429 responses: three retries, 30 seconds per scheduled wait, and 60 seconds of total scheduled waits. An excessive next wait returns the current response. POST replay includes exactly 1 MiB; over-cap or unavailable bodies forward once. This is not a total request deadline. Diagnostics read at most 2 KiB within 100 milliseconds. |
 
 ### AWS egress admission
 
@@ -1884,13 +1885,13 @@ credential redemption and request forwarding. See [AWS network access](aws-netwo
 
 **Intentionally denied**
 
-| Case                  | Existing decision                                                                                                                                                                                                                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed credentials   | Unsupported versions/carriers, wrong Basic usernames, malformed aliases, and conflicting managed carriers fail closed. Capability expiry, container binding, source replacement, and revocation remain with their current owners.                                                                                                                       |
-| GitHub destinations   | Non-HTTPS URLs, URL credentials/fragments, non-default ports, raw IPs, and hosts outside the four-host set cannot redeem `kgh2`. Legacy `kgh1` values fail closed with `invalid_capability`.                                                                                                                                                            |
-| GitLab                | Identity, GraphQL, unrelated projects, origin/base-path escape, traversal, and non-enumerated web/Git paths cannot redeem managed credentials.                                                                                                                                                                                                          |
-| Bitbucket             | Other repositories, origin changes, traversal, and encoded path slashes cannot redeem managed credentials.                                                                                                                                                                                                                                              |
-| Retry exclusions      | Push/discovery for receive-pack, LFS, API requests, 403 responses, and responses without an observable reset never enter the GitHub retry loop.                                                                                                                                                                                                         |
+| Case | Existing decision |
+|---|---|
+| Managed credentials | Unsupported versions/carriers, wrong Basic usernames, malformed aliases, and conflicting managed carriers fail closed. Capability expiry, container binding, source replacement, and revocation remain with their current owners. |
+| GitHub destinations | Non-HTTPS URLs, URL credentials/fragments, non-default ports, raw IPs, and hosts outside the four-host set cannot redeem `kgh2`. Legacy `kgh1` values fail closed with `invalid_capability`. |
+| GitLab | Identity, GraphQL, unrelated projects, origin/base-path escape, traversal, and non-enumerated web/Git paths cannot redeem managed credentials. |
+| Bitbucket | Other repositories, origin changes, traversal, and encoded path slashes cannot redeem managed credentials. |
+| Retry exclusions | Push/discovery for receive-pack, LFS, API requests, 403 responses, and responses without an observable reset never enter the GitHub retry loop. |
 | Current Vercel limits | Contained Vercel uses the same capability path as native providers. Live GitHub clone, fetch, push dry-run, and credential-denial checks passed. GitLab and Bitbucket parity checks remain synthetic. Explicit repository tokens are rejected, as on native providers. Restricted egress uses the shared [sandbox egress proxy](#sandbox-egress-proxy). |
 
 **Changed**
@@ -1988,13 +1989,7 @@ the environment. Create a runtime-source sandbox with `timeoutMs: 120000` (the c
 `persistent: false`) and this policy, replacing the capture origin with the operator's endpoint:
 
 ```json
-{
-  "allow": {
-    "github.com": [{ "forwardURL": "https://capture.example/scm/vercel/ses-probe01" }],
-    "api.github.com": [{ "forwardURL": "https://capture.example/scm/vercel/ses-probe01" }],
-    "*": []
-  }
-}
+{"allow":{"github.com":[{"forwardURL":"https://capture.example/scm/vercel/ses-probe01"}],"api.github.com":[{"forwardURL":"https://capture.example/scm/vercel/ses-probe01"}],"*":[]}}
 ```
 
 Execute these synthetic requests inside that allocation. The capture endpoint must drain bodies,
@@ -2035,10 +2030,10 @@ An egress allowlist and an egress audit are product logic in one shared core,
 `proxySandboxEgress` (`src/egress/sandbox-egress.ts`). A provider supplies two primitives in the
 capability table (`packages/worker-utils/src/sandbox-provider-capabilities.ts`):
 
-| Feature              | Meaning                                                                   | Containers | Vercel | Cloudflare (retired) |
-| -------------------- | ------------------------------------------------------------------------- | ---------- | ------ | -------------------- |
-| `egressProxy`        | Sandbox egress reaches the Worker proxy with a verified sandbox identity. | yes        | yes    | no                   |
-| `egressProxySeesAll` | The proxy sees all HTTP(S) egress, not only the listed hosts.             | yes        | no     | no                   |
+| Feature | Meaning | Containers | Vercel | Cloudflare (retired) |
+|---|---|---|---|---|
+| `egressProxy` | Sandbox egress reaches the Worker proxy with a verified sandbox identity. | yes | yes | no |
+| `egressProxySeesAll` | The proxy sees all HTTP(S) egress, not only the listed hosts. | yes | no | no |
 
 One rule, `egressRequestSupported`, reads them: an allowlist needs `egressProxy`; an audit without
 an allowlist needs `egressProxySeesAll`; a session without an egress request is always supported.
@@ -2090,25 +2085,25 @@ still passes the URL check against the admitted allowlist, and its audit row is 
 
 **Differences on Vercel.**
 
-| #   | Case                                                  | Containers                 | Vercel                                        |
-| --- | ----------------------------------------------------- | -------------------------- | --------------------------------------------- |
-| D1  | `http://` to a listed host                            | allowed                    | fails (connection reset); use `https://`      |
-| D3  | unlisted host                                         | 403, audited `denied`      | does not resolve; not audited                 |
-| D13 | audit                                                 | any network mode           | allowlist mode only                           |
-| D15 | Worker host; a request that a credential rule matches | through the proxy, audited | direct, not audited                           |
-| D16 | upload size                                           | no edge limit              | the request body limit of the Cloudflare plan |
-| D17 | HTTP/2-only client, gRPC                              | not checked                | fails on forwarded hosts                      |
+| # | Case | Containers | Vercel |
+|---|---|---|---|
+| D1 | `http://` to a listed host | allowed | fails (connection reset); use `https://` |
+| D3 | unlisted host | 403, audited `denied` | does not resolve; not audited |
+| D13 | audit | any network mode | allowlist mode only |
+| D15 | Worker host; a request that a credential rule matches | through the proxy, audited | direct, not audited |
+| D16 | upload size | no edge limit | the request body limit of the Cloudflare plan |
+| D17 | HTTP/2-only client, gRPC | not checked | fails on forwarded hosts |
 
 **Failure.** Egress stays restricted in each case: a refused update leaves the old policy in
 force, and that policy has no `'*'`.
 
-| Path                                                                           | Result of a policy that cannot be built or applied                                                                                     |
-| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Create                                                                         | No sandbox. The routes fail with `network_policy_failed`.                                                                              |
+| Path | Result of a policy that cannot be built or applied |
+|---|---|
+| Create | No sandbox. The routes fail with `network_policy_failed`. |
 | Release (`applyVercelNetworkPolicyOrStop`), workspace Stop (`cancelWorkspace`) | The sandbox stops: `network_policy_failed` on a restricted sandbox, `sandbox_lost` on an unrestricted one (`refusedPolicyStopReason`). |
-| Route grant at prepare (2 attempts)                                            | That route fails with `workspace_setup_failed`, stage `credential_policy_unavailable`. The sandbox keeps running.                      |
-| A preparing route when the wrapper connects (`onWrapperConnected`)             | That route fails with `workspace_setup_failed`. The sandbox keeps running.                                                             |
-| `bindRuntimeCredentialProxyHandle`, `updateNetworkPolicy`                      | The call fails. The sandbox keeps running.                                                                                             |
+| Route grant at prepare (2 attempts) | That route fails with `workspace_setup_failed`, stage `credential_policy_unavailable`. The sandbox keeps running. |
+| A preparing route when the wrapper connects (`onWrapperConnected`) | That route fails with `workspace_setup_failed`. The sandbox keeps running. |
+| `bindRuntimeCredentialProxyHandle`, `updateNetworkPolicy` | The call fails. The sandbox keeps running. |
 
 **Rollback.**
 
@@ -2518,27 +2513,27 @@ per-port hostname. It handles ordinary HTTP and WebSocket upgrades.
 **Status map.** Every body is fixed text; the ticket and upstream error text are never returned.
 Request and response bodies stream; there is no body-size cap.
 
-| Condition                                                                                                                                                                           | Status                 | Body                                                                           |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------ |
-| `/preview/open` or enter method other than `GET`/`HEAD`; proxied `TRACE`/`CONNECT`                                                                                                  | 405                    | `Method not allowed`                                                           |
-| `/preview/open` while `PREVIEW_HOST_SUFFIX` is unset                                                                                                                                | 404                    | `Preview is not configured`                                                    |
-| Invalid or missing entry ticket on `/preview/open` or the enter path (signature, audience, purpose, claims, `exp`, `nonce`), or a label derived from it that does not name the host | 401                    | `Preview ticket is missing or invalid`                                         |
-| Entry ticket whose `nonce` was already consumed                                                                                                                                     | 401                    | `Preview ticket was already used. Open the preview again from the chat.`       |
-| Ticket nonce store (`StreamTicketNonceDO`) throws on entry                                                                                                                          | 503 + `Retry-After: 1` | `Preview is temporarily unavailable`                                           |
-| Missing, invalid, expired or wrong-audience/type session token, or a derived label that does not name the host                                                                      | 401                    | `Preview session is missing or expired. Open the preview again from the chat.` |
-| Proxied `/.kilo-preview/*` path                                                                                                                                                     | 404                    | `Not found`                                                                    |
-| WebSocket upgrade or non-`GET`/`HEAD` with a foreign, `null` or missing `Origin`                                                                                                    | 403                    | `Cross-origin preview request rejected`                                        |
-| Access denied                                                                                                                                                                       | 403                    | `Session access denied`                                                        |
-| Reserved port (`cloudflare` 3000), refused by the physical DO; on the tunnel, the provider port or a `kilo serve` port, refused by the wrapper                                      | 403                    | `That port is reserved`                                                        |
-| Access database unavailable                                                                                                                                                         | 503                    | `Session access is temporarily unavailable`                                    |
-| Ineligible platform                                                                                                                                                                 | 409                    | `Preview is only available for interactive Cloud Agent sessions`               |
-| Unsupported provider                                                                                                                                                                | 409                    | `Preview is not available for this sandbox provider`                           |
-| Route preparing, or no session metadata yet                                                                                                                                         | 503 + `Retry-After: 1` | `The sandbox is not ready`                                                     |
-| Resolver RPC failure (after a native DO retry of a marked read) or physical DO `fetch()` throw                                                                                      | 503 + `Retry-After: 1` | `Preview is temporarily unavailable`                                           |
-| Sandbox route failed or absent for this session, allocation stopped/stopping, no current `providerRef`, or the physical DO not running                                              | 503                    | `The sandbox is not running`                                                   |
-| Request headers over the cap (40 forwarded, name > 128, value > 8192; bounds header work before the access query and DO calls)                                                      | 431                    | `Preview request headers are too large`                                        |
-| Connection refused on the container port                                                                                                                                            | 502                    | `Nothing is listening on that port`                                            |
-| No upstream response headers within 60 s (a dev server can compile a page on first request)                                                                                         | 504                    | `The server on that port did not respond in time`                              |
+| Condition | Status | Body |
+|---|---|---|
+| `/preview/open` or enter method other than `GET`/`HEAD`; proxied `TRACE`/`CONNECT` | 405 | `Method not allowed` |
+| `/preview/open` while `PREVIEW_HOST_SUFFIX` is unset | 404 | `Preview is not configured` |
+| Invalid or missing entry ticket on `/preview/open` or the enter path (signature, audience, purpose, claims, `exp`, `nonce`), or a label derived from it that does not name the host | 401 | `Preview ticket is missing or invalid` |
+| Entry ticket whose `nonce` was already consumed | 401 | `Preview ticket was already used. Open the preview again from the chat.` |
+| Ticket nonce store (`StreamTicketNonceDO`) throws on entry | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
+| Missing, invalid, expired or wrong-audience/type session token, or a derived label that does not name the host | 401 | `Preview session is missing or expired. Open the preview again from the chat.` |
+| Proxied `/.kilo-preview/*` path | 404 | `Not found` |
+| WebSocket upgrade or non-`GET`/`HEAD` with a foreign, `null` or missing `Origin` | 403 | `Cross-origin preview request rejected` |
+| Access denied | 403 | `Session access denied` |
+| Reserved port (`cloudflare` 3000), refused by the physical DO; on the tunnel, the provider port or a `kilo serve` port, refused by the wrapper | 403 | `That port is reserved` |
+| Access database unavailable | 503 | `Session access is temporarily unavailable` |
+| Ineligible platform | 409 | `Preview is only available for interactive Cloud Agent sessions` |
+| Unsupported provider | 409 | `Preview is not available for this sandbox provider` |
+| Route preparing, or no session metadata yet | 503 + `Retry-After: 1` | `The sandbox is not ready` |
+| Resolver RPC failure (after a native DO retry of a marked read) or physical DO `fetch()` throw | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
+| Sandbox route failed or absent for this session, allocation stopped/stopping, no current `providerRef`, or the physical DO not running | 503 | `The sandbox is not running` |
+| Request headers over the cap (40 forwarded, name > 128, value > 8192; bounds header work before the access query and DO calls) | 431 | `Preview request headers are too large` |
+| Connection refused on the container port | 502 | `Nothing is listening on that port` |
+| No upstream response headers within 60 s (a dev server can compile a page on first request) | 504 | `The server on that port did not respond in time` |
 
 - **Accepted residuals.** The SDK physical DO name is the stable pinned sandbox id, so a
   resolve-to-fetch race can reach a replacement container of the same owner scope / same session
@@ -2631,18 +2626,18 @@ tunnel response, as on the Containers path.
   is the demand, which carries no tunnel data, so no tunnel byte reaches a control path. A late
   frame for a stream that ended recently is ignored.
 
-| Bound                                                                      | Value                                |
-| -------------------------------------------------------------------------- | ------------------------------------ |
-| JSON payload (`open`, `head`, `ws_open`, `ws_accept`, `reset`, `ws_close`) | 64 KiB                               |
-| `data` payload                                                             | 64 KiB                               |
-| WebSocket message (`ws_text`, `ws_binary`)                                 | 1 MiB                                |
-| Credit window, each stream and direction                                   | 256 KiB                              |
-| Open streams, each tunnel                                                  | 128 HTTP + 128 WebSocket             |
-| Requests that wait for a free stream                                       | 512, each for at most 10 s, then 503 |
-| Acknowledgement from a silent tunnel / connect wait                        | 3 s, one retry / 10 s                |
-| Time to response head                                                      | wrapper 60 s; DO backstop 65 s       |
-| Time to an open loopback WebSocket                                         | wrapper 10 s; DO backstop 15 s       |
-| Ping / missed pongs / idle close (wrapper)                                 | 30 s / 2 / 5 min with no stream      |
+| Bound | Value |
+|---|---|
+| JSON payload (`open`, `head`, `ws_open`, `ws_accept`, `reset`, `ws_close`) | 64 KiB |
+| `data` payload | 64 KiB |
+| WebSocket message (`ws_text`, `ws_binary`) | 1 MiB |
+| Credit window, each stream and direction | 256 KiB |
+| Open streams, each tunnel | 128 HTTP + 128 WebSocket |
+| Requests that wait for a free stream | 512, each for at most 10 s, then 503 |
+| Acknowledgement from a silent tunnel / connect wait | 3 s, one retry / 10 s |
+| Time to response head | wrapper 60 s; DO backstop 65 s |
+| Time to an open loopback WebSocket | wrapper 10 s; DO backstop 15 s |
+| Ping / missed pongs / idle close (wrapper) | 30 s / 2 / 5 min with no stream |
 
 - **Memory.** The DO holds response data only within the credit it granted: at most 256 KiB for
   each HTTP stream, so at most 32 MiB for 128 streams. Fixed receive storage coalesces DATA frames;
@@ -2665,18 +2660,18 @@ tunnel response, as on the Containers path.
   follow-up is a loopback HTTP/1.1 client on `node:net` that also writes the request body only
   when its socket drains.
 
-| Failure on the tunnel                                                                                                | Status                 | Body                                                                          |
-| -------------------------------------------------------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------- |
-| No bound wrapper, or the allocation changed                                                                          | 503 + `Retry-After: 1` | `The sandbox is not ready`                                                    |
-| The wrapper did not advertise `previewTunnel` (older runtime)                                                        | 409                    | `Preview needs a newer sandbox runtime. It works after the sandbox restarts.` |
-| No connect within 10 s, a silent tunnel again after the retry, or the tunnel closed during the request               | 503 + `Retry-After: 1` | `Preview is temporarily unavailable`                                          |
-| All streams busy after the 10 s wait, a full wait queue, or the wrapper's own cap                                    | 503 + `Retry-After: 1` | `Too many open preview requests`                                              |
-| Reserved port, refused by the wrapper                                                                                | 403                    | `That port is reserved`                                                       |
-| Nothing listens on the loopback port                                                                                 | 502                    | `Nothing is listening on that port`                                           |
-| No response head in time                                                                                             | 504                    | `The server on that port did not respond in time`                             |
-| A head that preview cannot pass on: a status outside 200-599, a header the Worker cannot send, or a head over 64 KiB | 502                    | `The server on that port sent a response that preview cannot pass on`         |
-| An open frame over 64 KiB                                                                                            | 431                    | `Preview request headers are too large`                                       |
-| A request that the codec cannot carry                                                                                | 400                    | `Preview cannot pass on this request`                                         |
+| Failure on the tunnel | Status | Body |
+|---|---|---|
+| No bound wrapper, or the allocation changed | 503 + `Retry-After: 1` | `The sandbox is not ready` |
+| The wrapper did not advertise `previewTunnel` (older runtime) | 409 | `Preview needs a newer sandbox runtime. It works after the sandbox restarts.` |
+| No connect within 10 s, a silent tunnel again after the retry, or the tunnel closed during the request | 503 + `Retry-After: 1` | `Preview is temporarily unavailable` |
+| All streams busy after the 10 s wait, a full wait queue, or the wrapper's own cap | 503 + `Retry-After: 1` | `Too many open preview requests` |
+| Reserved port, refused by the wrapper | 403 | `That port is reserved` |
+| Nothing listens on the loopback port | 502 | `Nothing is listening on that port` |
+| No response head in time | 504 | `The server on that port did not respond in time` |
+| A head that preview cannot pass on: a status outside 200-599, a header the Worker cannot send, or a head over 64 KiB | 502 | `The server on that port sent a response that preview cannot pass on` |
+| An open frame over 64 KiB | 431 | `Preview request headers are too large` |
+| A request that the codec cannot carry | 400 | `Preview cannot pass on this request` |
 
 - **Cost.** Each browser request or WebSocket upgrade is one DO request; each tunnel connect and
   each demand is one more. Cloudflare bills incoming WebSocket messages to the DO (tunnel frames,
@@ -2699,18 +2694,18 @@ tunnel response, as on the Containers path.
 
 New states map onto the current public contracts; no public shape changes.
 
-| New state                           | `/stream` (`src/shared/protocol.ts`)                                                                                                                                                                                                                                                                                                              | Report `run.status`          | Callback `status` |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ----------------- |
-| Message `queued`                    | `cloud.message.queued`                                                                                                                                                                                                                                                                                                                            | `queued`                     | —                 |
-| Message `accepted`                  | `cloud.message.sent`                                                                                                                                                                                                                                                                                                                              | `accepted`                   | —                 |
-| Message `completed`                 | `cloud.message.completed`                                                                                                                                                                                                                                                                                                                         | `completed`                  | `completed`       |
-| Message `failed`                    | `cloud.message.failed`, `status: 'failed'`, reason; `error` is the reason's text from `failure-messages.ts` (Kilo text passes through)                                                                                                                                                                                                            | `failed` with stage and code | `failed`          |
-| Message `cancelled`                 | `cloud.message.failed`, `status: 'interrupted'`, reason `interrupted`                                                                                                                                                                                                                                                                             | `interrupted`                | `interrupted`     |
-| Route `preparing(step)`             | `preparing` v2 row (`attemptId` = route attempt, `triggerMessageId` = oldest queued message; the step's detail is its `latestDetail`) and `cloud.status` `preparing`. A stepless view for the same attempt keeps the current step                                                                                                                 | —                            | —                 |
-| Route `ready`                       | `cloud.status` `ready`                                                                                                                                                                                                                                                                                                                            | —                            | —                 |
-| Route `failed`                      | `cloud.status` `error`                                                                                                                                                                                                                                                                                                                            | —                            | —                 |
-| Finalization running                | `cloud.status` `finalizing`, from a wrapper `finalizing` event; `ready` again on the outcome                                                                                                                                                                                                                                                      | —                            | —                 |
-| Stale Kilo `busy` after a turn ends | When Kilo's last root status is `busy` or `retry`, an accepted message settled after it, and none is accepted now, `connected` carries `sessionStatus: idle`, so a reload after a hang or kill does not apply that stale status. Otherwise `connected` omits it and Kilo's replayed status applies, including native work without a Cloud message | —                            | —                 |
+| New state | `/stream` (`src/shared/protocol.ts`) | Report `run.status` | Callback `status` |
+|---|---|---|---|
+| Message `queued` | `cloud.message.queued` | `queued` | — |
+| Message `accepted` | `cloud.message.sent` | `accepted` | — |
+| Message `completed` | `cloud.message.completed` | `completed` | `completed` |
+| Message `failed` | `cloud.message.failed`, `status: 'failed'`, reason; `error` is the reason's text from `failure-messages.ts` (Kilo text passes through) | `failed` with stage and code | `failed` |
+| Message `cancelled` | `cloud.message.failed`, `status: 'interrupted'`, reason `interrupted` | `interrupted` | `interrupted` |
+| Route `preparing(step)` | `preparing` v2 row (`attemptId` = route attempt, `triggerMessageId` = oldest queued message; the step's detail is its `latestDetail`) and `cloud.status` `preparing`. A stepless view for the same attempt keeps the current step | — | — |
+| Route `ready` | `cloud.status` `ready` | — | — |
+| Route `failed` | `cloud.status` `error` | — | — |
+| Finalization running | `cloud.status` `finalizing`, from a wrapper `finalizing` event; `ready` again on the outcome | — | — |
+| Stale Kilo `busy` after a turn ends | When Kilo's last root status is `busy` or `retry`, an accepted message settled after it, and none is accepted now, `connected` carries `sessionStatus: idle`, so a reload after a hang or kill does not apply that stale status. Otherwise `connected` omits it and Kilo's replayed status applies, including native work without a Cloud message | — | — |
 
 Reports carry `failureStage` and `failureCode` from the closed pairs in
 `packages/worker-utils/src/cloud-agent-queue-report.ts`. `classifyControlPlaneFailure`
@@ -2810,25 +2805,25 @@ skipped without failing an already accepted turn.
 Acknowledged records survive eviction and suppress repeated writes for the same
 runtime. Rows created before this record stay `0` until a new delivery records it.
 
-| Reason                                                                                                                                                                                 | Stage / code                                                                                                                                          |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `preparation_timeout`                                                                                                                                                                  | `pre_dispatch` / `wrapper_start_failed`                                                                                                               |
-| `workspace_setup_failed` with the failed step's subtype                                                                                                                                | `pre_dispatch` / `workspace_setup_failed`                                                                                                             |
-| `repository_access_failed` (a repository of a multi-repository environment cannot be issued a credential; the route diagnostic stage `member_credential_failed:<repository>` names it) | `pre_dispatch` / `workspace_setup_failed`                                                                                                             |
-| `billing_blocked` (actual compute credit denial)                                                                                                                                       | `pre_dispatch` / `payment_required`                                                                                                                   |
-| `billing_unavailable` (existing Vercel admission failure)                                                                                                                              | `pre_dispatch` / `admission_billing_unavailable`                                                                                                      |
-| `invalid_configuration` (proven provider configuration failure)                                                                                                                        | `pre_dispatch` / `sandbox_connect_failed`                                                                                                             |
-| `sandbox_create_failed` (create attempt budget spent)                                                                                                                                  | `pre_dispatch` / `sandbox_connect_failed`                                                                                                             |
-| `sandbox_unreachable` (queued transport recovery found no answer from the Sandbox DO within its window)                                                                                | `pre_dispatch` / `sandbox_connect_failed`                                                                                                             |
-| `agent_unavailable`                                                                                                                                                                    | queued: `pre_dispatch` / `kilo_server_failed`; accepted: `post_dispatch_no_activity` / `wrapper_disconnected`                                         |
-| `connection_lost`, `sandbox_lost`, `agent_restarted`, `agent_unresponsive`, `sandbox_out_of_memory`                                                                                    | `post_dispatch_no_activity` / `wrapper_disconnected`                                                                                                  |
-| `no_progress`, `no_outcome`, `completion_unconfirmed`, `completion_quiet_drain`                                                                                                        | `post_dispatch_no_activity` / `wrapper_no_output`                                                                                                     |
-| `prompt_failed`                                                                                                                                                                        | `post_dispatch_no_activity` / `wrapper_error_before_activity`                                                                                         |
-| `sandbox_stopped` (idle while waiting on the user), `execution_limit`, `preparation_cancelled`                                                                                         | `interruption` / `system_interrupt`                                                                                                                   |
-| Kilo final error, or `no_progress` during a Kilo model retry                                                                                                                           | `agent_activity` / `assistant_error`; responsibility from the existing assistant-failure helpers, so Kilo and provider errors stay attributed to them |
-| Stop                                                                                                                                                                                   | `interruption` / `user_interrupt`                                                                                                                     |
-| `runtime_artifact_unauthorized`, `runtime_artifact_invalid`, `runtime_cli_probe_failed`, `runtime_supervisor_missing`                                                                  | `pre_dispatch` / `wrapper_start_failed`                                                                                                               |
-| `missing_metadata`, `invalid_model`, payment required                                                                                                                                  | Unchanged                                                                                                                                             |
+| Reason | Stage / code |
+|---|---|
+| `preparation_timeout` | `pre_dispatch` / `wrapper_start_failed` |
+| `workspace_setup_failed` with the failed step's subtype | `pre_dispatch` / `workspace_setup_failed` |
+| `repository_access_failed` (a repository of a multi-repository environment cannot be issued a credential; the route diagnostic stage `member_credential_failed:<repository>` names it) | `pre_dispatch` / `workspace_setup_failed` |
+| `billing_blocked` (actual compute credit denial) | `pre_dispatch` / `payment_required` |
+| `billing_unavailable` (existing Vercel admission failure) | `pre_dispatch` / `admission_billing_unavailable` |
+| `invalid_configuration` (proven provider configuration failure) | `pre_dispatch` / `sandbox_connect_failed` |
+| `sandbox_create_failed` (create attempt budget spent) | `pre_dispatch` / `sandbox_connect_failed` |
+| `sandbox_unreachable` (queued transport recovery found no answer from the Sandbox DO within its window) | `pre_dispatch` / `sandbox_connect_failed` |
+| `agent_unavailable` | queued: `pre_dispatch` / `kilo_server_failed`; accepted: `post_dispatch_no_activity` / `wrapper_disconnected` |
+| `connection_lost`, `sandbox_lost`, `agent_restarted`, `agent_unresponsive`, `sandbox_out_of_memory` | `post_dispatch_no_activity` / `wrapper_disconnected` |
+| `no_progress`, `no_outcome`, `completion_unconfirmed`, `completion_quiet_drain` | `post_dispatch_no_activity` / `wrapper_no_output` |
+| `prompt_failed` | `post_dispatch_no_activity` / `wrapper_error_before_activity` |
+| `sandbox_stopped` (idle while waiting on the user), `execution_limit`, `preparation_cancelled` | `interruption` / `system_interrupt` |
+| Kilo final error, or `no_progress` during a Kilo model retry | `agent_activity` / `assistant_error`; responsibility from the existing assistant-failure helpers, so Kilo and provider errors stay attributed to them |
+| Stop | `interruption` / `user_interrupt` |
+| `runtime_artifact_unauthorized`, `runtime_artifact_invalid`, `runtime_cli_probe_failed`, `runtime_supervisor_missing` | `pre_dispatch` / `wrapper_start_failed` |
+| `missing_metadata`, `invalid_model`, payment required | Unchanged |
 
 ## 11. Acceptance scenarios
 
@@ -2868,16 +2863,16 @@ counts.
 8. **Stop during a turn.** Messages `cancelled` at once; Kilo aborted; the sandbox and the other
    routes keep running; the next message works on the warm route.
 9. **Setup command fails.** Queued message fails with a visible reason; after fixing the setup the
-   next message prepares again. Exhausted prepare/deliver RPC retries schedule bounded recovery
-   passes without another send: after 15 s, then 30 s, then 60 s between passes. The first unanswered
-   pass at least 90 s after the window opened fails queued work as `sandbox_unreachable` without
-   replaying accepted work. While work stays queued and no recovery pass is due, a passive status
-   check after 60 s recovers lost route notifications. A hung RPC releases admission and Stop within
-   their transport bounds; late completions cannot revive cancelled messages. If attempt B starts
-   but its prepare response is lost, B progress/ready is adopted from passive authority and stale A
-   ready/failed cannot settle B's work. A reset during a recovery pass preserves its window and the
-   original backstop deadlines. Stop, cancellation and deletion clear queued recovery without
-   dispatch or duplicate reports/callbacks.
+    next message prepares again. Exhausted prepare/deliver RPC retries schedule bounded recovery
+    passes without another send: after 15 s, then 30 s, then 60 s between passes. The first unanswered
+    pass at least 90 s after the window opened fails queued work as `sandbox_unreachable` without
+    replaying accepted work. While work stays queued and no recovery pass is due, a passive status
+    check after 60 s recovers lost route notifications. A hung RPC releases admission and Stop within
+    their transport bounds; late completions cannot revive cancelled messages. If attempt B starts
+    but its prepare response is lost, B progress/ready is adopted from passive authority and stale A
+    ready/failed cannot settle B's work. A reset during a recovery pass preserves its window and the
+    original backstop deadlines. Stop, cancellation and deletion clear queued recovery without
+    dispatch or duplicate reports/callbacks.
 10. **Socket drop, wrapper returns within 90 seconds.** The turn completes; no message fails.
 11. **Socket down for 90 seconds.** The sandbox stops; accepted messages fail (`connection_lost`);
     the next message creates a new sandbox in the same chat with restored history.
@@ -2903,15 +2898,15 @@ counts.
 18. **Question answered live.** A question during a turn is answered; the same turn continues and
     completes.
 19. **Kilo hangs during a model call.** The wrapper restarts Kilo within about 1 minute.
-    Before any real progress, it may submit the message again once; a second hang fails it
-    (`agent_restarted`). After observed assistant output, the progressed turn fails
-    `agent_restarted` and a fresh message recovers the same chat. The real `first-token`
-    fixture exercises this latter path: it emits a native text delta before the freeze.
-    The failed original message remains present once in Kilo history.
-    Held retired submissions rejected before or after the recovery callback cannot emit
-    `prompt_failed` or block redispatch. A prompt first received during restart keeps that one
-    recovery allowance; genuine application errors and real-progress work are not replayed as
-    recoverable transport failures. Stop/release/new-turn fencing remains effective.
+     Before any real progress, it may submit the message again once; a second hang fails it
+     (`agent_restarted`). After observed assistant output, the progressed turn fails
+     `agent_restarted` and a fresh message recovers the same chat. The real `first-token`
+     fixture exercises this latter path: it emits a native text delta before the freeze.
+     The failed original message remains present once in Kilo history.
+     Held retired submissions rejected before or after the recovery callback cannot emit
+     `prompt_failed` or block redispatch. A prompt first received during restart keeps that one
+     recovery allowance; genuine application errors and real-progress work are not replayed as
+      recoverable transport failures. Stop/release/new-turn fencing remains effective.
 20. **Wrapper socket admission.** Missing/malformed, forged and wrong-sandbox credentials never
     resolve a Sandbox DO stub. Correctly signed retired allocations receive shutdown; terminal
     Worker-local rejection and stale-allocation rejection exit the wrapper cleanly, while ordinary
@@ -3022,6 +3017,7 @@ cp packages/session-ingest-contracts/src/cloud-agent-billing.ts services/cloud-a
 ```
 
 The mirror test requires exact source equality. Verify the standalone Docker wrapper build after schema changes.
+
 
 ### Runtime proxy origin proof rollout
 

@@ -1404,17 +1404,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     for (;;) {
       const settled = await this.probeBranchOperationRoute();
       if (settled !== null) return settled;
-      if (Date.now() >= deadline) break;
+      const remaining = deadline - Date.now();
+      // The last wait ends at the deadline; the loop then probes exactly once
+      // more (catching a transition whose notification was lost) and breaks
+      // here without a second post-deadline read.
+      if (remaining <= 0) break;
       await this.waitForBranchOperationRoute(deadline);
     }
-    // A transition at the deadline whose notification was lost is caught by
-    // this last read instead of being reported as a timeout.
-    return (
-      (await this.probeBranchOperationRoute()) ?? {
-        ok: false,
-        message: 'Sandbox preparation did not finish within 90 seconds',
-      }
-    );
+    return {
+      ok: false,
+      message: 'Sandbox preparation did not finish within 90 seconds',
+    };
   }
 
   /** One route read; `null` while the route is still preparing. */

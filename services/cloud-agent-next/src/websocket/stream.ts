@@ -107,9 +107,9 @@ export type StreamHandlerOptions = {
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   /**
-   * Highest mutation cursor any prune deleted. A client reconnect whose
-   * `afterCursor` is older resumes at this watermark instead of replaying a
-   * fragment of a dropped range.
+   * Highest mutation cursor any prune deleted, for the replay-gap diagnostic.
+   * Replay still starts at the client's own cursor: surviving protected rows
+   * below the watermark must be delivered, never skipped.
    */
   getPrunedThroughCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
@@ -207,11 +207,19 @@ export function createStreamHandler(
 
         if (!skipReplay) {
           const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
-          const replayFilters: StreamFilters =
-            filters.afterCursor !== undefined && filters.afterCursor < prunedThrough
-              ? { ...filters, afterCursor: prunedThrough }
-              : filters;
-          const replayed = await this.replayEvents(server, replayFilters, undefined, updateCursor);
+          if (filters.afterCursor !== undefined && filters.afterCursor < prunedThrough) {
+            // Replay still starts at the requested cursor so every surviving
+            // protected row (message, status, commit, ...) is delivered. The
+            // dropped rows are not recoverable; record the gap only.
+            logger
+              .withFields({
+                sessionId,
+                afterCursor: filters.afterCursor,
+                prunedThrough,
+              })
+              .warn('Client replay resumes below the pruned event cursor');
+          }
+          const replayed = await this.replayEvents(server, filters, undefined, updateCursor);
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
             return new Response(null, { status: 101, webSocket: client });

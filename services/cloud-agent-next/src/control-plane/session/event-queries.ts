@@ -49,9 +49,9 @@ export const SESSION_EVENT_RETENTION_ROWS = 100_000;
 export const SESSION_EVENT_PRUNE_BATCH = 5_000;
 
 /**
- * Highest mutation cursor any prune has deleted. Kept so a reconnect whose
- * `afterCursor` is older than the retained log resumes at the watermark instead
- * of replaying a fragment of a dropped range.
+ * Highest mutation cursor any prune has deleted. Recorded for the replay-gap
+ * diagnostic: a reconnect below it keeps replaying from its own cursor, so no
+ * surviving row is skipped.
  */
 export const PRUNED_THROUGH_CURSOR_KEY = 'control_plane_pruned_through_cursor';
 
@@ -68,10 +68,10 @@ const PRUNABLE_ROW_SQL = `(
     AND entity_id NOT LIKE 'commit/%'
     AND entity_id NOT LIKE 'conversation-source/%'
     AND entity_id <> 'cloud-status'
-    AND (
-      json_valid(payload) = 0
-      OR json_extract(payload, '$.event') <> 'message.part.removed'
-    )
+    AND CASE
+      WHEN json_valid(payload) = 0 THEN 1
+      ELSE json_extract(payload, '$.event') IS NOT 'message.part.removed'
+    END
   )
 )`;
 
@@ -319,8 +319,10 @@ export function createSessionEventQueries(
      * `status/*`, `session/*`, `conversation-source/*`, `commit/*`,
      * `cloud-status`, and `message.part.removed` tombstones.
      *
-     * A client replaying from a cursor older than the deleted range resumes at
-     * the persisted watermark instead (`PRUNED_THROUGH_CURSOR_KEY`).
+     * A client replaying from a cursor older than the deleted range keeps
+     * replaying from its own cursor, so every surviving row is delivered; the
+     * dropped range is recorded in `PRUNED_THROUGH_CURSOR_KEY` for the gap
+     * diagnostic.
      */
     pruneBeyondRetention(
       keep = SESSION_EVENT_RETENTION_ROWS,

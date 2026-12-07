@@ -572,7 +572,15 @@ describe('event retention', () => {
         'part/msg_1/prt_removed',
         JSON.stringify({ type: 'message.part.removed', event: 'message.part.removed' })
       );
-      entity('part/msg_1/prt_mutable');
+      const partPayload = JSON.stringify({
+        type: 'message.part.updated',
+        event: 'message.part.updated',
+      });
+      entity('part/msg_1/prt_mutable', partPayload);
+      entity('part/msg_1/prt_stale', partPayload);
+      // Keyed, prunable, and valid JSON with no `$.event`: the NULL-safe
+      // tombstone check must still classify it as prunable.
+      entity('terminal-message/1', JSON.stringify({ text: 'old' }));
 
       // The newest `keep` window is three ordinary appends.
       anonymous();
@@ -581,7 +589,7 @@ describe('event retention', () => {
 
       // Re-update the old mutable part: its insertion id stays old, its
       // mutation cursor is now the newest revision and must keep it alive.
-      entity('part/msg_1/prt_mutable');
+      entity('part/msg_1/prt_mutable', partPayload);
 
       const removed = queries.pruneBeyondRetention(3, 100);
       const remaining = state.storage.sql
@@ -594,15 +602,19 @@ describe('event retention', () => {
         prunedThrough: queries.prunedThroughCursor(),
         ids: remaining.map(row => row.id),
         entities: remaining.map(row => row.entity_id),
+        stalePresent: remaining.some(row => row.entity_id === 'part/msg_1/prt_stale'),
+        terminalPresent: remaining.some(row => row.entity_id === 'terminal-message/1'),
+        mutablePresent: remaining.some(row => row.entity_id === 'part/msg_1/prt_mutable'),
       };
     });
 
-    // Only the two ordinary old appends are past both bounds. Removing any one
-    // exemption, or the mutation-cursor guard, keeps one more row.
+    // Only the two ordinary old appends, the stale part and the keyed row
+    // without `$.event` are past both bounds. Removing any one exemption, or
+    // the mutation-cursor guard, keeps one more row.
     expect(observed).toEqual({
-      removed: 2,
-      prunedThrough: 2,
-      ids: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      removed: 4,
+      prunedThrough: 12,
+      ids: [3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15],
       entities: [
         'message/msg_1',
         'status/ses_1',
@@ -616,6 +628,9 @@ describe('event retention', () => {
         null,
         null,
       ],
+      stalePresent: false,
+      terminalPresent: false,
+      mutablePresent: true,
     });
   });
 

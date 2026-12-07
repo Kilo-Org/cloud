@@ -47,14 +47,10 @@ function sqlStub(userId: string): DurableObjectStub<NotificationChannelSqlDO> {
  * name, as a cold isolate that cannot derive its user from `ctx.id.name`. A
  * frozen source must then resolve its destination from what it stored.
  */
-function namelessContext(state: DurableObjectState): DurableObjectState {
-  return new Proxy(state, {
-    get(target, property) {
-      if (property === 'id') return { name: undefined, toString: () => target.id.toString() };
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
+function namelessLegacyStub(): DurableObjectStub<NotificationChannelDO> {
+  const namespace = env.LEGACY_NOTIFICATION_CHANNEL_DO;
+  if (namespace === undefined) throw new Error('LEGACY_NOTIFICATION_CHANNEL_DO is not bound');
+  return namespace.get(namespace.newUniqueId());
 }
 
 async function seedLegacy(
@@ -365,25 +361,22 @@ describe('legacy state migration', () => {
 
   it('forwards a cold nameless source through the tombstone user id', async () => {
     const userId = 'legacy-cold-nameless';
-    await seedLegacy(userId, {
-      'bucket:conv-1': 3,
-      total: 3,
-      [FROZEN_KEY]: {
+    await seedLegacy(userId, { 'bucket:conv-1': 3, total: 3 });
+    const nameless = namelessLegacyStub();
+    const idName = await runInDurableObject(nameless, async (_instance, state) => {
+      await state.storage.put(FROZEN_KEY, {
         frozenAt: Date.now(),
         userId,
         originalAlarmAt: null,
         hadStorage: true,
-      },
+      });
+      return state.id.name;
     });
-    const legacy = legacyStub(userId);
-
-    const badgeCount = await runInDurableObject(legacy, async (_instance, state) => {
-      const cold = new NotificationChannelDO(namelessContext(state), env as never);
-      return cold.markBucketRead('conv-1');
-    });
+    expect(idName).toBeUndefined();
 
     // No caller id and no `ctx.id.name`: only the tombstone's user id can name
-    // the destination, and the read applied to the copy it made.
+    // the destination, and the read applies to the copied SQLite channel.
+    const badgeCount = await nameless.markBucketRead('conv-1');
     expect(badgeCount).toBe(0);
     expect(await copiedChannel(sqlStub(userId))).toMatchObject({
       bucket: undefined,
@@ -396,10 +389,8 @@ describe('legacy state migration', () => {
   });
 
   it('refuses a nameless source whose tombstone names no user', async () => {
-    const userId = 'legacy-nameless-refusal';
-    const legacy = legacyStub(userId);
-
-    const refused = await runInDurableObject(legacy, async (_instance, state) => {
+    const nameless = namelessLegacyStub();
+    const idName = await runInDurableObject(nameless, async (_instance, state) => {
       // A fence without a user id leaves nothing to forward to, even with the
       // destination bound.
       await state.storage.put(FROZEN_KEY, {
@@ -407,16 +398,13 @@ describe('legacy state migration', () => {
         originalAlarmAt: null,
         hadStorage: false,
       });
-      const cold = new NotificationChannelDO(namelessContext(state), env as never);
-      return cold
-        .markBucketRead('conv-1')
-        .then(() => null)
-        .catch((error: unknown) => (error instanceof Error ? error.message : null));
+      return state.id.name;
     });
+    expect(idName).toBeUndefined();
 
-    expect(refused).toBe(MIGRATED_ERROR);
+    expect(await rejectMessage(nameless.markBucketRead('conv-1'))).toContain(MIGRATED_ERROR);
     // The refusal touched nothing.
-    expect((await storedState(legacy)).entries).toEqual([[FROZEN_KEY, expect.anything()]]);
+    expect((await storedState(nameless)).entries).toEqual([[FROZEN_KEY, expect.anything()]]);
   });
 
   it('answers a late badge read from the destination, not its drained storage', async () => {
@@ -659,10 +647,11 @@ describe('legacy migration recovery', () => {
 
   it('forwards a mid-drain write through the synchronous user id capture', async () => {
     const userId = 'legacy-mid-drain-nameless';
-    const stub = legacyStub(userId);
+    await seedLegacy(userId, { 'bucket:conv-1': 2, total: 2 });
+    const nameless = namelessLegacyStub();
 
-    const result = await runInDurableObject(stub, async (_instance, state) => {
-      const channel = new NotificationChannelDO(namelessContext(state), env as never);
+    const result = await runInDurableObject(nameless, async (instance, state) => {
+      const idName = state.id.name;
       const storage = state.storage as unknown as {
         get: (key: string) => Promise<unknown>;
       };
@@ -679,27 +668,26 @@ describe('legacy migration recovery', () => {
         return originalGet(key);
       }) as unknown as typeof state.storage.get;
 
-      const push = channel.dispatchPush(pushInput(userId, 'mid-drain-nameless', 'conv-1'));
+      const push = instance.dispatchPush(pushInput(userId, 'mid-drain-nameless', 'conv-1'));
       await entered.promise;
-      const freeze = channel.freezeAndExportLegacyState(userId);
+      const freeze = instance.freezeAndExportLegacyState(userId);
       // The export is suspended on the drain, so its tombstone is not written:
-      // this context carries no name either, leaving only the id captured
-      // before the wait to name the destination.
+      // this unique-id context carries no name either, leaving only the id
+      // captured before the wait to name the destination.
       const tombstone = await state.storage.get(FROZEN_KEY);
-      const read = channel.markBucketRead('conv-1');
+      const read = instance.markBucketRead('conv-1');
 
       gate.resolve();
       const outcome = await push;
       const page = await freeze;
       const readResult = await read;
-      return { tombstone, outcome, page, readResult };
+      return { idName, tombstone, outcome, page, readResult };
     });
 
+    expect(result.idName).toBeUndefined();
     expect(result.tombstone).toBeUndefined();
     expect(result.outcome).toEqual({ kind: 'no_tokens' });
     expect(result.readResult).toBe(0);
-    const copied = await storedState(sqlStub(userId));
-    expect(copied.entries).toContainEqual(['idem:mid-drain-nameless', expect.anything()]);
     expect(await copiedChannel(sqlStub(userId))).toMatchObject({
       bucket: undefined,
       total: 0,

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
@@ -80,6 +80,19 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     useDevVars: true,
   },
   'event-service': { caller: 'event-service', feed: true },
+  notifications: {
+    caller: 'notifications',
+    feed: true,
+    vars: {
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      GLANCEABLE_SNAPSHOT_SENDER_AUTH: 'sts',
+    },
+  },
+  'container-usage-meter': {
+    caller: 'container-usage-meter',
+    useDevVars: true,
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
+  },
   'git-token-service': {
     caller: 'git-token-service-dev',
     feed: true,
@@ -247,6 +260,8 @@ export function renderLocalWorker(
   }
   if (service === 'kilo-mcp') vars.WEB_BASE_URL = web;
   if (service === 'security-sync') vars.BACKEND_API_URL = web;
+  if (service === 'notifications') vars.KILO_WEB_API_BASE_URL = web;
+  if (service === 'container-usage-meter') vars.KILOCODE_BACKEND_BASE_URL = web;
   if (service === 'security-auto-analysis') {
     vars.KILOCODE_BACKEND_BASE_URL = web;
     vars.SESSION_INGEST_WORKER_URL = servicePort('session-ingest');
@@ -387,6 +402,20 @@ async function main() {
       const without = existing.replace(/^NEXTAUTH_SECRET=.*\n?/gm, '');
       writeFileSync(varsPath, `${without}NEXTAUTH_SECRET=${JSON.stringify(secret)}\n`);
     }
+  }
+  if (service === 'notifications') {
+    const devVarsFile = join(dir, '.dev.vars');
+    let pushSinkMode = process.env.PUSH_SINK_MODE;
+    if (!pushSinkMode && existsSync(devVarsFile)) {
+      const parsed = parseEnv(readFileSync(devVarsFile, 'utf8'));
+      pushSinkMode = parsed.PUSH_SINK_MODE;
+    }
+    const existing = readFileSync(varsPath, 'utf8');
+    const without = existing.replace(/^PUSH_SINK_MODE=.*\n?/gm, '');
+    writeFileSync(
+      varsPath,
+      pushSinkMode ? `${without}PUSH_SINK_MODE=${JSON.stringify(pushSinkMode)}\n` : without
+    );
   }
   if (service === 'sts') {
     const identities = Object.fromEntries(

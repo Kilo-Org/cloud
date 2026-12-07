@@ -56,14 +56,4 @@
       "props": { "caller": "container-usage-meter" },
     },
   ],
-  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
-  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
-  // copy `pnpm dev:env` seeds.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-  ],
 }

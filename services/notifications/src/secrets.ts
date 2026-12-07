@@ -50,6 +50,7 @@ type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStore
  */
 export type NotificationsSecretsEnv = SecretsStoreBindings & {
   WORKER_ENV?: string;
+  SECRETS_SOURCE?: string;
   STS?: BundleBinding;
 };
 
@@ -60,14 +61,15 @@ export type SecretsSourceLabel = NotificationsSecretsSource | 'invalid';
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
-  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV'>
+  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV' | 'SECRETS_SOURCE'>
 ): NotificationsSecretsSource | undefined {
   switch (env.WORKER_ENV) {
     case 'production':
       return 'sts';
     case 'staging':
-    case 'development':
       return 'secrets-store';
+    case 'development':
+      return env.SECRETS_SOURCE === 'sts' ? 'sts' : 'secrets-store';
     default:
       return undefined;
   }

@@ -159,7 +159,8 @@
       "code-review:review.dispatch",
       "code-review:review.status-read",
       "code-review:review.cancel",
-      "code-review:review.retry-fresh"
+      "code-review:review.retry-fresh",
+      "notifications:internal.call"
     ]
   },
   "ai-gateway": {
@@ -189,5 +190,17 @@
   "event-service": {
     "secrets": ["NEXTAUTH_SECRET"],
     "scopes": []
+  },
+  "notifications": {
+    "secrets": [
+      "NOTIFICATIONS_APNS_PRIVATE_KEY",
+      "NOTIFICATIONS_EXPO_ACCESS_TOKEN",
+      "NEXTAUTH_SECRET"
+    ],
+    "scopes": ["web:glanceable-snapshot.read", "uts:grants.live.read"]
+  },
+  "container-usage-meter": {
+    "secrets": [],
+    "scopes": ["web:compute-balance-alert.send"]
   }
 }

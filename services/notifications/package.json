@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "start": "tsx ../../dev/local/auth/worker.ts",
     "test": "vitest run && vitest run --config vitest.node.config.ts",
     "cf-typegen": "wrangler types",
     "typecheck": "tsgo --noEmit",

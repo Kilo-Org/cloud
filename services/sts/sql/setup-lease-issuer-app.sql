@@ -21,6 +21,13 @@
 --     psql -v ON_ERROR_STOP=1 -v migration_role=kilocode_app \
 --       -f services/sts/sql/setup-lease-issuer-app.sql
 --
+-- `psql -f` sends each top-level statement as its own round trip, so the script's first
+-- `SET log_statement = 'none'` takes effect before any statement carries the password. A client
+-- that instead submits the whole file as one multi-statement query logs the entire query text
+-- (including the password literal) before any SET runs: send `SET log_statement = 'none';` as a
+-- separate first command in that client, then the rest. The script fails closed while statement
+-- logging is enabled.
+--
 -- Privilege isolation: `kilo_lease_issuer` has NOCREATEROLE and NO membership in `migration_role`,
 -- so it cannot SELECT/WRITE app tables or SET ROLE into `migration_role` at rest or in-session.
 -- `provision_lease_role` (SECURITY DEFINER, owned by `postgres`) creates the ephemeral role as
@@ -66,15 +73,43 @@
   DO $$ BEGIN RAISE EXCEPTION 'KILO_LEASE_ISSUER_PASSWORD is not set'; END $$;
 \endif
 
--- Suppress statement logging for this session before passing the password to set_config.
+-- STATEMENT LOGGING MUST BE OFF BEFORE THE PASSWORD REACHES SQL.
+--
+-- The set_config() calls below carry the issuer password as a literal in their statement text.
+-- With log_statement=ddl (or all), PostgreSQL logs the whole simple-query string of a
+-- multi-statement batch before executing any of it, so a bundled run leaks the verifier no matter
+-- where a SET sits inside that batch. Run this section as its OWN round trip, in the same
+-- session, before the rest of the file:
+--   * `psql -f services/sts/sql/setup-lease-issuer-app.sql` already sends each top-level
+--     statement separately.
+--   * A client that submits the file as one multi-statement query must submit this section first
+--     and the remainder second. Never paste the whole file into a single-query console.
+SET log_statement = 'none';
+
+-- pgaudit is optional; when installed, silence it for the same reason.
 DO $$
 BEGIN
-  PERFORM pg_catalog.set_config('log_statement', 'none', false);
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL THEN
     PERFORM pg_catalog.set_config('pgaudit.log', 'none', false);
   END IF;
 EXCEPTION WHEN insufficient_privilege THEN
   NULL;
+END
+$$;
+
+-- Fail closed: never pass the password while statement logging is still enabled.
+DO $$
+BEGIN
+  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
+    RAISE EXCEPTION
+      'statement logging is enabled (log_statement=%); run SET log_statement = ''none'' as a separate first command in this session, then run the rest of this script',
+      pg_catalog.current_setting('log_statement');
+  END IF;
+  IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
+    RAISE EXCEPTION
+      'pgaudit logging is enabled (pgaudit.log=%); disable it before this script passes the password',
+      pg_catalog.current_setting('pgaudit.log');
+  END IF;
 END
 $$;
 
@@ -979,6 +1014,16 @@ GRANT EXECUTE ON FUNCTION kilo_mig_lease.block_lease(text) TO kilo_lease_issuer;
 GRANT EXECUTE ON FUNCTION kilo_mig_lease.drop_lease(text) TO kilo_lease_issuer;
 
 COMMIT;
+
+-- The password is out of every remaining statement's text; restore the session defaults.
+RESET log_statement;
+DO $$
+BEGIN
+  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL THEN
+    EXECUTE 'RESET pgaudit.log';
+  END IF;
+END
+$$;
 
 SELECT rolname, rolinherit, rolcreaterole, rolcanlogin, rolconnlimit
 FROM pg_catalog.pg_roles

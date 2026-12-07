@@ -35,8 +35,10 @@ Once an hour, the relay lists R2 object **keys only**, by stream. It remembers i
 - A late arrival can close or shrink a hole. Recovery is not paged.
 - At 256 tracked ranges the forward scan pauses before the next new range and continues once space opens. Splits keep both fragments at their original age without evicting another range. At 4,096 tracked ranges a split leaves the original range intact until space opens; coverage that shrinks or closes a range is still recorded.
 - A missing tail has no later sequence to establish a hole, so this check cannot detect it.
+- `AUDIT_LEGACY_FLOOR_OVERRIDES` is a JSON map of stream to its last pre-cutover sequence. It only raises that stream's floor, and the raised floor persists in Durable Object storage. Set it once for a stream whose legacy writer never archived its final sequences; never use it to hide a hole after direct writes began.
 
 <a id="on-call-runbook-gap"></a>
+
 ### On-call: an archive sequence hole has persisted for 24 hours
 
 1. **Preserve the evidence.** Record the stream, missing range, and first observation time from the page. List the keys on either side of the range in the archive bucket. Do not fetch retained payloads.
@@ -74,11 +76,11 @@ Once direct writes begin, roll forward rather than rollback to the old ordered c
 
 The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4 queues. It checks the exact producer and deployment, source, stream, system actor, and bounded receipt labels. Web can submit an encoded audit batch to `POST /v1/credential-issuance/batches` using `Content-Type: application/gzip` and a Web STS service token for audience `audit-relay` and scope `audit-relay:credential-issuance.publish`. HTTP 202 proves only queue acceptance. The sender keeps its durable outbox rows pending until acceptance, with the same event UUIDs on retry. Web ingress rebuilds the queue message after validation, and R2 stores only the validated receipts' canonical JSON in gzip. A refused C4 delivery retains only refusal metadata, including when a malformed batch carries a C4 marker on a legacy queue.
 
-| Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
-|---|---|---|---|
-| Production | `kilo-audit-credential-issuance` | — | `production` |
-| Staging | `kilo-audit-credential-issuance` | `-staging` | `staging` |
-| Local | `kilo-audit-credential-issuance` | `-local` | `development` |
+| Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix     | Receipt environment |
+| ---------------- | ----------------------------------------------------------- | ---------- | ------------------- |
+| Production       | `kilo-audit-credential-issuance`                            | —          | `production`        |
+| Staging          | `kilo-audit-credential-issuance`                            | `-staging` | `staging`           |
+| Local            | `kilo-audit-credential-issuance`                            | `-local`   | `development`       |
 
 Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`; the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS audit queue carries these receipts. The relay alone binds `CREDENTIAL_ISSUANCE_WEB_QUEUE`; no UTS sender is enrolled here.
 

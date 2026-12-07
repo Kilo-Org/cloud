@@ -177,7 +177,7 @@ describe('scheduled sync dispatch', () => {
         }),
       } as never)
       .mockReturnValueOnce(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
 
     await worker.scheduled(
       { cron: '0 */6 * * *', scheduledTime: 1_700_000_000_000 } as ScheduledController,
@@ -436,7 +436,7 @@ describe('manual sync dispatch', () => {
 
     const workerDb = workerDbStub();
     vi.mocked(getWorkerDb).mockReturnValue(workerDb);
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
     const ack = vi.fn();
     const retry = vi.fn();
     await worker.queue(
@@ -474,7 +474,7 @@ describe('manual sync dispatch', () => {
 
   it('enables sync-time notification staging only for exact true rollout flag', async () => {
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
     const ack = vi.fn();
     const retry = vi.fn();
 
@@ -618,7 +618,7 @@ describe('manual sync dispatch', () => {
     });
 
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
     const ack = vi.fn();
     const retry = vi.fn();
     await worker.queue(

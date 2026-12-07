@@ -1,5 +1,6 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { z } from 'zod';
 import type { Env } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
@@ -13,6 +14,28 @@ const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
 const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
+
+const LegacyFloorOverridesSchema = z.record(
+  z.string().min(1),
+  z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+);
+
+/**
+ * A one-time pre-cutover boundary per stream: sequences at or below it were never archived by the
+ * legacy writer, so the hourly check must not treat them as holes. The floor only ever rises; a
+ * malformed override is ignored so holes keep reporting rather than disappearing.
+ */
+function legacyFloorOverride(env: Env, stream: string): number {
+  const raw = env.AUDIT_LEGACY_FLOOR_OVERRIDES;
+  if (raw === undefined || raw.length === 0) return 0;
+  try {
+    const value: unknown = JSON.parse(raw);
+    const parsed = LegacyFloorOverridesSchema.safeParse(value);
+    return parsed.success ? (parsed.data[stream] ?? 0) : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** The per-stream object name, shared by the stub helper and the `check` identity guard. */
 function verifierName(stream: string): string {
@@ -45,17 +68,21 @@ export class VerifierDO extends DurableObject<Env> {
       this.ctx.storage.get<HoleScanState>(STATE),
       this.ctx.storage.get<number>(LEGACY_FLOOR),
     ]);
-    const state = stored?.legacyFloor === savedFloor ? stored : undefined;
-    let legacyFloor = savedFloor ?? 0;
+    const floor = Math.max(savedFloor ?? 0, legacyFloorOverride(this.env, stream));
+    const state = stored?.legacyFloor === floor ? stored : undefined;
+    let legacyFloor = floor;
     if (state === undefined) {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);
       if (savedFloor === undefined) {
-        legacyFloor = await getRegistryDOStub(this.env).legacyFloor(stream);
+        legacyFloor = Math.max(legacyFloor, await getRegistryDOStub(this.env).legacyFloor(stream));
       }
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       if (seed === null) return;
       legacyFloor = seed;
+      if (legacyFloor > (savedFloor ?? 0)) {
+        await this.ctx.storage.put(LEGACY_FLOOR, legacyFloor);
+      }
     }
     const result = await scanHoles(this.env.AUDIT_ARCHIVE, { stream, legacyFloor, nowMs, state });
     await this.ctx.storage.put(STATE, result.state);

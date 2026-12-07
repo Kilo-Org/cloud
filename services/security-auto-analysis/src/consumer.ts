@@ -38,6 +38,14 @@ import {
 
 type QueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
 
+type QueueTransitionOutcome = 'applied' | 'guard_rejected';
+
+/**
+ * How a queue row actually ended up, independent of its bare `queue_status`. `completed` is not
+ * proof that an analysis ran: a row can complete because the finding became ineligible.
+ */
+type QueueDisposition = 'claimed' | 'requeued' | 'failed' | 'skipped' | 'analyzed';
+
 type QueueTransitionContext = {
   jobId?: string;
   owner?: QueueOwner;
@@ -49,6 +57,8 @@ type QueueTransitionContext = {
   failureCode?: AutoAnalysisFailureCode | null;
   actorUserId?: string;
   actorResolutionMode?: ActorResolutionMode;
+  /** `guard_rejected` means the fenced write matched no row, so no transition happened. */
+  outcome: QueueTransitionOutcome;
 };
 
 type LaunchFailureClass = 'retryable' | 'non_retryable' | 'credit_gated';
@@ -67,14 +77,33 @@ type TransitionParams = {
   errorMessage?: string;
   incrementAttempt?: boolean;
   nextRetryAt?: Date | null;
-  logContext?: Omit<QueueTransitionContext, 'queueId' | 'fromState' | 'toState' | 'failureCode'> & {
+  logContext?: Omit<
+    QueueTransitionContext,
+    'queueId' | 'fromState' | 'toState' | 'failureCode' | 'outcome'
+  > & {
     fromState?: QueueStatus;
     attemptCount?: number;
   };
 };
 
+function queueDisposition(
+  toState: QueueStatus,
+  failureCode: AutoAnalysisFailureCode | null | undefined
+): QueueDisposition {
+  if (
+    failureCode === 'SKIPPED_NO_LONGER_ELIGIBLE' ||
+    failureCode === 'SKIPPED_ALREADY_IN_PROGRESS'
+  ) {
+    return 'skipped';
+  }
+  if (toState === 'pending') return 'claimed';
+  if (toState === 'completed') return 'analyzed';
+  if (toState === 'failed') return 'failed';
+  return 'requeued';
+}
+
 function logQueueTransition(context: QueueTransitionContext): void {
-  logger.info('Auto-analysis queue transition', {
+  const payload = {
     job_id: context.jobId,
     owned_by_organization_id: context.owner?.type === 'org' ? context.owner.id : null,
     owned_by_user_id: context.owner?.type === 'user' ? context.owner.id : null,
@@ -84,11 +113,18 @@ function logQueueTransition(context: QueueTransitionContext): void {
     queue_id: context.queueId,
     from_state: context.fromState,
     to_state: context.toState,
+    transition_outcome: context.outcome,
+    disposition: queueDisposition(context.toState, context.failureCode),
     attempt_count: context.attemptCount,
     failure_code: context.failureCode ?? null,
     actor_user_id: context.actorUserId,
     actor_resolution_mode: context.actorResolutionMode,
-  });
+  };
+  if (context.outcome === 'guard_rejected') {
+    logger.warn('Auto-analysis queue transition was not applied', payload);
+    return;
+  }
+  logger.info('Auto-analysis queue transition', payload);
 }
 
 function classifyLaunchFailureMessage(
@@ -223,14 +259,8 @@ async function markQueuePendingState(params: TransitionParams): Promise<void> {
     attemptCount,
     actorUserId: params.logContext?.actorUserId,
     actorResolutionMode: params.logContext?.actorResolutionMode,
+    outcome: result.updated ? 'applied' : 'guard_rejected',
   });
-
-  if (!result.updated) {
-    logger.warn('Queue transition was not applied due to guard mismatch', {
-      queue_id: params.rowId,
-      desired_status: params.status,
-    });
-  }
 }
 
 /**
@@ -303,6 +333,7 @@ async function processOwnerMessage(params: {
       fromState: 'queued',
       toState: 'pending',
       attemptCount: claimedRow.attempt_count,
+      outcome: 'applied',
     });
   }
 
@@ -378,7 +409,7 @@ async function processOwnerMessage(params: {
             attemptCount: row.attempt_count,
           },
         });
-        counters.completed += 1;
+        counters.skipped += 1;
         continue;
       }
 
@@ -397,7 +428,7 @@ async function processOwnerMessage(params: {
             attemptCount: row.attempt_count,
           },
         });
-        counters.completed += 1;
+        counters.skipped += 1;
         continue;
       }
 
@@ -535,7 +566,7 @@ async function processOwnerMessage(params: {
             attemptCount: row.attempt_count,
           },
         });
-        counters.completed += 1;
+        counters.skipped += 1;
         continue;
       }
 

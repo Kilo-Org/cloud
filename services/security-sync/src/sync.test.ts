@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
+import { redactedRepoRef } from './log-redaction.js';
 import {
   fetchAllDependabotAlerts,
   isFindingEligibleForAutoAnalysis,
@@ -484,7 +485,9 @@ describe('Worker GitHub auth-invalid sync', () => {
     const disabledLog = info.mock.calls.find(
       ([message]) =>
         typeof message === 'string' &&
-        message.includes('Dependabot alerts disabled for acme/widgets, skipping')
+        message.includes(
+          `Dependabot alerts disabled for ${redactedRepoRef('acme/widgets')}, skipping`
+        )
     );
     expect(disabledLog?.[1]).toMatchObject({ httpStatus: 422 });
     const excerpt = (disabledLog?.[1] as { bodyExcerpt?: string } | undefined)?.bodyExcerpt ?? '';
@@ -518,7 +521,9 @@ describe('Worker GitHub auth-invalid sync', () => {
     const disabledLog = info.mock.calls.find(
       ([message]) =>
         typeof message === 'string' &&
-        message.includes('Dependabot alerts disabled for acme/widgets, skipping')
+        message.includes(
+          `Dependabot alerts disabled for ${redactedRepoRef('acme/widgets')}, skipping`
+        )
     );
     const excerpt = (disabledLog?.[1] as { bodyExcerpt?: string } | undefined)?.bodyExcerpt ?? '';
     expect(excerpt).toContain('Dependabot alerts are disabled');
@@ -527,6 +532,28 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(excerpt).not.toContain('ghp_');
     expect(excerpt.length).toBeLessThanOrEqual(200);
     info.mockRestore();
+  });
+
+  it('keeps the customer repository name out of every emitted log', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const spies = [
+      vi.spyOn(console, 'info').mockImplementation(() => undefined),
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined),
+      vi.spyOn(console, 'error').mockImplementation(() => undefined),
+    ];
+    stubFetch(new Response('Dependabot alerts are disabled for this repository.', { status: 422 }));
+
+    await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-1',
+    });
+
+    const emitted = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
+    expect(emitted).not.toContain('acme/widgets');
+    expect(emitted).toContain(redactedRepoRef('acme/widgets'));
   });
 
   it('throws non-401 GitHub errors', async () => {

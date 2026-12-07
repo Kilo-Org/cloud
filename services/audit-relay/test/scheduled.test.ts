@@ -43,6 +43,64 @@ it('finds direct streams hourly and treats legacy archive keys as covered', asyn
   expect(http.requests).toEqual([]);
 });
 
+it('raises a stream floor from the configured pre-cutover override', async () => {
+  freezeClock();
+  const stream = uniqueStream('legacy-floor-override');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(201, 201, stream));
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      value: {
+        ...env,
+        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 200 }),
+      },
+    });
+  });
+
+  await stub.check(stream);
+
+  const [floor, state] = await runInDurableObject(stub, async (_instance, storage) => [
+    await storage.storage.get<number>('legacy_floor'),
+    await storage.storage.get<HoleScanState>('sequence_holes'),
+  ]);
+  expect(floor).toBe(200);
+  expect(state).toMatchObject({ legacyFloor: 200, highSeq: 201, holes: [] });
+});
+
+it('never lowers a stored legacy floor to the configured override', async () => {
+  freezeClock();
+  const stream = uniqueStream('legacy-floor-override-lower');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      value: {
+        ...env,
+        AUDIT_LEGACY_FLOOR_OVERRIDES: JSON.stringify({ [stream]: 100 }),
+      },
+    });
+  });
+  await runInDurableObject(stub, (_instance, storage) =>
+    storage.storage.put({
+      legacy_floor: 300,
+      sequence_holes: {
+        legacyFloor: 300,
+        highSeq: 300,
+        holes: [],
+        next: 'forward',
+      } satisfies HoleScanState,
+    })
+  );
+
+  await stub.check(stream);
+
+  const [floor, state] = await runInDurableObject(stub, async (_instance, storage) => [
+    await storage.storage.get<number>('legacy_floor'),
+    await storage.storage.get<HoleScanState>('sequence_holes'),
+  ]);
+  expect(floor).toBe(300);
+  expect(state).toMatchObject({ legacyFloor: 300, highSeq: 300, holes: [] });
+});
+
 it('does not replay a page-capable check on a retryable object error', async () => {
   const stream = uniqueStream('hourly-check-reset');
   await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(2, 2, stream));

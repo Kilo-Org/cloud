@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -42,6 +43,12 @@ type InternalWorkerEndpointSpec = {
   tag: string;
   /** One attempt's timeout; the first attempt shares it with the credential read. */
   timeoutMs: number;
+  /**
+   * Whether a mint the token client classifies `unavailable` is an expected, retry-safe result
+   * here: a dispatch answers its caller "not accepted" and logs the closed reason, while a
+   * one-shot refresh has no answer to give and keeps its report.
+   */
+  suppressUnavailableCredential: boolean;
 };
 
 const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
@@ -50,6 +57,7 @@ const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
   failureLabel: 'Notifications worker dispatch failed',
   tag: 'dispatch',
   timeoutMs: 30_000,
+  suppressUnavailableCredential: true,
 };
 
 // The registration mutation awaits a refresh. The worker's refresh is one
@@ -63,6 +71,7 @@ const GLANCEABLE_REFRESH_ENDPOINT: InternalWorkerEndpointSpec = {
   failureLabel: 'Notifications worker glanceable refresh failed',
   tag: 'glanceable-refresh',
   timeoutMs: 10_000,
+  suppressUnavailableCredential: false,
 };
 
 type InternalWorkerEndpoint = {
@@ -146,9 +155,12 @@ type InternalPostResult =
  * Resolves one worker endpoint behind its three configuration gates, in the
  * order the worker's logs and tests expect: a configured base URL, a base URL
  * that parses as https or loopback http, then its credential. Returns `null`
- * after logging which gate skipped the call, or after capturing a credential
- * that could not be read (a rejected secret read, a refused switch, no STS
- * token), so the caller only has to return its never-rejects value.
+ * after logging which gate skipped the call, or after a credential read that
+ * failed: on the dispatch, a mint the token client classifies `unavailable` is
+ * logged and counted as this client's own event; every other failure (a
+ * rejected secret read, a refused switch, an unexpected mint failure, and any
+ * credential failure on the one-shot refresh) is captured. The caller then only
+ * has to return its never-rejects value.
  */
 async function resolveInternalWorkerEndpoint(
   spec: InternalWorkerEndpointSpec,
@@ -188,6 +200,23 @@ async function resolveInternalWorkerEndpoint(
   try {
     credential = await Promise.race([read, expired.promise]);
   } catch (error) {
+    const credentialFailure = retryableServiceCredentialFailure(error);
+    if (spec.suppressUnavailableCredential && credentialFailure?.reason === 'unavailable') {
+      // The token client classified the mint `unavailable`: a timeout, a transport failure or the
+      // signing service's own answer. A dispatch has a retry-safe answer for its caller, so this
+      // line keeps the failure countable without opening an issue; any other endpoint and any
+      // other failure stay reportable.
+      console.warn(
+        `[notifications-worker-client] credential unavailable; skipping ${spec.skipSubject}`,
+        {
+          event: 'notifications_worker_credential_unavailable',
+          endpoint: spec.tag,
+          variable: edge.variable,
+          reason: credentialFailure.reason,
+        }
+      );
+      return null;
+    }
     captureException(error, {
       tags: { source: 'notifications-worker-client', endpoint: spec.tag },
     });

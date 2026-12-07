@@ -3,7 +3,7 @@
  * `sandbox` capability: the deployed driver has no local Docker daemon, so
  * container identity is observed through the e2e Worker surface instead.
  *
- * When no `surfaceUrl` or no e2e internal secret is configured, the
+ * When the surface URL, internal secret or control-token source is missing, the
  * `sessionSandbox` and `callbacks` capabilities are absent, so every scenario
  * that declares them is `unsupported` — never a silent unauthenticated run.
  */
@@ -14,7 +14,7 @@ import type { ScenarioEnvironment } from './scenario-capabilities.js';
 
 export type DeployedScenarioEnvironmentInput = {
   surfaceUrl?: string;
-  bearerToken?: string;
+  getBearerToken?: () => Promise<string>;
   internalApiSecret?: string;
   expectedAllocation?: SandboxAllocation;
 };
@@ -30,11 +30,11 @@ export function createDeployedScenarioEnvironment(
 
   const surfaceUrl = input.surfaceUrl?.trim();
   const internalApiSecret = input.internalApiSecret?.trim();
-  if (surfaceUrl && internalApiSecret) {
+  if (surfaceUrl && internalApiSecret && input.getBearerToken) {
     const surface = {
       surfaceUrl,
       internalApiSecret,
-      ...(input.bearerToken !== undefined ? { bearerToken: input.bearerToken } : {}),
+      getBearerToken: input.getBearerToken,
       ...(input.expectedAllocation !== undefined
         ? { expectedAllocation: input.expectedAllocation }
         : {}),

@@ -343,9 +343,9 @@ describe('classifier usage delivery', () => {
       },
     } as unknown as Env;
 
-    await expect(
-      recordClassifierUsage(env, payload, identity, costUsd, createdAt)
-    ).rejects.toBe(error);
+    await expect(recordClassifierUsage(env, payload, identity, costUsd, createdAt)).rejects.toBe(
+      error
+    );
     expect(get).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledTimes(1);
   });

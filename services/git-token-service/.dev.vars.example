@@ -40,7 +40,8 @@ GITHUB_LITE_APP_PRIVATE_KEY=
 GITLAB_CLIENT_ID=
 GITLAB_CLIENT_SECRET=
 
-# Bitbucket Cloud OAuth consumer credentials shared with Web
+# Bitbucket Cloud OAuth consumer credentials shared with Web. Production pins the public client ID
+# in Wrangler vars; local dev sets it here.
 BITBUCKET_CLIENT_ID=
 BITBUCKET_CLIENT_SECRET=
 # Shared RSA/AES platform-credential envelope keypair for persisted Bitbucket and GitLab credentials.

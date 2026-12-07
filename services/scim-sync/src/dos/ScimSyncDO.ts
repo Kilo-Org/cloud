@@ -160,7 +160,11 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursorSource = resolved.source;
 
       const apiKey = await this.secret('WORKOS_API_KEY');
-      const clientId = await this.secret('WORKOS_CLIENT_ID');
+      // A public identifier, not a credential: production pins it in `vars`, and the staging
+      // deployment binds its own value from the Secrets Store.
+      const clientIdBinding = this.env.WORKOS_CLIENT_ID;
+      const clientId =
+        typeof clientIdBinding === 'string' ? clientIdBinding : await clientIdBinding.get();
       const workos = new WorkOS(apiKey, {
         clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving

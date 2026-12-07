@@ -1,7 +1,7 @@
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 import { defineConfig } from 'vitest/config';
 import { testStsWorker } from '../sts/test/worker-bundle-fixture';
-import { scimTestSecrets } from './test/integration/secrets';
+import { scimTestClientId, scimTestSecrets } from './test/integration/secrets';
 
 // Integration tests - run in the Workers runtime via Miniflare, so the Durable
 // Object, its SQLite database and its alarms are the real ones.
@@ -15,7 +15,11 @@ export default defineConfig({
       miniflare: {
         ...testStsWorker('cloudflare-scim-sync', scimTestSecrets),
         // Outside production the legacy credential is a Secrets Store binding, not an STS name.
-        bindings: { INTERNAL_API_SECRET: scimTestSecrets.INTERNAL_API_SECRET },
+        bindings: {
+          INTERNAL_API_SECRET: scimTestSecrets.INTERNAL_API_SECRET,
+          // Production pins the public client ID in `vars`; the harness binds it the same way.
+          WORKOS_CLIENT_ID: scimTestClientId,
+        },
       },
     }),
   ],

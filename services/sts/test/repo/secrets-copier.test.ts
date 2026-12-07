@@ -75,7 +75,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
-  'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
 };
 
@@ -228,7 +227,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
-        names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID'],
+        names: ['WORKOS_API_KEY'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
@@ -249,7 +248,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 3 + 1 + 1 + 4 + 2 + 2 + 1);
+    expect(rows).toHaveLength(2 + 3 + 1 + 1 + 4 + 2 + 1 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

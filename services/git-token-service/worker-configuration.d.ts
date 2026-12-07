@@ -6,7 +6,7 @@ interface __BaseEnv_GitTokenServiceBindings {
 	HYPERDRIVE: Hyperdrive;
 	NEXTAUTH_SECRET: SecretsStoreSecret | string;
 	SCM_SESSION_CAPABILITY_ENCRYPTION_KEY?: SecretsStoreSecret;
-	BITBUCKET_CLIENT_ID: SecretsStoreSecret | string;
+	BITBUCKET_CLIENT_ID: string;
 	BITBUCKET_CLIENT_SECRET: SecretsStoreSecret | string;
 	GIT_TOKEN_DEV_SECRET_BINDINGS?: "true";
 	WORKER_ENV: "development" | "production";
@@ -46,7 +46,6 @@ declare namespace Cloudflare {
 		HYPERDRIVE: Hyperdrive;
 		NEXTAUTH_SECRET: SecretsStoreSecret;
 		SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: SecretsStoreSecret;
-		BITBUCKET_CLIENT_ID: SecretsStoreSecret;
 		BITBUCKET_CLIENT_SECRET: SecretsStoreSecret;
 		GIT_TOKEN_DEV_SECRET_BINDINGS: "true";
 		WORKER_ENV: "development";

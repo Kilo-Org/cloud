@@ -614,10 +614,11 @@ same events: the cursor is per-deployment Durable Object state, not a lease.
 
 ## Secrets
 
-Production reads `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` from its STS bundle and
-sends a scoped `web:scim.sync` token, so no policy grants the shared secret. The
-staging deployment reads all three names from the shared Cloudflare Secrets
-Store (`342a86d9e3a94da698e82d0c6e2a36f0`, the account's only store), under the
+Production reads `WORKOS_API_KEY` from its STS bundle and pins the public
+`WORKOS_CLIENT_ID` in `vars`, and it sends a scoped `web:scim.sync` token, so no
+policy grants the shared secret. The staging deployment reads all three names
+from the shared Cloudflare Secrets Store
+(`342a86d9e3a94da698e82d0c6e2a36f0`, the account's only store), under the
 names in the table above, each once per isolate through `getCachedSecret`
 because all three are needed on every poll.
 

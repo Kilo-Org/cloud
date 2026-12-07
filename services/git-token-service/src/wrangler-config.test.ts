@@ -28,6 +28,7 @@ describe('git-token-service wrangler.jsonc', () => {
       GITHUB_APP_CLIENT_ID: 'Iv23liqBUYl6hSadD9Us',
       GITHUB_LITE_APP_ID: '2745442',
     });
+    expect(production.vars?.BITBUCKET_CLIENT_ID).toBe('Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5');
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -62,6 +63,9 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.vars?.GITHUB_LITE_APP_ID).toBeUndefined();
 
     expect(dev.vars).not.toHaveProperty('BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID');
+    expect(dev.secrets_store_secrets).not.toContainEqual(
+      expect.objectContaining({ binding: 'BITBUCKET_CLIENT_ID' })
+    );
     expect(dev.vars).not.toHaveProperty('BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY');
     expect(dev.secrets_store_secrets).not.toContainEqual(
       expect.objectContaining({ binding: 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID' })

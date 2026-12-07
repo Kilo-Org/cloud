@@ -147,7 +147,6 @@ describe('the secrets copier table for batch D', () => {
       names: [
         'NEXTAUTH_SECRET',
         'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-        'BITBUCKET_CLIENT_ID',
         'BITBUCKET_CLIENT_SECRET',
         'GITHUB_APP_PRIVATE_KEY',
         'GITHUB_LITE_APP_PRIVATE_KEY',
@@ -173,7 +172,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 10);
+    expect(rows).toHaveLength(2 + 4 + 9);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

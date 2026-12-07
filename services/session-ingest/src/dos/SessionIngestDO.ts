@@ -104,6 +104,7 @@ import {
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
 } from './kilo-sdk-materialization';
+import { mayReleaseStagedObject } from './staged-object-release';
 import type { SessionDiffRead } from '@kilocode/session-ingest-contracts';
 import { precedesStatusTransition, resetAttentionStatusOnCliDisconnect } from '../ingest/metadata';
 import {
@@ -219,27 +220,16 @@ const RETIRED_PREFIX = 'retired:';
 const QUEUE_TERMINAL_PREFIX = 'terminalIngestUpload/';
 const QUEUE_TERMINAL_TTL_MS = 14 * 24 * 60 * 60_000;
 const REPLAY_CLEANUP_DELAY_MS = 60_000;
+const REPLAY_STAGED_PREFIX = 'replayStagedAt/';
+/** A replay object is not retired while its upload may still be materializing. */
+const REPLAY_SOURCE_GRACE_MS = 10 * 60_000;
 
 /**
  * How long a certified upload may wait for the queue to publish its proof. The queue retries for
- * at least three five-minute delays, and backlog can delay a delivery past that, so the window is
- * measured from the attempt that wrote the receipt rather than from the client's `ingestedAt`.
+ * at least three five-minute delays and backlog can delay a delivery past that, so the window is a
+ * generous six hours past the upload's own timestamp (the queue's message `ingestedAt`).
  */
 export const PERSONAL_DIFF_PENDING_MS = 6 * 60 * 60_000;
-
-/**
- * Whether a failed staging attempt may delete the object at its key. Only an object this attempt
- * wrote, or the reservation it created while the key was empty, is ours to remove: a replay that
- * adopted a live object's ETag must leave that object for the attempt that owns it.
- */
-export function mayReleaseStagedObject(input: {
-  ownsStagedObject: boolean;
-  createdReservation: boolean;
-  currentEtagMatches: boolean;
-}): boolean {
-  if (input.ownsStagedObject) return true;
-  return input.createdReservation && input.currentEtagMatches;
-}
 
 function pendingDiffProof(value: string | null) {
   if (value === null) return null;
@@ -1237,7 +1227,9 @@ export class SessionIngestDO extends DurableObject<Env> {
           readIngestMetaValue(this.db, 'provenPersonalDiffUpload') === pendingUpload.uploadKey &&
           readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version;
         if (!exactReplay) {
-          const expiresAt = pendingUpload ? Date.now() + PERSONAL_DIFF_PENDING_MS : 0;
+          const expiresAt = pendingUpload
+            ? (ingestedAt ?? Date.now()) + PERSONAL_DIFF_PENDING_MS
+            : 0;
           if (
             pendingUpload &&
             version !== null &&
@@ -2608,7 +2600,22 @@ export class SessionIngestDO extends DurableObject<Env> {
           .run();
       }
     } else {
-      this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'replayCleanupAt')).run();
+      const pending = this.db
+        .select({ key: ingestMeta.key })
+        .from(ingestMeta)
+        .where(
+          and(
+            like(ingestMeta.key, `${REPLAY_PREFIX}%`),
+            sql`substr(${ingestMeta.value}, 1, ${RETIRED_PREFIX.length}) != ${RETIRED_PREFIX}`
+          )
+        )
+        .limit(1)
+        .all();
+      if (pending.length > 0) {
+        writeIngestMetaNumber(this.db, 'replayCleanupAt', Date.now() + REPLAY_CLEANUP_DELAY_MS);
+      } else {
+        this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'replayCleanupAt')).run();
+      }
     }
   }
 
@@ -2625,16 +2632,29 @@ export class SessionIngestDO extends DurableObject<Env> {
       .where(like(ingestMeta.key, `${REPLAY_PREFIX}%`))
       .limit(200)
       .all();
+    const current = this.db
+      .select({ key: ingestItems.item_data_r2_key })
+      .from(ingestItems)
+      .where(eq(ingestItems.item_id, 'session_diff'))
+      .get()?.key;
     const bySource = new Map<string, string[]>();
     for (const row of rows) {
-      if (row.value.startsWith(RETIRED_PREFIX) || this.replayStages.has(row.value)) continue;
+      if (row.key === `${REPLAY_PREFIX}${current ?? ''}`) continue;
+      if (row.value === null || row.value.startsWith(RETIRED_PREFIX)) continue;
+      if (this.replayStages.has(row.value)) continue;
+      const stagedAt = this.db
+        .select({ value: ingestMeta.value })
+        .from(ingestMeta)
+        .where(eq(ingestMeta.key, `${REPLAY_STAGED_PREFIX}${row.key.slice(REPLAY_PREFIX.length)}`))
+        .get()?.value;
+      if (Number(stagedAt) > Date.now() - REPLAY_SOURCE_GRACE_MS) continue;
       const keys = bySource.get(row.value);
       if (keys) keys.push(row.key);
       else bySource.set(row.value, [row.key]);
     }
     for (const source of bySource.keys()) {
-      const exists = await this.env.SESSION_INGEST_R2.head(source);
-      if (exists !== null) continue;
+      const exists = await this.env.SESSION_INGEST_R2.head?.(source);
+      if (exists !== null && exists !== undefined) continue;
       await this.retireReplayableDiffObjects(source);
     }
   }
@@ -2685,10 +2705,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
     if (reclaimable.length > 0) await this.env.SESSION_INGEST_R2.delete(reclaimable);
     this.ctx.storage.transactionSync(() => {
-      for (const key of reclaimable) {
+      for (const key of keys) {
         this.db
           .delete(ingestMeta)
-          .where(eq(ingestMeta.key, `${prefix}${key}`))
+          .where(inArray(ingestMeta.key, [`${prefix}${key}`, `${REPLAY_STAGED_PREFIX}${key}`]))
           .run();
       }
     });
@@ -2753,7 +2773,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       return false;
     }
     if (params.replayableFrom) {
-      const sourceExists = await this.env.SESSION_INGEST_R2.head(params.replayableFrom);
+      const sourceExists = await this.env.SESSION_INGEST_R2.head?.(params.replayableFrom);
       const prior = this.replayableDiffRecord(params.key);
       if (
         !sourceExists ||
@@ -2770,6 +2790,14 @@ export class SessionIngestDO extends DurableObject<Env> {
         .onConflictDoUpdate({
           target: ingestMeta.key,
           set: { value: params.replayableFrom },
+        })
+        .run();
+      this.db
+        .insert(ingestMeta)
+        .values({ key: `${REPLAY_STAGED_PREFIX}${params.key}`, value: String(Date.now()) })
+        .onConflictDoUpdate({
+          target: ingestMeta.key,
+          set: { value: String(Date.now()) },
         })
         .run();
       if (!hasIngestMeta(this.db, 'replayCleanupAt')) {
@@ -2800,7 +2828,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           let currentEtagMatches = false;
           if (!ownsStagedObject) {
             if (!createdReservation || !reservationEtag) return true;
-            const current = await this.env.SESSION_INGEST_R2.head(params.key);
+            const current = await this.env.SESSION_INGEST_R2.head?.(params.key);
             currentEtagMatches = current?.etag === reservationEtag;
           }
           if (
@@ -2824,9 +2852,9 @@ export class SessionIngestDO extends DurableObject<Env> {
         const reservation = await this.env.SESSION_INGEST_R2.put(params.key, crypto.randomUUID(), {
           onlyIf: new Headers({ 'If-None-Match': '*' }),
         });
-        createdReservation = reservation !== null;
+        createdReservation = reservation !== null && reservation !== undefined;
         reservationEtag =
-          reservation?.etag ?? (await this.env.SESSION_INGEST_R2.head(params.key))?.etag;
+          reservation?.etag ?? (await this.env.SESSION_INGEST_R2.head?.(params.key))?.etag;
         if (this.isDeleted()) {
           await cancelBody();
           return false;

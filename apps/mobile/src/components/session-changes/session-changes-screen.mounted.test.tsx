@@ -135,6 +135,8 @@ function changesData({
     },
     legacyFiles: null,
     legacyReauthorizationRequired,
+    reauthorizing: false,
+    reauthorizeError: null,
     reauthorize: vi.fn(),
     feedback: { status: 'idle' },
     failure: null,

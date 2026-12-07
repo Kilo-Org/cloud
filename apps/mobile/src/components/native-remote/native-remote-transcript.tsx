@@ -15,7 +15,6 @@ import { type NativeRemoteSession } from '@/lib/native-remote/use-native-session
 import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
 import { NativeRemoteQuestion } from './native-remote-question';
 import { NativeRemoteMessages } from './native-remote-lists';
-import { PersonalSessionChangesAction } from './personal-session-changes-action';
 
 const connectionKeys = {
   connecting: 'common.starting',
@@ -31,13 +30,9 @@ const commandKeys = {
 export function NativeRemoteTranscript({
   sessionID,
   remote,
-  diffRefresh = 0,
-  onViewChanges,
 }: {
   sessionID: string;
   remote: NativeRemoteSession;
-  diffRefresh?: number;
-  onViewChanges?: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const { state, conversation, pending, canControl } = remote;
@@ -48,13 +43,6 @@ export function NativeRemoteTranscript({
       <Text accessibilityRole="header" selectable className="font-mono text-sm">
         {sessionID}
       </Text>
-      {onViewChanges ? (
-        <PersonalSessionChangesAction
-          sessionId={sessionID}
-          revalidationKey={`${diffRefresh}:${state?.snapshot?.revision ?? ''}:${state?.snapshot?.position ?? ''}:${state?.session?.time.updated ?? ''}:${state?.messages.length ?? ''}`}
-          onViewChanges={onViewChanges}
-        />
-      ) : null}
       <Text accessibilityLiveRegion="polite" variant="muted">
         {t('nativeRemote.status', {
           connection: t(connectionKeys[state?.connection ?? 'connecting']),

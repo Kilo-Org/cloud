@@ -1,32 +1,10 @@
-import { diffStoreRead, mount, press, text } from './native-remote-test-utils';
+import { mount, press, text } from './native-remote-test-utils';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { act } from '@/test/renderer';
-import { waitFor } from '@/test/render-with-providers';
-import { nativeRemoteFixture, readySession, summary } from './native-remote.test-helpers';
+import { nativeRemoteFixture, readySession } from './native-remote.test-helpers';
 
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-
-it('offers Changes only after the selected session is linked to a readable diff', async () => {
-  diffStoreRead
-    .mockReset()
-    .mockResolvedValueOnce({ kind: 'unavailable' })
-    .mockResolvedValueOnce({ kind: 'files', files: [] });
-  const open = vi.fn<(sessionId: string) => void>();
-  const fixture = nativeRemoteFixture();
-  fixture.api.listSessions.mockResolvedValue({
-    items: [summary, { ...summary, sessionID: 'ses-second' }],
-    cursor: null,
-  });
-  const renderer = await mount(fixture.client, undefined, open);
-  await press(renderer, 'ses-first');
-  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
-  expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
-  await press(renderer, 'ses-second');
-  await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
-  await press(renderer, 'agentChat.sessionChanges.viewChanges');
-  expect(open).toHaveBeenCalledExactlyOnceWith('ses-second');
-});
 
 const renderedMessageSchema = z.object({
   info: z.object({ id: z.string() }),

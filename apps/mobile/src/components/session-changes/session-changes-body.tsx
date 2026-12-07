@@ -11,7 +11,7 @@ import { QueryError } from '@/components/query-error';
 import { SessionChangesFileList } from '@/components/session-changes/session-changes-file-list';
 import { SessionChangesFileView } from '@/components/session-changes/session-changes-file-view';
 import { SessionDiffFileList } from '@/components/session-changes/session-diff-file-list';
-import { FileDiff } from '@/components/ui/icons';
+import { FileDiff, UserRound } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { useSideInsetStyle } from '@/lib/screen-insets';
@@ -34,7 +34,9 @@ type SessionChangesBodyProps = {
   legacyPending: boolean;
   legacyFailed: boolean;
   legacyReauthorizationRequired: boolean;
-  onReauthorize: () => void;
+  reauthorizing: boolean;
+  reauthorizeError: string | null;
+  onReauthorize: () => void | Promise<void>;
   onRetryLegacy: () => void;
   changesPending: boolean;
   changesFailed: boolean;
@@ -106,8 +108,17 @@ export function SessionChangesBody(props: Readonly<SessionChangesBodyProps>) {
         <EmptyState
           icon={FileDiff}
           title={t('login.sessionEnded')}
+          description={props.reauthorizeError ?? undefined}
           action={
-            <StateAction label={t('modelChat.mcpOAuth.signIn')} onPress={props.onReauthorize} />
+            <StateAction
+              icon={UserRound}
+              label={t('modelChat.mcpOAuth.signIn')}
+              loading={props.reauthorizing}
+              disabled={props.reauthorizing}
+              onPress={() => {
+                void props.onReauthorize();
+              }}
+            />
           }
         />
       );

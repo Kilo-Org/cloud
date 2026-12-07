@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { mayReleaseStagedObject } from './SessionIngestDO';
+import { mayReleaseStagedObject } from './staged-object-release';
 
 describe('staged object release', () => {
   it('deletes the object this attempt wrote', () => {

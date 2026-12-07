@@ -4,16 +4,14 @@
 // a render tree.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useAuth } from '@/lib/auth/auth-context';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
-import {
-  personalSessionDiffQuery,
-  SessionDiffReauthorizationRequiredError,
-} from '@/lib/session-ingest-diff';
+import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
+import { SessionDiffReauthorizationRequiredError } from '@/lib/session-ingest-diff-errors';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -171,9 +169,20 @@ export function useSessionChangesData(sessionId: string) {
   // screen offers a new authorization instead of a retry that would loop forever.
   const legacyReauthorizationRequired =
     legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
-  const reauthorize = useCallback(() => {
-    void signInWithUts(new AbortController().signal).catch(() => undefined);
-  }, [signInWithUts]);
+  const [reauthorizing, setReauthorizing] = useState(false);
+  const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
+  const reauthorize = useCallback(async () => {
+    if (reauthorizing) return;
+    setReauthorizing(true);
+    setReauthorizeError(null);
+    try {
+      await signInWithUts(new AbortController().signal);
+    } catch {
+      setReauthorizeError(t('login.couldNotCompleteSignIn'));
+    } finally {
+      setReauthorizing(false);
+    }
+  }, [reauthorizing, signInWithUts, t]);
 
   return {
     sessionQuery,
@@ -189,6 +198,8 @@ export function useSessionChangesData(sessionId: string) {
     legacyDiffQuery,
     legacyFiles,
     legacyReauthorizationRequired,
+    reauthorizing,
+    reauthorizeError,
     reauthorize,
     feedback,
     failure,

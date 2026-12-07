@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
+import { SessionDiffReauthorizationRequiredError } from '@/lib/session-ingest-diff-errors';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 // A signed-in app holds `session-ingest:sessions.diff`, so the change view reads Session Ingest
@@ -14,15 +15,10 @@ const requests = vi.hoisted(() => ({
 const auth = vi.hoisted(() => ({ utsUserId: 'fixture-user' as string | undefined }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ utsUserId: auth.utsUserId, signInWithUts: vi.fn(async () => undefined) }),
-}));
-
-const reauth = vi.hoisted(() => ({
-  SessionDiffReauthorizationRequiredError: class extends Error {},
+  useAuth: () => ({ utsUserId: auth.utsUserId, signInWithUts: vi.fn(() => Promise.resolve()) }),
 }));
 
 vi.mock('@/lib/session-ingest-diff', () => ({
-  SessionDiffReauthorizationRequiredError: reauth.SessionDiffReauthorizationRequiredError,
   personalSessionDiffQuery: (userId: string | undefined, sessionId: string) => ({
     queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId],
     queryFn: () => requests.fetchDiff(sessionId),
@@ -130,7 +126,7 @@ describe('the change view of a personal session', () => {
   });
 
   it('marks a grant that lacks the diff scope as needing a new authorization', async () => {
-    requests.fetchDiff.mockRejectedValue(new reauth.SessionDiffReauthorizationRequiredError());
+    requests.fetchDiff.mockRejectedValue(new SessionDiffReauthorizationRequiredError());
 
     const holder = await renderChanges();
     await waitFor(() => holder.current?.legacyDiffQuery.isError === true);

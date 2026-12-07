@@ -80,6 +80,7 @@ function mockIngestWithR2(
       ({
         ingest,
         publishPersonalDiff,
+        abandonPendingPersonalDiff: async () => {},
         releaseReplayableDiffObjects: async () => {},
         stageR2Object: async (
           params: { key: string },
@@ -295,6 +296,7 @@ describe('queue', () => {
     vi.mocked(getSessionIngestDO).mockReturnValue({
       stageR2Object,
       releaseReplayableDiffObjects,
+      abandonPendingPersonalDiff: async () => {},
       ingest: async () => ({ changes: [] }),
     } as never);
     let source = true;
@@ -1555,6 +1557,7 @@ describe('queue organization changes', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest: vi.fn(async () => ({ changes: [{ name: 'orgId', value: organizationId }] })),
+      abandonPendingPersonalDiff: async () => {},
     } as never);
     const remove = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove } as never);
@@ -1660,6 +1663,7 @@ describe('queue status notifications', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest: vi.fn(async () => ({ changes: [{ name: 'status', value: 'idle' }] })),
+      abandonPendingPersonalDiff: async () => {},
     } as never);
 
     const body = new ReadableStream<Uint8Array>({
@@ -1938,6 +1942,7 @@ describe('agent_notification attention signals', () => {
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest,
       markAgentNotificationDispatched,
+      abandonPendingPersonalDiff: async () => {},
     } as never);
 
     const limit = vi.fn(async () => [{ session_id: 'ses_agent', ...params.sessionRow }]);

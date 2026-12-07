@@ -3,11 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setSignOutTeardownActive } from './auth/auth-transition-state';
 import { MobileUtsError } from './auth/uts-error';
-import {
-  fetchPersonalSessionDiff,
-  SessionDiffReauthorizationRequiredError,
-  SessionDiffRetryableError,
-} from './session-ingest-diff';
+import { fetchPersonalSessionDiff, SessionDiffRetryableError } from './session-ingest-diff';
+import { SessionDiffReauthorizationRequiredError } from './session-ingest-diff-errors';
 
 const deps = vi.hoisted(() => ({ fetch: vi.fn(), credential: vi.fn() }));
 vi.mock('expo/fetch', () => ({ fetch: deps.fetch }));

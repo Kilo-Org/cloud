@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
 import { isSignOutTeardownActive } from './auth/auth-transition-state';
 import { MobileUtsError } from './auth/uts-error';
+import { SessionDiffReauthorizationRequiredError } from './session-ingest-diff-errors';
 
 /** The change view's payload: the stored files, or the one oversized answer. */
 export type PersonalSessionDiff =
@@ -18,17 +19,6 @@ export type PersonalSessionDiff =
 export class SessionDiffRetryableError extends Error {
   constructor() {
     super('Session diff read failed: retryable_failure');
-  }
-}
-
-/**
- * The restored grant predates `session-ingest:sessions.diff`. Retrying cannot fix it: the user
- * must authorize again so the issuer mints a grant that includes the scope.
- */
-export class SessionDiffReauthorizationRequiredError extends Error {
-  constructor() {
-    super('Session diff read requires a new authorization');
-    this.name = 'SessionDiffReauthorizationRequiredError';
   }
 }
 
@@ -49,6 +39,20 @@ export function personalSessionDiffQuery(userId: string | undefined, sessionId: 
   });
 }
 
+async function diffCredential(epoch: number): Promise<{ origin: string; token: string }> {
+  // The credential store is a native module. A build or test that never reads a diff must not
+  // load it, so the import stays lazy by design.
+  const { mobileSessionIngestDiffCredential } = await import('./auth/uts-session-ingest');
+  try {
+    return await mobileSessionIngestDiffCredential(epoch);
+  } catch (error) {
+    if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
+      throw new SessionDiffReauthorizationRequiredError();
+    }
+    throw error;
+  }
+}
+
 export function fetchPersonalSessionDiff(
   sessionId: string,
   signal?: AbortSignal
@@ -57,19 +61,7 @@ export function fetchPersonalSessionDiff(
   return withDeadline(
     CONTROL_PLANE_DEADLINE_MS,
     async deadline => {
-      // The credential store is a native module. A build or test that never reads a diff must
-      // not load it, so the import stays lazy by design.
-      const { mobileSessionIngestDiffCredential } = await import('./auth/uts-session-ingest');
-      let credential: { origin: string; token: string };
-      try {
-        credential = await mobileSessionIngestDiffCredential(epoch);
-      } catch (error) {
-        if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
-          throw new SessionDiffReauthorizationRequiredError();
-        }
-        throw error;
-      }
-      const { origin, token } = credential;
+      const { origin, token } = await diffCredential(epoch);
       const path = `${origin}/api/session/${encodeURIComponent(sessionId)}/diff`;
       const init = {
         credentials: 'omit',

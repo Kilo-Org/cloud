@@ -229,6 +229,84 @@ it('deletes retired replay records past the SQLite bind limit in chunks', async 
   expect(remaining[0]?.count).toBe(0);
 });
 
+it('keeps the sweep armed while a live replay source remains, then reclaims it', async () => {
+  const id = sessionId('sweep-rearmed');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const source = `ingest/${kiloUserId}/${id}/live-source`;
+  const key = `items/${kiloUserId}/${id}/session_diff/replayable/live`;
+  await env.SESSION_INGEST_R2.put(source, 'source');
+  await env.SESSION_INGEST_R2.put(key, 'staged');
+  await runInDurableObject(stub, async (instance, state) => {
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      `replayableDiff/${key}`,
+      source
+    );
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      `replayStagedAt/${key}`,
+      String(Date.now() - 11 * 60_000)
+    );
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'replayCleanupAt',
+      String(Date.now() - 1)
+    );
+    await instance.alarm();
+
+    const armed = [
+      ...state.storage.sql.exec<{ value: string | null }>(
+        "SELECT value FROM ingest_meta WHERE key = 'replayCleanupAt'"
+      ),
+    ];
+    expect(Number(armed[0]?.value)).toBeGreaterThan(Date.now());
+
+    await env.SESSION_INGEST_R2.delete(source);
+    state.storage.sql.exec(
+      "UPDATE ingest_meta SET value = ? WHERE key = 'replayCleanupAt'",
+      String(Date.now() - 1)
+    );
+    await instance.alarm();
+
+    const remaining = [
+      ...state.storage.sql.exec<{ count: number }>(
+        "SELECT count(*) AS count FROM ingest_meta WHERE key LIKE 'replayableDiff/%'"
+      ),
+    ];
+    expect(remaining[0]?.count).toBe(0);
+  });
+});
+
+it('does not retire a replay staged inside the materialization grace window', async () => {
+  const id = sessionId('sweep-grace');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const key = `items/${kiloUserId}/${id}/session_diff/replayable/fresh`;
+  await runInDurableObject(stub, async (instance, state) => {
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      `replayableDiff/${key}`,
+      'ingest/expired-during-materialization'
+    );
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      `replayStagedAt/${key}`,
+      String(Date.now())
+    );
+    state.storage.sql.exec(
+      'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+      'replayCleanupAt',
+      String(Date.now() - 1)
+    );
+    await instance.alarm();
+    const rows = [
+      ...state.storage.sql.exec<{ count: number }>(
+        "SELECT count(*) AS count FROM ingest_meta WHERE key LIKE 'replayableDiff/%'"
+      ),
+    ];
+    expect(rows[0]?.count).toBe(1);
+  });
+});
+
 it('retires a replay record whose staging source is gone', async () => {
   const id = sessionId('abandoned-replay');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);

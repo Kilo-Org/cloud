@@ -94,6 +94,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     legacyDiffQuery,
     legacyFiles,
     legacyReauthorizationRequired,
+    reauthorizing,
+    reauthorizeError,
     reauthorize,
     feedback,
     failure,
@@ -241,6 +243,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
             legacyPending={legacyDiffQuery.isPending}
             legacyFailed={legacyDiffQuery.isError && !legacyReauthorizationRequired}
             legacyReauthorizationRequired={legacyReauthorizationRequired}
+            reauthorizing={reauthorizing}
+            reauthorizeError={reauthorizeError}
             onReauthorize={reauthorize}
             onRetryLegacy={() => {
               void legacyDiffQuery.refetch();

@@ -357,10 +357,14 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(dbState.queries).toBe(1);
   });
 
+  // One production fixture for the whole isolate: the gate binds the first feed it reads.
+  let connectFixture: Promise<UtsFixture> | undefined;
+
   it('serves the native diff scope on the diff path alone', async () => {
-    // Production, because the gate holds one verifier per environment for the whole isolate and
-    // the development one is already bound to another test's fixture.
-    const fixture = await createUtsFixture('production');
+    // Production, and shared with the relay-ticket tests below: the gate holds one verifier per
+    // environment for the whole isolate, so every production token in this file must come from
+    // one fixture.
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
     const env: TestEnv = {
       ...makeEnv(null),
       NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
@@ -493,8 +497,6 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
-  // The Worker's gate holds the first feed it reads for the isolate, so both mints share one.
-  let connectFixture: Promise<UtsFixture> | undefined;
   it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
     'admits the right live.connect client at the %s relay ticket mint and preserves legacy tickets',
     async path => {

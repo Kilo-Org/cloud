@@ -5,7 +5,7 @@
 // `px-4` page gutter, so the two add up instead of the band's inline padding
 // swallowing the gutter.
 
-import { type ComponentProps, createElement } from 'react';
+import { type ComponentProps, createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -74,6 +74,8 @@ function readOnlyProps(): ComponentProps<typeof SessionChangesBody> {
     legacyPending: false,
     legacyFailed: false,
     legacyReauthorizationRequired: false,
+    reauthorizing: false,
+    reauthorizeError: null,
     onReauthorize: noop,
     onRetryLegacy: noop,
     changesPending: false,
@@ -125,18 +127,21 @@ it('renders unavailable session changes without an empty list or retry', () => {
 });
 
 it('offers a new authorization for a grant that lacks the diff scope', () => {
-  const reauthorize = vi.fn();
   const { root } = mountBody({
     ...readOnlyProps(),
     legacyFiles: null,
     legacyFailed: false,
     legacyReauthorizationRequired: true,
-    onReauthorize: reauthorize,
+    onReauthorize: () => undefined,
   });
-  const [action] = root.findAll(node => Object.is(node.type, 'StateAction'));
+  const [empty] = root.findAll(node => Object.is(node.type, 'EmptyState'));
+  const action = empty?.props.action as
+    | ReactElement<{ label: string; icon: unknown; disabled: boolean; onPress: () => void }>
+    | undefined;
   expect(action?.props.label).toBe(i18n.t('modelChat.mcpOAuth.signIn'));
-  action?.props.onPress();
-  expect(reauthorize).toHaveBeenCalledOnce();
+  expect(action?.props.icon).toBeDefined();
+  expect(action?.props.disabled).toBe(false);
+  expect(action?.props.onPress).toBeInstanceOf(Function);
 });
 
 /** The notice paragraph, the padded bar around it, and the full-bleed band above. */

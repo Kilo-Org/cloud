@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
@@ -82,6 +83,15 @@ const DELETE_BATCH_SIZE = 128;
 const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 export class NotificationChannelDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // A pure storage scan: it reads the `bucket:` prefix and returns the scan's
+    // result, writing no key and touching no alarm, so a replay answers the same
+    // list. Every other method here mutates badge state or dispatches a push.
+    retryable(this.prototype.listNonZeroBuckets);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   // In-flight claims by idempotency key. The DO serializes turns, but a turn
   // yields the isolate on every external `await` (presence RPC, Expo send), so a
   // concurrent replay of the same key can interleave: it would read the storage

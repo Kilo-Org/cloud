@@ -67,21 +67,11 @@ describe('relay schedule', () => {
   });
 
   it('doubles the delay per retryable failure up to the cap, keeping the idle count', () => {
-    const delays = [0, 1, 2, 3, 4, 40].map(
-      failedBefore =>
-        nextRelayRun(
-          { kind: 'failed', failure: { kind: 'retryable', reason: 'x' } },
-          failedBefore,
-          2
-        )
+    const delays = [0, 1, 2, 3, 4, 40].map(failedBefore =>
+      nextRelayRun({ kind: 'failed', failure: { kind: 'retryable', reason: 'x' } }, failedBefore, 2)
     );
     expect(delays.map(next => next.delayMs)).toEqual([
-      5_000,
-      10_000,
-      20_000,
-      40_000,
-      60_000,
-      60_000,
+      5_000, 10_000, 20_000, 40_000, 60_000, 60_000,
     ]);
     expect(delays.every(next => next.idleRuns === 2)).toBe(true);
   });

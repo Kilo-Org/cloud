@@ -98,6 +98,8 @@ DECLARE
   pg_has_createrole boolean;
   pg_has_admin boolean;
   granted_inherit boolean := false;
+  granted_standalone boolean := false;
+  had_self_grant boolean;
 BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'setup-lease-issuer-app.sql must be run as postgres, not %', session_user;
@@ -169,16 +171,31 @@ BEGIN
 
   -- Future functions created by `migration_role` are not executable by PUBLIC. Touches zero
   -- existing objects or privileges.
+  -- A self-granted row (`grantor = postgres`) must be fully removed, not just stripped of
+  -- INHERIT: `GRANT ... WITH INHERIT TRUE` creates such a row with `set_option = true` by default.
   IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', mig_oid, 'USAGE') THEN
-    EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
-    granted_inherit := true;
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members
+      WHERE roleid = mig_oid
+        AND member = 'postgres'::regrole
+        AND grantor = 'postgres'::regrole
+    ) INTO had_self_grant;
+    IF had_self_grant THEN
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
+      granted_inherit := true;
+    ELSE
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
+      granted_standalone := true;
+    END IF;
   END IF;
   EXECUTE format(
     'ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
     mig_role
   );
-  IF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres', mig_role);
+  IF granted_standalone THEN
+    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
+  ELSIF granted_inherit THEN
+    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
   END IF;
 END
 $$;
@@ -643,6 +660,8 @@ DECLARE
   lease_oid oid;
   rel record;
   granted_inherit boolean := false;
+  granted_standalone boolean := false;
+  had_self_grant boolean;
 BEGIN
   IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
     RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.create_operator_lease';
@@ -696,10 +715,22 @@ BEGIN
 
   -- The grantor is `postgres`, which owns the privileges through `migration_role`. On PostgreSQL
   -- 16+ the membership may carry INHERIT FALSE (the state setup leaves); inherit the owner role
-  -- for this statement only, then restore the option exactly as setup had it.
+  -- for this statement only, then restore the option exactly as setup had it. A temporary
+  -- self-granted row is removed whole: creating it would otherwise leave `set_option = true`.
   IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', mig_role, 'USAGE') THEN
-    EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
-    granted_inherit := true;
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members
+      WHERE roleid = mig_role::regrole
+        AND member = 'postgres'::regrole
+        AND grantor = 'postgres'::regrole
+    ) INTO had_self_grant;
+    IF had_self_grant THEN
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
+      granted_inherit := true;
+    ELSE
+      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
+      granted_standalone := true;
+    END IF;
   END IF;
 
   EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', username);
@@ -736,8 +767,10 @@ BEGIN
     END LOOP;
   END IF;
 
-  IF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres', mig_role);
+  IF granted_standalone THEN
+    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
+  ELSIF granted_inherit THEN
+    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
   END IF;
 
   EXECUTE format('ALTER ROLE %I LOGIN', username);
@@ -783,6 +816,10 @@ DECLARE
   reassign_role text;
   granted_inherit boolean := false;
   granted_set boolean := false;
+  granted_standalone boolean := false;
+  had_self_grant boolean;
+  need_inherit boolean;
+  need_set boolean;
 BEGIN
   IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
     RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.drop_lease';
@@ -825,15 +862,31 @@ BEGIN
       END IF;
       -- The login's ACL entries were granted by the owner role, so revoking them needs that
       -- role's privileges active. Setup may leave the membership INHERIT FALSE; inherit the
-      -- owner role for this statement only (the exception handler rolls the grant back).
+      -- owner role for this statement only. A temporary self-granted row is removed whole
+      -- because creating it would otherwise leave `set_option = true` behind.
       IF pg_ver >= 160000
         AND NOT pg_catalog.pg_has_role('postgres', tracked.migration_role, 'USAGE') THEN
-        EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
-        granted_inherit := true;
+        SELECT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_auth_members
+          WHERE roleid = tracked.migration_role
+            AND member = 'postgres'::regrole
+            AND grantor = 'postgres'::regrole
+        ) INTO had_self_grant;
+        IF had_self_grant THEN
+          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
+          granted_inherit := true;
+        ELSE
+          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE',
+            tracked.migration_role::text);
+          granted_standalone := true;
+        END IF;
       END IF;
       EXECUTE format('DROP OWNED BY %I', username);
-      IF granted_inherit THEN
-        EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres',
+      IF granted_standalone THEN
+        EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres',
+          tracked.migration_role::text);
+      ELSIF granted_inherit THEN
+        EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
           tracked.migration_role::text);
       END IF;
       PERFORM kilo_mig_lease.end_sessions(username);
@@ -850,23 +903,49 @@ BEGIN
 
       SELECT migration_role::text INTO STRICT reassign_role
       FROM kilo_mig_lease.config WHERE id = 1;
+      -- PG 16+ REASSIGN OWNED needs USAGE (inheritance) and SET on the target role. Grant only the
+      -- missing options; a temporary self-granted row is removed whole because creating it would
+      -- leave `set_option = true` behind after a plain option revoke.
       IF pg_ver >= 160000 THEN
-        IF NOT pg_catalog.pg_has_role('postgres', reassign_role, 'USAGE') THEN
-          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', reassign_role);
-          granted_inherit := true;
-        END IF;
-        -- PG 16+ REASSIGN OWNED also requires SET on the target role.
-        IF NOT pg_catalog.pg_has_role('postgres', reassign_role, 'SET') THEN
-          EXECUTE format('GRANT %I TO postgres WITH SET TRUE', reassign_role);
-          granted_set := true;
+        need_inherit := NOT pg_catalog.pg_has_role('postgres', reassign_role, 'USAGE');
+        need_set := NOT pg_catalog.pg_has_role('postgres', reassign_role, 'SET');
+        IF need_inherit OR need_set THEN
+          SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_auth_members
+            WHERE roleid = reassign_role::regrole
+              AND member = 'postgres'::regrole
+              AND grantor = 'postgres'::regrole
+          ) INTO had_self_grant;
+          IF had_self_grant THEN
+            IF need_inherit THEN
+              EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', reassign_role);
+              granted_inherit := true;
+            END IF;
+            IF need_set THEN
+              EXECUTE format('GRANT %I TO postgres WITH SET TRUE', reassign_role);
+              granted_set := true;
+            END IF;
+          ELSE
+            EXECUTE format('GRANT %I TO postgres WITH INHERIT %s, SET %s',
+              reassign_role,
+              CASE WHEN need_inherit THEN 'TRUE' ELSE 'FALSE' END,
+              CASE WHEN need_set THEN 'TRUE' ELSE 'FALSE' END);
+            granted_standalone := true;
+          END IF;
         END IF;
       END IF;
       EXECUTE format('REASSIGN OWNED BY %I TO %I', username, reassign_role);
-      IF granted_set THEN
-        EXECUTE format('REVOKE SET OPTION FOR %I FROM postgres', reassign_role);
-      END IF;
-      IF granted_inherit THEN
-        EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres', reassign_role);
+      IF granted_standalone THEN
+        EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', reassign_role);
+      ELSE
+        IF granted_set THEN
+          EXECUTE format('REVOKE SET OPTION FOR %I FROM postgres GRANTED BY postgres',
+            reassign_role);
+        END IF;
+        IF granted_inherit THEN
+          EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
+            reassign_role);
+        END IF;
       END IF;
 
       EXECUTE format('DROP OWNED BY %I', username);

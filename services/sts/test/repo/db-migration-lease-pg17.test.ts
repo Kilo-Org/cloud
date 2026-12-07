@@ -1174,7 +1174,7 @@ describe.skipIf(!PG17_SUPER_URL)(
       await runProductionShapedAppFixture(PG17_SUPER_URL!, 17);
     }, 180_000);
 
-    it('app target on PG 17 with postgres holding ADMIN TRUE, INHERIT FALSE, SET FALSE: setup, app-readonly and app-dml issuance, and drop all succeed and preserve the membership options', async () => {
+    it('app target on PG 17 with postgres holding ADMIN TRUE, INHERIT FALSE, SET FALSE: setup, app-readonly and app-dml issuance, and operator and migration drops all preserve the membership options', async () => {
       await ensureNonSuperPostgres(PG17_SUPER_URL!);
       const dbName = 'mig_lease_operator_inherit_false_pg17_test';
       const superDbUrl = new URL(PG17_SUPER_URL!);
@@ -1225,19 +1225,28 @@ describe.skipIf(!PG17_SUPER_URL)(
       const expectOptions = async () => {
         await withClient(nonSuperPostgresUrl(dbName), async admin => {
           const { rows } = await admin.query<{
+            grantor: string;
             admin_option: boolean;
             inherit_option: boolean;
             set_option: boolean;
           }>(`
-            SELECT admin_option, inherit_option, set_option
+            SELECT grantor::regrole::text AS grantor,
+                   admin_option, inherit_option, set_option
             FROM pg_auth_members
             WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
           `);
-          expect(rows[0]).toEqual({
+          // Exactly the bootstrap grant remains: no self-granted `postgres -> postgres` row.
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).toMatchObject({
             admin_option: true,
             inherit_option: false,
             set_option: false,
           });
+          expect(rows[0]?.grantor).not.toBe('postgres');
+          const effective = await admin.query<{ has_set: boolean; has_usage: boolean }>(
+            "SELECT pg_has_role('postgres', 'kilocode_app', 'SET') AS has_set, pg_has_role('postgres', 'kilocode_app', 'USAGE') AS has_usage"
+          );
+          expect(effective.rows[0]).toEqual({ has_set: false, has_usage: false });
         });
       };
       await expectOptions();
@@ -1305,10 +1314,27 @@ describe.skipIf(!PG17_SUPER_URL)(
       });
       await expectOptions();
 
+      // A migration lease takes the `REASSIGN OWNED` drop path, which also needs USAGE and SET on
+      // `kilocode_app` for the length of the statement only.
+      const migRole = newMigrationRoleName('990217', 'app');
+      expect(
+        await pgClient.createLease(issuerConnection(dbName), {
+          roleName: migRole,
+          passwordVerifier: await scramVerifier(newMigrationPassword()),
+          validUntil: new Date(Date.now() + 15 * 60 * 1000),
+          target: 'app',
+        })
+      ).toEqual({ status: 'ok' });
+      await expectOptions();
+      expect(await pgClient.dropLease(issuerConnection(dbName), migRole)).toEqual({
+        status: 'dropped',
+      });
+      await expectOptions();
+
       await withClient(nonSuperPostgresUrl(dbName), async admin => {
         const { rows } = await admin.query<{ rolname: string }>(
-          'SELECT rolname FROM pg_roles WHERE rolname IN ($1, $2)',
-          [roRole, opRole]
+          'SELECT rolname FROM pg_roles WHERE rolname IN ($1, $2, $3)',
+          [roRole, opRole, migRole]
         );
         expect(rows).toEqual([]);
       });

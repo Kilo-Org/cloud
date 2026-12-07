@@ -149,7 +149,7 @@ if [[ -n $max_total_seconds ]]; then
   budget_enabled=true
   deadline_epoch=$(( $(date +%s) + 10#$max_total_seconds ))
 fi
-remaining_seconds() {
+remaining_budget() {
   echo $((deadline_epoch - $(date +%s)))
 }
 
@@ -262,27 +262,36 @@ budget_exhausted=false
 while :; do
   problem=""
   wait_seconds=$DEFAULT_RETRY_WAIT_SECONDS
-  max_time=30
+  oidc_max_time=30
+  sts_max_time=30
   if [[ $budget_enabled == true ]]; then
-    remaining=$(remaining_seconds)
+    remaining=$(remaining_budget)
     if ((remaining <= 0)); then
       problem="the ${max_total_seconds}s step budget is exhausted"
       budget_exhausted=true
       break
     fi
     # Cap each call so a slow endpoint cannot consume the whole budget in one attempt.
-    if ((remaining < 15)); then
-      max_time=$remaining
-    fi
+    oidc_max_time=$((remaining < 15 ? remaining : 15))
   fi
-  if request_oidc_token "$max_time"; then
+  if request_oidc_token "$oidc_max_time"; then
+    if [[ $budget_enabled == true ]]; then
+      # The OIDC call may have consumed most of the budget: never start STS with no time left.
+      remaining=$(remaining_budget)
+      if ((remaining <= 0)); then
+        problem="the ${max_total_seconds}s step budget is exhausted"
+        budget_exhausted=true
+        break
+      fi
+      sts_max_time=$((remaining < 15 ? remaining : 15))
+    fi
     rm -f -- "$tmp/response.json"
     jq -r '"header = \"Authorization: Bearer " + .value + "\""' "$tmp/oidc.json" >"$tmp/curl.cfg"
     printf 'header = "Content-Type: application/json"\nurl = "%s"\n' "$endpoint" >>"$tmp/curl.cfg"
     curl_exit=0
     status=$(
       curl -q --config "$tmp/curl.cfg" "${curl_options[@]}" \
-        --max-time "$max_time" --request POST --data-binary "@$tmp/request.json" \
+        --max-time "$sts_max_time" --request POST --data-binary "@$tmp/request.json" \
         --output "$tmp/response.json" 2>/dev/null
     ) || curl_exit=$?
     rm -f -- "$tmp/curl.cfg" "$tmp/oidc.json"
@@ -342,7 +351,7 @@ while :; do
     fail "STS DB migration lease failed after $MAX_ATTEMPTS attempts ($problem)"
   fi
   if [[ $budget_enabled == true ]]; then
-    remaining=$(remaining_seconds)
+    remaining=$(remaining_budget)
     cap=$((remaining - 5))
     if ((cap <= 0)); then
       problem="the ${max_total_seconds}s step budget is exhausted"

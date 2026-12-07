@@ -37,6 +37,10 @@ else
   config=$(cat "$config_file")
 fi
 printf '%s\\n' "$config" >>"$dir/configs.log"
+if [[ -f $dir/oidc.advance && -f $dir/date.epoch && $config != *'/v1/ci/db-migration-lease'* ]]; then
+  now=$(cat "$dir/date.epoch")
+  echo $((now + $(cat "$dir/oidc.advance"))) >"$dir/date.epoch"
+fi
 if [[ -n $data_file && -f $data_file ]]; then
   cat "$data_file" >>"$dir/bodies.log"
   printf '\\n' >>"$dir/bodies.log"
@@ -69,7 +73,7 @@ fi
 exec /bin/date "$@"
 `;
 
-function runAction({ sts = [], inputs = {}, dateEpoch, dateStep = 0 } = {}) {
+function runAction({ sts = [], inputs = {}, dateEpoch, dateStep = 0, oidcAdvance } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sts-db-lease-test-'));
   try {
     const stubs = join(dir, 'bin');
@@ -83,6 +87,9 @@ function runAction({ sts = [], inputs = {}, dateEpoch, dateStep = 0 } = {}) {
     if (dateEpoch !== undefined) {
       writeFileSync(join(dir, 'date.epoch'), String(dateEpoch));
       writeFileSync(join(dir, 'date.step'), String(dateStep));
+    }
+    if (oidcAdvance !== undefined) {
+      writeFileSync(join(dir, 'oidc.advance'), String(oidcAdvance));
     }
     writeFileSync(join(dir, 'oidc.status'), '200');
     writeFileSync(join(dir, 'oidc.body'), JSON.stringify({ value: OIDC_TOKEN }));
@@ -505,6 +512,56 @@ test('stops retrying when the max-total-seconds budget is exhausted', () => {
   assert.equal(res.sleeps, '');
   assert.match(res.stdout, /budget is exhausted/);
   assert.ok(!res.stdout.includes(`revoked lease ${LEASE_ID}`));
+});
+
+test('caps the OIDC and STS calls at 15s and the budget left after OIDC', () => {
+  const res = runAction({
+    sts: [{ status: 200, body: { status: 'revoked', leaseId: LEASE_ID } }],
+    inputs: {
+      INPUT_MODE: 'revoke',
+      INPUT_LEASE_ID: LEASE_ID,
+      INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'true',
+      INPUT_MAX_TOTAL_SECONDS: '25',
+    },
+    dateEpoch: 1_000_000_000,
+    oidcAdvance: 15,
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const curlLines = res.argv.trim().split('\n');
+  const oidcLine = curlLines.find(line => line.includes('--config -'));
+  const stsLine = curlLines.find(line => line.includes('--request POST'));
+  assert.ok(oidcLine, 'the OIDC call must run');
+  assert.ok(stsLine, 'the STS call must run');
+  assert.ok(oidcLine.includes('--max-time 15'), oidcLine);
+  assert.ok(stsLine.includes('--max-time 10'), stsLine);
+});
+
+test('never starts the STS call when OIDC exhausts the max-total-seconds budget', () => {
+  const res = runAction({
+    sts: [{ status: 200, body: { status: 'revoked', leaseId: LEASE_ID } }],
+    inputs: {
+      INPUT_MODE: 'revoke',
+      INPUT_LEASE_ID: LEASE_ID,
+      INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'true',
+      INPUT_MAX_TOTAL_SECONDS: '25',
+    },
+    dateEpoch: 1_000_000_000,
+    oidcAdvance: 30,
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /budget is exhausted/);
+  assert.ok(!res.argv.includes('--request POST'), res.argv);
+  assert.equal(res.bodies, '');
+});
+
+test('keeps the 30s call cap when max-total-seconds is not set', () => {
+  const res = runAction({ sts: [{ status: 200, body: leaseBody() }] });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const curlLines = res.argv.trim().split('\n');
+  const oidcLine = curlLines.find(line => line.includes('--config -'));
+  const stsLine = curlLines.find(line => line.includes('--request POST'));
+  assert.ok(oidcLine.includes('--max-time 30'), oidcLine);
+  assert.ok(stsLine.includes('--max-time 30'), stsLine);
 });
 
 test('rejects an out-of-range max-total-seconds before requesting an OIDC token', () => {

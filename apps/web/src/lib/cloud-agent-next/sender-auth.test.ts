@@ -321,6 +321,84 @@ describe('Cloud Agent Next Web sender', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
+  it('answers a local send credential budget timeout as retryable without contacting the Worker', async () => {
+    jest.useFakeTimers();
+    const { mint, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    mint.mockReturnValue(new Promise<string>(() => undefined));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const observed: unknown[] = [];
+    const pending = send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true })).catch(
+      error => observed.push(error)
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(8_000);
+    await pending;
+
+    expect(observed).toEqual([
+      expect.objectContaining({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent is temporarily unavailable. Try again.',
+      }),
+    ]);
+    expect(warn).toHaveBeenCalledWith('[cloud-agent] Send could not mint its service credential', {
+      event: 'cloud_agent_send_credential_unavailable',
+      endpoint: 'sendMessage',
+      reason: 'timeout',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('answers a production send credential budget timeout as retryable', async () => {
+    jest.useFakeTimers();
+    const { mint, legacyRead, fetch, CloudAgentNextClient } = harness();
+    mint.mockReturnValue(new Promise<string>(() => undefined));
+    let observed: unknown;
+    const pending = send(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true })).catch(
+      error => (observed = error)
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(8_000);
+    await pending;
+
+    expect(observed).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cloud Agent is temporarily unavailable. Try again.',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the credential budget timeout for session preparation', async () => {
+    jest.useFakeTimers();
+    const { mint, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    mint.mockReturnValue(new Promise<string>(() => undefined));
+    let observed: unknown;
+    const pending = prepare(new CloudAgentNextClient(userBearer)).catch(
+      error => (observed = error)
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(8_000);
+    await pending;
+
+    expect(observed).toMatchObject({ cause: { name: 'ServiceFetchTimeoutError' } });
+    expect(observed).not.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'any Worker other than the pinned loopback origin',

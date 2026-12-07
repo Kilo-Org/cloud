@@ -169,7 +169,7 @@ describe('AWS stack proxy DO', () => {
     await link.prove();
     await proxy.grant(stack, sandbox);
 
-    await runInDurableObject(proxy, instance => {
+    const error = await runInDurableObject(proxy, async instance => {
       const storage = (
         instance as unknown as {
           ctx: {
@@ -182,17 +182,23 @@ describe('AWS stack proxy DO', () => {
       const original = storage.transaction.bind(storage);
       storage.transaction = fn =>
         original(async txn => {
-          (txn as { delete: () => Promise<void> }).delete = async () => {
-            throw new Error('delete failed');
+          const proxyTxn = Object.create(txn as object) as {
+            delete: () => Promise<void>;
           };
-          return fn(txn);
+          proxyTxn.delete = () => Promise.reject(new Error('delete failed'));
+          return fn(proxyTxn);
         });
+      try {
+        await instance.revoke(sandbox.address, sandbox.allocationId);
+        return null;
+      } catch (caught) {
+        return caught instanceof Error ? caught.message : String(caught);
+      } finally {
+        storage.transaction = original;
+      }
     });
 
-    await expect(proxy.revoke(sandbox.address, sandbox.allocationId)).rejects.toThrow(
-      'delete failed'
-    );
-
+    expect(error).toBe('delete failed');
     const stored = await runInDurableObject(proxy, async (_instance, state) => ({
       grant: await state.storage.get(`grant:${sandbox.address}`),
       revocation: await state.storage.get(`revocation:${sandbox.address}/${sandbox.allocationId}`),

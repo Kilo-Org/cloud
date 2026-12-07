@@ -74,9 +74,11 @@ or reason.
 `--preflight` validates every input, including each script's full argument grammar and ISO
 calendar, before the workflow asks STS for a production lease, and emits the script's install
 filters to `GITHUB_OUTPUT`. The run step also passes `--job-deadline-ms`, recorded at the first
-step of the job; the runner reserves three minutes of both the lease and the job limit, refuses
+step of the job; the runner reserves four minutes of both the lease and the job limit, refuses
 before spawning when fewer than 30 seconds remain, and caps the child's timeout at the stricter of
-the two deadlines.
+the two deadlines. That reserve covers the revoke step's own 120-second budget (`max-total-seconds`)
+and the summary upload. A future `--created-before` fails preflight and execution validation, so no
+lease is issued for a run the child would refuse.
 
 The notify dry run receives a fresh mode-`0700` state directory created under the runner's
 `RUNNER_TEMP` after every validation passes; callers cannot supply `--state-dir`. The runner deletes

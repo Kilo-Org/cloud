@@ -37,7 +37,7 @@ unconfirmed_revoke() {
   exit 0
 }
 
-for tool in cat curl jq mktemp rm sleep; do
+for tool in cat curl date jq mktemp rm sleep; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed on the runner"
 done
 
@@ -48,11 +48,23 @@ ttl_seconds=${INPUT_TTL_SECONDS:-}
 statement_timeout_ms=${INPUT_STATEMENT_TIMEOUT_MS:-}
 sts_url=${INPUT_STS_URL:-https://sts.kiloapps.io}
 fail_on_unconfirmed_revoke=${INPUT_FAIL_ON_UNCONFIRMED_REVOKE:-false}
+max_total_seconds=${INPUT_MAX_TOTAL_SECONDS:-}
 
 case $fail_on_unconfirmed_revoke in
   true | false) ;;
   *) fail "input fail-on-unconfirmed-revoke must be true or false" ;;
 esac
+
+# An optional wall-clock budget lets a revoke step stay inside the job's reserved time. Empty keeps
+# the existing unbounded (3 attempts, sleeps up to 60s) behavior for migration workflows.
+if [[ -n $max_total_seconds ]]; then
+  if [[ ! $max_total_seconds =~ ^[0-9]{1,3}$ ]]; then
+    fail "input max-total-seconds must be an integer"
+  fi
+  if ((10#$max_total_seconds < 15 || 10#$max_total_seconds > 300)); then
+    fail "input max-total-seconds must be between 15 and 300"
+  fi
+fi
 
 case $mode in
   issue | revoke) ;;
@@ -130,13 +142,25 @@ separator='?'
 [[ $ACTIONS_ID_TOKEN_REQUEST_URL == *\?* ]] && separator='&'
 oidc_url="$ACTIONS_ID_TOKEN_REQUEST_URL${separator}audience=$audience"
 
+# Wall-clock budget for every OIDC/STS call and retry sleep, when the caller sets one.
+budget_enabled=false
+deadline_epoch=0
+if [[ -n $max_total_seconds ]]; then
+  budget_enabled=true
+  deadline_epoch=$(( $(date +%s) + 10#$max_total_seconds ))
+fi
+remaining_seconds() {
+  echo $((deadline_epoch - $(date +%s)))
+}
+
 request_oidc_token() {
+  local max_time=${1:-30}
   local status curl_exit=0
   rm -f -- "$tmp/oidc.json"
   status=$(
     printf 'header = "Authorization: Bearer %s"\nurl = "%s"\n' \
       "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$oidc_url" |
-      curl -q --config - "${curl_options[@]}" --max-time 30 --output "$tmp/oidc.json" 2>/dev/null
+      curl -q --config - "${curl_options[@]}" --max-time "$max_time" --output "$tmp/oidc.json" 2>/dev/null
   ) || curl_exit=$?
   if ((curl_exit != 0)); then
     retryable_curl_exit "$curl_exit" ||
@@ -234,17 +258,31 @@ else
 fi
 
 attempt=1
+budget_exhausted=false
 while :; do
   problem=""
   wait_seconds=$DEFAULT_RETRY_WAIT_SECONDS
-  if request_oidc_token; then
+  max_time=30
+  if [[ $budget_enabled == true ]]; then
+    remaining=$(remaining_seconds)
+    if ((remaining <= 0)); then
+      problem="the ${max_total_seconds}s step budget is exhausted"
+      budget_exhausted=true
+      break
+    fi
+    # Cap each call so a slow endpoint cannot consume the whole budget in one attempt.
+    if ((remaining < 15)); then
+      max_time=$remaining
+    fi
+  fi
+  if request_oidc_token "$max_time"; then
     rm -f -- "$tmp/response.json"
     jq -r '"header = \"Authorization: Bearer " + .value + "\""' "$tmp/oidc.json" >"$tmp/curl.cfg"
     printf 'header = "Content-Type: application/json"\nurl = "%s"\n' "$endpoint" >>"$tmp/curl.cfg"
     curl_exit=0
     status=$(
       curl -q --config "$tmp/curl.cfg" "${curl_options[@]}" \
-        --max-time 30 --request POST --data-binary "@$tmp/request.json" \
+        --max-time "$max_time" --request POST --data-binary "@$tmp/request.json" \
         --output "$tmp/response.json" 2>/dev/null
     ) || curl_exit=$?
     rm -f -- "$tmp/curl.cfg" "$tmp/oidc.json"
@@ -303,9 +341,31 @@ while :; do
     fi
     fail "STS DB migration lease failed after $MAX_ATTEMPTS attempts ($problem)"
   fi
+  if [[ $budget_enabled == true ]]; then
+    remaining=$(remaining_seconds)
+    cap=$((remaining - 5))
+    if ((cap <= 0)); then
+      problem="the ${max_total_seconds}s step budget is exhausted"
+      budget_exhausted=true
+      break
+    fi
+    if ((wait_seconds > 20)); then
+      wait_seconds=20
+    fi
+    if ((wait_seconds > cap)); then
+      wait_seconds=$cap
+    fi
+  fi
   attempt=$((attempt + 1))
   sleep "$wait_seconds"
 done
+
+if [[ $budget_exhausted == true ]]; then
+  if [[ $mode == revoke ]]; then
+    unconfirmed_revoke "STS revoke stopped ($problem); expiry alarm will drop the role"
+  fi
+  fail "STS DB migration lease stopped ($problem)"
+fi
 
 if [[ $mode == revoke ]]; then
   echo "sts-db-lease: revoked lease $lease_id."

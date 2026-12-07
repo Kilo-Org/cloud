@@ -157,8 +157,9 @@ test('the workflow records the deadline first, preflights before the lease, and 
     const job = workflow.jobs[jobName];
     const steps = job.steps;
     assert.equal(steps[0].name, 'Record job deadline');
-    assert.match(steps[0].run, /OPERATOR_JOB_DEADLINE_MS/);
+    assert.match(steps[0].run, /JOB_DEADLINE_MS/);
     assert.match(steps[0].run, /date \+%s/);
+    assert.match(steps[0].run, /26 \* 60 \* 1000/);
 
     const byName = name => steps.find(step => step.name === name);
     for (const name of [
@@ -188,7 +189,7 @@ test('the workflow records the deadline first, preflights before the lease, and 
     const lease = byName('Issue DB operator lease from STS');
     assert.equal(lease.with.target, target);
     const run = byName('Run operator script');
-    assert.match(run.run, /--job-deadline-ms "\$OPERATOR_JOB_DEADLINE_MS"/);
+    assert.match(run.run, /--job-deadline-ms "\$JOB_DEADLINE_MS"/);
     for (const key of [
       'DB_LEASE_ID',
       'DB_LEASE_TARGET',
@@ -203,6 +204,7 @@ test('the workflow records the deadline first, preflights before the lease, and 
     const uploadIndex = steps.findIndex(step => step.name === 'Upload operator run summary');
     assert.ok(revokeIndex !== -1 && uploadIndex !== -1 && revokeIndex < uploadIndex);
     assert.equal(steps[revokeIndex].with['fail-on-unconfirmed-revoke'], 'true');
+    assert.equal(steps[revokeIndex].with['max-total-seconds'], '120');
     assert.equal(steps[uploadIndex].if, "always() && steps.db-lease.outputs.LEASE_ID != ''");
     assert.equal(steps[uploadIndex].with['if-no-files-found'], 'error');
   }
@@ -502,6 +504,165 @@ test('refuses when either the lease or the job deadline is too close', () => {
   assert.equal(leaseSoon.status, 1);
   assert.match(leaseSoon.stderr, /refused \(lease_too_close_to_expiry\)/);
   assert.equal(leaseSoon.summary?.lease?.leaseId, LEASE_ID);
+});
+
+test('reserves four minutes before both the lease expiry and the job deadline', () => {
+  // 239s ahead passes a three-minute reservation but not the four-minute one the bounded revoke
+  // and summary upload need.
+  const tightLease = runCli(args('check-production-db-startup', 'dry-run', 'read'), {
+    env: { ...leaseEnv('read'), DB_LEASE_EXPIRES_AT: new Date(Date.now() + 239_000).toISOString() },
+  });
+  assert.equal(tightLease.status, 1);
+  assert.match(tightLease.stderr, /refused \(lease_too_close_to_expiry\)/);
+  assert.equal(tightLease.summary?.refusalCode, 'lease_too_close_to_expiry');
+  assert.equal(tightLease.summary?.lease?.leaseId, LEASE_ID);
+
+  const tightJob = runCli(
+    [
+      '--script-id',
+      'check-production-db-startup',
+      '--mode',
+      'dry-run',
+      '--lane',
+      'read',
+      '--args-json',
+      '[]',
+      '--statement-timeout-ms',
+      '120000',
+      '--lease-ttl-seconds',
+      '300',
+      '--reason',
+      'test run',
+      '--job-deadline-ms',
+      String(Date.now() + 239_000),
+    ],
+    leaseEnv('read')
+  );
+  assert.equal(tightJob.status, 1);
+  assert.match(tightJob.stderr, /refused \(job_deadline_too_close\)/);
+  assert.equal(tightJob.summary?.refusalCode, 'job_deadline_too_close');
+  assert.equal(tightJob.summary?.lease?.leaseId, LEASE_ID);
+});
+
+test('rejects a future --created-before during preflight and in the builder', () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const preflight = runCli([
+    '--preflight',
+    ...args(
+      'revoke-device-sessions-for-secret-rotation',
+      'dry-run',
+      'read',
+      JSON.stringify([`--created-before=${future}`])
+    ),
+  ]);
+  assert.equal(preflight.status, 1);
+  assert.match(preflight.stderr, /refused \(created_before_not_past\)/);
+  assert.equal(preflight.argv, '');
+  assert.equal(preflight.summary, null);
+
+  // The boundary is the caller's clock, so a cutoff equal to now is accepted.
+  const nowMs = Date.parse('2026-01-01T00:00:00.000Z');
+  assert.throws(
+    () =>
+      buildCommand(
+        'revoke-device-sessions-for-secret-rotation',
+        'dry-run',
+        ['--created-before=2026-01-01T00:00:01.000Z'],
+        { nowMs }
+      ),
+    OperatorArgumentError
+  );
+  assert.deepEqual(
+    buildCommand(
+      'revoke-device-sessions-for-secret-rotation',
+      'dry-run',
+      ['--created-before=2026-01-01T00:00:00.000Z'],
+      { nowMs }
+    ),
+    [
+      '--filter',
+      'web',
+      'script',
+      'src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts',
+      '--created-before=2026-01-01T00:00:00.000Z',
+    ]
+  );
+});
+
+test('an execution-mode refusal after the lease writes the correlated summary', () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const futureCutoff = runCli(
+    args(
+      'revoke-device-sessions-for-secret-rotation',
+      'dry-run',
+      'read',
+      JSON.stringify([`--created-before=${future}`])
+    ),
+    leaseEnv('read')
+  );
+  assert.equal(futureCutoff.status, 1);
+  assert.match(futureCutoff.stderr, /refused \(created_before_not_past\)/);
+  assert.equal(futureCutoff.summary?.status, 'refused');
+  assert.equal(futureCutoff.summary?.refusalCode, 'created_before_not_past');
+  assert.equal(futureCutoff.summary?.lease?.leaseId, LEASE_ID);
+  assert.equal(futureCutoff.summary?.lease?.target, 'app-readonly');
+  assert.equal(futureCutoff.argv, '');
+
+  const badReasonArgs = args('check-production-db-startup', 'dry-run', 'read');
+  badReasonArgs[badReasonArgs.indexOf('--reason') + 1] = 'bad\nreason';
+  const badReason = runCli(badReasonArgs, leaseEnv('read'));
+  assert.equal(badReason.status, 1);
+  assert.match(badReason.stderr, /refused \(invalid_reason\)/);
+  assert.equal(badReason.summary?.status, 'refused');
+  assert.equal(badReason.summary?.refusalCode, 'invalid_reason');
+  assert.equal(badReason.summary?.lease?.leaseId, LEASE_ID);
+
+  // A malformed flag fails before validation, but the issued lease still names the artifact.
+  const badFlag = runCli(
+    [...args('check-production-db-startup', 'dry-run', 'read'), '--send'],
+    leaseEnv('read')
+  );
+  assert.equal(badFlag.status, 1);
+  assert.match(badFlag.stderr, /refused \(invalid_flag\)/);
+  assert.equal(badFlag.summary?.status, 'refused');
+  assert.equal(badFlag.summary?.refusalCode, 'invalid_flag');
+  assert.equal(badFlag.summary?.lease?.leaseId, LEASE_ID);
+  assert.equal(badFlag.argv, '');
+});
+
+test('--summary-file moves the artifact and rejects an unsafe path', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prod-operator-summary-'));
+  try {
+    const target = join(dir, 'custom-summary.json');
+    const result = runCli(
+      [...args('check-production-db-startup', 'dry-run', 'read'), '--summary-file', target],
+      {
+        env: {
+          ...leaseEnv('read'),
+          STUB_STDOUT: 'Production database startup smoke check passed.\n',
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.summary, null);
+    assert.equal(JSON.parse(readFileSync(target, 'utf8')).status, 'ran');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const empty = runCli(
+    [...args('check-production-db-startup', 'dry-run', 'read'), '--summary-file', ''],
+    leaseEnv('read')
+  );
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /refused \(missing_flag_value\)/);
+
+  const control = runCli(
+    [...args('check-production-db-startup', 'dry-run', 'read'), '--summary-file', 'bad\u0001path'],
+    leaseEnv('read')
+  );
+  assert.equal(control.status, 1);
+  assert.match(control.stderr, /refused \(invalid_summary_file\)/);
 });
 
 test('check-production-db-startup reports a parsed pass and never replays child output', () => {

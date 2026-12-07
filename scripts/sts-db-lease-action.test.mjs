@@ -58,15 +58,32 @@ const STUB_SLEEP = `#!/usr/bin/env bash
 printf '%s\\n' "$1" >>"$STUB_DIR/sleeps.log"
 `;
 
-function runAction({ sts = [], inputs = {} } = {}) {
+const STUB_DATE = `#!/usr/bin/env bash
+if [[ -f "$STUB_DIR/date.epoch" ]]; then
+  now=$(cat "$STUB_DIR/date.epoch")
+  step=$(cat "$STUB_DIR/date.step" 2>/dev/null || echo 0)
+  echo $((now + step)) >"$STUB_DIR/date.epoch"
+  echo "$now"
+  exit 0
+fi
+exec /bin/date "$@"
+`;
+
+function runAction({ sts = [], inputs = {}, dateEpoch, dateStep = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sts-db-lease-test-'));
   try {
     const stubs = join(dir, 'bin');
     spawnSync('mkdir', ['-p', stubs]);
     writeFileSync(join(stubs, 'curl'), STUB_CURL);
     writeFileSync(join(stubs, 'sleep'), STUB_SLEEP);
+    writeFileSync(join(stubs, 'date'), STUB_DATE);
     chmodSync(join(stubs, 'curl'), 0o755);
     chmodSync(join(stubs, 'sleep'), 0o755);
+    chmodSync(join(stubs, 'date'), 0o755);
+    if (dateEpoch !== undefined) {
+      writeFileSync(join(dir, 'date.epoch'), String(dateEpoch));
+      writeFileSync(join(dir, 'date.step'), String(dateStep));
+    }
     writeFileSync(join(dir, 'oidc.status'), '200');
     writeFileSync(join(dir, 'oidc.body'), JSON.stringify({ value: OIDC_TOKEN }));
     sts.forEach((answer, index) => {
@@ -448,6 +465,61 @@ test('retries transient 503 using retryAfterSeconds and succeeds on the second a
   });
   assert.equal(res.status, 0);
   assert.equal(res.sleeps.trim(), '7');
+});
+
+test('bounds a strict revoke inside max-total-seconds and confirms on the third attempt', () => {
+  const res = runAction({
+    sts: [
+      { status: 503, body: { status: 'unavailable', retryAfterSeconds: 60 } },
+      { status: 503, body: { status: 'unavailable', retryAfterSeconds: 60 } },
+      { status: 200, body: { status: 'revoked', leaseId: LEASE_ID } },
+    ],
+    inputs: {
+      INPUT_MODE: 'revoke',
+      INPUT_LEASE_ID: LEASE_ID,
+      INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'true',
+      INPUT_MAX_TOTAL_SECONDS: '120',
+    },
+    dateEpoch: 1_000_000_000,
+    dateStep: 1,
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  // retryAfterSeconds 60 is clamped to 20 so three attempts and two sleeps fit in 120s.
+  assert.equal(res.sleeps.trim(), '20\n20');
+  assert.ok(res.stdout.includes(`revoked lease ${LEASE_ID}`));
+});
+
+test('stops retrying when the max-total-seconds budget is exhausted', () => {
+  const res = runAction({
+    sts: [{ status: 503, body: { status: 'unavailable', retryAfterSeconds: 60 } }],
+    inputs: {
+      INPUT_MODE: 'revoke',
+      INPUT_LEASE_ID: LEASE_ID,
+      INPUT_FAIL_ON_UNCONFIRMED_REVOKE: 'true',
+      INPUT_MAX_TOTAL_SECONDS: '120',
+    },
+    dateEpoch: 1_000_000_000,
+    dateStep: 70,
+  });
+  assert.equal(res.status, 1);
+  assert.equal(res.sleeps, '');
+  assert.match(res.stdout, /budget is exhausted/);
+  assert.ok(!res.stdout.includes(`revoked lease ${LEASE_ID}`));
+});
+
+test('rejects an out-of-range max-total-seconds before requesting an OIDC token', () => {
+  for (const value of ['14', '301', 'abc', '120s']) {
+    const res = runAction({
+      inputs: {
+        INPUT_MODE: 'revoke',
+        INPUT_LEASE_ID: LEASE_ID,
+        INPUT_MAX_TOTAL_SECONDS: value,
+      },
+    });
+    assert.equal(res.status, 1, value);
+    assert.match(res.stdout, /max-total-seconds/);
+    assert.equal(res.argv, '', value);
+  }
 });
 
 test('fails immediately on 403 refusal without retrying', () => {

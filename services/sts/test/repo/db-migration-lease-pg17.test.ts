@@ -389,6 +389,34 @@ async function runProductionShapedAppFixture(
       "SELECT relowner::regrole::text AS owner FROM pg_class WHERE relname = 'microdollar_usage_with_metadata'"
     );
     expect(untouchedView.rows[0]?.owner).toBe('postgres');
+
+    // Setup accepts a postgres membership with INHERIT FALSE and leaves it exactly there; the
+    // operator path must not depend on inherited owner privileges being active between calls.
+    if (expectedMajor >= 16) {
+      const postgresOptions = await admin.query<{
+        admin_option: boolean;
+        inherit_option: boolean;
+        set_option: boolean;
+      }>(`
+        SELECT admin_option, inherit_option, set_option
+        FROM pg_auth_members
+        WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
+      `);
+      expect(postgresOptions.rows[0]).toEqual({
+        admin_option: true,
+        inherit_option: true,
+        set_option: false,
+      });
+    }
+
+    // The retired two-phase operator helper must be gone after setup, including on a rerun.
+    const retiredHelper = await admin.query<{ count: string }>(`
+      SELECT count(*)::text AS count
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'kilo_mig_lease' AND p.proname = 'provision_operator_lease_role'
+    `);
+    expect(retiredHelper.rows[0]?.count).toBe('0');
   });
 
   // Verify `kilo_lease_issuer` cannot read/write app tables, SET ROLE kilocode_app, CREATE ROLE,
@@ -615,6 +643,12 @@ async function runProductionShapedAppFixture(
       'view',
     ],
     [
+      'GRANT USAGE ON SEQUENCE public.existing_serial_id_seq TO PUBLIC',
+      'REVOKE USAGE ON SEQUENCE public.existing_serial_id_seq FROM PUBLIC',
+      'PUBLIC holds USAGE on sequence',
+      'sequence',
+    ],
+    [
       'GRANT CREATE ON SCHEMA public TO PUBLIC',
       'REVOKE CREATE ON SCHEMA public FROM PUBLIC',
       'PUBLIC holds CREATE',
@@ -674,6 +708,20 @@ async function runProductionShapedAppFixture(
       [roRole]
     );
     expect(membership.rows[0]?.count).toBe('0');
+    // `kilo_lease_issuer` must never be a member of an operator login.
+    const issuerMembership = await admin.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM pg_auth_members
+       WHERE roleid = $1::regrole AND member = 'kilo_lease_issuer'::regrole`,
+      [roRole]
+    );
+    expect(issuerMembership.rows[0]?.count).toBe('0');
+    if (expectedMajor >= 16) {
+      const options = await admin.query<{ inherit_option: boolean; set_option: boolean }>(`
+        SELECT inherit_option, set_option FROM pg_auth_members
+        WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
+      `);
+      expect(options.rows[0]).toEqual({ inherit_option: true, set_option: false });
+    }
     const attributes = await admin.query<{
       rolcanlogin: boolean;
       rolinherit: boolean;
@@ -796,6 +844,19 @@ async function runProductionShapedAppFixture(
       [opRole]
     );
     expect(membership.rows[0]?.count).toBe('0');
+    const issuerMembership = await admin.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM pg_auth_members
+       WHERE roleid = $1::regrole AND member = 'kilo_lease_issuer'::regrole`,
+      [opRole]
+    );
+    expect(issuerMembership.rows[0]?.count).toBe('0');
+    if (expectedMajor >= 16) {
+      const options = await admin.query<{ inherit_option: boolean; set_option: boolean }>(`
+        SELECT inherit_option, set_option FROM pg_auth_members
+        WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
+      `);
+      expect(options.rows[0]).toEqual({ inherit_option: true, set_option: false });
+    }
     const attributes = await admin.query<{ rolinherit: boolean; rolsuper: boolean }>(
       'SELECT rolinherit, rolsuper FROM pg_roles WHERE rolname = $1',
       [opRole]
@@ -960,6 +1021,13 @@ async function runProductionShapedAppFixture(
       opRole,
     ]);
     expect(roles.rowCount).toBe(0);
+    if (expectedMajor >= 16) {
+      const options = await admin.query<{ inherit_option: boolean; set_option: boolean }>(`
+        SELECT inherit_option, set_option FROM pg_auth_members
+        WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
+      `);
+      expect(options.rows[0]).toEqual({ inherit_option: true, set_option: false });
+    }
     const largeObject = await admin.query('SELECT 1 FROM pg_largeobject_metadata WHERE oid = $1', [
       roLargeObject,
     ]);
@@ -1105,6 +1173,150 @@ describe.skipIf(!PG17_SUPER_URL)(
     it('app target on PG 17: existing kilocode_app owner, NOCREATEROLE issuer isolation, Drizzle migration, kilocode_web runtime access, clean drop', async () => {
       await runProductionShapedAppFixture(PG17_SUPER_URL!, 17);
     }, 180_000);
+
+    it('app target on PG 17 with postgres holding ADMIN TRUE, INHERIT FALSE, SET FALSE: setup, app-readonly and app-dml issuance, and drop all succeed and preserve the membership options', async () => {
+      await ensureNonSuperPostgres(PG17_SUPER_URL!);
+      const dbName = 'mig_lease_operator_inherit_false_pg17_test';
+      const superDbUrl = new URL(PG17_SUPER_URL!);
+      superDbUrl.pathname = `/${dbName}`;
+
+      await withClient(PG17_SUPER_URL!, async superAdmin => {
+        await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+        // `kilocode_web` carries `SET role = kilocode_app`, so it must go first.
+        await superAdmin.query('DROP ROLE IF EXISTS kilocode_web');
+        await superAdmin.query('DROP ROLE IF EXISTS kilocode_app');
+        await superAdmin.query('CREATE ROLE kilocode_app NOLOGIN');
+        // The authority the review proved production can hold: admin without inherited use and
+        // without SET ROLE on the owner.
+        await superAdmin.query(
+          'GRANT kilocode_app TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE'
+        );
+        await superAdmin.query(`CREATE DATABASE ${dbName} OWNER postgres`);
+      });
+      await normalizeDatabaseConnects(PG17_SUPER_URL!, dbName);
+
+      // Create the app owner's objects as the superuser with SET ROLE: `postgres` may not SET ROLE.
+      // The `drizzle` schema stays owned by `postgres` so its PUBLIC revoke needs no inherited
+      // owner privileges; only the ledger table belongs to `kilocode_app`.
+      await withClient(superDbUrl.toString(), async superAdmin => {
+        await superAdmin.query(`GRANT CREATE ON DATABASE ${dbName} TO kilocode_app`);
+        await superAdmin.query('GRANT USAGE, CREATE ON SCHEMA public TO kilocode_app');
+        await superAdmin.query('CREATE SCHEMA drizzle AUTHORIZATION postgres');
+        await superAdmin.query('GRANT USAGE, CREATE ON SCHEMA drizzle TO kilocode_app');
+        await superAdmin.query('SET ROLE kilocode_app');
+        await superAdmin.query(`
+          CREATE TABLE drizzle.__drizzle_migrations (
+            id SERIAL PRIMARY KEY,
+            hash text NOT NULL,
+            created_at bigint
+          )
+        `);
+        await superAdmin.query(
+          'CREATE TABLE public.inherit_false_serial (id SERIAL PRIMARY KEY, note text NOT NULL)'
+        );
+        await superAdmin.query("INSERT INTO public.inherit_false_serial (note) VALUES ('seed')");
+        await superAdmin.query('RESET ROLE');
+      });
+
+      const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql');
+      runPsqlFile(nonSuperPsqlConn(dbName), setupSql, { migration_role: 'kilocode_app' });
+      runPsqlFile(nonSuperPsqlConn(dbName), setupSql, { migration_role: 'kilocode_app' });
+
+      const expectOptions = async () => {
+        await withClient(nonSuperPostgresUrl(dbName), async admin => {
+          const { rows } = await admin.query<{
+            admin_option: boolean;
+            inherit_option: boolean;
+            set_option: boolean;
+          }>(`
+            SELECT admin_option, inherit_option, set_option
+            FROM pg_auth_members
+            WHERE roleid = 'kilocode_app'::regrole AND member = 'postgres'::regrole
+          `);
+          expect(rows[0]).toEqual({
+            admin_option: true,
+            inherit_option: false,
+            set_option: false,
+          });
+        });
+      };
+      await expectOptions();
+
+      const roRole = newMigrationRoleName('990017', 'app-readonly');
+      const roPassword = newMigrationPassword();
+      expect(
+        await pgClient.createLease(issuerConnection(dbName), {
+          roleName: roRole,
+          passwordVerifier: await scramVerifier(roPassword),
+          validUntil: new Date(Date.now() + 15 * 60 * 1000),
+          target: 'app-readonly',
+          statementTimeoutMs: 60_000,
+        })
+      ).toEqual({ status: 'ok' });
+      await expectOptions();
+      await withClient(
+        buildMigrationConnectionUrl(directTarget(dbName), roRole, roPassword),
+        async ro => {
+          expect(
+            (await ro.query<{ note: string }>('SELECT note FROM public.inherit_false_serial')).rows
+          ).toEqual([{ note: 'seed' }]);
+        }
+      );
+
+      const opRole = newMigrationRoleName('990117', 'app-dml');
+      const opPassword = newMigrationPassword();
+      expect(
+        await pgClient.createLease(issuerConnection(dbName), {
+          roleName: opRole,
+          passwordVerifier: await scramVerifier(opPassword),
+          validUntil: new Date(Date.now() + 15 * 60 * 1000),
+          target: 'app-dml',
+          statementTimeoutMs: 120_000,
+        })
+      ).toEqual({ status: 'ok' });
+      await expectOptions();
+      await withClient(
+        buildMigrationConnectionUrl(directTarget(dbName), opRole, opPassword),
+        async op => {
+          await op.query("INSERT INTO public.inherit_false_serial (note) VALUES ('op')");
+          expect(
+            (await op.query<{ note: string }>('SELECT note FROM public.inherit_false_serial')).rows
+              .length
+          ).toBe(2);
+        }
+      );
+
+      // The issuer is never a member of an operator login.
+      await withClient(nonSuperPostgresUrl(dbName), async admin => {
+        for (const role of [roRole, opRole]) {
+          const { rows } = await admin.query<{ member: boolean }>(
+            "SELECT pg_has_role('kilo_lease_issuer', $1::regrole, 'MEMBER') AS member",
+            [role]
+          );
+          expect(rows[0]?.member).toBe(false);
+        }
+      });
+
+      expect(await pgClient.dropLease(issuerConnection(dbName), roRole)).toEqual({
+        status: 'dropped',
+      });
+      expect(await pgClient.dropLease(issuerConnection(dbName), opRole)).toEqual({
+        status: 'dropped',
+      });
+      await expectOptions();
+
+      await withClient(nonSuperPostgresUrl(dbName), async admin => {
+        const { rows } = await admin.query<{ rolname: string }>(
+          'SELECT rolname FROM pg_roles WHERE rolname IN ($1, $2)',
+          [roRole, opRole]
+        );
+        expect(rows).toEqual([]);
+      });
+
+      await withClient(PG17_SUPER_URL!, async superAdmin => {
+        await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      });
+    }, 120_000);
 
     it('uts target (non-superuser postgres + 0000_roles.sql INHERIT FALSE): idempotent setup, SET LOCAL ROLE uts_owner + RESET ROLE ledger write, refuses CREATE ROLE, expiry & drop preserve INHERIT FALSE on postgres', async () => {
       await ensureNonSuperPostgres(PG17_SUPER_URL!);

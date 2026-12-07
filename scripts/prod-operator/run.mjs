@@ -24,19 +24,21 @@ import {
   stateDirProblem,
 } from './registry.mjs';
 
-const SUMMARY_FILE = 'operator-run-summary.json';
+const DEFAULT_SUMMARY_FILE = 'operator-run-summary.json';
 const DB_LEASE_MIN_TTL_SECONDS = 300;
 const DB_LEASE_MAX_TTL_SECONDS = 1800;
 const STATEMENT_TIMEOUT_MIN_MS = 5_000;
 const STATEMENT_TIMEOUT_MAX_MS = 1_800_000;
 const MAX_CHILD_MS = 22 * 60 * 1000;
-const REVOKE_MARGIN_MS = 180_000;
+// Four minutes cover the worst-case revoke step budget (120s) plus the summary upload.
+const REVOKE_MARGIN_MS = 240_000;
 const MIN_CHILD_MS = 10_000;
 const MIN_REMAINING_MS = 30_000;
 const MAX_ARGS = 32;
 const MAX_ARG_LENGTH = 512;
 const PREFLIGHT_STATE_DIR = '/preflight-state';
 let summaryWritten = false;
+let summaryFile = DEFAULT_SUMMARY_FILE;
 const LEASE = {
   read: { target: 'app-readonly', prefix: 'kilo_ro_' },
   write: { target: 'app-dml', prefix: 'kilo_op_' },
@@ -51,6 +53,7 @@ const CLI_FLAGS = {
   '--lease-ttl-seconds': 'value',
   '--reason': 'value',
   '--job-deadline-ms': 'value',
+  '--summary-file': 'value',
 };
 
 class SummaryWriteError extends Error {}
@@ -157,6 +160,20 @@ function validateReason(raw) {
   return raw;
 }
 
+/** A non-empty printable path; the test suite points this at its own temp directory. */
+function validateSummaryFile(raw) {
+  if (raw.length === 0 || raw.length > 1024 || !/^[\x20-\x7e]+$/.test(raw)) {
+    throw new OperatorArgumentError('invalid_summary_file');
+  }
+  return raw;
+}
+
+function optionalInteger(raw) {
+  if (typeof raw !== 'string' || !/^[0-9]{1,10}$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 function leaseDetails(databaseUrl, lane) {
   if (typeof databaseUrl !== 'string' || !databaseUrl.startsWith('postgresql://')) {
     throw new OperatorArgumentError('database_url_invalid');
@@ -222,13 +239,34 @@ function leaseSnapshot() {
   };
 }
 
-function writeRefusedSummary(validated, code, lease) {
+/** The run step carries the issued lease; the preflight step has no `DB_LEASE_ID`. */
+function hasIssuedLease() {
+  const leaseId = process.env.DB_LEASE_ID;
+  return typeof leaseId === 'string' && leaseId !== '';
+}
+
+/** Best-effort identity for a refusal that happens before or during input validation. */
+function refusalSubject(options) {
+  const scriptId = options['--script-id'];
+  const mode = options['--mode'];
+  const lane = options['--lane'];
+  return {
+    scriptId:
+      typeof scriptId === 'string' && Object.hasOwn(SCRIPTS, scriptId) ? scriptId : 'unknown',
+    mode: mode === 'dry-run' || mode === 'apply' ? mode : 'unknown',
+    lane: lane === 'read' || lane === 'write' ? lane : 'unknown',
+    requestedTtlSeconds: optionalInteger(options['--lease-ttl-seconds']),
+    requestedStatementTimeoutMs: optionalInteger(options['--statement-timeout-ms']),
+  };
+}
+
+function writeRefusedSummary(subject, code, lease) {
   writeSummary({
-    scriptId: validated.scriptId,
-    mode: validated.mode,
-    lane: validated.lane,
-    requestedTtlSeconds: validated.requestedTtlSeconds,
-    requestedStatementTimeoutMs: validated.requestedStatementTimeoutMs,
+    scriptId: subject.scriptId,
+    mode: subject.mode,
+    lane: subject.lane,
+    requestedTtlSeconds: subject.requestedTtlSeconds,
+    requestedStatementTimeoutMs: subject.requestedStatementTimeoutMs,
     status: 'refused',
     refusalCode: code,
     exitCode: null,
@@ -266,7 +304,7 @@ function childEnvironment(databaseUrl, statementTimeoutMs) {
 
 function writeSummary(summary) {
   try {
-    writeFileSync(SUMMARY_FILE, `${JSON.stringify(summary, null, 2)}\n`);
+    writeFileSync(summaryFile, `${JSON.stringify(summary, null, 2)}\n`);
   } catch {
     throw new SummaryWriteError();
   }
@@ -475,17 +513,39 @@ function runChild(validated, lease) {
   }
 }
 
-function execute(validated) {
+function execute(options) {
+  // Capture the issued lease identity before any validation: every refusal below must leave a
+  // summary the STS audit row can be matched to, even when the inputs are the thing that fails.
+  const leaseSnapshotAtStart = leaseSnapshot();
+  let validated;
+  try {
+    validated = validateInputs(options);
+  } catch (error) {
+    const code = error instanceof OperatorArgumentError ? error.code : 'internal_error';
+    if (!summaryWritten) {
+      try {
+        writeRefusedSummary(refusalSubject(options), code, leaseSnapshotAtStart);
+      } catch {
+        refuse('summary_write_failed');
+        return 1;
+      }
+    }
+    refuse(code);
+    return 1;
+  }
+
   let lease;
   try {
     lease = leaseDetails(process.env.DATABASE_URL, validated.lane);
   } catch (error) {
     const code = error instanceof OperatorArgumentError ? error.code : 'internal_error';
-    try {
-      writeRefusedSummary(validated, code, leaseSnapshot());
-    } catch {
-      refuse('summary_write_failed');
-      return 1;
+    if (!summaryWritten) {
+      try {
+        writeRefusedSummary(validated, code, leaseSnapshotAtStart);
+      } catch {
+        refuse('summary_write_failed');
+        return 1;
+      }
     }
     refuse(code);
     return 1;
@@ -499,19 +559,43 @@ function main() {
     refuse('missing_arguments');
     return 1;
   }
+  let options;
   try {
-    const options = parseCli(argv);
-    const validated = validateInputs(options);
-    if (options['--preflight'] === true) {
-      emitInstallArgs(validated.scriptId);
-      return 0;
+    options = parseCli(argv);
+  } catch (error) {
+    const code = error instanceof OperatorArgumentError ? error.code : 'internal_error';
+    // A malformed flag in the run step still happens after STS issued the lease; the artifact must
+    // name that lease. The preflight step has no `DB_LEASE_ID`.
+    if (hasIssuedLease() && !summaryWritten) {
+      try {
+        writeRefusedSummary(refusalSubject({}), code, leaseSnapshot());
+      } catch {
+        refuse('summary_write_failed');
+        return 1;
+      }
     }
-    return execute(validated);
+    refuse(code);
+    return 1;
+  }
+  try {
+    summaryFile = validateSummaryFile(options['--summary-file'] ?? DEFAULT_SUMMARY_FILE);
   } catch (error) {
     const code = error instanceof OperatorArgumentError ? error.code : 'internal_error';
     refuse(code);
     return 1;
   }
+  if (options['--preflight'] === true) {
+    try {
+      const validated = validateInputs(options);
+      emitInstallArgs(validated.scriptId);
+      return 0;
+    } catch (error) {
+      const code = error instanceof OperatorArgumentError ? error.code : 'internal_error';
+      refuse(code);
+      return 1;
+    }
+  }
+  return execute(options);
 }
 
 process.exitCode = main();

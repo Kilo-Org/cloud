@@ -29,6 +29,10 @@ inputs:
     description: 'revoke only: fail the step when STS does not confirm the revoke (default keeps the old warning-only behavior)'
     required: false
     default: 'false'
+  max-total-seconds:
+    description: 'Optional wall-clock budget for all OIDC/STS attempts and retry sleeps (15..300); empty keeps the unbounded retry default'
+    required: false
+    default: ''
 outputs:
   DATABASE_URL:
     description: 'Masked short-lived postgresql:// connection URL (mode=issue)'
@@ -62,4 +66,5 @@ runs:
         INPUT_STATEMENT_TIMEOUT_MS: ${{ inputs['statement-timeout-ms'] }}
         INPUT_STS_URL: ${{ inputs['sts-url'] }}
         INPUT_FAIL_ON_UNCONFIRMED_REVOKE: ${{ inputs['fail-on-unconfirmed-revoke'] }}
+        INPUT_MAX_TOTAL_SECONDS: ${{ inputs['max-total-seconds'] }}
       run: bash "$GITHUB_ACTION_PATH/sts-db-lease.sh"

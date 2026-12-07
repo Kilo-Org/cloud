@@ -206,12 +206,16 @@ export const SCRIPTS = {
     lane: { 'dry-run': 'read', apply: 'write' },
     install: 'web',
     description: 'Count (dry-run) or revoke device sessions for a secret rotation.',
-    build: (args, mode) => {
+    build: (args, mode, context) => {
       const { flags } = scanArgs(args, {
         booleans: ['--execute', '--yes'],
         values: ['--created-before', '--batch-size'],
       });
       const createdBefore = assertIso(required(flags, '--created-before'));
+      // The child script refuses a future cutoff at parse time; reject it here so a lease is
+      // never issued for a run the child would refuse.
+      const nowMs = context.nowMs ?? Date.now();
+      if (Date.parse(createdBefore) > nowMs) fail('created_before_not_past');
       const batchSize = flags.get('--batch-size');
       if (flags.has('--execute') || flags.has('--yes')) fail('runner_adds_execute');
       return [

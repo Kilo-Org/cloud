@@ -1915,14 +1915,18 @@ Rules the loader enforces (`src/policy/schema.ts`):
   `public` sequences. Every operator login is `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION
   LIMIT 4` with **zero role memberships**, so `CURRENT_USER` is the login itself and its own direct
   grants are the whole of its access. Setup fails closed unless `PUBLIC` holds no privilege on any
-  `public` table, view, matview, or column (checked with both `has_table_privilege` and
-  column-level ACLs), no `CREATE` on `public`, no `USAGE`/`CREATE` on `drizzle` or
-  `kilo_mig_lease`, no `EXECUTE` on a `SECURITY DEFINER` function in `public`, and every other
-  connectable database grants no `CONNECT` to `PUBLIC`. `provision_operator_lease_role` creates the
-  empty login with the same three-phase isolation; `create_operator_lease` sets `search_path` and
-  `statement_timeout`, and for `readonly` sets `default_transaction_read_only = on`. `drop_lease`
-  runs `DROP OWNED BY <login>` directly for an operator lease (no `REASSIGN OWNED`), which removes
-  its direct grants and destroys its temporary objects and large objects; only a migration lease
+  `public` table, partitioned table, view, matview, sequence, or column, no `CREATE` on `public`,
+  no `USAGE`/`CREATE` on `drizzle` or `kilo_mig_lease`, no `EXECUTE` on a `SECURITY DEFINER`
+  function in `public`, and every other connectable database grants no `CONNECT` to `PUBLIC`.
+  `create_operator_lease` is one atomic `SECURITY DEFINER` call (owned by `postgres`) that creates
+  the login, sets `search_path`, `statement_timeout`, and for `readonly`
+  `default_transaction_read_only = on`, records it as finalized, grants its own privileges, and
+  only then enables `LOGIN`; a failure rolls the whole statement back and the login is never
+  granted to `kilo_lease_issuer`. On PG 16+ it temporarily grants `postgres` `INHERIT` on the owner
+  role while it grants, then restores the membership option; `drop_lease` does the same around
+  `DROP OWNED BY`, because the login's ACL entries name the owner as grantor. `drop_lease` runs
+  `DROP OWNED BY <login>` directly for an operator lease (no `REASSIGN OWNED`), which removes its
+  direct grants and destroys its temporary objects and large objects; only a migration lease
   reassigns objects to the configured owner. On PG 16+ a migration `REASSIGN OWNED` temporarily
   grants `postgres` `SET` on the owner role when it lacks it.
 - **Platform boundary:** production has only `postgres` plus the two templates. `template0` and

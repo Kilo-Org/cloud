@@ -339,7 +339,7 @@ describe.skipIf(!PG15_SUPER_URL)(
       const runnerTemp = mkdtempSync(join(tmpdir(), 'prod-operator-e2e-'));
       const stepSummary = join(runnerTemp, 'step-summary.md');
       writeFileSync(stepSummary, '');
-      const summaryPath = join(repoRoot, 'operator-run-summary.json');
+      const summaryPath = join(runnerTemp, 'operator-run-summary.json');
 
       const leaseEnv = (lease: IssuedLease, ttlSeconds: number): Record<string, string> => ({
         DATABASE_URL: lease.url,
@@ -377,6 +377,8 @@ describe.skipIf(!PG15_SUPER_URL)(
         'operator entrypoint integration test',
         '--job-deadline-ms',
         String(Date.now() + 20 * 60 * 1000),
+        '--summary-file',
+        summaryPath,
       ];
 
       const runOperator = (args: string[], env: Record<string, string>): OperatorRun => {

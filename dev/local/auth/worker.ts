@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
@@ -407,8 +407,8 @@ async function main() {
     const devVarsFile = join(dir, '.dev.vars');
     let pushSinkMode = process.env.PUSH_SINK_MODE;
     if (!pushSinkMode && existsSync(devVarsFile)) {
-      const match = /^PUSH_SINK_MODE=(.*)$/m.exec(readFileSync(devVarsFile, 'utf8'));
-      pushSinkMode = match?.[1]?.trim().replace(/^["']|["']$/g, '');
+      const parsed = parseEnv(readFileSync(devVarsFile, 'utf8'));
+      pushSinkMode = parsed.PUSH_SINK_MODE?.trim();
     }
     const existing = readFileSync(varsPath, 'utf8');
     const without = existing.replace(/^PUSH_SINK_MODE=.*\n?/gm, '');

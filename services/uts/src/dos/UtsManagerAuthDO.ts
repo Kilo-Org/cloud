@@ -90,7 +90,8 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
       return;
     }
     // A load that throws (a storage failure or a stored key that does not parse) resets the
-    // object, and the next call loads again; it never replaces a stored key.
+    // object, and the next call loads again; it never replaces a stored key. The catch refuses
+    // this instance, so a call that still reaches it answers `misconfigured` instead of throwing.
     ctx
       .blockConcurrencyWhile(async () => {
         const stored: unknown = await ctx.storage.get(LOGIN_KEY_NAME);
@@ -106,6 +107,9 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
             error: error instanceof Error ? error.name : 'unknown',
           })
         );
+        if (this.#phase.status === 'loading') {
+          this.#phase = { status: 'refused', reason: 'load failed' };
+        }
       });
   }
 

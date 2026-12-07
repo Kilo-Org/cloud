@@ -6,7 +6,11 @@ import {
 import { FeedReadsHeadSchema, FeedReadsListSchema, feedOfFeedKid } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
-import { FeedLedger } from '../../src/feed/ledger';
+import {
+  FEED_BACKFILL_MAX_AGE_MS,
+  FEED_BACKFILL_STALL_MS,
+  FeedLedger,
+} from '../../src/feed/ledger';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_UNBOUND_ALARM_INTERVAL_MS,
@@ -47,7 +51,7 @@ describe('feed objects', () => {
     }
   });
 
-  it('keep the 5-second alarm that runs the backfill', async () => {
+  it('keep the alarm that runs the backfill inside the interval', async () => {
     await feedStub(0).publicKeys();
     const alarm = await runInDurableObject(feedStub(0), (_instance, state) =>
       state.storage.getAlarm()
@@ -56,7 +60,18 @@ describe('feed objects', () => {
     expect(alarm ?? 0).toBeLessThanOrEqual(Date.now() + FEED_ALARM_INTERVAL_MS);
   });
 
-  it('tick hourly while the identity store is unbound, and every 5 seconds once it is bound', async () => {
+  it('run often enough that a served head stays inside the feed Worker limits', () => {
+    // The feed Worker serves a head under 20 seconds old and caches it for 5 seconds, and a
+    // verifier accepts one under 30. One alarm period on top of the cache must leave margin, and
+    // two periods must stay inside the vouching window, so a late run never makes the list stale.
+    expect(FEED_ALARM_INTERVAL_MS + 5_000).toBeLessThan(20_000);
+    expect(FEED_ALARM_INTERVAL_MS * 2).toBeLessThan(FEED_BACKFILL_MAX_AGE_MS);
+    // A read that hit its deadline must not block the run after it, so one hung read costs one
+    // period and the object vouches again inside the window.
+    expect(FEED_BACKFILL_STALL_MS).toBeLessThanOrEqual(FEED_ALARM_INTERVAL_MS);
+  });
+
+  it('tick hourly while the identity store is unbound, and on the bound interval once it is', async () => {
     expect(feedAlarmIntervalMs({ kind: 'unprovisioned' })).toBe(FEED_UNBOUND_ALARM_INTERVAL_MS);
     expect(feedAlarmIntervalMs({ kind: 'ready', connectionString: 'postgres://unused' })).toBe(
       FEED_ALARM_INTERVAL_MS

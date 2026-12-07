@@ -167,11 +167,13 @@ jurisdiction, feed 0 with the `weur` hint and feed 1 with `eeur`; only this Work
 only it writes entries. Each one:
 
 - keeps its entries in memory only (`src/feed/ledger.ts`); the identity store is the record;
-- every 5 seconds (alarm) reads, as the app login, the entries revoked in the last 20 minutes,
+- every 10 seconds (alarm) reads, as the app login, the entries revoked in the last 20 minutes,
   or every live entry after a restart or a gap over 15 minutes (`src/revocation/store.ts`), drops
-  expired entries, and rotates its feed key. While the environment binds no identity store the
-  alarm runs hourly and only rotates the key; loading moves such an alarm back to now once the
-  store is bound;
+  expired entries, and rotates its feed key. The period is set by head freshness: the feed Worker
+  serves a head under 20 seconds old and caches it for 5, so a run every 10 seconds keeps a cached
+  head under 15; a publish moves the alarm to the next second. While the environment binds no
+  identity store the alarm runs hourly and only rotates the key; loading moves such an alarm back
+  to now once the store is bound;
 - signs a head (`typ: kilo-feed-head+jwt`, `{iat, list_hash}`) with its own Ed25519 key, kept in
   its KV storage with the signer's 30-day rotation and published next key (`uts-feed-<n>-<thumbprint>`).
   `iat` is the start of its last good backfill, so every revocation committed before it is in the
@@ -2447,14 +2449,17 @@ The relay (`src/audit/relay.ts`) is one Durable Object per shard (`UtsAuditRelay
 `<environment>:audit-relay:<shard>`). It finds its shard by comparing its id with the id of each
 shard's name, not by `ctx.id.name`, which an alarm after an eviction or a deploy does not carry;
 an object whose id is no shard's in this environment and jurisdiction refuses to run. Its alarm
-runs every 5 seconds: it reads up to 500 rows past
+runs every 5 seconds while it sends rows: it reads up to 500 rows past
 the watermark, sends them as one gzipped `AuditBatch` to `AUDIT_QUEUE`, the environment's UTS
 audit queue `kilo-audit-uts[-staging|-local]` (halving any batch the encoder refuses, so each
 message stays under 60 KB), and moves the watermark after each message the queue accepted, only
 from the `last_seq` it read. Only UTS sends to that queue, so the audit relay service accepts only
 the 8 `uts:<environment>:<shard>` streams from it (design decision Q66). A run reads at most 10
 times; one that reached that budget runs again at once. A failed run leaves the watermark in place.
-What comes next depends on the failure (`src/audit/relay-schedule.ts`):
+An idle run's only work is that one read, so a shard that finds nothing waits 15 and then 30
+seconds after idle runs in a row, and a run that sends rows starts the 5-second period again: the
+longest wait is half the 60-second lag alert, and a row committed just after an idle run is relayed
+before the alert's check. What comes next depends on the failure (`src/audit/relay-schedule.ts`):
 
 - **Retryable** (a connection, lock or statement timeout, or a queue send that threw): the next run
   waits 5 seconds, doubling per failed run in a row up to 60.
@@ -2465,10 +2470,13 @@ What comes next depends on the failure (`src/audit/relay-schedule.ts`):
   nothing failed, so the next run comes after the usual 5 seconds, the failure count stays as it
   was, and the run logs only a `uts.audit_relay.superseded` warning.
 
-The object keeps its count of failed runs in a row in its storage, so the backoff holds when the
-runtime evicts it between alarms; a good run deletes the count. A batch the queue took before a
-failure is sent again under the same sequence numbers, and the audit relay service dedupes it
-against its archive, so a shard has no gap and no lost row.
+The object keeps its counts of failed runs and of idle runs in a row in its storage, so the
+backoff holds when the runtime evicts it between alarms; a good run deletes both, and the idle
+count stops at its longest delay so an idle shard writes nothing. It also answers `wake()`, which
+drops the idle backoff and arms a run at once; the write path has no relay binding today, so
+nothing calls it yet. A batch the queue took before a failure is sent again under the same
+sequence numbers, and the audit relay service dedupes it against its archive, so a shard has no gap
+and no lost row.
 
 The watermark moves only through `uts.advance_audit_watermark()` (migration 0002, SECURITY
 DEFINER); the app login has no UPDATE on the watermarks. The function locks the shard's row and

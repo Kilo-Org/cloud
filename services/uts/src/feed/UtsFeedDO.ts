@@ -24,8 +24,15 @@ import { FeedLedger } from './ledger';
  */
 const KEY_STATE = 'feed-key-state';
 
-/** The alarm period: backfill, expiry and key rotation run every 5 seconds (design 5.6). */
-export const FEED_ALARM_INTERVAL_MS = 5 * 1000;
+/**
+ * The alarm period: backfill, expiry and key rotation run every 10 seconds (design 5.6). An idle
+ * run's only work is one identity-store read, so the period trades that read against how old a
+ * head may be: the feed Worker serves a head under 20 seconds old and caches it for 5, and a
+ * verifier accepts one under 30, so a run every 10 seconds keeps a head under 15 seconds even from
+ * the cache. A publish moves the alarm to the next second (`FeedLedger.backfillWantedAt`), and a
+ * restart runs the first backfill at once.
+ */
+export const FEED_ALARM_INTERVAL_MS = 10 * 1000;
 
 /**
  * The alarm period while the environment binds no identity store: there is nothing to backfill,
@@ -34,7 +41,7 @@ export const FEED_ALARM_INTERVAL_MS = 5 * 1000;
  */
 export const FEED_UNBOUND_ALARM_INTERVAL_MS = 60 * 60 * 1000;
 
-/** The time to the next alarm run: 5 seconds while the identity store is bound, else an hour. */
+/** The time to the next alarm run: 10 seconds while the identity store is bound, else an hour. */
 export function feedAlarmIntervalMs(binding: IdentityStoreBinding): number {
   return binding.kind === 'unprovisioned' ? FEED_UNBOUND_ALARM_INTERVAL_MS : FEED_ALARM_INTERVAL_MS;
 }
@@ -77,7 +84,7 @@ type Settled = Exclude<Phase, { status: 'loading' }>;
  * - Its own Ed25519 feed key, generated inside it and kept in its KV storage, signs its heads;
  *   both objects' public keys reach the UTS key set through the key-set shards.
  * - `publish` takes the entries of one revoking statement from the mint Worker, the only Worker
- *   that binds this namespace, and says whether the object vouches for its list. Every 5 seconds
+ *   that binds this namespace, and says whether the object vouches for its list. Every 10 seconds
  *   the alarm reads the revocations of the last 20 minutes from the identity store and adds any
  *   entry it lacks, drops expired entries at most once a minute, and rotates the feed key when due.
  * - `head` signs a head dated by the start of the last good backfill, again for each new list or
@@ -96,11 +103,15 @@ export class UtsFeedDO extends DurableObject<Env> {
     super(ctx, env);
     this.#config = readConfig(env);
     // A load that throws (a storage failure) resets the object, and the next call loads again; the
-    // catch only keeps that rejection from surfacing as unhandled.
+    // catch keeps that rejection from surfacing as unhandled and refuses this instance, so a call
+    // that still reaches it answers `misconfigured` instead of throwing from `#settled`.
     ctx
       .blockConcurrencyWhile(() => this.#load())
       .catch((error: unknown) => {
         console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
+        if (this.#phase.status === 'loading') {
+          this.#phase = { status: 'refused', reason: 'load failed' };
+        }
       });
   }
 

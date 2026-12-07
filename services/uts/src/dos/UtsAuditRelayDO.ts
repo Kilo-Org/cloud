@@ -15,13 +15,16 @@ import { identityStoreBinding } from '../grants/binding';
 import { auditShardOfObjectId } from './stubs';
 
 /**
- * The count of failed runs in a row lives in storage, not memory: the runtime evicts an idle
- * object between alarms, and the cron's minute call wakes it again, so a count in memory would
- * restart the backoff at 5 s after every eviction. Steady state writes nothing; a failure writes
- * the count, and the first good run after failures deletes it.
+ * The counts of failed runs and of idle runs in a row live in storage, not memory: the runtime
+ * evicts an idle object between alarms, and the cron's minute call wakes it again, so a count in
+ * memory would restart its backoff after every eviction. Steady state writes nothing; a failure
+ * writes its count, an idle run writes its count until it reaches the longest delay, and the first
+ * run that sends rows deletes both.
  */
 const FAILED_RUNS_KEY = 'failed-runs';
+const IDLE_RUNS_KEY = 'idle-runs';
 const FailedRunsSchema = z.number().int().nonnegative();
+const IdleRunsSchema = z.number().int().nonnegative();
 
 type Phase =
   | { status: 'relaying'; shard: number; stream: string }
@@ -59,13 +62,14 @@ function logOutcome(stream: string, outcome: RelayRunOutcome, next: NextRelayRun
 
 /**
  * The relay for one audit shard, named `<environment>:audit-relay:<0-7>`, in the `eu`
- * jurisdiction like every UTS object. Its alarm is the relay loop: a run every 5 seconds, at once
- * again after a run that stopped at its read budget, and with backoff after a failure
- * (`src/audit/relay-schedule.ts`). One object owns each shard; the watermark's compare-and-set
- * keeps a shard correct even if two runs overlap across a deploy. It stores only its count of
- * failed runs in a row; the watermark lives in the identity store. It finds its shard by its id,
- * not its name, so an alarm that starts it without a name keeps the loop going. The cron
- * (`src/scheduled.ts`) calls `ensureStarted` every minute, which arms a missing alarm.
+ * jurisdiction like every UTS object. Its alarm is the relay loop: a run every 5 seconds while it
+ * sends rows, 15 and then 30 seconds after idle runs in a row, at once again after a run that
+ * stopped at its read budget, and with backoff after a failure (`src/audit/relay-schedule.ts`). One
+ * object owns each shard; the watermark's compare-and-set keeps a shard correct even if two runs
+ * overlap across a deploy. It stores its counts of failed runs and of idle runs in a row; the
+ * watermark lives in the identity store. It finds its shard by its id, not its name, so an alarm
+ * that starts it without a name keeps the loop going. The cron (`src/scheduled.ts`) calls
+ * `ensureStarted` every minute, which arms a missing alarm.
  */
 export class UtsAuditRelayDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
@@ -98,6 +102,19 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * Arms a run at once and drops the idle backoff, for a caller that has just added audit rows.
+   * The write path has no relay binding today, so nothing calls this yet and the longest idle
+   * delay bounds a new row's wait (`RELAY_IDLE_DELAYS_MS`); a wake replayed over a run that found
+   * nothing only restarts the backoff.
+   */
+  async wake(): Promise<void> {
+    if (this.#phase.status === 'refused') return;
+    const storage = this.ctx.storage;
+    if ((await storage.get(IDLE_RUNS_KEY)) !== undefined) await storage.delete(IDLE_RUNS_KEY);
+    await storage.setAlarm(Date.now());
+  }
+
   override async alarm(): Promise<void> {
     const phase = this.#phase;
     if (phase.status === 'refused') return;
@@ -109,18 +126,25 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
     try {
       const storage = this.ctx.storage;
       const failedBefore = FailedRunsSchema.parse((await storage.get(FAILED_RUNS_KEY)) ?? 0);
+      const idleBefore = IdleRunsSchema.parse((await storage.get(IDLE_RUNS_KEY)) ?? 0);
       let outcome: RelayRunOutcome;
       try {
         outcome = { kind: 'ran', result: await this.#run(phase, binding.connectionString) };
       } catch (error) {
         outcome = { kind: 'failed', failure: classifyRelayFailure(error) };
       }
-      const next = nextRelayRun(outcome, failedBefore);
+      const next = nextRelayRun(outcome, failedBefore, idleBefore);
       const at = Date.now() + next.delayMs;
-      if (next.failedRuns !== failedBefore) {
+      if (next.failedRuns !== failedBefore || next.idleRuns !== idleBefore) {
         await storage.transaction(async txn => {
-          if (next.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
-          else await txn.put(FAILED_RUNS_KEY, next.failedRuns);
+          if (next.failedRuns !== failedBefore) {
+            if (next.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
+            else await txn.put(FAILED_RUNS_KEY, next.failedRuns);
+          }
+          if (next.idleRuns !== idleBefore) {
+            if (next.idleRuns === 0) await txn.delete(IDLE_RUNS_KEY);
+            else await txn.put(IDLE_RUNS_KEY, next.idleRuns);
+          }
           await txn.setAlarm(at);
         });
       } else {

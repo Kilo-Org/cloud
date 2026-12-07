@@ -37,6 +37,7 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.hyperdrive).toEqual([
       { binding: 'HYPERDRIVE', id: PRODUCTION_HYPERDRIVE, localConnectionString: LOCAL_DATABASE },
     ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
   it('keeps env.dev local: no ingress and no production Hyperdrive', () => {
@@ -60,6 +61,11 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.vars?.GITHUB_APP_CLIENT_ID).toBeUndefined();
     expect(dev.vars?.GITHUB_LITE_APP_ID).toBeUndefined();
 
+    expect(dev.vars).not.toHaveProperty('BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID');
+    expect(dev.vars).not.toHaveProperty('BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY');
+    expect(dev.secrets_store_secrets).not.toContainEqual(
+      expect.objectContaining({ binding: 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID' })
+    );
     const rendered = JSON.stringify(dev);
     for (const absentValue of [
       PRODUCTION_HYPERDRIVE,

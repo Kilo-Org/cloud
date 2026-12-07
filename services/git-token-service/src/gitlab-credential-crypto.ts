@@ -12,11 +12,9 @@ import type {
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
-type Secret = SecretsStoreSecret | string | undefined;
-
 export type GitLabCredentialCryptoEnv = GitTokenServiceSecretsEnv & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
 };
 
 type GitLabCredentialEnvelopeScheme =
@@ -35,12 +33,6 @@ export type GitLabCredentialAuditDecryptionResult =
   | { status: 'invalid_envelope' }
   | { status: 'unknown_key' }
   | { status: 'decrypt_failed' };
-
-async function resolveSecret(secret: Secret): Promise<string | null> {
-  if (!secret) return null;
-  const value = typeof secret === 'string' ? secret : await secret.get();
-  return value || null;
-}
 
 export class GitLabCredentialCrypto {
   constructor(
@@ -149,19 +141,15 @@ export class GitLabCredentialCrypto {
       }
     | { status: 'temporarily_unavailable' }
   > {
-    let keyId: string | null;
-    let encodedPublicKey: string | null;
-    let encodedPrivateKey: string | null;
+    const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
+    const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
+    let encodedPrivateKey: string;
     try {
-      [keyId, encodedPublicKey, encodedPrivateKey] = await Promise.all([
-        resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID),
-        resolveSecret(this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY),
-        readGitTokenServiceSecret(
-          this.env,
-          'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
-          this.ctx
-        ),
-      ]);
+      encodedPrivateKey = await readGitTokenServiceSecret(
+        this.env,
+        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
+        this.ctx
+      );
     } catch {
       return { status: 'temporarily_unavailable' };
     }

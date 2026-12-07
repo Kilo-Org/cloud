@@ -43,6 +43,7 @@ export const POLICY_FILES = [
   'ci-kilo-bench-smoke.yaml',
   'ci-handbook-weekly-digest.yaml',
   'ci-handbook-kilo-review.yaml',
+  'ci-handbook-sync-wauzers-owners.yaml',
   'ai-gateway.yaml',
   'ai-gateway-secure-proxy.yaml',
   'auto-routing.yaml',

@@ -1,9 +1,8 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type {} from '../worker-configuration.d.ts';
 
 declare global {
-  interface CloudflareEnv {
+  interface CloudflareEnv extends Omit<GitTokenServiceBindings, 'STS' | 'UTS_FEED'> {
     STS: BundleBinding;
-    GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
-    WORKER_ENV?: string;
   }
 }

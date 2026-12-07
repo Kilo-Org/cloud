@@ -201,6 +201,12 @@ export type StartSecurityAnalysisResult = {
    * classifying `error` text when it is present.
    */
   failureCode?: AutoAnalysisFailureCode;
+  /** The guarded queue write this launch performed, when it reached one. */
+  transition?: {
+    transitioned: boolean;
+    fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
+    attemptCount?: number | null;
+  };
 };
 
 export async function startSecurityAnalysis(
@@ -353,7 +359,15 @@ export async function startSecurityAnalysis(
         finding,
         analysis: triageOnlyAnalysis,
       });
-      return { started: true, triageOnly: true };
+      return {
+        started: true,
+        triageOnly: true,
+        transition: {
+          transitioned: true,
+          fromState: transition.fromState,
+          attemptCount: transition.attemptCount,
+        },
+      };
     }
 
     const partialAnalysis: NonNullable<SecurityFindingRecord['analysis']> = {
@@ -509,7 +523,15 @@ export async function startSecurityAnalysis(
     }
 
     preparedAttempt = null;
-    return { started: true, triageOnly: false };
+    return {
+      started: true,
+      triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: runningTransition.fromState,
+        attemptCount: runningTransition.attemptCount,
+      },
+    };
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {
       throw error;

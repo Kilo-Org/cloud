@@ -123,20 +123,23 @@ BEGIN
       RAISE EXCEPTION 'log_statement_sample_rate=% cannot be disabled', v;
     END;
   END IF;
-  v := pg_catalog.current_setting('log_parameter_max_length');
-  IF v <> '-1' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_parameter_max_length = -1';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_parameter_max_length=% cannot be disabled', v;
-    END;
-  END IF;
   v := pg_catalog.current_setting('log_parameter_max_length_on_error');
   IF v <> '0' THEN
     BEGIN
       EXECUTE 'SET LOCAL log_parameter_max_length_on_error = 0';
     EXCEPTION WHEN insufficient_privilege THEN
       RAISE EXCEPTION 'log_parameter_max_length_on_error=% cannot be disabled', v;
+    END;
+  END IF;
+  -- pg_stat_statements can record utility statement text, including the password-bearing
+  -- CREATE/ALTER ROLE below. Nothing is tracked while `track = none`.
+  IF pg_catalog.current_setting('pg_stat_statements.track', true) IS NOT NULL
+    AND pg_catalog.current_setting('pg_stat_statements.track') <> 'none' THEN
+    BEGIN
+      EXECUTE 'SET LOCAL pg_stat_statements.track = none';
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION 'pg_stat_statements.track=% cannot be disabled',
+        pg_catalog.current_setting('pg_stat_statements.track');
     END;
   END IF;
   IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
@@ -167,13 +170,13 @@ BEGIN
     RAISE EXCEPTION 'sampled duration logging is enabled (log_min_duration_sample=%)',
       pg_catalog.current_setting('log_min_duration_sample');
   END IF;
-  IF pg_catalog.current_setting('log_parameter_max_length') <> '-1' THEN
-    RAISE EXCEPTION 'parameter logging is enabled (log_parameter_max_length=%)',
-      pg_catalog.current_setting('log_parameter_max_length');
-  END IF;
   IF pg_catalog.current_setting('log_parameter_max_length_on_error') <> '0' THEN
     RAISE EXCEPTION 'error parameter logging is enabled (log_parameter_max_length_on_error=%)',
       pg_catalog.current_setting('log_parameter_max_length_on_error');
+  END IF;
+  IF COALESCE(pg_catalog.current_setting('pg_stat_statements.track', true), 'none') <> 'none' THEN
+    RAISE EXCEPTION 'pg_stat_statements tracking is enabled (track=%)',
+      pg_catalog.current_setting('pg_stat_statements.track');
   END IF;
   IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
     RAISE EXCEPTION 'pgaudit logging is enabled (pgaudit.log=%)',
@@ -183,7 +186,7 @@ END
 $$;
 
 CREATE TEMP TABLE kilo_mig_lease_secret (password text NOT NULL) ON COMMIT DROP;
-\copy kilo_mig_lease_secret (password) FROM PROGRAM 'printf %s "$KILO_LEASE_ISSUER_PASSWORD"'
+\copy kilo_mig_lease_secret (password) FROM PROGRAM 'P="$KILO_LEASE_ISSUER_PASSWORD"; case "$P" in ""|*[!A-Za-z0-9._~+/=-]*) exit 22;; esac; [ "${#P}" -ge 32 ] || exit 22; printf "%s\n" "$P"'
 
 SELECT FROM pg_catalog.set_config('kilo_mig_lease.migration_role', :'migration_role', true);
 DO $$
@@ -332,12 +335,17 @@ BEGIN
         pw
       );
     END IF;
-  EXCEPTION WHEN OTHERS THEN
-    -- A caught error is not reported to the client, so Postgres never logs the failing
-    -- password-bearing statement under log_min_error_statement. Re-raise without SQLERRM.
-    GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
-    RAISE EXCEPTION 'kilo_lease_issuer role setup failed (SQLSTATE %)', btrim(state)
-      USING ERRCODE = btrim(state);
+  EXCEPTION
+    WHEN query_canceled THEN
+      -- `WHEN OTHERS` does not catch query_canceled. Catch it here so a timeout or operator
+      -- cancel cannot surface the password-bearing statement in the client error context.
+      RAISE EXCEPTION 'kilo_lease_issuer role setup was canceled' USING ERRCODE = '57014';
+    WHEN OTHERS THEN
+      -- A caught error is not reported to the client, so Postgres never logs the failing
+      -- password-bearing statement under log_min_error_statement. Re-raise without SQLERRM.
+      GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+      RAISE EXCEPTION 'kilo_lease_issuer role setup failed (SQLSTATE %)', btrim(state)
+        USING ERRCODE = btrim(state);
   END;
   PERFORM pg_catalog.set_config('kilo_mig_lease.issuer_password', '', true);
 

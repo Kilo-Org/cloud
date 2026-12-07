@@ -919,6 +919,11 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
   });
 
   it('logs a sandbox start as running rather than a requeue', async () => {
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: true,
+      triageOnly: false,
+      transition: { transitioned: true, fromState: 'running', attemptCount: 4 },
+    });
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
 
     await consumeOwnerBatch(
@@ -932,6 +937,8 @@ describe('consumeOwnerBatch queue transition telemetry', () => {
         (payload as { to_state?: string } | undefined)?.to_state === 'running'
     );
     expect(transition?.[1]).toMatchObject({
+      from_state: 'running',
+      attempt_count: 4,
       transition_outcome: 'applied',
       disposition: 'running',
     });

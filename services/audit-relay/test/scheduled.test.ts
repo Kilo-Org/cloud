@@ -124,7 +124,7 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
         highSeq: 300,
         holes: [
           { fromSeq: 50, toSeq: 60, firstSeenAtMs: start - 30 * HOUR },
-          { fromSeq: 201, toSeq: 201, firstSeenAtMs },
+          { fromSeq: 101, toSeq: 201, firstSeenAtMs },
         ],
         next: 'forward',
       } satisfies HoleScanState,
@@ -135,9 +135,11 @@ it('preserves the age of a post-cutover hole above a raised floor', async () => 
 
   await stub.check(stream);
 
-  const state = await runInDurableObject(stub, (_instance, storage) =>
-    storage.storage.get<HoleScanState>('sequence_holes')
-  );
+  const [floor, state] = await runInDurableObject(stub, async (_instance, storage) => [
+    await storage.storage.get<number>('legacy_floor'),
+    await storage.storage.get<HoleScanState>('sequence_holes'),
+  ]);
+  expect(floor).toBe(200);
   expect(state?.legacyFloor).toBe(200);
   expect(state?.holes).toEqual([{ fromSeq: 201, toSeq: 201, firstSeenAtMs }]);
   expect(pageTexts(http.requests)).toEqual([

@@ -501,10 +501,7 @@ describe('Worker GitHub auth-invalid sync', () => {
   });
 
   it.each([
-    [
-      'Dependabot alerts are not available for this repository.',
-      'dependabot_alerts_not_available',
-    ],
+    ['Dependabot alerts are not available for this repository.', 'dependabot_alerts_not_available'],
     ['This archived repository cannot use Dependabot alerts.', 'repository_archived'],
   ])('classifies %s without retaining its body', async (body, reason) => {
     const { db } = createFakeDb();
@@ -553,17 +550,34 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(emitted).toContain(redactedRepoRef(longName));
   });
 
-  it('logs an allowlisted class and SQLSTATE, not the driver message, when a finding insert fails', async () => {
-    const { db } = createFakeDb();
+  it('resolves with one error and logs an allowlisted class when a finding insert fails', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets', 'acme/api'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-1',
+          completedRepos: ['acme/api'],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 0,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          chunkIndex: 0,
+        },
+      },
+    });
     const gitTokenService = createGitTokenService();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    stubFetch(Response.json([createDependabotAlert()]));
     db.transaction = async () => {
       throw Object.assign(new Error('insert into security_findings values acme/widgets'), {
         name: 'PostgresError',
         code: '23505',
       });
     };
+    stubFetch(Response.json([createDependabotAlert()]));
 
     await expect(
       syncOwner({
@@ -572,9 +586,11 @@ describe('Worker GitHub auth-invalid sync', () => {
         owner: { userId: 'user-1' },
         runId: 'run-1',
       })
-    ).rejects.toBeInstanceOf(Error);
+    ).resolves.toMatchObject({ synced: 0, errors: 1 });
 
-    const upsertLog = errors.mock.calls.find(([message]) => message === 'Security finding upsert failed');
+    const upsertLog = errors.mock.calls.find(
+      ([message]) => message === 'Security finding upsert failed'
+    );
     expect(upsertLog?.[1]).toMatchObject({
       repo_ref: redactedRepoRef('acme/widgets'),
       error_class: 'PostgresError',

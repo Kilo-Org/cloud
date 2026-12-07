@@ -18,7 +18,12 @@ export function redactedRepoRef(repoFullName: string): string {
 export function errorClass(error: unknown): { error_class: string; sql_state?: string } {
   if (!(error instanceof Error)) return { error_class: 'UnknownError' };
   const error_class = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name) ? error.name : 'Error';
-  const code = (error as { code?: unknown }).code;
+  // Drizzle wraps the driver error: its outer error has no SQLSTATE and a message that can
+  // contain bound parameters. Only a validated code from the error or its cause is emitted.
+  const cause = (error as { cause?: unknown }).cause;
+  const causeCode =
+    typeof cause === 'object' && cause !== null ? (cause as { code?: unknown }).code : undefined;
+  const code = (error as { code?: unknown }).code ?? causeCode;
   const sql_state = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
   return sql_state === undefined ? { error_class } : { error_class, sql_state };
 }

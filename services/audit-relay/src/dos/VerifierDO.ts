@@ -42,7 +42,11 @@ function legacyFloorOverride(env: Env, stream: string): number {
  * below the new floor are dropped; cursor state is restarted above the floor.
  */
 function trimHolesToFloor(state: HoleScanState, floor: number): HoleScanState | undefined {
-  const holes = state.holes.filter(hole => hole.toSeq > floor);
+  const holes = state.holes
+    .filter(hole => hole.toSeq > floor)
+    .map(hole =>
+      hole.fromSeq <= floor ? { ...hole, fromSeq: Math.max(hole.fromSeq, floor + 1) } : hole
+    );
   const highSeq = Math.max(state.highSeq, floor);
   if (holes.length === 0 && state.highSeq <= floor) return undefined;
   return { legacyFloor: floor, highSeq, holes, next: 'forward' };
@@ -89,6 +93,9 @@ export class VerifierDO extends DurableObject<Env> {
         ? stored
         : trimHolesToFloor(stored, floor);
     let legacyFloor = floor;
+    if (savedFloor !== floor) {
+      await this.ctx.storage.put(LEGACY_FLOOR, floor);
+    }
     if (state === undefined) {
       // Existing counters are the migration inventory. A new archive writes no custody rows.
       await getStreamDOStub(this.env, stream).resumeLegacyDrain(stream);

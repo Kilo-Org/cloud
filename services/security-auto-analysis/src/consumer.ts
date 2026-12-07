@@ -370,20 +370,22 @@ async function processOwnerMessage(params: {
     try {
       const finding = await getSecurityFindingById(db, row.finding_id);
       if (!finding) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'failed',
-          failureCode: 'STATE_GUARD_REJECTED',
-          errorMessage: 'Finding missing while processing auto-analysis queue',
-          logContext: {
-            jobId,
-            owner: params.owner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'failed',
+            failureCode: 'STATE_GUARD_REJECTED',
+            errorMessage: 'Finding missing while processing auto-analysis queue',
+            logContext: {
+              jobId,
+              owner: params.owner,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
+            },
+          })) === 'applied'
+        ) {
           counters.failed += 1;
         }
         continue;
@@ -399,19 +401,21 @@ async function processOwnerMessage(params: {
       });
 
       if (!stillEligible) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'completed',
-          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
-          logContext: {
-            jobId,
-            owner: params.owner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'completed',
+            failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+            logContext: {
+              jobId,
+              owner: params.owner,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
+            },
+          })) === 'applied'
+        ) {
           counters.skipped += 1;
         }
         continue;
@@ -419,19 +423,21 @@ async function processOwnerMessage(params: {
 
       // Analysis is bound to the immutable repository ID; a finding without one is refused.
       if (!finding.provider_repository_id) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'completed',
-          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
-          logContext: {
-            jobId,
-            owner: params.owner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'completed',
+            failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+            logContext: {
+              jobId,
+              owner: params.owner,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
+            },
+          })) === 'applied'
+        ) {
           counters.skipped += 1;
         }
         continue;
@@ -439,19 +445,21 @@ async function processOwnerMessage(params: {
 
       const launchOwner = ownerFromQueueRow(row);
       if (!launchOwner) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'failed',
-          failureCode: 'MISSING_OWNERSHIP',
-          logContext: {
-            jobId,
-            owner: params.owner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'failed',
+            failureCode: 'MISSING_OWNERSHIP',
+            logContext: {
+              jobId,
+              owner: params.owner,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
+            },
+          })) === 'applied'
+        ) {
           counters.failed += 1;
         }
         continue;
@@ -461,38 +469,42 @@ async function processOwnerMessage(params: {
       if (!actorResolution) {
         await markOwnerActorResolutionFailure(db, launchOwner);
 
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'queued',
-          failureCode: 'ACTOR_RESOLUTION_FAILED',
-          nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-          logContext: {
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-          },
-        })) === 'applied') {
-          counters.requeued += 1;
-        }
-
-        for (const remainingRow of claim.rows.slice(rowIndex + 1)) {
-          if ((await markQueuePendingState({
+        if (
+          (await markQueuePendingState({
             db,
-            rowId: remainingRow.id,
-            claimToken: remainingRow.claim_token,
+            rowId: row.id,
+            claimToken: row.claim_token,
             status: 'queued',
             failureCode: 'ACTOR_RESOLUTION_FAILED',
             nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
             logContext: {
               jobId,
               owner: launchOwner,
-              findingId: remainingRow.finding_id,
-              attemptCount: remainingRow.attempt_count,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
             },
-          })) === 'applied') {
+          })) === 'applied'
+        ) {
+          counters.requeued += 1;
+        }
+
+        for (const remainingRow of claim.rows.slice(rowIndex + 1)) {
+          if (
+            (await markQueuePendingState({
+              db,
+              rowId: remainingRow.id,
+              claimToken: remainingRow.claim_token,
+              status: 'queued',
+              failureCode: 'ACTOR_RESOLUTION_FAILED',
+              nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+              logContext: {
+                jobId,
+                owner: launchOwner,
+                findingId: remainingRow.finding_id,
+                attemptCount: remainingRow.attempt_count,
+              },
+            })) === 'applied'
+          ) {
             counters.requeued += 1;
           }
         }
@@ -512,23 +524,25 @@ async function processOwnerMessage(params: {
           expectedIntegrationId: finding.platform_integration_id,
         });
       } catch (error) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'queued',
-          failureCode: 'TEMP_TOKEN_FAILURE',
-          errorMessage: error instanceof Error ? error.message : String(error),
-          nextRetryAt: nextRetryAt(row.attempt_count + 1),
-          logContext: {
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-            actorUserId: actorResolution.user.id,
-            actorResolutionMode: actorResolution.mode,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'queued',
+            failureCode: 'TEMP_TOKEN_FAILURE',
+            errorMessage: error instanceof Error ? error.message : String(error),
+            nextRetryAt: nextRetryAt(row.attempt_count + 1),
+            logContext: {
+              jobId,
+              owner: launchOwner,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
+              actorUserId: actorResolution.user.id,
+              actorResolutionMode: actorResolution.mode,
+            },
+          })) === 'applied'
+        ) {
           counters.requeued += 1;
         }
         continue;
@@ -613,12 +627,12 @@ async function processOwnerMessage(params: {
           owner: launchOwner,
           findingId: row.finding_id,
           queueId: row.id,
-          fromState: 'pending',
+          fromState: startResult.transition?.fromState ?? 'pending',
           toState: startResult.triageOnly ? 'completed' : 'running',
-          attemptCount: row.attempt_count,
+          attemptCount: startResult.transition?.attemptCount ?? row.attempt_count,
           actorUserId: actorResolution.user.id,
           actorResolutionMode: actorResolution.mode,
-          outcome: 'applied',
+          outcome: startResult.transition?.transitioned === false ? 'guard_rejected' : 'applied',
         });
         if (startResult.triageOnly) {
           counters.completed += 1;
@@ -653,10 +667,10 @@ async function processOwnerMessage(params: {
             owner: launchOwner,
             findingId: row.finding_id,
             queueId: row.id,
-            fromState: 'pending',
+            fromState: settlement.fromState ?? 'pending',
             toState: 'failed',
             failureCode: 'START_CALL_AMBIGUOUS',
-            attemptCount: row.attempt_count,
+            attemptCount: settlement.attemptCount ?? row.attempt_count,
             actorUserId: actorResolution.user.id,
             actorResolutionMode: actorResolution.mode,
             outcome: settlement.transitioned ? 'applied' : 'guard_rejected',
@@ -676,21 +690,23 @@ async function processOwnerMessage(params: {
         classification.code === 'SKIPPED_ALREADY_IN_PROGRESS' ||
         classification.code === 'SKIPPED_NO_LONGER_ELIGIBLE'
       ) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'completed',
-          failureCode: classification.code,
-          logContext: {
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-            actorUserId: actorResolution.user.id,
-            actorResolutionMode: actorResolution.mode,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'completed',
+            failureCode: classification.code,
+            logContext: {
+              jobId,
+              owner: launchOwner,
+              findingId: row.finding_id,
+              attemptCount: row.attempt_count,
+              actorUserId: actorResolution.user.id,
+              actorResolutionMode: actorResolution.mode,
+            },
+          })) === 'applied'
+        ) {
           counters.skipped += 1;
         }
         continue;
@@ -723,10 +739,10 @@ async function processOwnerMessage(params: {
           owner: launchOwner,
           findingId: row.finding_id,
           queueId: row.id,
-          fromState: 'pending',
+          fromState: settlement.fromState ?? 'pending',
           toState: terminal ? 'failed' : 'queued',
           failureCode: classification.code,
-          attemptCount: nextAttemptCount,
+          attemptCount: settlement.attemptCount ?? nextAttemptCount,
           actorUserId: actorResolution.user.id,
           actorResolutionMode: actorResolution.mode,
           outcome: settlement.transitioned ? 'applied' : 'guard_rejected',
@@ -739,44 +755,48 @@ async function processOwnerMessage(params: {
           }
         }
       } else if (terminal) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'failed',
-          failureCode: classification.code,
-          errorMessage: startResult.error,
-          incrementAttempt: true,
-          logContext: {
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            attemptCount: nextAttemptCount,
-            actorUserId: actorResolution.user.id,
-            actorResolutionMode: actorResolution.mode,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'failed',
+            failureCode: classification.code,
+            errorMessage: startResult.error,
+            incrementAttempt: true,
+            logContext: {
+              jobId,
+              owner: launchOwner,
+              findingId: row.finding_id,
+              attemptCount: nextAttemptCount,
+              actorUserId: actorResolution.user.id,
+              actorResolutionMode: actorResolution.mode,
+            },
+          })) === 'applied'
+        ) {
           counters.failed += 1;
         }
       } else {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'queued',
-          failureCode: classification.code,
-          errorMessage: startResult.error,
-          incrementAttempt: true,
-          nextRetryAt: retryAt,
-          logContext: {
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            attemptCount: nextAttemptCount,
-            actorUserId: actorResolution.user.id,
-            actorResolutionMode: actorResolution.mode,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'queued',
+            failureCode: classification.code,
+            errorMessage: startResult.error,
+            incrementAttempt: true,
+            nextRetryAt: retryAt,
+            logContext: {
+              jobId,
+              owner: launchOwner,
+              findingId: row.finding_id,
+              attemptCount: nextAttemptCount,
+              actorUserId: actorResolution.user.id,
+              actorResolutionMode: actorResolution.mode,
+            },
+          })) === 'applied'
+        ) {
           counters.requeued += 1;
         }
       }
@@ -808,30 +828,32 @@ async function processOwnerMessage(params: {
           owner: catchOwner,
           findingId: row.finding_id,
           queueId: row.id,
-          fromState: 'pending',
+          fromState: settlement.fromState ?? 'pending',
           toState: 'queued',
           failureCode: classification.code,
-          attemptCount: row.attempt_count,
+          attemptCount: settlement.attemptCount ?? row.attempt_count,
           outcome: settlement.transitioned ? 'applied' : 'guard_rejected',
         });
 
         if (settlement.transitioned) counters.requeued += 1;
 
         for (const remainingRow of claim.rows.slice(rowIndex + 1)) {
-          if ((await markQueuePendingState({
-            db,
-            rowId: remainingRow.id,
-            claimToken: remainingRow.claim_token,
-            status: 'queued',
-            failureCode: classification.code,
-            nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
-            logContext: {
-              jobId,
-              owner: catchOwner,
-              findingId: remainingRow.finding_id,
-              attemptCount: remainingRow.attempt_count,
-            },
-          })) === 'applied') {
+          if (
+            (await markQueuePendingState({
+              db,
+              rowId: remainingRow.id,
+              claimToken: remainingRow.claim_token,
+              status: 'queued',
+              failureCode: classification.code,
+              nextRetryAt: new Date(Date.now() + 30 * 60 * 1000),
+              logContext: {
+                jobId,
+                owner: catchOwner,
+                findingId: remainingRow.finding_id,
+                attemptCount: remainingRow.attempt_count,
+              },
+            })) === 'applied'
+          ) {
             counters.requeued += 1;
           }
         }
@@ -843,40 +865,44 @@ async function processOwnerMessage(params: {
         classification.class !== 'retryable' || nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
 
       if (terminal) {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'failed',
-          failureCode: classification.code,
-          errorMessage: error instanceof Error ? error.message : String(error),
-          incrementAttempt: true,
-          logContext: {
-            jobId,
-            owner: catchOwner,
-            findingId: row.finding_id,
-            attemptCount: nextAttemptCount,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'failed',
+            failureCode: classification.code,
+            errorMessage: error instanceof Error ? error.message : String(error),
+            incrementAttempt: true,
+            logContext: {
+              jobId,
+              owner: catchOwner,
+              findingId: row.finding_id,
+              attemptCount: nextAttemptCount,
+            },
+          })) === 'applied'
+        ) {
           counters.failed += 1;
         }
       } else {
-        if ((await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'queued',
-          failureCode: classification.code,
-          errorMessage: error instanceof Error ? error.message : String(error),
-          incrementAttempt: true,
-          nextRetryAt: nextRetryAt(nextAttemptCount),
-          logContext: {
-            jobId,
-            owner: catchOwner,
-            findingId: row.finding_id,
-            attemptCount: nextAttemptCount,
-          },
-        })) === 'applied') {
+        if (
+          (await markQueuePendingState({
+            db,
+            rowId: row.id,
+            claimToken: row.claim_token,
+            status: 'queued',
+            failureCode: classification.code,
+            errorMessage: error instanceof Error ? error.message : String(error),
+            incrementAttempt: true,
+            nextRetryAt: nextRetryAt(nextAttemptCount),
+            logContext: {
+              jobId,
+              owner: catchOwner,
+              findingId: row.finding_id,
+              attemptCount: nextAttemptCount,
+            },
+          })) === 'applied'
+        ) {
           counters.requeued += 1;
         }
       }

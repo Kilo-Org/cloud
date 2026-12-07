@@ -106,8 +106,8 @@ type LegacyMigrationRecord =
 /**
  * The legacy object's durable freeze fence. It is written before the first page
  * is read, empty sources included, and survives `clearLegacyState`: it is what
- * refuses a late old-Worker call for the whole rollout, not just while this
- * isolate is warm.
+ * routes a late old-Worker call to the SQLite destination for the whole rollout,
+ * not just while this isolate is warm.
  */
 const LEGACY_FROZEN_KEY = 'meta:frozen_for_v2';
 const LEGACY_FROZEN_ERROR = 'Legacy notification channel migrated to v2';
@@ -164,27 +164,58 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
 
   /**
    * The in-memory half of the freeze fence: set synchronously by the export
-   * before it waits, so a call that arrives during the wait is refused at once.
+   * before it waits, so a call that arrives during the wait is stopped at once.
    */
   private frozenInMemory = false;
+  /**
+   * The user id the export froze this object for, captured before it waits. The
+   * durable tombstone is written only after the drain, so a call that arrives
+   * mid-drain can name its destination only from here.
+   */
+  private frozenUserId: string | undefined;
   /** Admitted legacy operations whose writes or sends must not cross the copy. */
   private activeLegacyOps = 0;
   private readonly legacyDrainWaiters: Array<() => void> = [];
 
   /**
-   * Run one legacy operation behind the freeze gate. The in-memory and durable
+   * Run one legacy operation behind the freeze gate, or forward it to the
+   * SQLite destination once this object is frozen. The in-memory and durable
    * fences stop a new operation from starting, and the counter lets the export
    * wait for every operation already admitted to settle before it snapshots.
+   *
+   * A frozen operation is forwarded only after it releases its admission slot:
+   * the export that froze this object may be waiting on that slot, and the
+   * destination's copy waits on that export, so holding the slot across the
+   * forward would deadlock the two. A frozen object with no bound destination,
+   * or no user to name one, is refused instead.
    */
-  protected async withLegacyAdmission<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.frozenInMemory) throw new Error(LEGACY_FROZEN_ERROR);
-    this.activeLegacyOps += 1;
-    try {
-      await this.assertNotFrozenForV2();
-      return await fn();
-    } finally {
-      this.releaseLegacyOp();
+  protected async withLegacyAdmission<T>(
+    fn: () => Promise<T>,
+    forward: (
+      destination: DurableObjectNamespace<NotificationChannelSqlDO>,
+      userId: string
+    ) => Promise<T>,
+    userId?: string
+  ): Promise<T> {
+    let fence: LegacyFreezeRecord | undefined;
+    if (!this.frozenInMemory) {
+      this.activeLegacyOps += 1;
+      try {
+        fence = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
+        if (fence === undefined) return await fn();
+      } finally {
+        this.releaseLegacyOp();
+      }
     }
+    const destination = this.env.NOTIFICATION_CHANNEL_SQL_DO;
+    // The caller's id names this channel on every real path; the export's
+    // capture covers a call that omits it mid-drain, and the tombstone covers a
+    // cold isolate.
+    const destinationUserId = userId ?? this.frozenUserId ?? fence?.userId ?? this.ctx.id.name;
+    if (destination === undefined || destinationUserId === undefined) {
+      throw new Error(LEGACY_FROZEN_ERROR);
+    }
+    return forward(destination, destinationUserId);
   }
 
   private releaseLegacyOp(): void {
@@ -199,13 +230,6 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
       const { promise, resolve } = Promise.withResolvers<void>();
       this.legacyDrainWaiters.push(resolve);
       await promise;
-    }
-  }
-
-  /** The durable half of the fence, read on every admission. */
-  protected async assertNotFrozenForV2(): Promise<void> {
-    if ((await this.ctx.storage.get(LEGACY_FROZEN_KEY)) !== undefined) {
-      throw new Error(LEGACY_FROZEN_ERROR);
     }
   }
 
@@ -291,36 +315,44 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     // deployment writes no refresh state and reads no snapshot, database row
     // or credential. The adapter gates below stay as a second line.
     if (skipProviderPush(this.env, 'glanceable_refresh')) return;
-    await this.withLegacyAdmission(async () => {
-      await this.ensureMigratedFromLegacy(params.userId);
-      const { userId, organizationId, approvalChanged } = params;
-      // A thrown error leaves this Durable Object as an exported exception record:
-      // only the fixed label crosses, never a database message with its params.
-      await withDiagnosticStage('glanceable_refresh', () =>
-        refreshGlanceableSnapshot(
-          { userId, organizationId },
-          this.ctx.storage,
-          glanceableDeliveryDeps(this.env, this.ctx),
-          Date.now,
-          { approvalChanged }
-        )
-      );
-    });
+    await this.withLegacyAdmission(
+      async () => {
+        await this.ensureMigratedFromLegacy(params.userId);
+        const { userId, organizationId, approvalChanged } = params;
+        // A thrown error leaves this Durable Object as an exported exception record:
+        // only the fixed label crosses, never a database message with its params.
+        await withDiagnosticStage('glanceable_refresh', () =>
+          refreshGlanceableSnapshot(
+            { userId, organizationId },
+            this.ctx.storage,
+            glanceableDeliveryDeps(this.env, this.ctx),
+            Date.now,
+            { approvalChanged }
+          )
+        );
+      },
+      (destination, userId) => destination.getByName(userId).refreshGlanceableSnapshot(params),
+      params.userId
+    );
   }
 
   async dispatchPush(input: DispatchPushInput): Promise<DispatchPushOutcome> {
-    return this.withLegacyAdmission(async () => {
-      await this.ensureMigratedFromLegacy(input.userId);
-      if (this.inFlight.has(input.idempotencyKey)) {
-        return { kind: 'duplicate' };
-      }
-      this.inFlight.add(input.idempotencyKey);
-      try {
-        return await this.dispatchPushInner(input);
-      } finally {
-        this.inFlight.delete(input.idempotencyKey);
-      }
-    });
+    return this.withLegacyAdmission(
+      async () => {
+        await this.ensureMigratedFromLegacy(input.userId);
+        if (this.inFlight.has(input.idempotencyKey)) {
+          return { kind: 'duplicate' };
+        }
+        this.inFlight.add(input.idempotencyKey);
+        try {
+          return await this.dispatchPushInner(input);
+        } finally {
+          this.inFlight.delete(input.idempotencyKey);
+        }
+      },
+      (destination, userId) => destination.getByName(userId).dispatchPush(input),
+      input.userId
+    );
   }
 
   private async dispatchPushInner(input: DispatchPushInput): Promise<DispatchPushOutcome> {
@@ -825,20 +857,25 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    * first and defaults to this object's own name.
    */
   async markBucketRead(bucket: string, userId?: string): Promise<number> {
-    return this.withLegacyAdmission(async () => {
-      await this.ensureMigratedFromLegacy(userId);
-      const key = `${BUCKET_PREFIX}${bucket}`;
-      const current = (await this.ctx.storage.get<number>(key)) ?? 0;
-      if (current <= 0) {
-        return this.getTotalWithoutPersisting();
-      }
+    return this.withLegacyAdmission(
+      async () => {
+        await this.ensureMigratedFromLegacy(userId);
+        const key = `${BUCKET_PREFIX}${bucket}`;
+        const current = (await this.ctx.storage.get<number>(key)) ?? 0;
+        if (current <= 0) {
+          return this.getTotalWithoutPersisting();
+        }
 
-      const total = await this.getTotal();
-      await this.ctx.storage.delete(key);
-      const nextTotal = Math.max(0, total - current);
-      await this.ctx.storage.put<number>(TOTAL_KEY, nextTotal);
-      return nextTotal;
-    });
+        const total = await this.getTotal();
+        await this.ctx.storage.delete(key);
+        const nextTotal = Math.max(0, total - current);
+        await this.ctx.storage.put<number>(TOTAL_KEY, nextTotal);
+        return nextTotal;
+      },
+      (destination, destinationUserId) =>
+        destination.getByName(destinationUserId).markBucketRead(bucket, destinationUserId),
+      userId
+    );
   }
 
   /**
@@ -852,7 +889,9 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     await this.ensureMigratedFromLegacy(userId);
     const frozen = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
     if (this.frozenInMemory || frozen !== undefined) {
-      return this.listFrozenBuckets(frozen?.userId ?? userId ?? this.ctx.id.name);
+      return this.listFrozenBuckets(
+        userId ?? this.frozenUserId ?? frozen?.userId ?? this.ctx.id.name
+      );
     }
     const entries = await this.ctx.storage.list<number>({ prefix: BUCKET_PREFIX });
     const out: { badgeBucket: string; badgeCount: number }[] = [];
@@ -1123,12 +1162,16 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    * SQLite channel's one-time copy. The in-memory fence plus the drain wait stop
    * new work and let every admitted operation settle first; the durable fence is
    * written before the first page is read, empty sources included, and outlives
-   * the clear, so a late old-Worker call is refused for the whole rollout.
+   * the clear, so a late old-Worker call keeps reaching the destination for the
+   * whole rollout.
    */
   async freezeAndExportLegacyState(
     userId: string,
     options: { cursor?: string; maxEntries?: number; maxBytes?: number } = {}
   ): Promise<LegacyStatePage> {
+    // Captured before the wait: a call that arrives mid-drain must be able to
+    // name the destination before the durable tombstone exists.
+    this.frozenUserId = userId;
     this.frozenInMemory = true;
     await this.drainLegacyOps();
     let fence = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
@@ -1217,13 +1260,17 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
   /** A cold start's single in-flight copy, shared by the entry points that wake it. */
   private migrationPromise: Promise<void> | null = null;
 
-  /** This object is the migration target: the KV object's freeze fence does not apply. */
-  protected override async assertNotFrozenForV2(): Promise<void> {
-    // The SQLite channel is never the frozen source.
-  }
-
-  /** This object is the destination, so its operations take no legacy admission. */
-  protected override async withLegacyAdmission<T>(fn: () => Promise<T>): Promise<T> {
+  /**
+   * This object is the destination, so its operations take no legacy admission
+   * and never forward: the KV source's freeze fence does not apply here.
+   */
+  protected override async withLegacyAdmission<T>(
+    fn: () => Promise<T>,
+    _forward: (
+      destination: DurableObjectNamespace<NotificationChannelSqlDO>,
+      userId: string
+    ) => Promise<T>
+  ): Promise<T> {
     return fn();
   }
 

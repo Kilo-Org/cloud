@@ -35,7 +35,7 @@ function defaultTimeoutForScope(scope: 'user' | 'org' | 'admin'): number {
 const QUERY_CANCELED = '57014';
 
 /** Whether `error`, or an error it wraps, is PostgreSQL cancelling a statement, as `statement_timeout` does. */
-export function isStatementTimeout(error: unknown): boolean {
+function isStatementTimeout(error: unknown): boolean {
   let current = error;
   for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
     if ('code' in current && current.code === QUERY_CANCELED) return true;

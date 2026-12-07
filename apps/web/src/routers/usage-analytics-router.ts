@@ -29,7 +29,8 @@ import {
   parentOrganizationJoinCondition,
   parentOrganizationsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { isStatementTimeout, timedUsageQuery } from '@/lib/usage-query';
+import { getPostgresErrorCode } from '@/lib/db-errors';
+import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
@@ -228,6 +229,10 @@ const MAX_LIVE_MS_IN_PRODUCTION = 8 * 60 * 60 * 1000;
 // hours only.
 const LIVE_TIMEOUT_SHARE = 0.5;
 
+// Failures of the live read that reading the built hours instead avoids:
+// statement timeout, lock timeout, and a replica's recovery conflict.
+const LIVE_FALLBACK_SQLSTATES: ReadonlySet<string> = new Set(['57014', '55P03', '40001']);
+
 /**
  * How many hours after the built ones a read may read live. Unbounded outside
  * production, such as on staging, where the rollup may not run but there is
@@ -401,12 +406,16 @@ async function queryUsage(
       }
 
       // Reading the unbuilt hours live scans one row per request, which can be
-      // slow while those rows are not cached. Rather than fail the read, give
-      // the live read part of the time and, when it runs out, read the built
-      // hours only, as before the unbuilt hours were read live.
+      // slow while those rows are not cached, and on a replica can conflict
+      // with recovery. Rather than fail the read, give the live read part of
+      // the time and, when it fails that way, read `usage_hourly` instead, as
+      // before the unbuilt hours were read live. That still counts an hour
+      // built after the coverage this read planned with was cached.
       try {
         return await tx.transaction(async savepoint => {
-          const liveTimeoutMs = Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE);
+          // A 0 timeout is no timeout, so a positive one is never rounded down to it.
+          const liveTimeoutMs =
+            timeoutMs === 0 ? 0 : Math.max(1, Math.trunc(timeoutMs * LIVE_TIMEOUT_SHARE));
           await savepoint.execute(sql.raw(`SET LOCAL statement_timeout = '${liveTimeoutMs}'`));
           const result = await savepoint.execute<Record<string, unknown>>(
             statement(usageSourceSql(rows, conditions))
@@ -414,19 +423,21 @@ async function queryUsage(
           return result.rows;
         });
       } catch (error) {
-        if (!isStatementTimeout(error)) throw error;
+        const code = getPostgresErrorCode(error);
+        if (code === null || !LIVE_FALLBACK_SQLSTATES.has(code)) throw error;
+        console.log(
+          JSON.stringify({
+            type: 'usage_query_live_fallback',
+            route,
+            queryLabel,
+            scope: isOrgScope(filters) ? 'org' : 'user',
+            postgresCode: code,
+          })
+        );
       }
-      console.log(
-        JSON.stringify({
-          type: 'usage_query_live_fallback',
-          route,
-          queryLabel,
-          scope: isOrgScope(filters) ? 'org' : 'user',
-        })
-      );
-      if (rows.rollup.length === 0) return [];
+      const unbuilt: RollupSegment = { table: 'usage_hourly', ...rows.live.window };
       const result = await tx.execute<Record<string, unknown>>(
-        statement(usageSourceSql({ rollup: rows.rollup, live: null }, conditions))
+        statement(usageSourceSql({ rollup: [...rows.rollup, unbuilt], live: null }, conditions))
       );
       return result.rows;
     }

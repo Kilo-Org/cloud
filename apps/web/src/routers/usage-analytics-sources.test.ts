@@ -1220,6 +1220,7 @@ describe('hours the rollups have not built yet', () => {
       organizationId: null,
     });
     const today = { startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' };
+    const currentHour = { ...today, startDate: BUILT_UNTIL, granularity: 'hour' };
     await expect(requestCount(today)).resolves.toBe(5);
     process.env.USAGE_QUERY_TIMEOUT_USER_MS = '1000';
     const log = jest.mocked(console.log);
@@ -1229,9 +1230,15 @@ describe('hours the rollups have not built yet', () => {
       await db.transaction(async tx => {
         await tx.execute(sql`LOCK TABLE microdollar_usage IN ACCESS EXCLUSIVE MODE`);
         await expect(requestCount(today)).resolves.toBe(4);
-        await expect(
-          requestCount({ ...today, startDate: BUILT_UNTIL, granularity: 'hour' })
-        ).resolves.toBe(0);
+        await expect(requestCount(currentHour)).resolves.toBe(0);
+
+        // An hour built after the cached coverage was loaded still counts.
+        await insertUsageHourly({
+          hour: BUILT_UNTIL,
+          userNumericId: user.user_numeric_id,
+          requestCount: 2,
+        });
+        await expect(requestCount(currentHour)).resolves.toBe(2);
       });
     } finally {
       delete process.env.USAGE_QUERY_TIMEOUT_USER_MS;
@@ -1239,10 +1246,86 @@ describe('hours the rollups have not built yet', () => {
     const fallbacks = log.mock.calls
       .map(([line]) => String(line))
       .filter(line => line.includes('usage_query_live_fallback'));
-    expect(fallbacks.map(line => JSON.parse(line) as unknown)).toEqual([
-      expect.objectContaining({ route: 'usageAnalytics.getSummary', scope: 'user' }),
-      expect.objectContaining({ route: 'usageAnalytics.getSummary', scope: 'user' }),
-    ]);
+    expect(fallbacks.map(line => JSON.parse(line) as unknown)).toEqual(
+      Array.from({ length: 3 }, () => ({
+        type: 'usage_query_live_fallback',
+        route: 'usageAnalytics.getSummary',
+        queryLabel: 'summary',
+        scope: 'user',
+        postgresCode: '57014',
+      }))
+    );
+  });
+
+  test.each([
+    ['a replica recovery conflict', '40001'],
+    ['a lock timeout', '55P03'],
+  ])('fall back to the built hours on %s in the live read', async (_name, code) => {
+    await insertUsageHourly({
+      hour: '2026-12-15T10:00:00.000Z',
+      userNumericId: user.user_numeric_id,
+      requestCount: 4,
+    });
+    await insertRawUsage({
+      createdAt: '2026-12-15T12:10:00.000Z',
+      userId: user.id,
+      organizationId: null,
+    });
+    const today = { startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' };
+    await expect(requestCount(today)).resolves.toBe(5);
+
+    // Only the live read reads microdollar_usage, so a view in its place that
+    // raises `code` fails the live read alone.
+    await db.execute(
+      sql.raw(`
+      ALTER TABLE microdollar_usage RENAME TO microdollar_usage_hidden;
+      CREATE FUNCTION fail_live_read() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+      BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '${code}'; END $$;
+      CREATE VIEW microdollar_usage AS
+        SELECT * FROM microdollar_usage_hidden WHERE fail_live_read();
+    `)
+    );
+    try {
+      await expect(requestCount(today)).resolves.toBe(4);
+    } finally {
+      await db.execute(
+        sql.raw(`
+        DROP VIEW microdollar_usage;
+        DROP FUNCTION fail_live_read();
+        ALTER TABLE microdollar_usage_hidden RENAME TO microdollar_usage;
+      `)
+      );
+    }
+  });
+
+  test('fail on any other error in the live read', async () => {
+    await insertRawUsage({
+      createdAt: '2026-12-15T12:10:00.000Z',
+      userId: user.id,
+      organizationId: null,
+    });
+    await db.execute(
+      sql.raw(`
+      ALTER TABLE microdollar_usage RENAME TO microdollar_usage_hidden;
+      CREATE FUNCTION fail_live_read() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+      BEGIN RAISE EXCEPTION 'injected' USING ERRCODE = '22012'; END $$;
+      CREATE VIEW microdollar_usage AS
+        SELECT * FROM microdollar_usage_hidden WHERE fail_live_read();
+    `)
+    );
+    try {
+      await expect(
+        requestCount({ startDate: '2026-12-15T00:00:00.000Z', endDate: '2026-12-16T00:00:00.000Z' })
+      ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    } finally {
+      await db.execute(
+        sql.raw(`
+        DROP VIEW microdollar_usage;
+        DROP FUNCTION fail_live_read();
+        ALTER TABLE microdollar_usage_hidden RENAME TO microdollar_usage;
+      `)
+      );
+    }
   });
 
   describe('in production', () => {

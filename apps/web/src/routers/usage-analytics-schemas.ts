@@ -306,8 +306,8 @@ export const CoverageInputSchema = z
 
 /**
  * The half-open window of usage history every analytics query is clamped to:
- * `startDate` inclusive, `endDate` exclusive, after the current hour. Both are
- * null when no history is available. `historyIncomplete` is true when the
+ * `startDate` inclusive, `endDate` exclusive, usually after the current hour.
+ * Both are null when no history is available. `historyIncomplete` is true when the
  * scope's account or organization already existed before the window starts, so
  * it likely has usage that is not built yet.
  */

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import 'server-only';
 import * as z from 'zod';
 import type { IdentityTokenSource } from '@kilocode/service-token-client';
@@ -286,9 +287,8 @@ export class MintRateLimitedError extends Error {
 }
 
 /** A token's SHA-256 in hex: the tombstone key names no token and reveals none. */
-async function tokenDigest(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+function tokenDigest(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
 }
 
 type Claim =
@@ -353,7 +353,7 @@ export class SharedInstallationToken {
       if (oldest !== undefined) this.refused.delete(oldest);
     }
     this.refused.add(refusedToken);
-    const key = `${REFUSED_PREFIX}${await tokenDigest(refusedToken)}`;
+    const key = `${REFUSED_PREFIX}${tokenDigest(refusedToken)}`;
     await this.cacheCall(
       cache => cache.set(key, { refused: true }, { ttl: this.settings.refusedTtlSeconds }),
       undefined
@@ -463,6 +463,8 @@ export class SharedInstallationToken {
           break;
         }
         if (claim !== null) continue;
+        // A limited read only waits for an existing peer token: no owner read, claim or mint.
+        if (limited !== null) continue;
 
         // The pointer read above was async: the deadline may have passed while it ran.
         if (this.clock.now() >= deadline) break;
@@ -638,7 +640,7 @@ export class SharedInstallationToken {
     timeoutMs: number = this.settings.cacheTimeoutMs
   ): Promise<boolean> {
     if (this.refused.has(token)) return true;
-    const key = `${REFUSED_PREFIX}${await tokenDigest(token)}`;
+    const key = `${REFUSED_PREFIX}${tokenDigest(token)}`;
     return REFUSAL_SCHEMA.safeParse(await this.cacheCall(cache => cache.get(key), null, timeoutMs))
       .success;
   }

@@ -144,11 +144,9 @@ function storedPointer(redis: FakeRedis): TokenPointer | null {
   return { publishedAt: Number(publishedAt), id: id ?? '' };
 }
 
-/** A token's tombstone key, as the source derives it. */
-async function tombstoneKey(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
-  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'));
-  return `refused:${hex.join('')}`;
+/** A token's tombstone key, as the source derives it synchronously. */
+function tombstoneKey(token: string): string {
+  return `refused:${createHash('sha256').update(token).digest('hex')}`;
 }
 
 /**
@@ -198,18 +196,6 @@ beforeEach(() => {
   mockDeploymentStsIdentity.mockReset();
   mockDeploymentStsIdentity.mockReturnValue(identitySource());
   mockConfig.STS_URL = 'https://sts.kiloapps.io';
-  // A real `crypto.subtle.digest` settles on the thread pool after an unpredictable number of
-  // macrotasks, so the fake clock's per-sleep tick can outrun it on a busy runner. Hash
-  // synchronously here: every coordination step then stays on the microtask queue, and the fake
-  // clock ticks only where the source awaits a sleep, which is the ordering under test.
-  jest.spyOn(crypto.subtle, 'digest').mockImplementation(async (_algorithm, data) => {
-    const bytes =
-      data instanceof ArrayBuffer
-        ? new Uint8Array(data)
-        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    const hash = createHash('sha256').update(bytes).digest();
-    return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) as ArrayBuffer;
-  });
 });
 
 afterEach(() => {
@@ -586,8 +572,8 @@ describe('the module token source', () => {
     expect(seen).toEqual(['ghs_1', 'ghs_2']);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     // The refused token is tombstoned, and the replacement has its own immutable entry.
-    expect(cacheStore.has(await tombstoneKey('ghs_1'))).toBe(true);
-    expect(cacheStore.has(await tombstoneKey('ghs_2'))).toBe(false);
+    expect(cacheStore.has(tombstoneKey('ghs_1'))).toBe(true);
+    expect(cacheStore.has(tombstoneKey('ghs_2'))).toBe(false);
     const entries = [...cacheStore.values()].map(item => item.value);
     expect(entries).toContainEqual({ token: 'ghs_2', renewAtMs: expect.any(Number) });
     expect(mockRuntimeCache.delete).not.toHaveBeenCalled();
@@ -618,8 +604,8 @@ describe('the module token source', () => {
       expect(seen).toEqual(['ghs_1', 'ghs_2']);
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       // The late 401 for ghs_1 tombstoned it and left the published replacement untouched.
-      expect(cacheStore.has(await tombstoneKey('ghs_1'))).toBe(true);
-      expect(cacheStore.has(await tombstoneKey('ghs_2'))).toBe(false);
+      expect(cacheStore.has(tombstoneKey('ghs_1'))).toBe(true);
+      expect(cacheStore.has(tombstoneKey('ghs_2'))).toBe(false);
       await expect(getGitHubAdminStatsToken()).resolves.toBe('ghs_2');
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     } finally {
@@ -642,8 +628,8 @@ describe('the module token source', () => {
     });
     expect(seen).toEqual(['ghs_1', 'ghs_2']);
     expect(response.status).toBe(401);
-    expect(cacheStore.has(await tombstoneKey('ghs_1'))).toBe(true);
-    expect(cacheStore.has(await tombstoneKey('ghs_2'))).toBe(true);
+    expect(cacheStore.has(tombstoneKey('ghs_1'))).toBe(true);
+    expect(cacheStore.has(tombstoneKey('ghs_2'))).toBe(true);
     // Both refused tokens are tombstoned: the next read mints a third instead of serving either.
     await expect(getGitHubAdminStatsToken()).resolves.toBe('ghs_3');
     expect(fetchSpy).toHaveBeenCalledTimes(3);
@@ -1163,7 +1149,7 @@ describe('the shared installation token', () => {
     const cacheState = sharedCache(clock);
     const pointer = pointerState();
     const oldId = peerPublishes(cacheState, pointer, clock, 'ghs_old');
-    cacheState.put(await tombstoneKey('ghs_old'), { refused: true });
+    cacheState.put(tombstoneKey('ghs_old'), { refused: true });
     const mint = jest.fn(async () => entry('ghs_new', clock));
     const { SharedInstallationToken } = await importHelper();
     const source = new SharedInstallationToken(() => cacheState.cache, {
@@ -1180,6 +1166,24 @@ describe('the shared installation token', () => {
       renewAtMs: expect.any(Number),
     });
     expect(cacheState.cache.delete).not.toHaveBeenCalled();
+  });
+
+  it('tombstones a refused token without an asynchronous digest', async () => {
+    const clock = testClock();
+    const cacheState = sharedCache(clock);
+    const digest = jest.spyOn(crypto.subtle, 'digest');
+    const { SharedInstallationToken } = await importHelper();
+    const source = new SharedInstallationToken(() => cacheState.cache, {
+      mint: jest.fn(),
+      lock: claimLock().lock,
+      pointer: pointerState().pointer,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    await source.evict('ghs_a');
+    // The tombstone exists under the synchronous key, and the async digest never runs.
+    expect(cacheState.peek(tombstoneKey('ghs_a'))).toEqual({ refused: true });
+    expect(digest).not.toHaveBeenCalled();
   });
 
   it('lets a late 401 for an older token keep a newer replacement', async () => {
@@ -1216,7 +1220,7 @@ describe('the shared installation token', () => {
 
   it('never serves a token a peer refused while its entry write was pending', async () => {
     const clock = testClock();
-    const refused = await tombstoneKey('ghs_a');
+    const refused = tombstoneKey('ghs_a');
     const hooks: { beforeEntrySet?: () => Promise<void> } = {};
     const cacheState = sharedCache(clock, hooks);
     hooks.beforeEntrySet = async () => {
@@ -1380,6 +1384,40 @@ describe('the shared installation token', () => {
     await expect(source.get()).rejects.toThrow('limited');
     // The first standalone mint recorded the limit, so the poll never minted again.
     expect(mint).toHaveBeenCalledTimes(1);
+  });
+
+  it('only waits for a peer token once a standalone mint was rate-limited', async () => {
+    const clock = testClock();
+    const cacheState = sharedCache(clock);
+    const pointer = pointerState();
+    const peerId = peerPublishes(cacheState, pointer, clock, 'ghs_peer');
+    let reads = 0;
+    pointer.read.mockImplementation(async () => {
+      reads += 1;
+      // Redis is down at first, then recovers and serves the peer's pointer.
+      return reads >= 7 ? { id: peerId, publishedAt: clock.now() } : undefined;
+    });
+    const claims = claimLock(['held', 'acquired', 'acquired']);
+    claims.owner.mockResolvedValueOnce(undefined).mockResolvedValue(null);
+    const { MintRateLimitedError, SharedInstallationToken } = await importHelper();
+    let mints = 0;
+    const mint = jest.fn(async () => {
+      mints += 1;
+      if (mints === 1) throw new MintRateLimitedError('limited');
+      return entry('ghs_own', clock);
+    });
+    const source = new SharedInstallationToken(() => cacheState.cache, {
+      mint,
+      lock: claims.lock,
+      pointer: pointer.pointer,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    await expect(source.get()).resolves.toBe('ghs_peer');
+    // The limit stands even after Redis recovers: no second owner read, claim or STS mint.
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(claims.owner).toHaveBeenCalledTimes(1);
+    expect(claims.acquire.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it('re-checks a post-claim hit after the claim release', async () => {

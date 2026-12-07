@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
@@ -35,6 +36,7 @@ import {
 } from './worker-configs';
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
+import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
 import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
@@ -975,6 +977,43 @@ describe('the UTS configs themselves', () => {
       const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
     }
+  });
+
+  it('accepts only the six live production git-forge workflow-token scopes', () => {
+    const VarsSchema = z
+      .object({
+        vars: z.object({ WORKFLOW_TOKEN_POLICIES: z.string().optional() }).optional(),
+      })
+      .loose();
+    const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const loaded = workflowTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    expect(loaded).toEqual({
+      status: 'on',
+      policies: [
+        {
+          workload: 'web',
+          purpose: 'git-forge',
+          scopes: [
+            'git-token-service:gitlab.credentials.read',
+            'git-token-service:github-user-authorizations.read',
+            'git-token-service:bitbucket.workspace-access-token',
+            ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+          ],
+        },
+      ],
+    });
+    if (loaded.status !== 'on') throw new Error('expected the production policy to load');
+    expect(
+      workflowTokenPoliciesFor(
+        loaded.policies,
+        'web',
+        'git-token-service:bitbucket.repositories.read'
+      )
+    ).toEqual([]);
+    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
+    expect(workflowTokenPolicies(VarsSchema.parse(staging).vars ?? {}, utsScopeEntry)).toEqual({
+      status: 'off',
+    });
   });
 
   it('leave login rotation off and bind the rotation pools and separate import config', () => {

@@ -286,6 +286,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:ci-bot-account.provision',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
+  'uts:workflow-token.mint',
   'uts:browser-sessions.end',
   'uts:authority.sync',
   'uts:subjects.revoke',
@@ -2021,6 +2022,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
+    'uts:workflow-token.mint': 'UTS',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2046,7 +2048,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'retired Web bot-mint bridge; no shipped grant',
-    'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
     'github-egress-git:cloud-agent-next':
@@ -2294,6 +2295,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       CI_BOT_PROVISION_SCOPE,
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
+      'uts:workflow-token.mint',
       'uts:browser-sessions.end',
       'uts:authority.sync',
       'uts:subjects.revoke',
@@ -2711,5 +2713,26 @@ describe('the UTS grant liveness grant of the shipped policies', () => {
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       STS_UTS_GRANTS_LIVE_READ.scope,
     ]);
+  });
+});
+
+describe('the workflow-token mint grant of the shipped policies', () => {
+  const SCOPE = 'uts:workflow-token.mint';
+
+  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(SCOPE))
+      .map(policy => policy.workload)
+      .sort();
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it('pairs it with the uts audience the Web mint presents', () => {
+    expect(policyIndex.get('production', 'web')).toMatchObject({
+      audiences: expect.arrayContaining(['uts']),
+      scopes: expect.arrayContaining([SCOPE]),
+    });
   });
 });

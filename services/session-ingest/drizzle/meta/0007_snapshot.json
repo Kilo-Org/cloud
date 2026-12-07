@@ -91,17 +91,12 @@
       "indexes": {
         "ingest_items_item_id_unique": {
           "name": "ingest_items_item_id_unique",
-          "columns": [
-            "item_id"
-          ],
+          "columns": ["item_id"],
           "isUnique": true
         },
         "ingest_items_ingested_at_id_idx": {
           "name": "ingest_items_ingested_at_id_idx",
-          "columns": [
-            "ingested_at",
-            "id"
-          ],
+          "columns": ["ingested_at", "id"],
           "isUnique": false
         }
       },
@@ -170,16 +165,12 @@
       "indexes": {
         "sessions_organization_id_idx": {
           "name": "sessions_organization_id_idx",
-          "columns": [
-            "organization_id"
-          ],
+          "columns": ["organization_id"],
           "isUnique": false
         },
         "sessions_authorization_expires_at_idx": {
           "name": "sessions_authorization_expires_at_idx",
-          "columns": [
-            "authorization_expires_at"
-          ],
+          "columns": ["authorization_expires_at"],
           "isUnique": false
         }
       },

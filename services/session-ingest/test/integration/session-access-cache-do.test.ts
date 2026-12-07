@@ -133,9 +133,7 @@ describe('SessionAccessCacheDO integration', () => {
     });
     expect(typeof tombstoneExpiresAt).toBe('number');
     expect(tombstoneExpiresAt).toBeGreaterThan(Date.now() + SESSION_ACCESS_CACHE_TTL_MS);
-    expect(tombstoneExpiresAt).toBeLessThanOrEqual(
-      Date.now() + SESSION_ACCESS_TOMBSTONE_TTL_MS
-    );
+    expect(tombstoneExpiresAt).toBeLessThanOrEqual(Date.now() + SESSION_ACCESS_TOMBSTONE_TTL_MS);
 
     // A validation that started before the delete cannot re-cache the session.
     await stub.putValidated(access);

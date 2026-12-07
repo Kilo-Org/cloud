@@ -53,9 +53,12 @@ function makeSocket() {
 
 function makeDO() {
   const ctx = { getWebSockets: () => [], waitUntil: vi.fn(), storage: {} };
-  return new TenantConnectionDO(ctx as never, {
-    HYPERDRIVE: { connectionString: CONNECTION },
-  } as never);
+  return new TenantConnectionDO(
+    ctx as never,
+    {
+      HYPERDRIVE: { connectionString: CONNECTION },
+    } as never
+  );
 }
 
 describe('TenantConnectionDO WebSocket close', () => {

@@ -97,6 +97,21 @@ const WEB_CUSTOM_STAGING_SECRETS = [
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
 ];
+/** The read-only installation token the production Web target mints for its admin GitHub reads. */
+const WEB_PRODUCTION_DYNAMIC = [
+  {
+    grant: 'github-app-token',
+    installation: 'kilo-maintainer',
+    repositories: [
+      'Kilo-Org/kilocode',
+      'Kilo-Org/cloud',
+      'Kilo-Org/kilo-marketplace',
+      'Kilo-Org/kilocode-legacy',
+    ],
+    permissions: { members: 'read', pull_requests: 'read' },
+    maxPerHour: 60,
+  },
+];
 /** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
 const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
 const WEB_PRODUCTION_SECRETS = [
@@ -1851,6 +1866,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
+    'web:uptime.read': ['web-health-check'],
+    'web:code-reviews-health.read': ['web-health-check'],
+    'web:dispatch-health.read': ['web-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
     'web:auto-routing.production-profile.read': ['auto-routing-benchmark'],
     'web:usage.benchmark-grader.record': ['auto-routing-benchmark'],
@@ -1952,6 +1970,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export',
     'cloudflare-security-sync',
     'models-health-check',
+    'web-health-check',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',
@@ -2534,10 +2553,6 @@ scopes: ['gateway:models.read']
       `${allEnvironments}environmentGrants:\n  development:\n    secrets: [APP_ONE_EXTRA]\n`,
       'does not match the policy schema'
     );
-    expectEnvironmentThrow(
-      `${allEnvironments}environmentGrants:\n  staging:\n    dynamic: []\n`,
-      'does not match the policy schema'
-    );
   });
 
   it('holds an environment grant to every rule of a base grant', () => {
@@ -2654,9 +2669,14 @@ scopes: ['gateway:models.read']
       CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
       IMPACT_ADVOCATE_AUTH_TOKEN: 'IMPACT_AUTH_TOKEN',
     });
-    // Preserve the ordered production grants, including no dynamic grants.
+    // Preserve the ordered production grants, the read-only installation-token grant included.
     expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
-      JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, WEB_PRODUCTION_SECRETS, []])
+      JSON.stringify([
+        WEB_PRODUCTION_AUDIENCES,
+        WEB_PRODUCTION_SCOPES,
+        WEB_PRODUCTION_SECRETS,
+        WEB_PRODUCTION_DYNAMIC,
+      ])
     );
   });
 });

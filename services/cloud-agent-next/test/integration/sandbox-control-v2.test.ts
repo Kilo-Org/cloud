@@ -4145,3 +4145,26 @@ describe('SandboxControlV2 commit-read timeout', () => {
     });
   });
 });
+
+describe('SandboxControlV2 alarm fault isolation', () => {
+  it('keeps arming the alarm when one obligation throws', async () => {
+    const stub = sandboxNamespace.getByName('sbx__alarm_fault_isolation');
+    let armed = 0;
+    await runInDurableObject(stub, instance => {
+      const internals = instance as unknown as {
+        expireUnboundSockets(now: number): void;
+        armAlarm(state: unknown): Promise<void>;
+      };
+      internals.expireUnboundSockets = () => {
+        throw new Error('socket sweep unavailable');
+      };
+      internals.armAlarm = async () => {
+        armed += 1;
+      };
+    });
+
+    await runInDurableObject(stub, instance => instance.alarm());
+
+    expect(armed).toBeGreaterThanOrEqual(1);
+  });
+});

@@ -65,6 +65,7 @@ dynamic:
       - latency-ingest
       - model-eval-ingest
       - models-health-check
+      - web-health-check
       - notifications
       - nteract-pages-outputs
       - o11y

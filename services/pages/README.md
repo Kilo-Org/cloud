@@ -251,15 +251,14 @@ and a reference to any other row is refused. A new value reaches running isolate
 within about nine minutes: STS refreshes the bundle within four minutes and the Worker caches it
 for five. Rotation needs no deploy.
 
-The two Slack keys are a staged STS grant. The running pin still reads them as Worker secrets, so
-keep the Worker secrets set until a four-secret `nteract` release (`nteract#5512`) is pinned in
-`services/pages/source.json` and its `/health` build id is verified live; only then delete the
-Worker secrets. Until that pin lands, the web app must keep
-`PAGES_AUTH_ACCEPT=legacy-and-sts`: the current build still exchanges a browser sign-in code with
-the shared secret, and `sts-only` would refuse it. `nteract` must also migrate
-`apps/pages/worker/kilo-token.ts` (`exchangeKiloToken`) to send an STS bearer token; keep
-`legacy-and-sts` active until all three scoped paths — browser exchange, member search and
-agent-token exchange — are verified on the deployed build.
+The Worker's four secrets are read over the `STS` binding; no Worker secret is set.
+Its browser sign-in exchange presents the shared secret unless `PAGES_KILO_SCOPED_EXCHANGE` is
+`"true"`, which mints a `web:pages-auth.exchange` token at STS and sends the browser challenge
+instead. The web app must keep `PAGES_AUTH_ACCEPT=legacy-and-sts` (never `sts-only`) while any
+scoped path still presents the shared secret: `apps/pages/worker/kilo-token.ts`
+(`exchangeKiloToken`) does, and the organization-member search moves to a
+`web:pages-auth.organization-members.read` token only with `PAGES_KILO_SCOPED_DIRECTORY` set to
+`"true"`.
 
 To rotate the exchange secret, set a new value in `/shared` as
 `PAGES_DEV_AUTH_SECRET`; the `/workloads/pages-dev` row references that canonical
@@ -277,6 +276,7 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `NOTEBOOK_CLOUD_PUBLIC_ORIGIN` | The Worker's public origin. Links, the MCP metadata and browser origin checks all use it |
 | `PAGES_KILO_APP_URL` | The Kilo web app that signs people in. Setting it turns on Kilo sign-in and turns API keys off |
 | `PAGES_KILO_AUDIENCE` | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts` |
+| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes the browser sign-in exchange mint a `web:pages-auth.exchange` token at STS and send the browser challenge, instead of presenting the shared deployment secret. The web app must keep `PAGES_AUTH_ACCEPT=legacy-and-sts` until every scoped path migrates |
 | `PAGES_DEFAULT_PAGE_QUOTA` | How many active Pages one account may hold |
 | `PAGES_CATALOG_INDEX` | Epoch label of the D1 catalog index |
 | `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |

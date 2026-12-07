@@ -3,14 +3,10 @@
   // Test configuration - stripped down for @cloudflare/vitest-plugin
   "name": "cloudflare-webhook-agent-ingest-test",
   "main": "test/__tests__/callback-test-worker.ts",
-  "compatibility_date": "2025-09-27",
-  // Same flag and reason as wrangler.jsonc: the STS callback check verifies with jose before
-  // 2026-03-03, where a caught verification failure is otherwise reported as unhandled.
-  "compatibility_flags": [
-    "nodejs_compat",
-    "service_binding_extra_handlers",
-    "unhandled_rejection_after_microtask_checkpoint",
-  ],
+  "compatibility_date": "2026-06-03",
+  // Same flags and reason as wrangler.jsonc: rejection processing at the microtask checkpoint is
+  // the default from 2026-03-03.
+  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "vars": { "WORKER_URL": "https://cloud-agent.test" },
 

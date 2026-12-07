@@ -71,12 +71,14 @@ describe('sales demo admin list', () => {
     );
 
     const caller = await createSessionCallerForUser(admin.id);
+    // Browse without a search: a search ignores the paying mode, so it would not
+    // exercise the sales-demo exception.
     const result = await caller.organizations.admin.list({
       mode: 'paying',
       stripe_status: 'active',
-      search: demoOrg.name,
+      search: '',
       page: 1,
-      limit: 25,
+      limit: 100_000,
       sortBy: 'name',
       sortOrder: 'desc',
     });

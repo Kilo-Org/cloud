@@ -88,7 +88,7 @@ export function OrganizationsTable({
   const rawStripeStatus = searchParams.get('stripe_status');
   const currentStripeStatus =
     rawStripeStatus === null
-      ? currentSearch
+      ? currentSearch.trim()
         ? ''
         : (defaultStripeStatus ?? '')
       : rawStripeStatus === ANY_STRIPE_STATUS_TOKEN

@@ -4,7 +4,8 @@ A Node service for the Kilo-owned GitHub egress on AWS. It listens on a private 
 the load balancer, which terminates TLS. It authenticates the caller with a short-lived STS service
 token, checks the destination against a fixed allowlist, forwards the GitHub request, and streams
 the answer back. The code is deployed by the egress CloudFormation stack; this package does not
-create AWS resources.
+create AWS resources. The stack, its parameters and the AMI bake step are in
+[deploy/aws](deploy/aws/README.md).
 
 The request contract is shared with `@kilocode/github-egress-client`: the caller sends
 
@@ -122,7 +123,7 @@ pnpm --filter @kilocode/github-egress build   # dist/server.mjs, the one file th
 - The 64 MiB response cap breaks a git clone or fetch whose packfile is larger. Raise it per
   deployment if that flow is enabled.
 - The service terminates no TLS and has no public address; it is reachable only from the load
-  balancer's security group. The CloudFormation stack is a separate change.
+  balancer's security group. The CloudFormation stack is in [deploy/aws](deploy/aws/README.md).
 - The `github-egress-*` scopes are registered in `STS_SCOPE_REGISTRY`, but no STS policy grants them
   yet. A caller cannot mint a token until its own policy change lands; a token for a scope outside
   the registry is refused with `scope_unknown`.

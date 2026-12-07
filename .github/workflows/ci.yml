@@ -2076,6 +2076,12 @@ jobs:
           WORKSPACE: ${{ matrix.workspace.name }}
         run: pnpm --filter "$WORKSPACE" test
 
+      # The egress stack ships a CloudFormation template outside the service's vitest include,
+      # so its row also runs the template test that asserts the network and IAM properties.
+      - name: Test AWS templates
+        if: matrix.workspace.name == '@kilocode/github-egress'
+        run: pnpm --filter @kilocode/github-egress test:aws-templates
+
       # One mint file per row: the matrix names the file, so four rows run the four files in
       # parallel and no row pays for the others' tests.
       - name: Run STS mint tests

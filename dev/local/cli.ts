@@ -476,6 +476,22 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     }
   }
 
+  const skipStripe = process.env.SKIP_STRIPE_API ?? readEnvValue(envLocalPath, 'SKIP_STRIPE_API');
+  const stripeKey =
+    process.env.STRIPE_SECRET_KEY ?? readEnvValue(envLocalPath, 'STRIPE_SECRET_KEY');
+  if (skipStripe === 'true' || !stripeKey) {
+    serviceNames = serviceNames.filter(name => name !== 'stripe');
+  }
+  if (serviceNames.includes('stripe')) {
+    try {
+      execSync('stripe --version', { stdio: 'ignore' });
+    } catch {
+      console.warn('⚠ stripe CLI not found on PATH — skipping Stripe webhook forwarder.');
+      console.warn('  Install it with: brew install stripe/stripe-cli/stripe');
+      serviceNames = serviceNames.filter(name => name !== 'stripe');
+    }
+  }
+
   const sessionName = getSessionName();
   let sessionAlreadyRunning = sessionExists(sessionName);
   if (
@@ -643,22 +659,6 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     } catch {
       console.error('socat is not installed. Install it with: brew install socat');
       process.exit(1);
-    }
-  }
-
-  const skipStripe = process.env.SKIP_STRIPE_API ?? readEnvValue(envLocalPath, 'SKIP_STRIPE_API');
-  const stripeKey =
-    process.env.STRIPE_SECRET_KEY ?? readEnvValue(envLocalPath, 'STRIPE_SECRET_KEY');
-  if (skipStripe === 'true' || !stripeKey) {
-    serviceNames = serviceNames.filter(name => name !== 'stripe');
-  }
-  if (serviceNames.includes('stripe')) {
-    try {
-      execSync('stripe --version', { stdio: 'ignore' });
-    } catch {
-      console.warn('⚠ stripe CLI not found on PATH — skipping Stripe webhook forwarder.');
-      console.warn('  Install it with: brew install stripe/stripe-cli/stripe');
-      serviceNames = serviceNames.filter(name => name !== 'stripe');
     }
   }
 

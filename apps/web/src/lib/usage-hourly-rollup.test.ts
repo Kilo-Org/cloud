@@ -594,6 +594,48 @@ describe('usage hourly rollup', () => {
     expect(rows.map(row => [row.model, row.request_count])).toEqual([['x'.repeat(256), 2]]);
   });
 
+  test("stores an hour's rows clustered by organization, then user", async () => {
+    const orgA = await createOrganization('Cluster Org A');
+    const orgB = await createOrganization('Cluster Org B');
+    const [second, third] = [await insertTestUser(), await insertTestUser()];
+    const numericIds = new Map(
+      (await db.select().from(organizations)).map(row => [row.id, row.organization_numeric_id])
+    );
+    // Seen in this order across the hour's slices, which is not the key order.
+    const usage: [string, { kilo_user_id?: string; organization_id?: string }][] = [
+      ['08:00', { kilo_user_id: second.id, organization_id: orgB.id }],
+      ['08:05', { kilo_user_id: 'anon:192.0.2.1' }],
+      ['08:10', { kilo_user_id: third.id, organization_id: orgA.id }],
+      ['08:15', { kilo_user_id: second.id }],
+      ['08:20', { organization_id: orgA.id }],
+      ['08:25', {}],
+      ['08:30', { kilo_user_id: third.id }],
+    ];
+    for (const [time, scope] of usage) {
+      await insertUsage({ created_at: `2026-11-10T${time}:00.000Z`, ...scope });
+    }
+
+    await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
+
+    const result = await db.execute<{
+      organization_numeric_id: number | null;
+      user_numeric_id: number | null;
+    }>(sql`
+      SELECT organization_numeric_id, user_numeric_id FROM usage_hourly ORDER BY ctid
+    `);
+    const a = numericIds.get(orgA.id) as number;
+    const b = numericIds.get(orgB.id) as number;
+    expect(result.rows.map(row => [row.organization_numeric_id, row.user_numeric_id])).toEqual([
+      [null, userNumericId],
+      [null, second.user_numeric_id],
+      [null, third.user_numeric_id],
+      [null, null],
+      [a, userNumericId],
+      [a, third.user_numeric_id],
+      [b, second.user_numeric_id],
+    ]);
+  });
+
   test('keeps anonymous usage and usage of unknown users under a NULL user', async () => {
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
     await insertUsage({

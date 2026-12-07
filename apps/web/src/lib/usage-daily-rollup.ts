@@ -109,6 +109,9 @@ export async function rebuildUsageDailyDay(
       // first build it matches nothing and, through the BRIN index on `day`,
       // only scans the partition's not yet summarized tail.
       await tx.execute(sql`DELETE FROM usage_daily WHERE day = ${day}::date`);
+      // Reads are scoped by organization or user. Inserting in that order keeps
+      // a scope's rows from one day on few heap pages, instead of scattered
+      // among every other scope's.
       const result = await tx.execute<{ rows: number }>(sql`
         WITH inserted AS (
           INSERT INTO usage_daily (day, ${DIMENSION_COLUMNS}, ${MEASURE_COLUMNS})
@@ -116,6 +119,7 @@ export async function rebuildUsageDailyDay(
           FROM usage_hourly
           WHERE hour >= ${start}::timestamptz AND hour < ${dayEnd}::timestamptz
           GROUP BY ${DIMENSION_COLUMNS}
+          ORDER BY organization_numeric_id NULLS FIRST, user_numeric_id
           RETURNING 1
         ),
         hours AS (

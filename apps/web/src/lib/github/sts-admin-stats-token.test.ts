@@ -7,6 +7,7 @@ const mockReadServerSecret = jest.fn<Promise<string>, [string]>(async () => 'env
 const mockDeploymentStsIdentity = jest.fn<IdentityTokenSource, []>();
 const mockConfig: { STS_URL: string } = { STS_URL: 'https://sts.kiloapps.io' };
 const mockGetCache = jest.fn();
+const mockGetRedisClient = jest.fn();
 
 const MAIN_KEY = 'kilo-maintainer-installation';
 const CLAIM_KEY = `${MAIN_KEY}:claim`;
@@ -47,6 +48,9 @@ jest.mock('@vercel/functions', () => ({
     return mockRuntimeCache;
   },
 }));
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () => mockGetRedisClient(),
+}));
 
 function identitySource(
   call: () => Promise<string> = async () => 'exchanged-identity'
@@ -62,6 +66,27 @@ function expiresIn(ms: number): string {
   return new Date(Date.now() + ms).toISOString();
 }
 
+/** A faithful stand-in for Upstash: `SET NX` admission and the release script's compare-delete. */
+function fakeRedis() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    set: jest.fn(async (key: string, value: string, options?: { nx?: boolean }) => {
+      if (options?.nx === true && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }),
+    eval: jest.fn(async (script: string, keys: string[], args: string[]) => {
+      const key = keys[0] ?? '';
+      // Redis runs the release script: the compare guards the delete, a plain script does not.
+      const comparesOwner = script.includes("redis.call('get', KEYS[1]) == ARGV[1]");
+      if (comparesOwner && store.get(key) !== args[0]) return 0;
+      store.delete(key);
+      return 1;
+    }),
+  };
+}
+
 /** A token's tombstone key, as the source derives it. */
 async function tombstoneKey(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
@@ -75,6 +100,13 @@ async function tombstoneKey(token: string): Promise<string> {
  */
 async function importHelper() {
   return await import('@/lib/github/sts-admin-stats-token');
+}
+
+/** Lets the event loop run one turn, so an async digest or a sibling read can settle. */
+function flushMacrotask(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  return promise;
 }
 
 function mockFetch(answer: () => Response): jest.SpyInstance {
@@ -96,6 +128,8 @@ beforeEach(() => {
   jest.resetModules();
   cacheStore = new Map();
   mockGetCache.mockClear();
+  mockGetRedisClient.mockReset();
+  mockGetRedisClient.mockRejectedValue(new Error('redis not configured'));
   mockRuntimeCache.get.mockClear();
   mockRuntimeCache.set.mockClear();
   mockRuntimeCache.delete.mockClear();
@@ -240,13 +274,13 @@ describe('the module token source', () => {
       );
       const { getGitHubAdminStatsToken } = await importHelper();
       const first = rejectionOf(getGitHubAdminStatsToken());
-      await jest.advanceTimersByTimeAsync(31_000);
+      await jest.advanceTimersByTimeAsync(41_000);
       expect((await first).message).toBe(
         'STS refused the GitHub App token (limited: rate_limited)'
       );
       // The claim was released at the deadline, so the next read mints and learns the limit again.
       const second = rejectionOf(getGitHubAdminStatsToken());
-      await jest.advanceTimersByTimeAsync(31_000);
+      await jest.advanceTimersByTimeAsync(41_000);
       expect((await second).message).toBe(
         'STS refused the GitHub App token (limited: rate_limited)'
       );
@@ -572,7 +606,7 @@ describe('the shared installation token', () => {
     settleMs: 0,
     pollIntervalMs: 2,
     pollMaxMs: 8,
-    pollDeadlineMs: 200,
+    waitDeadlineMs: 200,
     cacheTimeoutMs: 50,
     claimTtlSeconds: 45,
     refusedTtlSeconds: 3600,
@@ -582,9 +616,11 @@ describe('the shared installation token', () => {
     let current = startMs;
     const clock: Clock & { advance: (ms: number) => void } = {
       now: () => current,
+      // Advance the fake clock, but yield a macrotask: the source's async digests and cache calls
+      // resolve off the microtask queue, and a sibling read must be able to complete between polls.
       sleep: (ms: number) => {
         current += ms;
-        return Promise.resolve();
+        return flushMacrotask();
       },
       random: () => 0.5,
       advance: (ms: number) => {
@@ -651,8 +687,7 @@ describe('the shared installation token', () => {
   it('awaits the shared write before serving the token', async () => {
     const clock = testClock();
     const gate = Promise.withResolvers<void>();
-    let sets = 0;
-    const { cache, store } = sharedCache(clock, { beforeMainSet: () => gate.promise });
+    const { cache } = sharedCache(clock, { beforeMainSet: () => gate.promise });
     const mint = jest.fn(async () => entry('ghs_1', clock));
     const { SharedInstallationToken } = await importHelper();
     const source = new SharedInstallationToken(() => cache, {
@@ -660,16 +695,19 @@ describe('the shared installation token', () => {
       settings: FAST_SETTINGS,
       clock,
     });
+    const wroteMain = () => cache.set.mock.calls.some(([key]) => key === MAIN_KEY);
     const read = source.get();
     let served = false;
     void read.then(() => {
       served = true;
     });
-    await new Promise(resolve => setImmediate(resolve));
-    sets = store.size;
+    // Run until the shared write is in flight, then check nothing was served before it settles.
+    for (let turn = 0; turn < 200 && !wroteMain(); turn += 1) {
+      await flushMacrotask();
+    }
+    expect(wroteMain()).toBe(true);
     expect(served).toBe(false);
     expect(mint).toHaveBeenCalledTimes(1);
-    expect(sets).toBeGreaterThan(0);
     gate.resolve();
     await expect(read).resolves.toBe('ghs_1');
     expect(served).toBe(true);
@@ -878,5 +916,122 @@ describe('the shared installation token', () => {
     await expect(source.get()).resolves.toBe('ghs_new');
     expect(cache.get).toHaveBeenCalledTimes(afterRefresh);
     expect(peek(MAIN_KEY)).toEqual({ token: 'ghs_new', renewAtMs: expect.any(Number) });
+  });
+
+  it('re-reads the shared token after winning the claim and skips the mint', async () => {
+    const clock = testClock();
+    const { cache } = sharedCache(clock);
+    let mainReads = 0;
+    cache.get.mockImplementation(async (key: string) => {
+      if (key !== MAIN_KEY) return null;
+      mainReads += 1;
+      // A peer publishes between this read's first miss and its claim's recheck.
+      return mainReads >= 3 ? entry('ghs_peer', clock) : null;
+    });
+    const release = jest.fn(async () => {});
+    const lock = { acquire: jest.fn(async () => 'acquired' as const), release };
+    const mint = jest.fn();
+    const { SharedInstallationToken } = await importHelper();
+    const source = new SharedInstallationToken(() => cache, {
+      mint,
+      lock,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    await expect(source.get()).resolves.toBe('ghs_peer');
+    expect(mint).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits one owner through Redis and shares its single mint', async () => {
+    const clock = testClock();
+    const { cache } = sharedCache(clock);
+    mockGetRedisClient.mockResolvedValue(fakeRedis());
+    let mints = 0;
+    const mint = jest.fn(async () => {
+      mints += 1;
+      return entry(`ghs_${mints}`, clock);
+    });
+    const { redisClaimLock, SharedInstallationToken } = await importHelper();
+    const first = new SharedInstallationToken(() => cache, {
+      mint,
+      lock: redisClaimLock,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    const second = new SharedInstallationToken(() => cache, {
+      mint,
+      lock: redisClaimLock,
+      settings: FAST_SETTINGS,
+      clock,
+    });
+    const [a, b] = await Promise.all([first.get(), second.get()]);
+    expect(a).toBe(b);
+    expect(mint).toHaveBeenCalledTimes(1);
+  });
+
+  it('never waits out a live owner: a waiter covers a 34 s mint', async () => {
+    const clock = testClock();
+    const start = clock.now();
+    const { cache } = sharedCache(clock);
+    cache.get.mockImplementation(async (key: string) => {
+      if (key !== MAIN_KEY) return null;
+      // The owner publishes at 34 s: inside the 35 s mint budget and the 40 s wait.
+      return clock.now() - start >= 34_000 ? entry('ghs_peer', clock) : null;
+    });
+    // The wait deadline stays at its default, which must outlive a full mint.
+    const lock = { acquire: async () => 'held' as const, release: async () => {} };
+    const mint = jest.fn();
+    const { SharedInstallationToken } = await importHelper();
+    const source = new SharedInstallationToken(() => cache, {
+      mint,
+      lock,
+      settings: {
+        jitterMs: 0,
+        settleMs: 0,
+        pollIntervalMs: 2,
+        pollMaxMs: 400,
+        cacheTimeoutMs: 50,
+        claimTtlSeconds: 45,
+        refusedTtlSeconds: 3600,
+      },
+      clock,
+    });
+    await expect(source.get()).resolves.toBe('ghs_peer');
+    expect(mint).not.toHaveBeenCalled();
+    expect(clock.now() - start).toBeGreaterThanOrEqual(34_000);
+    expect(clock.now() - start).toBeLessThan(40_000);
+  });
+});
+
+describe('the Redis claim lock', () => {
+  it('admits one owner atomically and releases only its own claim', async () => {
+    const redis = fakeRedis();
+    mockGetRedisClient.mockResolvedValue(redis);
+    const { redisClaimLock } = await importHelper();
+    await expect(redisClaimLock.acquire('claim-key', 'owner-a', 45)).resolves.toBe('acquired');
+    expect(redis.set).toHaveBeenCalledWith('claim-key', 'owner-a', { nx: true, ex: 45 });
+    await expect(redisClaimLock.acquire('claim-key', 'owner-b', 45)).resolves.toBe('held');
+    // The compare-and-delete leaves another owner's claim in place.
+    await redisClaimLock.release('claim-key', 'owner-b');
+    expect(redis.store.has('claim-key')).toBe(true);
+    await redisClaimLock.release('claim-key', 'owner-a');
+    expect(redis.store.has('claim-key')).toBe(false);
+  });
+
+  it('fails open when Redis does not answer', async () => {
+    mockGetRedisClient.mockResolvedValue({
+      set: () => new Promise<never>(() => {}),
+      eval: async () => 0,
+    });
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const { redisClaimLock } = await importHelper();
+      const acquire = redisClaimLock.acquire('claim-key', 'owner', 45);
+      await jest.advanceTimersByTimeAsync(1_001);
+      await expect(acquire).resolves.toBe('unavailable');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

@@ -9,6 +9,7 @@ import {
   githubAppTokenResultHttpStatus,
 } from '@kilocode/sts-contracts';
 import { isConfirmedProductionRuntime, STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { getCache } from '@vercel/functions';
@@ -21,34 +22,44 @@ import { getCache } from '@vercel/functions';
  * previews and the staging environment.
  *
  * STS counts the mints of the whole `web` workload against one hourly budget, whatever instance or
- * region asks. A cold deployment would exhaust it, so the deployment shares one installation token
- * through the Vercel Runtime Cache, coordinated like the exchanged identity of
- * `SharedExchangedToken` (`packages/service-token-client/src/vercel/shared-token.ts`, Decision
- * D10): instance memory first, then the shared entry; a miss spreads over a short jitter, one
- * claim marker lets a single instance mint, and every other read polls for the token that instance
- * publishes. Vercel separates the preview and production cache partitions, so a preview never
- * reads this entry. The entry holds the token itself, like the exchanged identity beside it: code
- * that can use the production partition can read it.
+ * region asks, so the deployment shares one installation token through the Vercel Runtime Cache
+ * and admits one minter at a time through Redis:
  *
- * A refusal is a tombstone, never a delete: `refused:<sha256 of the token>` marks the exact token
- * for an hour, every read treats a tombstoned entry as a miss and mints a replacement, and no
- * instance ever deletes the shared entry. A late 401 for an older token therefore cannot remove a
- * newer token another instance already published.
+ * 1. Instance memory, then the shared entry; a miss spreads over a short jitter and re-reads.
+ * 2. Still a miss: `SET claimKey <owner> NX EX 45` in the shared Redis admits exactly one owner;
+ *    Redis holds no token, only the owner's random id. When Redis is unconfigured or unavailable,
+ *    a Runtime Cache marker with a settle window is the fallback, so a local or degraded runtime
+ *    still coordinates. A won claim first re-reads the shared entry: an owner that published and
+ *    released just before left a token, and minting again would spend the budget for nothing.
+ * 3. Only the owner calls STS; every other read polls the shared entry with backoff and jitter
+ *    until the token appears. The ordered bounds guarantee a waiter never gives up on a live
+ *    owner: identity ≤ 10 s and the whole mint ≤ 35 s < the 40 s wait < the 45 s claim.
+ * 4. A refusal is a tombstone, never a delete: `refused:<sha256 of the token>` marks the exact
+ *    token for an hour, every read treats a tombstoned entry as a miss and mints a replacement,
+ *    and no instance ever deletes the shared entry. A late 401 for an older token therefore
+ *    cannot remove a newer token another instance already published.
  */
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
 const MAX_TOKEN_AGE_MS = 45 * 60 * 1000;
-/** The OIDC token and its exchange: the exchange's shared algorithm gives up after 20 s. */
-const IDENTITY_TIMEOUT_MS = 25 * 1000;
-/** STS answers a mint within its own 30 s object deadline; this leaves room for transit. */
-const STS_TIMEOUT_MS = 35 * 1000;
+/** The OIDC token and its exchange, bounded inside the mint's own deadline. */
+const IDENTITY_TIMEOUT_MS = 10 * 1000;
+/** Identity and the STS call together end by this budget, so a 40 s waiter always covers a mint. */
+const MINT_DEADLINE_MS = 35 * 1000;
 /** A refused identity token is dropped inside this bound, so a slow cache never holds the mint. */
 const INVALIDATE_TIMEOUT_MS = 5 * 1000;
+/** One Redis claim command slower than this means Redis is unavailable: fail open to the marker. */
+const CLAIM_LOCK_TIMEOUT_MS = 1 * 1000;
 
 const CACHE_NAMESPACE = 'github-admin-stats-token';
 /** One token per deployment and region, so the key is a plain name and needs no hashing. */
 const MAIN_KEY = 'kilo-maintainer-installation';
 const CLAIM_KEY = `${MAIN_KEY}:claim`;
+/** The Redis claim key; Redis holds only the owner's random id, never a token. */
+const REDIS_CLAIM_KEY = `kilo:${CACHE_NAMESPACE}:claim`;
 const REFUSED_PREFIX = 'refused:';
+
+/** Deletes a claim only while it still holds this owner: a late owner cannot release another's. */
+const RELEASE_CLAIM_SCRIPT = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
 
 const SYSTEM_CLOCK: Clock = {
   now: () => Date.now(),
@@ -69,20 +80,68 @@ type CachedToken = z.infer<typeof CACHED_TOKEN_SCHEMA>;
 const CLAIM_SCHEMA = z.object({ owner: z.string().min(1) });
 const REFUSAL_SCHEMA = z.object({ refused: z.literal(true) });
 
+/** A claim attempt's answer: this read owns it, another does, or Redis cannot answer. */
+export type ClaimAdmission = 'acquired' | 'held' | 'unavailable';
+
+/**
+ * The shared claim a single minter is admitted through. Redis (`SET NX EX` + a compare-and-delete
+ * Lua script) is the atomic implementation; tests and degraded runtimes inject another.
+ */
+export type ClaimLock = {
+  acquire(key: string, owner: string, ttlSeconds: number): Promise<ClaimAdmission>;
+  release(key: string, owner: string): Promise<void>;
+};
+
+/** What an operation bounded by the claim deadline answers when the deadline comes first. */
+const LATE: unique symbol = Symbol('late');
+
+/** One Redis command under the claim deadline; a slow or failing Redis is no Redis. */
+async function redisWithin<T>(
+  operation: (redis: RedisClient) => Promise<T>
+): Promise<T | typeof LATE> {
+  const late = Promise.withResolvers<typeof LATE>();
+  const handle = setTimeout(() => late.resolve(LATE), CLAIM_LOCK_TIMEOUT_MS);
+  const pending: Promise<T | typeof LATE> = Promise.resolve()
+    .then(() => getRedisClient())
+    .then(operation)
+    .catch(() => LATE);
+  try {
+    return await Promise.race<T | typeof LATE>([pending, late.promise]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
+ * The deployment's atomic claim. `SET NX EX` admits one owner; the Lua release deletes the claim
+ * only while it still names that owner, so an owner whose claim expired cannot delete the next
+ * owner's. Every command fails open after the claim deadline, and Redis never holds a token.
+ */
+export const redisClaimLock: ClaimLock = {
+  async acquire(key, owner, ttlSeconds) {
+    const answer = await redisWithin(redis => redis.set(key, owner, { nx: true, ex: ttlSeconds }));
+    if (answer === LATE) return 'unavailable';
+    return answer === 'OK' ? 'acquired' : 'held';
+  },
+  async release(key, owner) {
+    await redisWithin(redis => redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]));
+  },
+};
+
 /** Coordination timings and cache bounds; tests pass small values with an instant clock. */
 type SharedInstallationTokenSettings = {
   /** A miss spreads over this jitter before the claim, so a cold wave does not all claim. */
   jitterMs: number;
-  /** How long after writing the claim its owner waits to read it back. */
+  /** How long after writing the fallback marker its owner waits to read it back. */
   settleMs: number;
   /** The first poll wait; each poll doubles it up to `pollMaxMs`. */
   pollIntervalMs: number;
   pollMaxMs: number;
-  /** How long a read waits for the claim owner's token before answering a failure. */
-  pollDeadlineMs: number;
+  /** How long a read waits for the claim owner's token; longer than one mint's 35 s budget. */
+  waitDeadlineMs: number;
   /** One Runtime Cache call slower than this fails open. */
   cacheTimeoutMs: number;
-  /** The claim marker's life; a holder that failed leaves the claim to expire. */
+  /** The claim's life; longer than the wait deadline, so a live owner's claim never expires. */
   claimTtlSeconds: number;
   /** A refusal tombstone outlives every installation token GitHub can mint from it. */
   refusedTtlSeconds: number;
@@ -93,7 +152,7 @@ const DEFAULT_SETTINGS: SharedInstallationTokenSettings = {
   settleMs: 100,
   pollIntervalMs: 50,
   pollMaxMs: 400,
-  pollDeadlineMs: 30_000,
+  waitDeadlineMs: 40_000,
   cacheTimeoutMs: 1_000,
   claimTtlSeconds: 45,
   refusedTtlSeconds: 60 * 60,
@@ -113,12 +172,19 @@ async function tokenDigest(token: string): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+type Claim =
+  | { kind: 'owned'; owner: string; mode: 'redis' | 'cache' }
+  | { kind: 'published'; entry: CachedToken }
+  | { kind: 'held' }
+  | { kind: 'degraded'; owner: string };
+
 /**
  * The installation token one deployment shares. Keep one per instance (module scope): its memory
  * holds finished tokens only, never a pending mint.
  */
 export class SharedInstallationToken {
   private readonly cache: () => SharedCache;
+  private readonly lock: ClaimLock;
   private readonly mint: () => Promise<CachedToken>;
   private readonly settings: SharedInstallationTokenSettings;
   private readonly clock: Clock;
@@ -131,11 +197,13 @@ export class SharedInstallationToken {
     cache: () => SharedCache,
     options: {
       mint: () => Promise<CachedToken>;
+      lock?: ClaimLock;
       settings?: Partial<SharedInstallationTokenSettings>;
       clock?: Clock;
     }
   ) {
     this.cache = cache;
+    this.lock = options.lock ?? redisClaimLock;
     this.mint = options.mint;
     this.settings = { ...DEFAULT_SETTINGS, ...options.settings };
     this.clock = options.clock ?? SYSTEM_CLOCK;
@@ -180,22 +248,22 @@ export class SharedInstallationToken {
     if (afterJitter !== null) return this.adopt(afterJitter);
 
     const claim = await this.claim();
-    if (claim.degraded) {
-      // The claim did not read back: the cache keeps nothing, so no peer could share a token.
+    if (claim.kind === 'published') return this.adopt(claim.entry);
+    if (claim.kind === 'degraded') {
+      // The cache kept no claim marker: it keeps nothing, so no peer could share a token.
       return await this.publish(await this.mint());
     }
-    if (claim.owned) {
+    if (claim.kind === 'owned') {
       try {
         const token = await this.publish(await this.mint());
-        // The token is published, so the claim has done its work: a later refresh here may claim
-        // at once instead of waiting out the marker.
-        await this.releaseClaim(claim.owner);
+        // The token is published, so the claim has done its work and a later refresh may claim.
+        await this.releaseClaim(claim.owner, claim.mode);
         return token;
       } catch (error) {
         if (error instanceof MintRateLimitedError) {
-          return await this.pollForShared(error, claim.owner);
+          return await this.pollForShared(error, claim);
         }
-        await this.releaseClaim(claim.owner);
+        await this.releaseClaim(claim.owner, claim.mode);
         throw error;
       }
     }
@@ -203,75 +271,114 @@ export class SharedInstallationToken {
   }
 
   /**
-   * One claim marker decides who mints (the Runtime Cache has no lock, so the last writer wins).
-   * A marker that does not read back means the cache keeps nothing: degraded mode, where this read
-   * mints directly once because no peer could publish for it.
+   * Wins the right to mint. Redis `SET NX EX` admits exactly one owner atomically; when Redis is
+   * unconfigured or unavailable, the Runtime Cache marker with its settle window is the fallback,
+   * so a local or degraded runtime still coordinates. Every win re-reads the shared entry first:
+   * an owner that published and released just before left a token, and minting again would spend
+   * the budget for a token that already exists.
    */
-  private async claim(): Promise<{ owned: boolean; degraded: boolean; owner: string | null }> {
-    if ((await this.readClaim()) !== null) return { owned: false, degraded: false, owner: null };
+  private async claim(): Promise<Claim> {
     const owner = crypto.randomUUID();
-    await this.cacheCall(
-      cache => cache.set(CLAIM_KEY, { owner }, { ttl: this.settings.claimTtlSeconds }),
-      undefined
+    const admission = await this.lock.acquire(
+      REDIS_CLAIM_KEY,
+      owner,
+      this.settings.claimTtlSeconds
     );
-    await this.clock.sleep(this.settings.settleMs);
-    const marker = await this.readClaim();
-    if (marker === null) return { owned: false, degraded: true, owner };
-    return { owned: marker.owner === owner, degraded: false, owner };
+    if (admission === 'held') return { kind: 'held' };
+    if (admission === 'unavailable') return await this.settleClaim(owner);
+    const published = await this.readShared();
+    if (published !== null) {
+      // Another owner published between this read's miss and its claim: serve that token.
+      await this.releaseClaim(owner, 'redis');
+      return { kind: 'published', entry: published };
+    }
+    // The marker is the pollers' hint; it is not what admits the minter.
+    await this.writeClaimMarker(owner);
+    return { kind: 'owned', owner, mode: 'redis' };
   }
 
-  private async readClaim(): Promise<{ owner: string } | null> {
+  /** The fallback admission when Redis cannot answer: a cache marker with a settle window. */
+  private async settleClaim(owner: string): Promise<Claim> {
+    if ((await this.readClaimMarker()) !== null) return { kind: 'held' };
+    await this.writeClaimMarker(owner);
+    await this.clock.sleep(this.settings.settleMs);
+    const marker = await this.readClaimMarker();
+    if (marker === null) return { kind: 'degraded', owner };
+    if (marker.owner !== owner) return { kind: 'held' };
+    const published = await this.readShared();
+    if (published !== null) {
+      await this.releaseClaim(owner, 'cache');
+      return { kind: 'published', entry: published };
+    }
+    return { kind: 'owned', owner, mode: 'cache' };
+  }
+
+  private async readClaimMarker(): Promise<{ owner: string } | null> {
     const parsed = CLAIM_SCHEMA.safeParse(
       await this.cacheCall(cache => cache.get(CLAIM_KEY), null)
     );
     return parsed.success ? parsed.data : null;
   }
 
-  /** Frees a claim this instance wrote after a definitive failure, so the next read may claim. */
-  private async releaseClaim(owner: string | null): Promise<void> {
+  private async writeClaimMarker(owner: string): Promise<void> {
+    await this.cacheCall(
+      cache => cache.set(CLAIM_KEY, { owner }, { ttl: this.settings.claimTtlSeconds }),
+      undefined
+    );
+  }
+
+  /**
+   * Frees a claim this instance won, under the mechanism that admitted it. The Redis release is a
+   * compare-and-delete, so a late owner never frees another's; the marker goes only while it still
+   * names this owner.
+   */
+  private async releaseClaim(owner: string | null, mode: 'redis' | 'cache' | null): Promise<void> {
     if (owner === null) return;
-    const marker = await this.readClaim();
+    if (mode === 'redis') await this.lock.release(REDIS_CLAIM_KEY, owner);
+    const marker = await this.readClaimMarker();
     if (marker === null || marker.owner !== owner) return;
     await this.cacheCall(cache => cache.delete(CLAIM_KEY), undefined);
   }
 
   /**
-   * Waits for the claim holder to publish a token, or for the claim to expire when its holder
-   * failed, in which case one poller takes over. A holder that answered 429 keeps its claim: a
+   * Waits for the claim holder to publish a token, or for the claim marker to disappear when its
+   * holder failed, in which case one poller claims. A holder that answered 429 keeps its claim: a
    * second mint would spend the same hourly budget, so it polls like the rest until the deadline.
+   * The wait deadline is shorter than the claim's life, so a live owner's claim is never taken.
    */
   private async pollForShared(
     limited: MintRateLimitedError | null,
-    heldOwner: string | null
+    held: Extract<Claim, { kind: 'owned' }> | null
   ): Promise<string> {
-    const deadline = this.clock.now() + this.settings.pollDeadlineMs;
+    const deadline = this.clock.now() + this.settings.waitDeadlineMs;
     let wait = this.settings.pollIntervalMs;
-    let owner = heldOwner;
+    let claim = held;
     while (this.clock.now() < deadline) {
       await this.clock.sleep(Math.floor(wait / 2 + this.clock.random() * (wait / 2)));
       wait = Math.min(wait * 2, this.settings.pollMaxMs);
 
       const shared = await this.readShared();
       if (shared !== null) return this.adopt(shared);
-      if (owner !== null || (await this.readClaim()) !== null) continue;
+      if (claim !== null || (await this.readClaimMarker()) !== null) continue;
 
-      // The claim expired without a token: its holder failed, so this read continues the work.
-      const claim = await this.claim();
-      if (claim.degraded) return await this.publish(await this.mint());
-      if (!claim.owned) continue;
-      owner = claim.owner;
+      // The marker disappeared without a token: its holder failed, so this read claims instead.
+      const next = await this.claim();
+      if (next.kind === 'published') return this.adopt(next.entry);
+      if (next.kind === 'degraded') return await this.publish(await this.mint());
+      if (next.kind !== 'owned') continue;
+      claim = next;
       try {
         const token = await this.publish(await this.mint());
-        await this.releaseClaim(claim.owner);
+        await this.releaseClaim(claim.owner, claim.mode);
         return token;
       } catch (error) {
         if (!(error instanceof MintRateLimitedError)) {
-          await this.releaseClaim(claim.owner);
+          await this.releaseClaim(claim.owner, claim.mode);
           throw error;
         }
       }
     }
-    if (owner !== null) await this.releaseClaim(owner);
+    if (claim !== null) await this.releaseClaim(claim.owner, claim.mode);
     throw (
       limited ??
       new Error('No shared GitHub App installation token before the coordination deadline')
@@ -346,9 +453,14 @@ async function mintFromSts(): Promise<CachedToken> {
   // One exchanged Vercel identity per instance, shared through the deployment's cache.
   identity ??= deploymentStsIdentity(STS_ISSUERS.production);
   const source = identity;
+  // Identity and the STS call share one budget: no mint outlives the waiters' deadline.
+  const deadline = Date.now() + MINT_DEADLINE_MS;
   let identityToken: string;
   try {
-    identityToken = await identityTokenWithin(source, IDENTITY_TIMEOUT_MS);
+    identityToken = await identityTokenWithin(
+      source,
+      Math.min(IDENTITY_TIMEOUT_MS, deadline - Date.now())
+    );
   } catch (error) {
     // The exchange's own error is untrusted: its message can echo the OIDC token or its body.
     const name = error instanceof Error ? error.name : 'Error';
@@ -364,7 +476,7 @@ async function mintFromSts(): Promise<CachedToken> {
       body: '{}',
       // The request carries the identity token: a redirect is never followed.
       redirect: 'manual',
-      signal: AbortSignal.timeout(STS_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
     });
   } catch (error) {
     // The request carried the identity token; only its failure's name reaches the caller.
@@ -420,7 +532,7 @@ let runtimeCache: SharedCache | null = null;
 
 /**
  * The deployment's shared installation token. Created on first use, so a local runtime never asks
- * Vercel for a cache it has none of; a cache call that fails there falls open to one mint.
+ * Vercel for a cache it has none of; a cache or Redis call that fails there falls open.
  */
 function sharedInstallationToken(): SharedInstallationToken {
   source ??= new SharedInstallationToken(

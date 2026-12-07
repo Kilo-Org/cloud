@@ -38,6 +38,7 @@ import {
 } from '../types/user-connection-protocol';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
+import { closeWebSocketQuietly } from './websocket-close';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
@@ -813,21 +814,26 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   webSocketClose(
     ws: WebSocket,
-    _code: number,
-    _reason: string,
+    code: number,
+    reason: string,
     _wasClean: boolean
   ): void | Promise<void> {
-    this.ensureState();
+    try {
+      this.ensureState();
 
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (!attachment) return;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (!attachment) return;
 
-    if (attachment.role === 'cli') {
-      // Await attention resets so cli.disconnected is not broadcast until the
-      // stored status write has committed (mobile history refetch races otherwise).
-      return this.handleCliDisconnect(ws, attachment);
+      if (attachment.role === 'cli') {
+        // Await attention resets so cli.disconnected is not broadcast until the
+        // stored status write has committed (mobile history refetch races otherwise).
+        return this.handleCliDisconnect(ws, attachment);
+      }
+      this.handleWebDisconnect(ws);
+    } finally {
+      // The peer's frame ended the connection; complete the handshake with its code.
+      closeWebSocketQuietly(ws, code, reason);
     }
-    this.handleWebDisconnect(ws);
   }
 
   webSocketError(ws: WebSocket): void | Promise<void> {
@@ -836,21 +842,64 @@ export class UserConnectionDO extends DurableObject<Env> {
       role: attachment?.role ?? 'unknown',
       connectionId: attachment?.connectionId ?? 'unknown',
     });
-    return this.webSocketClose(ws, 0, '', false);
+    // 1011 tells the peer the transport failed, not that it asked to close.
+    return this.webSocketClose(ws, 1011, 'Connection error', false);
   }
 
   async alarm(): Promise<void> {
     this.ensureState();
 
     const now = Date.now();
+    let schedulingError: unknown;
+    try {
+      await this.runAlarmPhase('expire_pending_commands', () => this.expirePendingCommands(now));
+      await this.runAlarmPhase('close_expired_relay_grants', () => this.closeExpiredRelayGrants());
+      // One failing grant check must not skip the sockets after it.
+      await this.runAlarmPhase('recheck_web_grants', () => this.recheckWebGrants(now));
+      await this.runAlarmPhase('ready_pushes', () => this.fireReadyPushes(now));
+      await this.runAlarmPhase('attention_resets', () => this.firePendingAttentionResets(now));
+      await this.runAlarmPhase('stale_heartbeats', () => this.closeStaleHeartbeats(now));
+    } finally {
+      // The alarm is the only wake-up these queues have: re-arm it even when a
+      // phase failed, so the remaining work is retried on the next tick. Await the real storage
+      // writes, so a rejected `setAlarm` escapes this handler and Cloudflare retries the alarm.
+      try {
+        await this.scheduleNextAlarmNow(now);
+      } catch (error) {
+        schedulingError = error;
+        console.error('Failed to schedule the next alarm', { errorClass: errorClass(error) });
+      }
+      try {
+        await this.scheduleDurablePendingAlarmNow();
+      } catch (error) {
+        if (schedulingError === undefined) schedulingError = error;
+        console.error('Failed to schedule the durable pending alarm', {
+          errorClass: errorClass(error),
+        });
+      }
+    }
+    if (schedulingError !== undefined) throw schedulingError;
+  }
+
+  private async runAlarmPhase(name: string, phase: () => void | Promise<void>): Promise<void> {
+    try {
+      await phase();
+    } catch (error) {
+      console.error('User connection alarm phase failed', {
+        phase: name,
+        errorClass: errorClass(error),
+      });
+    }
+  }
+
+  private closeExpiredRelayGrants(): void {
     for (const ws of this.ctx.getWebSockets('uts-cli')) {
       const attachment = ws.deserializeAttachment() as CliAttachment;
       if (attachment.grant) this.isLiveGrantSocket(ws, attachment.grant);
     }
-    this.expirePendingCommands(now);
-    await this.recheckWebGrants(now);
-    await this.fireReadyPushes(now);
-    await this.firePendingAttentionResets(now);
+  }
+
+  private closeStaleHeartbeats(now: number): void {
     const staleConnectionIds: string[] = [];
 
     for (const [connectionId, lastSeen] of this.lastHeartbeatAt) {
@@ -871,9 +920,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       }
     }
-
-    this.scheduleNextAlarm(now);
-    this.scheduleDurablePendingAlarm();
   }
 
   private async handleCliMessage(
@@ -3669,15 +3715,44 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async recheckWebGrants(now: number): Promise<void> {
-    const due: Promise<void>[] = [];
+    const due: Array<{ ws: WebSocket; checked: Promise<void> }> = [];
     for (const ws of this.ctx.getWebSockets('web')) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
-        due.push(this.recheckWebGrant(ws, attachment.grant));
+        due.push({ ws, checked: this.recheckWebGrant(ws, attachment.grant) });
       }
     }
-    await Promise.all(due);
+    // One failed UTS or feed check must leave the other viewers' checks running, and its viewer
+    // must back off so the next alarm is not immediate.
+    const results = await Promise.allSettled(due.map(entry => entry.checked));
+    for (const [index, result] of results.entries()) {
+      if (result.status !== 'rejected') continue;
+      console.error('Web grant recheck failed', { errorClass: errorClass(result.reason) });
+      const entry = due[index];
+      if (entry === undefined) continue;
+      try {
+        this.deferWebGrantRetry(entry.ws, now);
+      } catch (error) {
+        // Without a persisted retry the socket would re-arm an immediate alarm forever, so end
+        // it; the next viewer in this loop still records its own backoff.
+        console.error('Failed to defer web grant retry', { errorClass: errorClass(error) });
+        closeWebSocketQuietly(entry.ws, 1011, 'Grant state unavailable');
+      }
+    }
+  }
+
+  /** Holds a viewer whose check threw for the retry window, capped by its freshness deadline. */
+  private deferWebGrantRetry(ws: WebSocket, now: number): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) return;
+    const deadline = attachment.grantCheckBy;
+    if (deadline === undefined || deadline <= now) return;
+    const retryAt = Math.min(deadline, now + UserConnectionDO.WEB_GRANT_RETRY_MS);
+    if ((attachment.grantRetryAt ?? 0) >= retryAt) return;
+    ws.serializeAttachment({ ...attachment, grantRetryAt: retryAt });
   }
 
   private async recheckWebGrant(ws: WebSocket, grant: LiveGrant): Promise<void> {
@@ -4137,26 +4212,27 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private scheduleDurablePendingAlarm(): void {
-    this.ctx.waitUntil(
-      (async () => {
-        const entries = await this.ctx.storage.list<PendingCommandEntry>({
-          prefix: PENDING_COMMAND_KEY_PREFIX,
-        });
-        const now = Date.now();
-        let expiresAt: number | undefined;
-        for (const entry of entries.values()) {
-          if (entry.expiresAt <= now) continue;
-          if (expiresAt === undefined || entry.expiresAt < expiresAt) {
-            expiresAt = entry.expiresAt;
-          }
-        }
-        if (expiresAt === undefined) return;
-        const currentAlarm = await this.ctx.storage.getAlarm();
-        if (currentAlarm === null || expiresAt < currentAlarm) {
-          await this.ctx.storage.setAlarm(expiresAt);
-        }
-      })()
-    );
+    this.ctx.waitUntil(this.scheduleDurablePendingAlarmNow());
+  }
+
+  /** The awaited form of `scheduleDurablePendingAlarm`, so the alarm handler sees a failed write. */
+  private async scheduleDurablePendingAlarmNow(): Promise<void> {
+    const entries = await this.ctx.storage.list<PendingCommandEntry>({
+      prefix: PENDING_COMMAND_KEY_PREFIX,
+    });
+    const now = Date.now();
+    let expiresAt: number | undefined;
+    for (const entry of entries.values()) {
+      if (entry.expiresAt <= now) continue;
+      if (expiresAt === undefined || entry.expiresAt < expiresAt) {
+        expiresAt = entry.expiresAt;
+      }
+    }
+    if (expiresAt === undefined) return;
+    const currentAlarm = await this.ctx.storage.getAlarm();
+    if (currentAlarm === null || expiresAt < currentAlarm) {
+      await this.ctx.storage.setAlarm(expiresAt);
+    }
   }
 
   private expirePendingCommands(now: number): void {
@@ -4261,55 +4337,52 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private scheduleNextAlarm(now: number): void {
-    // Post-eviction one-shot: rebuild readyPushFireAt from KV when the mirror
-    // is empty and we have not yet successfully refreshed this wake.
+    this.ctx.waitUntil(this.scheduleNextAlarmNow(now));
+  }
+
+  /** The awaited form of `scheduleNextAlarm`, so the alarm handler sees a failed read or write. */
+  private async scheduleNextAlarmNow(now: number): Promise<void> {
+    // Post-eviction one-shot: a cold object reads the durable mirror before it computes the next
+    // wake, so the alarm handler awaits that read as well as the write.
     if (this.readyPushFireAt.size === 0 && !this.readyPushRebuilt) {
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            const pending = await this.ctx.storage.list<ReadyPushEntry>({
-              prefix: READY_PUSH_KEY_PREFIX,
-            });
-            for (const [key, entry] of pending) {
-              if (!entry || typeof entry.fireAt !== 'number') continue;
-              const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
-              if (sessionId) this.readyPushFireAt.set(sessionId, entry.fireAt);
-            }
-            this.readyPushRebuilt = true;
-            this.scheduleNextAlarm(Date.now());
-          } catch (error: unknown) {
-            // Leave readyPushRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
-          }
-        })()
-      );
+      try {
+        const pending = await this.ctx.storage.list<ReadyPushEntry>({
+          prefix: READY_PUSH_KEY_PREFIX,
+        });
+        for (const [key, entry] of pending) {
+          if (!entry || typeof entry.fireAt !== 'number') continue;
+          const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
+          if (sessionId) this.readyPushFireAt.set(sessionId, entry.fireAt);
+        }
+        this.readyPushRebuilt = true;
+      } catch (error: unknown) {
+        // Leave readyPushRebuilt false so the next schedule retries.
+        console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
+        throw error;
+      }
     }
 
     // Same one-shot for the held attention resets: the mirror is empty after
     // eviction, so the durable entries need re-listing before this wake can arm
     // the alarm that fires them.
     if (this.pendingAttentionResetAt.size === 0 && !this.attentionResetsRebuilt) {
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            const pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
-              prefix: ATTENTION_RESET_KEY_PREFIX,
-            });
-            for (const [key, entry] of pending) {
-              if (!entry || typeof entry.dueAt !== 'number') continue;
-              const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
-              if (sessionId) this.pendingAttentionResetAt.set(sessionId, entry.dueAt);
-            }
-            this.attentionResetsRebuilt = true;
-            this.scheduleNextAlarm(Date.now());
-          } catch (error: unknown) {
-            // Leave attentionResetsRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild held attention reset mirror', {
-              errorClass: errorClass(error),
-            });
-          }
-        })()
-      );
+      try {
+        const pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
+          prefix: ATTENTION_RESET_KEY_PREFIX,
+        });
+        for (const [key, entry] of pending) {
+          if (!entry || typeof entry.dueAt !== 'number') continue;
+          const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
+          if (sessionId) this.pendingAttentionResetAt.set(sessionId, entry.dueAt);
+        }
+        this.attentionResetsRebuilt = true;
+      } catch (error: unknown) {
+        // Leave attentionResetsRebuilt false so the next schedule retries.
+        console.error('Failed to rebuild held attention reset mirror', {
+          errorClass: errorClass(error),
+        });
+        throw error;
+      }
     }
 
     let nextAlarmAt: number | undefined;
@@ -4321,6 +4394,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
     for (const ws of this.ctx.getWebSockets('web')) {
+      // A socket awaiting its close handshake must not keep re-arming the alarm.
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(
@@ -4365,7 +4440,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     if (nextAlarmAt !== undefined) {
-      void this.ctx.storage.setAlarm(nextAlarmAt);
+      await this.ctx.storage.setAlarm(nextAlarmAt);
     }
   }
 
@@ -4431,6 +4506,5 @@ export class UserConnectionDO extends DurableObject<Env> {
 }
 
 export function getUserConnectionDO(env: Env, params: { kiloUserId: string }) {
-  const id = env.USER_CONNECTION_DO.idFromName(params.kiloUserId);
-  return env.USER_CONNECTION_DO.get(id);
+  return env.USER_CONNECTION_DO.getByName(params.kiloUserId);
 }

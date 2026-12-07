@@ -468,6 +468,12 @@ export type IngestResult =
 /** How many of the newest message rows to inspect when pairing an idle transition with the assistant turn that just finished. */
 const COMPLETED_MESSAGE_SCAN_LIMIT = 50;
 
+/**
+ * Keys per `IN (...)` lookup. Durable Object SQLite binds at most 100 parameters per statement,
+ * and the orphan cleanup looks up a whole `INGEST_CHUNK_MAX_ITEMS` (128) batch at once.
+ */
+const SCALAR_LOOKUP_MAX_KEYS = 90;
+
 type PartExcerptRow = {
   id: number;
   ingested_at: number | null;
@@ -732,12 +738,19 @@ export class SessionIngestDO extends DurableObject<Env> {
 
     if (!result.accepted && r2References) {
       const keys = Object.values(r2References);
-      const referenced = this.db
-        .select({ key: ingestItems.item_data_r2_key })
-        .from(ingestItems)
-        .where(inArray(ingestItems.item_data_r2_key, keys))
-        .all();
-      const live = new Set(referenced.map(row => row.key));
+      // Durable Object SQLite binds at most 100 parameters per statement, and one ingest RPC
+      // may carry up to INGEST_CHUNK_MAX_ITEMS (128) keys, so the lookup splits to stay under
+      // the ceiling; every chunk's hits have to land before a key counts as orphaned.
+      const live = new Set<string>();
+      for (let index = 0; index < keys.length; index += SCALAR_LOOKUP_MAX_KEYS) {
+        const chunk = keys.slice(index, index + SCALAR_LOOKUP_MAX_KEYS);
+        const referenced = this.db
+          .select({ key: ingestItems.item_data_r2_key })
+          .from(ingestItems)
+          .where(inArray(ingestItems.item_data_r2_key, chunk))
+          .all();
+        for (const row of referenced) if (row.key !== null) live.add(row.key);
+      }
       const orphaned = keys.filter(key => !live.has(key));
       if (orphaned.length > 0) {
         this.ctx.waitUntil(
@@ -2981,7 +2994,5 @@ async function enqueueItemData(
 }
 
 export function getSessionIngestDO(env: Env, params: { kiloUserId: string; sessionId: string }) {
-  const doKey = `${params.kiloUserId}/${params.sessionId}`;
-  const id = env.SESSION_INGEST_DO.idFromName(doKey);
-  return env.SESSION_INGEST_DO.get(id);
+  return env.SESSION_INGEST_DO.getByName(`${params.kiloUserId}/${params.sessionId}`);
 }

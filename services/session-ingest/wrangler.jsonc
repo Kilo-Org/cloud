@@ -3,11 +3,12 @@
   "name": "session-ingest",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-01-27",
-  // The invalidation route verifies STS tokens with jose (@kilocode/verify); before 2026-03-03 this
-  // flag keeps a caught verification failure from surfacing as an unhandled rejection
-  // (panva/jose#892). The staging block inherits it.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The invalidation route verifies STS tokens with jose (@kilocode/verify). From 2026-03-03 on,
+  // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
+  // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
+  // without the flag. The staging block inherits both.
+  "compatibility_flags": ["nodejs_compat"],
   "triggers": { "crons": ["* * * * *"] },
   "dev": {
     "port": 8821,

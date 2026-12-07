@@ -40,6 +40,30 @@ function relayRead(shard: number | SQL, limit: number | SQL) {
 
 export const RELAY_READ = new PgDialect().sqlToQuery(relayRead(sql.raw('$1'), sql.raw('$2'))).sql;
 
+/**
+ * Whether any committed row of the shard stands past its watermark, rows held back behind the
+ * oldest open transaction included. The relay's read returns none of those; an empty read asks
+ * this so the shard can keep its fast interval while a row waits instead of backing off. It is one
+ * index probe per partition that stops at the first row, the shape `UNRELAYED_AGE` uses, and it
+ * answers one row even when the watermark row is missing.
+ */
+function unrelayedExists(shard: number | SQL) {
+  return sql`SELECT EXISTS (
+    SELECT 1
+    FROM ${auditRelayWatermarks} AS watermark
+    CROSS JOIN LATERAL (
+      SELECT 1
+      FROM ${auditEvents} AS candidate
+      WHERE candidate.shard = watermark.shard
+        AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
+      LIMIT 1
+    ) AS waiting
+    WHERE watermark.shard = ${shard}
+  ) AS waiting`;
+}
+
+const WaitingSchema = z.strictObject({ waiting: z.boolean() });
+
 export const RelayReadRowSchema = AuditEventRowSchema.extend({ watermark_seq: z.bigint() });
 
 const DecimalBigint = z
@@ -138,7 +162,13 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
     async read(shard: number, limit: number): Promise<OutboxRead> {
       const { rows } = await store.drizzle(db => db.execute(relayRead(shard, limit)));
       const events = rows.map(row => DrizzleRelayReadRowSchema.parse(row));
-      if (events.length === 0) return { status: 'empty' };
+      if (events.length === 0) {
+        const waiting = await store.drizzle(db => db.execute(unrelayedExists(shard)));
+        return {
+          status: 'empty',
+          waitingBehindHorizon: WaitingSchema.parse(waiting.rows[0]).waiting,
+        };
+      }
       return {
         status: 'rows',
         watermarkSeq: events[0].watermark_seq,

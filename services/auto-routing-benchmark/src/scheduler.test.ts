@@ -1072,9 +1072,9 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(claim.attempts).toBe(SCHEDULER_MAX_USER_ATTEMPTS);
     expect(await startChunk(db, claim.id, claim.token, NOW)).toBe(true);
 
-    expect(
-      await deferNoModelCallChunk(db, claim.id, claim.token, NOW + 1, false, 'unknown')
-    ).toBe('deferred');
+    expect(await deferNoModelCallChunk(db, claim.id, claim.token, NOW + 1, false, 'unknown')).toBe(
+      'deferred'
+    );
     expect(storedChunk(sqlite, claim.id)).toMatchObject({ status: 'pending', attempts: 0 });
 
     const [again] = await claimMany(db, config, 1, 'user-no-model-2', NOW + 2);

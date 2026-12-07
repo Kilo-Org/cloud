@@ -16,7 +16,6 @@ import {
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
-import { withDORetry } from '@kilocode/worker-utils';
 import { eq, inArray } from 'drizzle-orm';
 
 import { skipProviderPush } from '../lib/push-gate';
@@ -269,11 +268,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     const sqlite = this.env.NOTIFICATION_CHANNEL_SQL_DO;
     if (sqlite) {
       try {
-        await withDORetry(
-          () => sqlite.get(sqlite.idFromName(frozen.userId)),
-          stub => stub.ensureMigratedFromLegacyRpc(frozen.userId),
-          'notification_channel_legacy_recovery'
-        );
+        // The RPC is marked `retryable`, so Cloudflare replays it on a transient
+        // failure; the alarm re-arm below is the scheduled retry that outlives
+        // this attempt.
+        await sqlite.getByName(frozen.userId).ensureMigratedFromLegacyRpc(frozen.userId);
         return;
       } catch (error) {
         console.warn('Legacy notification channel recovery failed; retrying later', {
@@ -852,6 +850,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     userId?: string
   ): Promise<{ badgeBucket: string; badgeCount: number }[]> {
     await this.ensureMigratedFromLegacy(userId);
+    const frozen = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
+    if (this.frozenInMemory || frozen !== undefined) {
+      return this.listFrozenBuckets(frozen?.userId ?? userId ?? this.ctx.id.name);
+    }
     const entries = await this.ctx.storage.list<number>({ prefix: BUCKET_PREFIX });
     const out: { badgeBucket: string; badgeCount: number }[] = [];
     for (const [key, count] of entries) {
@@ -862,22 +864,41 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     return out;
   }
 
+  /**
+   * A frozen source reads its channel from the SQLite destination: its own
+   * storage stops changing at the freeze and is cleared after the copy, so an
+   * answer from it would be partial or empty. A caller that cannot reach the
+   * destination is refused rather than served a stale snapshot.
+   */
+  private async listFrozenBuckets(
+    userId: string | undefined
+  ): Promise<{ badgeBucket: string; badgeCount: number }[]> {
+    const sqlite = this.env.NOTIFICATION_CHANNEL_SQL_DO;
+    if (!sqlite || userId === undefined) throw new Error(LEGACY_FROZEN_ERROR);
+    return sqlite.getByName(userId).listNonZeroBuckets(userId);
+  }
+
   override async alarm(): Promise<void> {
-    // A frozen KV object belongs to the SQLite channel now. Run the recovery
-    // path so a copy interrupted before it committed is finished (and deferred
-    // glanceable or receipt work is not stranded), and otherwise do no work.
-    if (this.frozenInMemory) return;
+    // The durable fence decides, warm or cold: once the SQLite channel started
+    // copying this object, finish the copy from here so deferred glanceable or
+    // receipt work cannot strand, and keep the alarm armed until it commits.
     const frozen = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
     if (frozen !== undefined) {
       await this.recoverFrozenAlarm(frozen);
       return;
     }
-    if (this.frozenInMemory) return;
+    if (this.frozenInMemory) {
+      // A warm object can be frozen before its fence is written (a live export
+      // waiting for admitted work). Keep a trigger instead of consuming the
+      // alarm; the export owns the destination commit.
+      await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
+      return;
+    }
     this.activeLegacyOps += 1;
     try {
       if ((await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY)) !== undefined) {
-        // The freeze landed between the two reads: release this turn and let
-        // the next alarm (or the running export) finish the migration.
+        // The fence landed between the two reads: release this turn and let
+        // the running export finish the migration.
         await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
         return;
       }
@@ -1156,11 +1177,21 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    */
   async clearLegacyState(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
-    const keys = [...(await this.ctx.storage.list()).keys()].filter(
-      key => key !== LEGACY_FROZEN_KEY
-    );
-    for (let i = 0; i < keys.length; i += STORAGE_BATCH_SIZE) {
-      await this.ctx.storage.delete(keys.slice(i, i + STORAGE_BATCH_SIZE));
+    // Bounded pages: a user can hold thousands of keys, and one unbounded
+    // `list()` would read them all into memory.
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.ctx.storage.list({ startAfter: cursor, limit: STORAGE_BATCH_SIZE });
+      if (page.size === 0) break;
+      const keysToDelete: string[] = [];
+      let lastKey: string | undefined;
+      for (const key of page.keys()) {
+        lastKey = key;
+        if (key !== LEGACY_FROZEN_KEY) keysToDelete.push(key);
+      }
+      if (keysToDelete.length > 0) await this.ctx.storage.delete(keysToDelete);
+      if (page.size < STORAGE_BATCH_SIZE || lastKey === undefined) break;
+      cursor = lastKey;
     }
   }
 }
@@ -1343,17 +1374,13 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     }
   }
 
-  /** Read one page from a fresh stub, retrying transport failures. */
+  /** Read one page from the source. The RPC is `retryable`, so Cloudflare retries it. */
   private async readLegacyPage(
     legacy: DurableObjectNamespace<NotificationChannelDO>,
     userId: string,
     cursor?: string
   ): Promise<LegacyStatePage> {
-    return withDORetry<DurableObjectStub<NotificationChannelDO>, LegacyStatePage>(
-      () => legacy.get(legacy.idFromName(userId)),
-      stub => stub.freezeAndExportLegacyState(userId, { cursor }),
-      'notification_channel_legacy_export'
-    );
+    return legacy.getByName(userId).freezeAndExportLegacyState(userId, { cursor });
   }
 
   /** Persist one page's entries in storage-sized batches. */
@@ -1392,7 +1419,7 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
     if (!legacy) return false;
     try {
-      await legacy.get(legacy.idFromName(userId)).clearLegacyState();
+      await legacy.getByName(userId).clearLegacyState();
     } catch (error) {
       console.warn('Legacy notification channel state is not cleared yet; retrying later', {
         error: toDiagnosticError('legacy_state_clear', error).message,

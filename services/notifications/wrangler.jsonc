@@ -31,9 +31,7 @@
     // `development` (local `wrangler dev`, through .dev.vars.example) read the
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
-    // Two-stage channel rollout. `legacy` routes every request to
-    // `NOTIFICATION_CHANNEL_DO` (the KV class); flip to `sqlite` once this
-    // version is at 100% to send it to `NOTIFICATION_CHANNEL_SQL_DO`.
+    // Stage 1: deploy legacy export/freeze protocol; flip to "sqlite" in Stage 2 only after 100% rollout + >=5 min (default deferred DO update window).
     "NOTIFICATION_CHANNEL_BACKEND": "legacy",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",

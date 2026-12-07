@@ -5,7 +5,7 @@ import type {
   ConversationStatusRequest,
 } from '@kilocode/kilo-chat';
 import { kiloclawConversationContext, kiloclawInstanceContext } from '@kilocode/event-service';
-import { formatError, withDORetry } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { logger } from '../util/logger';
 import { lookupSandboxOwnerUserId } from './sandbox-ownership';
 
@@ -163,10 +163,8 @@ async function persistBotStatus(
   body: BotStatusRequest
 ): Promise<void> {
   try {
-    await withDORetry(
-      () => env.SANDBOX_STATUS_DO.get(env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-      stub => stub.putBotStatus(body),
-      'SandboxStatusDO.putBotStatus'
+    await env.SANDBOX_STATUS_DO.get(env.SANDBOX_STATUS_DO.idFromName(sandboxId)).putBotStatus(
+      body
     );
   } catch (err) {
     logger.error('persistBotStatus failed', { sandboxId, ...formatError(err) });
@@ -205,11 +203,9 @@ async function persistConversationStatus(
   body: ConversationStatusRequest
 ): Promise<void> {
   try {
-    await withDORetry(
-      () => env.SANDBOX_STATUS_DO.get(env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-      stub => stub.putConversationStatus({ conversationId, ...body }),
-      'SandboxStatusDO.putConversationStatus'
-    );
+    await env.SANDBOX_STATUS_DO.get(
+      env.SANDBOX_STATUS_DO.idFromName(sandboxId)
+    ).putConversationStatus({ conversationId, ...body });
   } catch (err) {
     logger.error('persistConversationStatus failed', {
       sandboxId,
@@ -235,11 +231,9 @@ export async function getConversationContext(
   env: Env,
   conversationId: string
 ): Promise<{ humanMemberIds: string[]; sandboxId: string | null } | null> {
-  const info = await withDORetry(
-    () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId)),
-    stub => stub.getInfo(),
-    'ConversationDO.getInfo'
-  );
+  const info = await env.CONVERSATION_DO.get(
+    env.CONVERSATION_DO.idFromName(conversationId)
+  ).getInfo();
   if (!info) return null;
 
   const humanMemberIds = info.members.filter(m => m.kind === 'user').map(m => m.id);

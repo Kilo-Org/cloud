@@ -8,7 +8,7 @@ import { ulidToTimestamp } from '@kilocode/kilo-chat';
 import type { ConversationListItem } from '@kilocode/kilo-chat';
 import { badgeBucketForConversation } from '@kilocode/notifications';
 import type { ClearBadgeBucketForUserInput } from '@kilocode/notifications';
-import { formatError, withDORetry } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import {
   extractConversationContext,
   extractSandboxId,
@@ -252,11 +252,9 @@ export async function renameConversationFor(
 ): Promise<RenameConversationResult> {
   const { conversationId, title } = params;
 
-  const result = await withDORetry(
-    () => env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId)),
-    (stub): Promise<UpdateTitleIfMemberResult> => stub.updateTitleIfMember(userId, title),
-    'ConversationDO.updateTitleIfMember'
-  );
+  const result: UpdateTitleIfMemberResult = await env.CONVERSATION_DO.get(
+    env.CONVERSATION_DO.idFromName(conversationId)
+  ).updateTitleIfMember(userId, title);
   if (!result.ok) {
     return { ok: false, code: 'forbidden', error: 'Forbidden' };
   }
@@ -264,10 +262,9 @@ export async function renameConversationFor(
   const fanOut = async () => {
     await Promise.all(
       result.members.map(member =>
-        withDORetry(
-          () => env.MEMBERSHIP_DO.get(env.MEMBERSHIP_DO.idFromName(member.id)),
-          stub => stub.updateConversationTitle(conversationId, title),
-          'MembershipDO.updateConversationTitle'
+        env.MEMBERSHIP_DO.get(env.MEMBERSHIP_DO.idFromName(member.id)).updateConversationTitle(
+          conversationId,
+          title
         )
       )
     );
@@ -361,21 +358,15 @@ export async function markReadFor(
   const { conversationId, lastSeenMessageId } = params;
 
   const convStub = env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId));
-  const resolved = await withDORetry(
-    () => convStub,
-    async stub => stub.resolveMarkRead(userId, lastSeenMessageId),
-    'ConversationDO.resolveMarkRead'
-  );
+  const resolved = await convStub.resolveMarkRead(userId, lastSeenMessageId);
   if (!resolved.ok) {
     return { ok: false, code: resolved.code, error: resolved.error };
   }
 
   const requestedLastReadAt = ulidToTimestamp(lastSeenMessageId);
-  const readResult = await withDORetry(
-    () => env.MEMBERSHIP_DO.get(env.MEMBERSHIP_DO.idFromName(userId)),
-    stub => stub.markReadAtLeast(conversationId, requestedLastReadAt),
-    'MembershipDO.markRead'
-  );
+  const readResult = await env.MEMBERSHIP_DO.get(
+    env.MEMBERSHIP_DO.idFromName(userId)
+  ).markReadAtLeast(conversationId, requestedLastReadAt);
   const lastReadAt = readResult.lastReadAt ?? requestedLastReadAt;
 
   const { sandboxId } = resolved;

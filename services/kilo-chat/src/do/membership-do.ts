@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { and, eq, desc, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
@@ -40,6 +41,16 @@ export type MarkReadAtLeastResult = {
 
 export class MembershipDO extends DurableObject<Env> {
   private db;
+
+  // `listConversations` only reads rows. Every other method inserts, updates
+  // or deletes membership state (including `addConversation`, which a
+  // delete-then-readd interleaving could turn into a lost row), so it stays
+  // unmarked.
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.listConversations);
+    /* oxlint-enable typescript/unbound-method */
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);

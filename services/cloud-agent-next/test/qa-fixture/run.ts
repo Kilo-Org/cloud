@@ -2,7 +2,7 @@
 /**
  * QA-only replay for the T-230 publication telemetry.
  *
- * It starts the test-only Worker (test/qa-fixture/wrangler.jsonc), prepares two
+ * It starts the test-only Worker (test/qa-fixture/wrangler.qa.jsonc), prepares two
  * code-review routes through the fake credential broker, connects the real
  * wrapper turn manager to the live Sandbox DO, runs the real publisher against
  * a loopback mock for the verified case, and checks the DO log fields and the
@@ -129,7 +129,7 @@ async function startWorker(): Promise<{
       'wrangler',
       'dev',
       '--config',
-      'test/qa-fixture/wrangler.jsonc',
+      'test/qa-fixture/wrangler.qa.jsonc',
       '--port',
       String(PORT),
       '--persist-to',

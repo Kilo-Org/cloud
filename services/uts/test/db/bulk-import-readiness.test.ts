@@ -4,6 +4,7 @@ import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contract
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';
+import type { WaitUntil } from '../../src/db/client';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import {
   BULK_HEARTBEAT_PATH,
@@ -29,7 +30,7 @@ afterAll(async () => {
 });
 
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const owner = await database.connectAsOwner();
   const config: UtsConfig = {
     environment: 'production',
@@ -326,7 +327,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
 });
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
@@ -423,7 +424,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
 });
 
 it('keeps the GitLab legacy path on bulk until the registry names GitLab', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
@@ -513,7 +514,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
 });
 
 it('answers a tagged provider outside the bulk allowlist without probing secrets or writing', async () => {
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const config: UtsConfig = {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,

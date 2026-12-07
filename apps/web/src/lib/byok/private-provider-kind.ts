@@ -10,7 +10,7 @@ import {
 } from '@kilocode/db/schema-types';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
-import type { PrivateModelRow, PrivateProviderForm } from '@/lib/byok/private-provider-form';
+import type { PrivateModelRow, PrivateProviderForm } from '@/lib/byok/private-provider-form-types';
 
 export const PRIVATE_PROVIDER_TYPES = ByokPrivateProviderTypeSchema.options;
 

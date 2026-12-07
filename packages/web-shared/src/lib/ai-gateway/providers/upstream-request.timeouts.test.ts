@@ -88,7 +88,7 @@ function streamingUpstream() {
 }
 
 describe('upstreamRequest duration budget', () => {
-  // Stands in for the 600s AbortSignal.timeout timer so each test decides when
+  // Stands in for the 1600s AbortSignal.timeout timer so each test decides when
   // the budget runs out.
   let budgetTimer: AbortController;
 
@@ -115,7 +115,7 @@ describe('upstreamRequest duration budget', () => {
     expect(AbortSignal.timeout).toHaveBeenCalledTimes(1);
     expect(AbortSignal.timeout).toHaveBeenCalledWith(UPSTREAM_DURATION_BUDGET_MS);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
-      '[upstreamRequest] gateway timeout after 600000ms waiting for upstream response headers',
+      '[upstreamRequest] gateway timeout after 1600000ms waiting for upstream response headers',
       { vercelRequestId: 'iad1::request-id', phase: 'headers' }
     );
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
@@ -156,7 +156,7 @@ describe('upstreamRequest duration budget', () => {
     });
     expect(mockErrorExceptInTest).toHaveBeenCalledTimes(1);
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
-      '[upstreamRequest] upstream stream exceeded the gateway duration budget after 600s (headers at 5s)',
+      '[upstreamRequest] upstream stream exceeded the gateway duration budget after 1600s (headers at 5s)',
       { vercelRequestId: 'iad1::request-id', phase: 'stream' }
     );
   });

@@ -329,8 +329,8 @@ describe('POST /api/fim/completions', () => {
         }
         const response = await pending;
 
-        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(600_000);
-        expect(AbortSignal.timeout).toHaveBeenCalledWith(600_000);
+        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(1_600_000);
+        expect(AbortSignal.timeout).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(status);
         await expect(response.json()).resolves.toMatchObject({
           error_type: errorType,

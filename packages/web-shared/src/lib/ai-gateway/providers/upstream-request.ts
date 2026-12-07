@@ -54,7 +54,8 @@ type UpstreamFetchFailureFamily =
  * Hard cap on one upstream call, from the fetch through the last body byte; the
  * abort stays armed while the response streams.
  *
- * The gateway route's `maxDuration` of 800s covers the whole invocation,
+ * The gateway route's `maxDuration` of 1800s (Vercel's extended maximum, a beta
+ * that only applies when set per function) covers the whole invocation,
  * including the `after()` work that starts once the stream ends. That work runs
  * in sequence in `countAndStoreUsage`: the generation lookup (`fetchGeneration`,
  * about 75s of backoff), then the usage-record call (`ATTEMPT_TIMEOUT_MS`, 90s),
@@ -68,7 +69,7 @@ type UpstreamFetchFailureFamily =
  * header wait after 300s (`headersTimeout`, surfaced as UND_ERR_HEADERS_TIMEOUT
  * and classified `headers_timeout`), and that limit stops once headers arrive.
  */
-export const UPSTREAM_DURATION_BUDGET_MS = 10 * 60 * 1000;
+export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
 
 /**
  * What a route's `maxDuration` must keep beyond its upstream budget for the

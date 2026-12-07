@@ -31,7 +31,7 @@ import { microdollarUsageModelStartsWith } from '@/lib/request-logs/model-prefix
 
 // Without a raised maxDuration, Vercel kills large exports mid-stream and the
 // ZIP lacks its central directory, so it cannot be extracted.
-export const maxDuration = 800;
+export const maxDuration = 1800;
 
 const LOG_SOURCE = 'admin-provider-metadata-export';
 const BATCH_SIZE = 50;

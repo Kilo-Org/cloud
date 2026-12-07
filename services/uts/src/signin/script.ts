@@ -350,6 +350,9 @@ const SCRIPT = `'use strict';
       ssoEmail === null && autofillField ? autofillField : ssoContinue || autofillField;
     if (target && typeof target.focus === 'function') target.focus();
   };
+  // Each form's own \`lock\`, so the legacy submit path (no \`requestSubmit\`) sets the same busy
+  // state the submit event would.
+  const formLocks = new Map();
   if (ssoContinue) {
     const reenable = () => {
       ssoContinue.disabled = false;
@@ -366,8 +369,15 @@ const SCRIPT = `'use strict';
       // click; only a form that can submit posts and keeps the button out until the answer.
       if (typeof addressForm.checkValidity === 'function' && !addressForm.checkValidity()) return;
       ssoContinue.disabled = true;
-      if (typeof addressForm.requestSubmit === 'function') addressForm.requestSubmit();
-      else addressForm.submit();
+      if (typeof addressForm.requestSubmit === 'function') {
+        addressForm.requestSubmit();
+        return;
+      }
+      // \`submit()\` runs no submit event, so the form's own lock (which the event would run) is
+      // applied here: its button and aria-busy keep a second press out.
+      const lock = formLocks.get(addressForm);
+      if (lock) lock();
+      addressForm.submit();
     });
   }
   let autofill = null;
@@ -705,6 +715,7 @@ const SCRIPT = `'use strict';
       for (const button of form.querySelectorAll('button')) button.disabled = true;
       form.setAttribute('aria-busy', 'true');
     };
+    formLocks.set(form, lock);
     const release = () => {
       locked = false;
       clearInterval(waiting);

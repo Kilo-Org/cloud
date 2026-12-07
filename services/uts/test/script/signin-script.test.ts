@@ -1919,7 +1919,7 @@ describe('passkey SSO required', () => {
     expect(page.element('email-form').requestedSubmits).toBe(0);
   });
 
-  it('falls back to submit() where the browser has no requestSubmit', async () => {
+  it('falls back to submit() and locks the form where the browser has no requestSubmit', async () => {
     const page = await load(noticePage({ turnstileSiteKey: null }, true), {
       capabilities: { relatedOrigins: true },
       replies: {
@@ -1934,6 +1934,17 @@ describe('passkey SSO required', () => {
     expect(form.submits).toBe(1);
     expect(form.requestedSubmits).toBe(0);
     expect(page.element('email-address').value).toBe(SSO_EMAIL);
+    // submit() runs no submit event, so the same busy state is applied by hand: the form's own
+    // button and a second submit are both held out.
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    const again = await page.submitForm('email-form');
+    expect(again.defaultPrevented).toBe(true);
+    // A restored page releases the form lock and the SSO action.
+    await page.pageShow();
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
+    expect(page.element('passkey-sso-continue').disabled).toBe(false);
   });
 
   it('posts the address form once while it is busy, and re-enables the button after a restore', async () => {

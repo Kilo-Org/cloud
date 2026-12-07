@@ -3588,7 +3588,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       };
       await this.writeAllocation(state);
       await this.writeProviderPin(pin);
-      await this.armAlarm(state);
+      await this.armAlarmOnColdStart(state);
       return;
     }
     await migrate(this.db, migrations);
@@ -3652,7 +3652,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       }
     }
-    await this.armAlarm(state);
+    await this.armAlarmOnColdStart(state);
+  }
+
+  /**
+   * A cold start runs in the constructor, before the alarm handler of a wake.
+   * Replacing the pending alarm there cancels that delivery, and the next wake
+   * repeats it, so the handler never runs. Keep the pending alarm and advance
+   * it only when this start owns an earlier instant: the immediate stop that
+   * retires legacy credential grants must not wait for a later alarm.
+   */
+  private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
+    const at = await this.alarmInstant(state);
+    if (at === null) return;
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
   }
 
   private currentProvider(): AgentSandboxProvider {
@@ -9311,7 +9325,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.scheduleWorkspaceArtifactOrphanSweepIfNeeded();
   }
 
-  private async armAlarm(state: AllocationState): Promise<void> {
+  /**
+   * The earliest instant the allocation owns, or null when it owns none. One
+   * owner computes it, so every writer arms from the same candidates.
+   */
+  private async alarmInstant(state: AllocationState): Promise<number | null> {
     // The one alarm is the earliest of the allocation timers and the route
     // preparation deadlines, so a hung wrapper's route cannot outlive its
     // preparation attempt.
@@ -9405,11 +9423,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.earliestPendingWorkspaceStopAt(),
       this.nextWorkspaceArtifactOrphanSweepAt(),
     ].filter((at): at is number => at !== null);
-    if (candidates.length === 0) {
-      await this.ctx.storage.deleteAlarm();
+    return candidates.length === 0 ? null : Math.min(...candidates);
+  }
+
+  private async armAlarm(state: AllocationState): Promise<void> {
+    const at = await this.alarmInstant(state);
+    // Each write replaces the pending alarm, and a replacement that lands while
+    // that alarm is due cancels its delivery. Write only when the instant
+    // changes; `getAlarm` is null inside the handler, so its re-arm still runs.
+    const existing = await this.ctx.storage.getAlarm();
+    if (at === null) {
+      if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.min(...candidates));
+    if (existing !== at) await this.ctx.storage.setAlarm(at);
   }
 
   private sandboxTimers(): SandboxTimers {

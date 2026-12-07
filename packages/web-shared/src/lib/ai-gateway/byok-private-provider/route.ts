@@ -1,3 +1,4 @@
+// Client components import this module, so it must not import server-only code.
 import {
   ReasoningDetailsTransform,
   type ByokPrivateModel,
@@ -10,8 +11,7 @@ import {
   AWS_BEDROCK_ENDPOINTS,
   getAwsBedrockResponseTransforms,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
-import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
-import { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
+import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
 import type { ProviderResponseTransforms } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
 /**
@@ -73,6 +73,11 @@ export function getVertexLocationBaseUrl(project: string, location: string): str
 /** Vertex AI's OpenAI-compatible endpoint, which serves Gemini and the open and partner models. */
 export function getVertexOpenApiBaseUrl(project: string, location: string): string {
   return `${getVertexLocationBaseUrl(project, location)}/endpoints/openapi`;
+}
+
+/** Gemini models are named without a publisher; the OpenAI-compatible endpoint needs one. */
+export function toGcpVertexOpenApiModelId(modelId: string) {
+  return modelId.includes('/') ? modelId : `google/${modelId}`;
 }
 
 function toResponseTransforms(

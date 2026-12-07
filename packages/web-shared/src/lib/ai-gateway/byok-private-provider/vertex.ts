@@ -1,6 +1,7 @@
 import type * as z from 'zod';
 import { DirectByokModelEndpointSchema, VERTEX_MODEL_ID_PATTERN } from '@kilocode/db/schema-types';
-import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
+export { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import type { TransformRequestContext } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
@@ -107,7 +108,3 @@ export function toGcpVertexAnthropicRequest(
   Reflect.set(context.request.body, 'anthropic_version', VERTEX_ANTHROPIC_VERSION);
 }
 
-/** Gemini models are listed without a publisher; the OpenAI-compatible endpoint needs one. */
-export function toGcpVertexOpenApiModelId(modelId: string) {
-  return modelId.includes('/') ? modelId : `google/${modelId}`;
-}

@@ -1,0 +1,21 @@
+diff --git a/index.d.ts b/index.d.ts
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -287,8 +287,6 @@
+   ReadableByteStreamController: typeof ReadableByteStreamController;
+   WritableStreamDefaultController: typeof WritableStreamDefaultController;
+   TransformStreamDefaultController: typeof TransformStreamDefaultController;
+-  Buffer: any;
+-  process: any;
+   global: ServiceWorkerGlobalScope;
+   setImmediate(
+     $function: (...param0: any[]) => void,
+@@ -424,8 +422,6 @@
+ declare const performance: Performance;
+ declare const Cloudflare: Cloudflare;
+ declare const origin: string;
+-declare var Buffer: any;
+-declare var process: any;
+ declare var global: ServiceWorkerGlobalScope;
+ declare function setImmediate(
+   $function: (...param0: any[]) => void,

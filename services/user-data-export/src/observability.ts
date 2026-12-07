@@ -13,7 +13,7 @@ export type ExportFields = Record<string, boolean | number | string | null | und
  */
 export type ExportSpan = {
   readonly isTraced: boolean;
-  setAttribute(key: string, value?: boolean | number | string): void;
+  setAttribute(key: string, value: boolean | number | string): void;
 };
 
 /**
@@ -50,8 +50,8 @@ export function withSpan<T>(
 /**
  * Copy `fields` onto a span, skipping empty values.
  *
- * `setAttribute` treats `undefined` as a no-op but rejects `null`, which our field
- * records use freely (for example a not-yet-resolved `source`), so both are dropped.
+ * `setAttribute` accepts only a real attribute value, and our field records use
+ * `undefined` and `null` freely (for example a not-yet-resolved `source`), so both are dropped.
  */
 export function setSpanFields(span: ExportSpan, fields: ExportFields): void {
   for (const [key, value] of Object.entries(fields)) {

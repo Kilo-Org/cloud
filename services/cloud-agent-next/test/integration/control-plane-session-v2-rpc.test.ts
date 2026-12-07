@@ -2747,17 +2747,61 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       { ...authorization, state: 'revoked' },
       secret
     );
-    for (const [nextAuthSecret, seal, code, rejectionReason] of [
-      ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_unavailable'],
-      [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
-      [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
-    ]) {
+    // The Durable Object env object belongs to the isolate, so restore what this test changes.
+    const baseSecretsEnv = await runInDurableObject(stub, instance => ({
+      nextAuthSecret: instance.env.NEXTAUTH_SECRET,
+      secretsSource: instance.env.SECRETS_SOURCE,
+      sts: instance.env.STS,
+    }));
+    try {
+      for (const [nextAuthSecret, seal, code, rejectionReason] of [
+        ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_secret_unreadable'],
+        [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
+        [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
+      ]) {
+        await runInDurableObject(stub, instance => {
+          instance.env.NEXTAUTH_SECRET = nextAuthSecret;
+          instance.env.SECRETS_SOURCE = 'secrets-store';
+          delete instance.env.STS;
+        });
+        await expect(
+          stub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: seal })
+        ).resolves.toMatchObject({ success: false, code, rejectionReason });
+      }
+      // Only a bundle read the secret client classified as retryable may answer retryably.
+      for (const [bundle, rejectionReason, secretFailure] of [
+        [
+          { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 },
+          'authorization_unavailable',
+          { reason: 'unavailable', retryable: true },
+        ],
+        [
+          { status: 'denied', reason: 'identity_rejected' },
+          'authorization_secret_unreadable',
+          { reason: 'denied', retryable: false },
+        ],
+      ] as const) {
+        await runInDurableObject(stub, instance => {
+          instance.env.SECRETS_SOURCE = 'sts';
+          instance.env.STS = {
+            getBundle: () => Promise.resolve(bundle),
+          } as unknown as typeof instance.env.STS;
+        });
+        await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+          success: false,
+          code: 'INTERNAL',
+          rejectionReason,
+          secretFailure,
+        });
+      }
+    } finally {
       await runInDurableObject(stub, instance => {
-        instance.env.NEXTAUTH_SECRET = nextAuthSecret;
+        instance.env.NEXTAUTH_SECRET = baseSecretsEnv.nextAuthSecret;
+        if (baseSecretsEnv.secretsSource === undefined) delete instance.env.SECRETS_SOURCE;
+        else instance.env.SECRETS_SOURCE = baseSecretsEnv.secretsSource;
+        if (baseSecretsEnv.sts === undefined) delete instance.env.STS;
+        else instance.env.STS = baseSecretsEnv.sts;
       });
-      await expect(
-        stub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: seal })
-      ).resolves.toMatchObject({ success: false, code, rejectionReason });
     }
     await runInDurableObject(stub, (_instance, state) =>
       state.storage.put('runtime_authorization', authorization)

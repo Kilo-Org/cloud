@@ -102,6 +102,8 @@ import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   isUnconfirmedInitialAdmission,
+  isRetryableSessionAuthorizationUnavailable,
+  SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -613,6 +615,15 @@ export function rethrowCloudAgentError(error: unknown): never {
   }
   if (error instanceof TRPCClientError) {
     const { code } = readCloudAgentErrorFields(error);
+    // A prepare the Worker could not authorize because its signing secret was temporarily
+    // unreadable is retryable; forward it instead of turning it into an internal error.
+    if (isRetryableSessionAuthorizationUnavailable(code, error.message)) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+        cause: error,
+      });
+    }
     if (code !== undefined && isTRPCErrorCode(code)) {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
       if (

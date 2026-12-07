@@ -2193,6 +2193,34 @@ describe('cloudAgentNextRouter.prepareSession', () => {
     );
   });
 
+  it('relays a retryable authorization-unavailable prepare failure as an HTTP 503', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const message = 'Authentication unavailable';
+    mockPrepareSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { code: -32003, message, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request('http://localhost/api/trpc/prepareSession', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(sandboxInput),
+      }),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message, data: { code: 'SERVICE_UNAVAILABLE' } },
+    });
+  });
+
   it('rejects an initialPayload prompt over the shared cap before constructing a Cloud Agent client', async () => {
     const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
 

@@ -94,7 +94,12 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentNextSecret,
+  secretReadFailure,
+  type SecretReadFailure,
+} from '../../secrets.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
@@ -655,7 +660,11 @@ export type ControlPlaneSessionCreateResult =
 /** Sibling registration result: no message is admitted, so there is no ack shape. */
 export type ControlPlaneSessionRegisterResult =
   | { success: true }
-  | (ControlPlaneSessionCreateFailure & { rejectionReason: RegistrationRejectionReason });
+  | (ControlPlaneSessionCreateFailure & {
+      rejectionReason: RegistrationRejectionReason;
+      /** Present when the authorization seal could not be read because its secret read failed. */
+      secretFailure?: SecretReadFailure;
+    });
 
 export type ControlPlaneSessionSnapshot =
   | { type: 'session-not-found' }
@@ -1933,7 +1942,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, metadata);
     if (sealed.type === 'failure') {
-      return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
+      return {
+        ...sealed.failure,
+        rejectionReason: sealed.rejectionReason,
+        ...(sealed.secretFailure === undefined ? {} : { secretFailure: sealed.secretFailure }),
+      };
     }
     if (this.isRetiredRegistration(metadata)) {
       return {
@@ -2831,6 +2844,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         type: 'failure';
         failure: ControlPlaneSessionCreateFailure;
         rejectionReason: RegistrationRejectionReason;
+        secretFailure?: SecretReadFailure;
       }
   > {
     if (seal === undefined) return { type: 'ok', authorization: undefined };
@@ -2841,14 +2855,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         rejectionReason: 'authorization_already_installed',
       };
     }
-    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-      () => null
-    );
+    let secret: string | undefined;
+    let secretFailure: SecretReadFailure | undefined;
+    try {
+      secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
+    } catch (error) {
+      secretFailure = secretReadFailure(error);
+    }
     if (!secret) {
       return {
         type: 'failure',
-        failure: createFailure('INTERNAL', 'Authentication unavailable'),
-        rejectionReason: 'authorization_unavailable',
+        failure: createFailure('INTERNAL', SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE),
+        // Only a read the secret client classified as retryable may answer retryably.
+        rejectionReason:
+          secretFailure?.retryable === true
+            ? 'authorization_unavailable'
+            : 'authorization_secret_unreadable',
+        ...(secretFailure === undefined ? {} : { secretFailure }),
       };
     }
     let authorization: RuntimeAuthorization;

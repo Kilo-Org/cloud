@@ -1,6 +1,8 @@
 import {
+  SecretUnavailableError,
   workerSecretsFor,
   type BundleBinding,
+  type SecretUnavailableReason,
   type Secrets,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -153,6 +155,23 @@ export async function readCloudAgentNextSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+/**
+ * A secret read that failed with a typed reason: why the bundle refused it, and whether
+ * retrying later can help. Only a bundle read carries this; a missing binding, an empty
+ * value and an unexpected error have no classified reason.
+ */
+export type SecretReadFailure = {
+  reason: SecretUnavailableReason;
+  retryable: boolean;
+};
+
+/** The typed reason a secret read failed with, or undefined when it carries none. */
+export function secretReadFailure(error: unknown): SecretReadFailure | undefined {
+  return error instanceof SecretUnavailableError
+    ? { reason: error.reason, retryable: error.retryable }
+    : undefined;
 }
 
 /**

@@ -3069,6 +3069,9 @@ before merging the enforcement release. A PR merge alone is not the deployment g
 Before the enforcement release, verify that every active Cloud Agent version has
 the compatibility readers and outbound proof injection. Search Worker logs for
 `runtime_proxy_origin_proof_unavailable`: each line is an egress that sent no proof.
+The line carries `secretReason` (`unavailable`, `denied`, `not_granted`, `missing`,
+`not_configured`, `empty`, or `unclassified`) and `retryable`, so a paused bundle
+object (`unavailable`, retryable) reads differently from a denied caller.
 Also run one live Vercel sandbox request that sets its own
 `x-kilo-runtime-proxy-origin`. The facade must receive only the injected proof.
 Readers treat a value that is not exactly one proof, such as a joined duplicate,

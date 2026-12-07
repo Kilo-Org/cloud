@@ -4,6 +4,7 @@ import {
   readCloudAgentNextAttachmentsR2Credentials,
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
+  secretReadFailure,
   secretsSource,
   type CloudAgentNextSecretName,
   type CloudAgentNextSecretsEnv,
@@ -282,5 +283,21 @@ describe('readCloudAgentNextStoreSecret', () => {
       /STS service binding is missing/
     );
     expect(store.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('secretReadFailure', () => {
+  it.each([
+    ['unavailable', true],
+    ['denied', false],
+    ['not_granted', false],
+    ['missing', false],
+  ] as const)('keeps the %s reason and its retryability', (reason, retryable) => {
+    expect(secretReadFailure(new SecretUnavailableError(reason))).toEqual({ reason, retryable });
+  });
+
+  it('returns no classification for an error without a secret reason', () => {
+    expect(secretReadFailure(new Error('NEXTAUTH_SECRET is not configured'))).toBeUndefined();
+    expect(secretReadFailure(undefined)).toBeUndefined();
   });
 });

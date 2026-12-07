@@ -19,13 +19,16 @@ import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
  */
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { TRPCError } from '@trpc/server';
-import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, operation_ledgers } from '@kilocode/db/schema';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   isSelectableSandboxAllocation,
@@ -334,7 +337,8 @@ export function executionTurnSubmissionFromAcceptedTurn(
 type NewSessionAllocation = SessionRegistrationResult & {
   generatedBranch: string;
   credentialContainment: CredentialContainment;
-  rollbackCliSession: () => Promise<void>;
+  /** Resolves true when the staged ownership row is gone, false when the cleanup is unconfirmed. */
+  rollbackCliSession: () => Promise<boolean>;
   runtimeAuthorization?: DelegatedRuntimeTokens & { seal: string };
   botRuntimeToken?: string;
   builtinAgents?: RuntimeBuiltinAgents;
@@ -993,13 +997,30 @@ async function issueSessionRuntimeAuthorization(
   }
   let runtimeAuthorization: NewSessionAllocation['runtimeAuthorization'];
   if (isPolicyBearingAuthToken(ctx.authToken)) {
-    const nextAuthSecret = await readCloudAgentNextSecret(
-      ctx.env,
-      'NEXTAUTH_SECRET',
-      ctx.executionCtx
-    ).catch(() => null);
-    if (!nextAuthSecret)
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
+    let nextAuthSecret: string | undefined;
+    let secretFailure: SecretReadFailure | undefined;
+    try {
+      nextAuthSecret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx);
+    } catch (error) {
+      secretFailure = secretReadFailure(error);
+    }
+    if (!nextAuthSecret) {
+      // A retryable read is the only failure here a later prepare can fix. Nothing is
+      // staged before this read, so answering retryably strands no ownership or clone.
+      if (secretFailure !== undefined) {
+        logger
+          .withFields({
+            logTag: 'session_runtime_authorization_secret_unavailable',
+            secretReason: secretFailure.reason,
+            retryable: secretFailure.retryable,
+          })
+          .error('Runtime authorization signing secret could not be read');
+      }
+      throw new TRPCError({
+        code: secretFailure?.retryable === true ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
+        message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+      });
+    }
     const created = await createRuntimeAuthorization({
       token: ctx.authToken,
       secret: nextAuthSecret,
@@ -1560,12 +1581,14 @@ async function allocateNewSession(
             ? { cloneSourceSessionId: cloneFromKiloSessionId }
             : { onlyIfEmpty: true }),
         });
+        return true;
       } catch (rollbackError: unknown) {
         logger
           .withFields({
             error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           })
           .error('Failed to rollback cli_sessions_v2 record');
+        return false;
       }
     },
     ...(runtimeAuthorization ? { runtimeAuthorization } : {}),
@@ -1714,12 +1737,14 @@ async function rebuildRecordedSessionAllocation(
             ? { cloneSourceSessionId: cloneFromKiloSessionId }
             : { onlyIfEmpty: true }),
         });
+        return true;
       } catch (rollbackError: unknown) {
         logger
           .withFields({
             error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
           })
           .error('Failed to rollback cli_sessions_v2 record');
+        return false;
       }
     },
   };
@@ -1894,7 +1919,12 @@ async function registerSplitSessionWithReplay(
 
 type ControlPlaneRegisterOutcome =
   | { success: true }
-  | { success: false; error: string; rejectionReason?: RegistrationRejectionReason };
+  | {
+      success: false;
+      error: string;
+      rejectionReason?: RegistrationRejectionReason;
+      secretFailure?: SecretReadFailure;
+    };
 
 /**
  * Registers a control-plane session without an initial turn through the V2
@@ -1954,6 +1984,25 @@ function registrationRejectedError(
 }
 
 /**
+ * The rejection of a retained split preparation. A secret read the session classified as
+ * retryable is the one rejection a caller may repeat: registration was refused before any
+ * turn existed, so the only staged state is the ownership row, and that row is gone. An
+ * unconfirmed cleanup or any other rejection keeps the shared mapping.
+ */
+function splitRegistrationRejectedError(
+  result: Extract<ControlPlaneRegisterOutcome, { success: false }>,
+  cleanupConfirmed: boolean
+): TRPCError {
+  if (cleanupConfirmed && result.rejectionReason === 'authorization_unavailable') {
+    return new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+    });
+  }
+  return registrationRejectedError(result);
+}
+
+/**
  * Register a new cloud-agent session for a retained split preparation flow.
  * No initial turn is admitted until a subsequent initiation request queues it.
  * Only a definitive first-attempt rejection permits empty ownership-row cleanup.
@@ -1999,10 +2048,22 @@ export async function registerNewSession(
         ctx.env
       )
     );
-    // A bot retry uses the same ownership row as any concurrent prepare.
-    if (!ctx.botWorkGrant) await allocation.rollbackCliSession();
-    logger.withFields({ error: registerResult.error }).error('Failed to register session in DO');
-    throw registrationRejectedError(registerResult);
+    // A bot retry uses the same ownership row as any concurrent prepare, so nothing is
+    // staged for cleanup. Every other split prepare staged one empty ownership row.
+    const cleanupConfirmed = ctx.botWorkGrant ? true : await allocation.rollbackCliSession();
+    logger
+      .withFields({
+        error: registerResult.error,
+        rejectionReason: registerResult.rejectionReason ?? 'unknown',
+        ...(registerResult.secretFailure === undefined
+          ? {}
+          : {
+              secretReason: registerResult.secretFailure.reason,
+              retryable: registerResult.secretFailure.retryable,
+            }),
+      })
+      .error('Failed to register session in DO');
+    throw splitRegistrationRejectedError(registerResult, cleanupConfirmed);
   }
 
   await recordParentChildSession(input, ctx, {

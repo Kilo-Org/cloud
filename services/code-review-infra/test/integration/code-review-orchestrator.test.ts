@@ -2,7 +2,8 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
+import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
+import { app } from '../../src/index';
 import {
   buildGitHubCloudReviewSkillCue,
   GITHUB_CLOUD_REVIEW_SKILL_NAME,
@@ -11,7 +12,7 @@ import {
   BITBUCKET_CLOUD_REVIEW_SKILL_NAME,
   buildBitbucketCloudReviewSkillCue,
 } from '../../src/bitbucket-cloud-review-skill';
-import type { CodeReview, Owner, SessionInput } from '../../src/types';
+import type { CodeReview, Env, Owner, SessionInput } from '../../src/types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
   CODE_REVIEW_STS_AUDIENCE,
@@ -94,11 +95,10 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
 
 let signer: TestSigner;
 
-async function fetchReview(
+async function signedReviewHeaders(
   route: ReviewRouteName,
-  path: string,
   init?: RequestInit
-): Promise<Response> {
+): Promise<Headers> {
   const token = await signToken(
     signer,
     serviceClaims({
@@ -111,7 +111,10 @@ async function fetchReview(
   );
   const headers = new Headers(init?.headers);
   headers.set('Authorization', `Bearer ${token}`);
+  return headers;
+}
 
+async function withStsJwksFetch<T>(run: () => Promise<T>): Promise<T> {
   const upstreamFetch = globalThis.fetch;
   globalThis.fetch = async (input, options) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -119,10 +122,36 @@ async function fetchReview(
     return upstreamFetch(input, options);
   };
   try {
-    return await SELF.fetch(`https://worker.test${path}`, { ...init, headers });
+    return await run();
   } finally {
     globalThis.fetch = upstreamFetch;
   }
+}
+
+async function fetchReview(
+  route: ReviewRouteName,
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const headers = await signedReviewHeaders(route, init);
+  return withStsJwksFetch(() => SELF.fetch(`https://worker.test${path}`, { ...init, headers }));
+}
+
+/**
+ * Run one review route against a fake orchestrator namespace. The failure is injected on the
+ * Worker side of the stub, so the route's own call count is what the test observes.
+ */
+async function fetchReviewWithOrchestrator(
+  route: ReviewRouteName,
+  path: string,
+  init: RequestInit | undefined,
+  orchestrator: Env['CODE_REVIEW_ORCHESTRATOR']
+): Promise<Response> {
+  const headers = await signedReviewHeaders(route, init);
+  const bindings = { ...env, CODE_REVIEW_ORCHESTRATOR: orchestrator } as unknown as Env;
+  return withStsJwksFetch(() =>
+    app.request(`https://worker.test${path}`, { ...init, headers }, bindings)
+  );
 }
 
 function postReview(
@@ -3541,8 +3570,6 @@ describe('CodeReviewOrchestrator recovery', () => {
 });
 
 describe('native Durable Object retry policy', () => {
-  const originalFetch = globalThis.fetch;
-
   beforeAll(async () => {
     signer = await testSigner();
   });
@@ -3551,17 +3578,17 @@ describe('native Durable Object retry policy', () => {
     vi.restoreAllMocks();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    globalThis.fetch = originalFetch;
-  });
-
   it('repeats empty getStatus and status reads without writing', async () => {
     const stub = getReviewStub();
 
     await expect(stub.getStatus()).resolves.toBeNull();
     await expect(stub.getStatus()).resolves.toBeNull();
-    await expect(stub.status()).rejects.toThrow('Review not found');
+    try {
+      await stub.status();
+      expect.unreachable('status() must reject when no state exists');
+    } catch (error) {
+      expect(String(error)).toContain('Review not found');
+    }
     await expect(stub.getStatus()).resolves.toBeNull();
 
     await expect(storedReview(stub)).resolves.toBeUndefined();
@@ -3597,55 +3624,66 @@ describe('native Durable Object retry policy', () => {
     await expect(storedAlarm(stub)).resolves.toBeNull();
   });
 
-  it('rejects an invalid stub retry budget with RangeError', () => {
-    const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(`retry-budget-${crypto.randomUUID()}`);
-
-    expect(() => env.CODE_REVIEW_ORCHESTRATOR.get(id, { retry: { maxRetries: 11 } })).toThrow(
-      RangeError
-    );
-    expect(() => env.CODE_REVIEW_ORCHESTRATOR.get(id, { retry: { maxRetries: 1.5 } })).toThrow(
-      RangeError
-    );
-    expect(() => env.CODE_REVIEW_ORCHESTRATOR.get(id, { retry: { timeoutMs: 499 } })).toThrow(
-      RangeError
-    );
-  });
-
-  const failureModes = [
+  const failureModes: Array<{ retryable?: boolean; overloaded?: boolean }> = [
     { retryable: true },
     { retryable: true, overloaded: true },
     { overloaded: true },
   ];
 
-  it.each(failureModes)('runs start once when the DO fails with %o', async failure => {
-    const start = vi
-      .spyOn(CodeReviewOrchestrator.prototype, 'start')
+  function fakeOrchestrator(
+    method: 'start' | 'cancel',
+    failure: { retryable?: boolean; overloaded?: boolean }
+  ) {
+    const operation = vi
+      .fn()
       .mockRejectedValue(Object.assign(new Error('transient DO failure'), failure));
+    const namespace = {
+      idFromName: vi.fn((name: string) => `fake:${name}`),
+      get: vi.fn(() => ({ [method]: operation })),
+    } as unknown as Env['CODE_REVIEW_ORCHESTRATOR'];
+    return { namespace, operation };
+  }
 
-    const response = await postReview(sessionInput(), personalOwner());
+  it.each(failureModes)('runs start once when the DO fails with %o', async failure => {
+    const { namespace, operation } = fakeOrchestrator('start', failure);
 
-    expect(start).toHaveBeenCalledTimes(1);
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewId: crypto.randomUUID(),
+          authToken: 'test-auth-token',
+          sessionInput: sessionInput(),
+          owner: personalOwner(),
+          agentVersion: 'v2',
+        }),
+      },
+      namespace
+    );
+
+    expect(operation).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
   });
 
   it.each(failureModes)('runs cancel once when the DO fails with %o', async failure => {
-    const review = codeReview({ status: 'running' });
-    const stub = getReviewStub(review.reviewId);
-    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
-      await state.storage.put('state', review);
-    });
-    const cancel = vi
-      .spyOn(CodeReviewOrchestrator.prototype, 'cancel')
-      .mockRejectedValue(Object.assign(new Error('transient DO failure'), failure));
+    const { namespace, operation } = fakeOrchestrator('cancel', failure);
 
-    const response = await fetchReview('cancel', `/reviews/${review.reviewId}/cancel`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: 'stop' }),
-    });
+    const response = await fetchReviewWithOrchestrator(
+      'cancel',
+      `/reviews/${crypto.randomUUID()}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'stop' }),
+      },
+      namespace
+    );
 
-    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(operation).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
   });

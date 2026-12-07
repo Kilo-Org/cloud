@@ -73,7 +73,7 @@ const FALLBACK_IDENTITY_LABEL = 'your ChatGPT account';
 const LOAD_ERROR_MESSAGE = "We couldn't load your ChatGPT connection. Try again.";
 const DISCONNECT_ERROR_MESSAGE = "We couldn't disconnect ChatGPT. Try again.";
 const TURNED_OFF_NOTE =
-  'Turned off. Requests do not use this ChatGPT subscription until you turn it back on.';
+  'Turned off. Requests do not use this ChatGPT subscription until you turn it back on. Until then, requests it would serve fail unless another BYOK key serves them or "Fall back to Kilo credits" is turned on.';
 const SET_ENABLED_ERROR_MESSAGE = "We couldn't update your ChatGPT connection. Try again.";
 
 /**

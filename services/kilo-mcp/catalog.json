@@ -5165,6 +5165,28 @@
     ],
     "searchBlob": "byok.delete Remove a stored BYOK provider API key belonging to the current user or an organization. Deletes the saved credential so it can no longer be used for inference. byok delete organizationid id organizationId id"
   },
+  "byok.getKiloCreditsFallback": {
+    "path": "byok.getKiloCreditsFallback",
+    "kind": "query",
+    "summary": "Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled and whether the value is the default.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "byok",
+      "getkilocreditsfallback",
+      "organizationid"
+    ],
+    "searchBlob": "byok.getKiloCreditsFallback Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled and whether the value is the default. byok getkilocreditsfallback organizationid organizationId"
+  },
   "byok.list": {
     "path": "byok.list",
     "kind": "query",
@@ -5776,6 +5798,35 @@
       "is_enabled"
     ],
     "searchBlob": "byok.setEnabled Enable or disable an existing BYOK provider API key for the current user or an organization. Use to turn a stored provider key on or off without removing it. byok setenabled organizationid id is_enabled organizationId id is_enabled"
+  },
+  "byok.setKiloCreditsFallback": {
+    "path": "byok.setKiloCreditsFallback",
+    "kind": "mutation",
+    "summary": "Turn the fallback to Kilo credits on or off for the current user or an organization. When on, requests BYOK cannot serve are charged to Kilo credits; when off they fail with an error. Organization changes need an owner or admin.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "tags": [
+      "byok",
+      "setkilocreditsfallback",
+      "organizationid",
+      "enabled"
+    ],
+    "searchBlob": "byok.setKiloCreditsFallback Turn the fallback to Kilo credits on or off for the current user or an organization. When on, requests BYOK cannot serve are charged to Kilo credits; when off they fail with an error. Organization changes need an owner or admin. byok setkilocreditsfallback organizationid enabled organizationId enabled"
   },
   "byok.testApiKey": {
     "path": "byok.testApiKey",

@@ -23,7 +23,12 @@ import {
   previewByokRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { byok_api_keys, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
+import { byok_api_keys, kilocode_users, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
+import {
+  getOrganizationById,
+  mutateOrganizationSettings,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -36,6 +41,8 @@ import {
   ReorderBYOKKeysInputSchema,
   TestBYOKKeyInputSchema,
   PreviewBYOKRoutingInputSchema,
+  KiloCreditsFallbackSchema,
+  SetKiloCreditsFallbackInputSchema,
   BYOKApiKeyResponseSchema,
   CreateByokPrivateProviderInputSchema,
   UpdateByokPrivateProviderInputSchema,
@@ -473,6 +480,33 @@ function rejectManagedKeyMutation(managementSource: 'user' | 'coding_plan') {
   }
 }
 
+/**
+ * The owner's fall-back-to-Kilo-credits setting, read from the primary so the settings page shows
+ * what was just saved. `isDefault` is true for an organization that never stored a value.
+ */
+async function readKiloCreditsFallback(userId: string, organizationId: string | undefined) {
+  if (organizationId) {
+    const organization = await getOrganizationById(organizationId);
+    if (!organization) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+    return {
+      enabled: resolveByokKiloCreditsFallback({
+        kind: 'organization',
+        organizationId,
+        settings: organization.settings,
+      }),
+      isDefault: organization.settings?.byok_kilo_credits_fallback === undefined,
+    };
+  }
+  const [user] = await db
+    .select({ byok_kilo_credits_fallback: kilocode_users.byok_kilo_credits_fallback })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId));
+  if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+  return { enabled: resolveByokKiloCreditsFallback({ kind: 'user', user }), isDefault: false };
+}
+
 async function fetchCatalogModeSupportedModels(): Promise<Record<string, string[]>> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
   const result: Record<string, string[]> = {};
@@ -731,12 +765,76 @@ export const byokRouter = createTRPCRouter({
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
+      const { enabled } = await readKiloCreditsFallback(ctx.user.id, organizationId);
       return previewByokRouting({
         fromDb: db,
         owner: byokOwner(ctx.user.id, organizationId),
         requestedModel: modelId.toLowerCase(),
         apiKind,
+        kiloCreditsFallback: enabled,
       });
+    }),
+
+  /**
+   * Whether a request the owner's BYOK cannot serve continues on Kilo credits. Any organization
+   * member reads it, because it governs their requests too.
+   */
+  getKiloCreditsFallback: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
+    .input(ListBYOKKeysInputSchema)
+    .output(KiloCreditsFallbackSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId } = input;
+      if (organizationId) {
+        await ensureOrganizationAccess(ctx, organizationId);
+      }
+      return readKiloCreditsFallback(ctx.user.id, organizationId);
+    }),
+
+  /** Turns the Kilo credits fallback on or off. Only organization owners and admins change an organization's. */
+  setKiloCreditsFallback: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
+    .input(SetKiloCreditsFallbackInputSchema)
+    .output(KiloCreditsFallbackSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, enabled } = input;
+      if (!organizationId) {
+        await db
+          .update(kilocode_users)
+          .set({ byok_kilo_credits_fallback: enabled })
+          .where(eq(kilocode_users.id, ctx.user.id));
+        return { enabled, isDefault: false };
+      }
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+      await db.transaction(async tx => {
+        let previouslyEnabled = enabled;
+        await mutateOrganizationSettings(
+          organizationId,
+          organization => {
+            previouslyEnabled = resolveByokKiloCreditsFallback({
+              kind: 'organization',
+              organizationId,
+              settings: organization.settings,
+            });
+            return {
+              ...organization.settings,
+              byok_kilo_credits_fallback: enabled,
+            };
+          },
+          tx
+        );
+        if (previouslyEnabled === enabled) return;
+        await createAuditLog({
+          action: 'organization.settings.change',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          message: `BYOK fallback to Kilo credits turned ${enabled ? 'on' : 'off'}`,
+          organization_id: organizationId,
+          tx,
+        });
+      });
+      return { enabled, isDefault: false };
     }),
 
   create: baseProcedure

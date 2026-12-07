@@ -546,6 +546,18 @@ it('settles the exact provider identity a raced double-click already created', a
   expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
 });
 
+it('keeps a deferred account copy retryable', async () => {
+  const subject = randomUUID();
+  const { id, email } = await seedUser('google', subject);
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'unsupported_snapshot',
+    reason: 'authority_effect_pending',
+  });
+  expect(await callJson(oauthCreate(email, { subject }))).toEqual({ outcome: 'retry' });
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(id).toBeDefined();
+});
+
 it('refuses when the snapshot no longer carries the requested exact identity', async () => {
   const subject = randomUUID();
   const { id, email } = await seedUser('google', subject);

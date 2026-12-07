@@ -1,5 +1,6 @@
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import type { Env } from './env';
@@ -88,6 +89,14 @@ const AppendSchema = z.strictObject({
 
 /** A single fixture-only SQLite outbox. There is no sender or relay binding. */
 export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads over the fixture's SQLite tables: a replay reads the same rows.
+    retryable(this.prototype.hasCountedRefresh);
+    retryable(this.prototype.read);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // SQLite storage is synchronous: the tables stand before the constructor returns, so a caller
@@ -190,7 +199,10 @@ export class CredentialIssuanceFixtureOutbox extends DurableObject<Env> {
 export function issuanceFixtureOutbox(env: IssuanceFixtureEnv) {
   if (env.CREDENTIAL_ISSUANCE_RECEIPTS !== 'true') return null;
   const namespace = env.CREDENTIAL_ISSUANCE_FIXTURE_OUTBOX;
-  return namespace === undefined ? null : () => namespace.getByName('credential-issuance');
+  return namespace === undefined
+    ? null
+    : (options?: DurableObjectNamespaceGetDurableObjectOptions) =>
+        namespace.getByName('credential-issuance', options);
 }
 
 function event(time: string, attributes: ReceiptAttributes): Receipt {
@@ -299,22 +311,18 @@ export function recordFixtureMint(
       }
     }
     // Allocate receipt and attempt IDs once; replaying this exact batch cannot insert them twice.
-    const status = await withDORetry(
-      getOutbox,
-      stub => stub.append({ events, code }),
-      'uts.dev.issuance.append'
-    );
+    const status = await getOutbox().append({ events, code });
     if (status === 'pending' && code !== undefined) {
       const { key } = code;
       ctx.waitUntil(
         (async () => {
           // Give in-flight attempts a chance to settle; uncovered attempts will still have no outcome.
           await scheduler.wait(1000);
-          const settled = await withDORetry(
-            getOutbox,
-            stub => stub.hasCountedRefresh(key),
-            'uts.dev.issuance.hasCountedRefresh',
-            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 250 } }
+          // `stubRetryForDeadline` turns this 250 ms budget into `{ maxRetries: 0 }`, because
+          // Cloudflare rejects a `timeoutMs` below 500.
+          const deadlineAt = Date.now() + 250;
+          const settled = await withCallScope({ deadlineAt }, () =>
+            getOutbox({ retry: stubRetryForDeadline(deadlineAt) }).hasCountedRefresh(key)
           ).catch(() => false);
           if (!settled)
             console.error(

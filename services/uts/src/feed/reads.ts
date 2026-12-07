@@ -6,8 +6,8 @@ import {
   type FeedReadsHead,
   type FeedReadsList,
 } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import type { z } from 'zod';
 import { callerOf } from '../callers';
 import { getFeedStub } from '../dos/stubs';
@@ -44,26 +44,22 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   }
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
+  const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
   try {
-    return await withDORetry(
-      () => getFeedStub(env, config, index.data),
-      async stub => {
-        const result = await call(stub);
-        try {
-          return schema.parse(result);
-        } finally {
-          if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-            const dispose = result[Symbol.dispose];
-            if (typeof dispose === 'function') dispose.call(result);
-          }
+    return await withCallScope({ deadlineAt }, async () => {
+      const stub = getFeedStub(env, config, index.data, {
+        retry: stubRetryForDeadline(deadlineAt),
+      });
+      const result = await call(stub);
+      try {
+        return schema.parse(result);
+      } finally {
+        if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
+          const dispose = result[Symbol.dispose];
+          if (typeof dispose === 'function') dispose.call(result);
         }
-      },
-      name,
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt: Date.now() + FEED_OBJECT_CALL_DEADLINE_MS },
       }
-    );
+    });
   } catch (error) {
     console.error(
       JSON.stringify({ event: `${name}_failed`, feed: index.data, error: String(error) })

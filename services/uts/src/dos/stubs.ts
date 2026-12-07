@@ -203,22 +203,26 @@ export function storedFeedCheck(
 export function getSignerStub(
   env: Env,
   config: UtsConfig,
-  signer: number
+  signer: number,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsSignerDO> {
   return signerNamespace(env, config).getByName(signerObjectName(config.environment, signer), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
+    ...(options ?? {}),
   });
 }
 
 export function getKeySetShardStub(
   env: Env,
   config: UtsConfig,
-  shard: number
+  shard: number,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsKeySetDO> {
   const namespace =
     config.jurisdiction === 'eu' ? env.UTS_KEY_SET_DO.jurisdiction('eu') : env.UTS_KEY_SET_DO;
   return namespace.getByName(keySetShardObjectName(config.environment, shard), {
     locationHint: UTS_OBJECT_LOCATION_HINT,
+    ...(options ?? {}),
   });
 }
 
@@ -283,12 +287,14 @@ export function getLoginRotationStub(
 export function getFeedStub(
   env: Env,
   config: UtsConfig,
-  feed: number
+  feed: number,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<UtsFeedDO> {
   const namespace = feedNamespace(env, config);
   const index = UtsFeedIndexSchema.parse(feed);
   return namespace.getByName(feedObjectName(config.environment, index), {
     locationHint: FEED_OBJECT_LOCATION_HINTS[index],
+    ...(options ?? {}),
   });
 }
 

@@ -127,32 +127,31 @@ describe('manager login key', () => {
     }
   });
 
-  it('retries a failed JWKS read on a fresh stub, but never replays login signing', async () => {
+  it('reads the key object once per JWKS read and never replays login signing', async () => {
     const transient = Object.assign(new Error('lost response'), { retryable: true });
-    const jwks = async () => ({ status: 'ok', jwks: { keys: [] } });
+    const jwks = vi.fn(async () => {
+      throw transient;
+    });
     const signLoginJwt = vi.fn(async () => {
       throw transient;
     });
-    const getByName = vi
-      .fn(() => ({ jwks, signLoginJwt }))
-      .mockImplementationOnce(() => ({
-        jwks: async () => {
-          throw transient;
-        },
-        signLoginJwt,
-      }));
+    const getByName = vi.fn(() => ({ jwks, signLoginJwt }));
     const target = {
       ...env,
       UTS_MANAGER_AUTH_DO: { getByName } as unknown as Env['UTS_MANAGER_AUTH_DO'],
     };
-
-    expect((await fetchKeySet(target)).status).toBe(200);
-    expect(getByName.mock.calls).toHaveLength(2);
-    expect(getByName).toHaveBeenNthCalledWith(2, 'development:manager-auth', {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await fetchKeySet(target)).status).toBe(503);
+    } finally {
+      error.mockRestore();
+    }
+    expect(jwks).toHaveBeenCalledTimes(1);
+    expect(getByName).toHaveBeenNthCalledWith(1, 'development:manager-auth', {
       locationHint: 'weur',
     });
     await expect(signManagerLoginJwt(target, config)).rejects.toBe(transient);
-    expect(getByName).toHaveBeenCalledTimes(3);
+    expect(getByName).toHaveBeenCalledTimes(2);
     expect(signLoginJwt).toHaveBeenCalledTimes(1);
   });
 

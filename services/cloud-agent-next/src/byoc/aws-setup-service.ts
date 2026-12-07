@@ -6,9 +6,10 @@ import {
   type AwsFetch,
 } from '@kilocode/worker-utils/aws-client';
 import { createAwsCloudformationClient } from '@kilocode/worker-utils/aws-cloudformation';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { assumeAwsKiloRole } from './aws-account-access.js';
 import { AwsSetupError } from './aws-errors.js';
-import type { Env } from '../types.js';
+import type { CloudAgentNextSecretsEnv } from '../secrets.js';
 
 function transient(error: unknown): boolean {
   return (
@@ -38,13 +39,13 @@ function checksum(bytes: Uint8Array): Promise<string> {
 
 /** One request-scoped service. AWS credentials and proxy shared identity never enter its public results. */
 export function createAwsSetupService(
-  env: Pick<Env, 'AWS_BYOC_CREDENTIALS' | 'AWS_BYOC_KILO_ROLE_ARN'>,
-  input: { fetch?: AwsFetch } = {}
+  env: CloudAgentNextSecretsEnv,
+  input: { fetch?: AwsFetch; ctx?: SecretsExecutionContext } = {}
 ) {
   const fetcher = input.fetch ?? fetch;
   async function kilo(signal: AbortSignal) {
     try {
-      return await safeRead(() => assumeAwsKiloRole(env, fetcher, signal), signal);
+      return await safeRead(() => assumeAwsKiloRole(env, input.ctx, fetcher, signal), signal);
     } catch {
       throw new AwsSetupError('byoc_aws_setup_unavailable');
     }

@@ -54,7 +54,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
   egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
-  const runtime = createAwsEc2RuntimeAccess(input.env);
+  const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
   const instanceType = input.instanceType ?? AWS_EC2_INSTANCE_TYPE;
   const controller = createAwsEc2Lifecycle({
     sandboxId: input.sandboxId,

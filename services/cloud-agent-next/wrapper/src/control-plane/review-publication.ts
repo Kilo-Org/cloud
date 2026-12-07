@@ -44,6 +44,8 @@ export function createReviewPublication(input: {
   let reported: CodeReviewPublicationResult | undefined;
   /** The publish tool was seen in any status; only then can a null signal mean a failed call. */
   let observedCall = false;
+  /** The event feed was interrupted, so a hidden publish call cannot be ruled out. */
+  let incompleteObservation = false;
   let assistantMessage: { id: string; created?: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = new AbortController();
@@ -63,7 +65,7 @@ export function createReviewPublication(input: {
    */
   function reportDecision(decision: PublicationRecoveryDecision) {
     if (input.target === undefined) return;
-    const classified = publicationSignalClass(signal, observedCall);
+    const classified = publicationSignalClass(signal, observedCall, incompleteObservation);
     const result: CodeReviewPublicationResult =
       classified.signal === 'error'
         ? {
@@ -100,6 +102,14 @@ export function createReviewPublication(input: {
   return {
     /** Reports the final sealed result; recovery behavior is unchanged. */
     finalizeResult,
+    /**
+     * Marks the observation incomplete after an event-feed interruption. A
+     * hidden publish call can no longer be ruled out, so telemetry reports
+     * `unverified` when no result is known. The recovery signal is untouched.
+     */
+    observeIncompleteObservation() {
+      incompleteObservation = true;
+    },
     /** Turn lifecycle events: `session.turn.open` and `session.turn.close`. */
     observe(type: string) {
       if (state === 'abandoned') return;

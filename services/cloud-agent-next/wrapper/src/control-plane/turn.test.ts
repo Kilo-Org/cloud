@@ -4138,6 +4138,26 @@ describe('GitHub review publication recovery', () => {
     ]);
   });
 
+  it('reports an interrupted observation as unverified when no result is known', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.onFeedInterrupted('rt', runtimeKey(spec));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+      { signal: 'error', errorCode: 'unverified', recovery: 'sealed' },
+    ]);
+  });
+
   it('reports a final sealed result when the recovery turn fails', async () => {
     const h = createHarness();
     const spec = reviewSpec();

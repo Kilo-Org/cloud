@@ -1866,8 +1866,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     },
 
     onFeedInterrupted(nativeRuntimeId: string, key: string): void {
-      for (const turn of turnsForRuntimeKey(key))
+      for (const turn of turnsForRuntimeKey(key)) {
+        // A hidden publish call cannot be ruled out after the feed gap; the
+        // recovery decision still uses only the signal it actually observed.
+        turn.publication?.observeIncompleteObservation();
         turn.completion?.onFeedInterrupted(nativeRuntimeId);
+      }
     },
 
     onRuntimeRestart(info: KiloRestartInfo & { key: string }): void {

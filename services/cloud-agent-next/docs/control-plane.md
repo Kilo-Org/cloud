@@ -1412,16 +1412,19 @@ the legacy profile restrictions.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`
-  or `sealed`). `absent` means the publish tool was never observed; a call the recovery classifier
-  ignored, including a completed call with no usable result or a call with no terminal status,
-  reports `error` with `unverified`. The Sandbox DO logs it as
+  or `sealed`). `absent` means the publish tool was never observed **and** the event feed
+  completed; a call the recovery classifier ignored, including a completed call with no usable
+  result or a call with no terminal status, and an interrupted feed with no result report `error`
+  with `unverified`. The Sandbox DO logs it as
   `code_review_github_publication_result` with the cloud session id and drops it from the forwarded
-  batch, so it is countable in Axiom and never becomes session content. The `sealed` row is the
-  final result: a turn that settles as failed or cancelled reports it through the outcome path even
-  when no later recovery decision runs, so an attempt never ends with only its `prompted` row. A
-  payload outside the schema logs `code_review_github_publication_result_invalid` with the session
-  id only. A review without a trusted GitHub target has no publish tool and reports nothing here;
-  the completion callback's publication event already classifies that review.
+  batch, so it is countable in Axiom and never becomes session content. The completion callback's
+  `Received status update` log carries both `sessionId` and `attemptId` and is the join between this
+  row and the review attempt; the publication outcome event carries `attemptId` only. The `sealed`
+  row is the final result: a turn that settles as failed or cancelled reports it through the outcome
+  path even when no later recovery decision runs, so an attempt never ends with only its `prompted`
+  row. A payload outside the schema logs `code_review_github_publication_result_invalid` with the
+  session id only. A review without a trusted GitHub target has no publish tool and reports nothing
+  here; the completion callback's publication event already classifies that review.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes

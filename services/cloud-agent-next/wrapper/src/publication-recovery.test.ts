@@ -198,27 +198,38 @@ describe('provider-neutral recovery decision', () => {
 
 describe('publication signal telemetry class', () => {
   it('reports a verified result without its comment id', () => {
-    expect(publicationSignalClass({ kind: 'verified', commentId: 99 }, true)).toEqual({
+    expect(publicationSignalClass({ kind: 'verified', commentId: 99 }, true, false)).toEqual({
       signal: 'verified',
     });
-    expect(publicationSignalClass({ kind: 'verified-gitlab' }, false)).toEqual({
+    expect(publicationSignalClass({ kind: 'verified-gitlab' }, false, false)).toEqual({
       signal: 'verified',
     });
   });
 
   it('keeps a terminal publish code and never raw error text', () => {
-    expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' }, true)).toEqual({
+    expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' }, true, false)).toEqual({
       signal: 'error',
       code: 'rate_limited',
     });
     expect(
-      publicationSignalClass({ kind: 'error', code: 'MCP process exited before responding' }, true)
+      publicationSignalClass(
+        { kind: 'error', code: 'MCP process exited before responding' },
+        true,
+        false
+      )
     ).toEqual({ signal: 'error', code: 'unverified' });
   });
 
-  it('distinguishes a review with no call from an observed call without a usable result', () => {
-    expect(publicationSignalClass(null, false)).toEqual({ signal: 'absent' });
-    expect(publicationSignalClass(null, true)).toEqual({ signal: 'error', code: 'unverified' });
+  it('distinguishes a review with no call from an observed or incomplete one', () => {
+    expect(publicationSignalClass(null, false, false)).toEqual({ signal: 'absent' });
+    expect(publicationSignalClass(null, true, false)).toEqual({
+      signal: 'error',
+      code: 'unverified',
+    });
+    expect(publicationSignalClass(null, false, true)).toEqual({
+      signal: 'error',
+      code: 'unverified',
+    });
   });
 
   it('observes the publish call in a non-terminal status', () => {

@@ -2777,21 +2777,43 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 
   const CURL_STUB = [
     '#!/usr/bin/env bash',
-    'printf \'CURL %s\\n\' "$*" >> "$ARGV_LOG"',
-    'config=$(cat)',
-    'printf \'CONFIG %s\\n\' "$config" >> "$ARGV_LOG"',
+    'call_file="$ARGV_LOG.count"',
+    'call=$(cat "$call_file" 2>/dev/null || echo 0)',
+    'call=$((call + 1))',
+    'printf \'%s\\n\' "$call" > "$call_file"',
+    'for argument in "$@"; do',
+    '  printf \'ARG %s %s\\n\' "$call" "$(printf \'%s\' "$argument" | base64 | tr -d \'\\n\')" >> "$ARGV_LOG"',
+    'done',
+    'printf \'CONFIG %s %s\\n\' "$call" "$(base64 | tr -d \'\\n\')" >> "$ARGV_LOG"',
+    'n=0',
+    '[ -f "$CURL_STATE" ] && n=$(cat "$CURL_STATE")',
+    'n=$((n + 1))',
+    'printf \'%s\\n\' "$n" > "$CURL_STATE"',
+    'total=$(printf \'%s\\n\' "$CURL_DEPLOYMENTS" | wc -l)',
+    'index=$n',
+    '[ "$index" -gt "$total" ] && index=$total',
+    'body=$(printf \'%s\\n\' "$CURL_DEPLOYMENTS" | sed -n "${index}p")',
     'case "$*" in',
-    '  *api.vercel.com/v13/deployments*) printf \'%s\' "$CURL_DEPLOYMENT" ;;',
+    '  *api.vercel.com/v13/deployments*)',
+    '    if [ "$body" = FAIL ]; then',
+    '      exit 22',
+    '    fi',
+    '    printf \'%s\' "$body"',
+    '    ;;',
     "  *) printf '{}' ;;",
     'esac',
     '',
   ].join('\n');
 
+  const SLEEP_STUB = ['#!/usr/bin/env bash', 'exit 0', ''].join('\n');
+
   // Runs a step the way the runner does: bash -e, a stub vercel first on PATH
   // and at the handed-over location, the evaluated env, and a temporary
-  // GITHUB_OUTPUT. A step that calls curl gets that stub too, which records
-  // each argv and stdin config so a test can prove what curl received.
-  const runStep = ({ document, name, context, deployOutput, githubSha, curlDeployment }) => {
+  // GITHUB_OUTPUT. A step that calls curl gets that stub too: it records every
+  // argv and stdin config per call, serves the given deployment bodies in
+  // order (repeating the last), and fails with curl's code 22 on `FAIL`.
+  // `sleep` is a no-op so retries do not slow the suite.
+  const runStep = ({ document, name, context, deployOutput, githubSha, curlDeployments }) => {
     const { jobEnv, stepEnv, run } = findStep(document, name);
     const directory = mkdtempSync(join(tmpdir(), 'vercel-step-'));
     try {
@@ -2805,8 +2827,9 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       writeFileSync(githubOutput, '');
       writeFileSync(join(bin, 'vercel'), VERCEL_STUB, { mode: 0o755 });
       writeFileSync(join(runnerTemp, 'vercel-cli', 'bin', 'vercel'), VERCEL_STUB, { mode: 0o755 });
-      if (curlDeployment !== undefined) {
+      if (curlDeployments !== undefined) {
         writeFileSync(join(bin, 'curl'), CURL_STUB, { mode: 0o755 });
+        writeFileSync(join(bin, 'sleep'), SLEEP_STUB, { mode: 0o755 });
       }
       const stepContext = { ...context, runner: { temp: runnerTemp } };
       const evaluatedJobEnv = {};
@@ -2819,7 +2842,8 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         ...evaluatedJobEnv,
         PATH: `${bin}:${process.env.PATH}`,
         ARGV_LOG: argvLog,
-        CURL_DEPLOYMENT: curlDeployment ?? '',
+        CURL_DEPLOYMENTS: (curlDeployments ?? []).join('\n'),
+        CURL_STATE: join(directory, 'curl-state'),
         DEPLOY_OUTPUT: deployOutput ?? '',
         GITHUB_OUTPUT: githubOutput,
         RUNNER_TEMP: runnerTemp,
@@ -2988,7 +3012,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     // The annotation reads the deployment with one direct API call. The token
     // rides a curl stdin config, the host is the only part of the URL that
     // reaches the request, and a warning never carries the response body.
-    const deploymentJson = JSON.stringify({
+    const deployment = {
       id: 'dpl_probe123',
       name: 'kilocode-app',
       target: 'production',
@@ -3001,18 +3025,54 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         githubCommitRef: 'main',
         githubCommitAuthorName: 'Probe',
       },
-    });
-    const annotatedStep = runStep({
-      document: promote,
-      name: 'Annotate production deployment in Axiom',
-      context: contextFor({
-        vercelToken: 'sts-token',
-        stsAxiom: 'sts-axiom',
-        // The stage step may print a trailing slash; the lookup must not keep it.
-        deploymentUrl: 'https://probe.vercel.app/',
-      }),
-      curlDeployment: deploymentJson,
-    });
+    };
+    const deploymentJson = JSON.stringify(deployment);
+    const deploymentLink = 'https://vercel.com/kilocode/kilocode-app/probe123';
+    const expectedPayload = {
+      datasets: ['kilocode-app'],
+      type: 'kilocode-app-production-deployment',
+      time: '2026-01-02T03:04:05Z',
+      title: 'kilocode-app · aaaaaaaa',
+      description: 'Probe commit · main · Probe',
+      url: deploymentLink,
+    };
+
+    // Splits the curl stub's per-call argv and stdin config records.
+    const parseCurlCalls = step => {
+      const args = new Map();
+      const configs = new Map();
+      for (const entry of step.argv) {
+        const argument = /^ARG (\d+) ([A-Za-z0-9+/=]*)$/.exec(entry);
+        if (argument) {
+          const id = Number(argument[1]);
+          if (!args.has(id)) args.set(id, []);
+          args.get(id).push(Buffer.from(argument[2], 'base64').toString('utf8'));
+          continue;
+        }
+        const config = /^CONFIG (\d+) (.*)$/.exec(entry);
+        if (config) configs.set(Number(config[1]), Buffer.from(config[2], 'base64').toString());
+      }
+      const ids = [...args.keys()].sort((a, b) => a - b);
+      const calls = ids.map(id => args.get(id));
+      return {
+        ids,
+        configs,
+        lookup: calls.filter(call => call.some(argument => argument.includes('/v13/deployments/'))),
+        axiom: calls.filter(
+          call => call[call.length - 1] === 'https://api.axiom.co/v2/annotations'
+        ),
+      };
+    };
+    const runAnnotation = ({ deploymentUrl = 'https://probe.vercel.app/', curlDeployments }) =>
+      runStep({
+        document: promote,
+        name: 'Annotate production deployment in Axiom',
+        context: contextFor({ vercelToken: 'sts-token', stsAxiom: 'sts-axiom', deploymentUrl }),
+        curlDeployments,
+      });
+
+    const annotatedStep = runAnnotation({ curlDeployments: [deploymentJson] });
+    const annotatedCalls = parseCurlCalls(annotatedStep);
     assert.equal(annotatedStep.status, 0, annotatedStep.stderr);
     assert.equal(annotate.stepEnv.VERCEL_BIN, undefined, 'the annotation runs no Vercel CLI');
     assert.equal(
@@ -3020,45 +3080,99 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       false,
       'the annotation never runs vercel inspect'
     );
-    const curlCalls = annotatedStep.argv.filter(entry => entry.startsWith('CURL '));
-    assert.equal(curlCalls.length, 2, 'one deployment lookup and one annotation post');
-    assert.match(
-      curlCalls[0],
-      /^CURL .*https:\/\/api\.vercel\.com\/v13\/deployments\/probe\.vercel\.app\?teamId=team_ItxRShuUkJaEd9GmXMEEgunb$/
+    assert.equal(annotatedCalls.lookup.length, 1, 'one deployment lookup');
+    assert.equal(annotatedCalls.axiom.length, 1, 'one annotation post');
+
+    const [lookupArgs] = annotatedCalls.lookup;
+    assert.equal(lookupArgs[0], '-q', 'the lookup ignores a runner .curlrc');
+    assert.equal(lookupArgs[1], '-fsS', 'the lookup fails without printing a body');
+    assert.equal(
+      lookupArgs[lookupArgs.indexOf('--url') + 1],
+      'https://api.vercel.com/v13/deployments/probe.vercel.app?teamId=team_ItxRShuUkJaEd9GmXMEEgunb',
+      'the lookup names the validated host and the policy team'
     );
-    for (const flag of [
-      '--config -',
-      '--connect-timeout 10',
-      '--max-time 15',
-      '--proto =https',
-      '--tlsv1.2',
-      '--no-location',
-      '--max-filesize 1048576',
+    for (const [flag, value] of [
+      ['--connect-timeout', '10'],
+      ['--max-time', '15'],
+      ['--proto', '=https'],
+      ['--max-filesize', '1048576'],
     ]) {
-      assert.ok(curlCalls[0].includes(flag), `the deployment lookup passes ${flag}`);
+      assert.equal(lookupArgs[lookupArgs.indexOf(flag) + 1], value, `the lookup passes ${flag}`);
     }
-    assert.doesNotMatch(curlCalls.join('\n'), /sts-token/, 'the Vercel token stays off argv');
-    assert.match(
-      annotatedStep.argv.filter(entry => entry.startsWith('CONFIG ')).join('\n'),
-      /Authorization: Bearer sts-token/,
-      'the Vercel token reaches curl through the stdin config'
+    for (const flag of ['--config', '--tlsv1.2', '--no-location']) {
+      assert.ok(lookupArgs.includes(flag), `the lookup passes ${flag}`);
+    }
+    assert.equal(
+      lookupArgs.some(argument => argument.includes('sts-token')),
+      false,
+      'the Vercel token stays off argv'
     );
-    assert.match(curlCalls[1], /--request POST/);
-    assert.match(
-      annotatedStep.argv.join('\n'),
-      /https:\/\/api\.axiom\.co\/v2\/annotations/,
-      'the annotation posts to Axiom'
+    assert.equal(
+      annotatedCalls.configs.get(annotatedCalls.ids[0]),
+      'header = "Authorization: Bearer sts-token"\n',
+      'curl receives exactly one Authorization config line from stdin'
     );
-    assert.match(
-      annotatedStep.argv.join('\n'),
-      /https:\/\/vercel\.com\/kilocode\/kilocode-app\/probe123/,
-      'the annotation links the deployment it read'
+
+    const [axiomArgs] = annotatedCalls.axiom;
+    assert.equal(axiomArgs[0], '-q', 'the annotation post ignores a runner .curlrc');
+    const axiomHeaders = axiomArgs.flatMap((argument, index) =>
+      argument === '--header' ? [axiomArgs[index + 1]] : []
+    );
+    assert.deepEqual(axiomHeaders, [
+      'Authorization: Bearer sts-axiom',
+      'X-Axiom-Org-Id: kilo-code-nvjh',
+      'Content-Type: application/json',
+    ]);
+    assert.equal(axiomArgs[axiomArgs.indexOf('--request') + 1], 'POST');
+    assert.deepEqual(
+      JSON.parse(axiomArgs[axiomArgs.indexOf('--data') + 1]),
+      expectedPayload,
+      'the annotation payload names the deployment it read'
     );
     assert.doesNotMatch(annotatedStep.stdout, /unexpected deployment|not a bare https origin/);
     assert.match(
       annotatedStep.stdout,
       /Created Axiom annotation for Vercel deployment dpl_probe123/
     );
+
+    // A non-READY deployment retries, and the annotation posts once it is READY.
+    const buildingJson = JSON.stringify({ ...deployment, readyState: 'BUILDING' });
+    const retried = runAnnotation({ curlDeployments: [buildingJson, deploymentJson] });
+    const retriedCalls = parseCurlCalls(retried);
+    assert.equal(retried.status, 0, retried.stderr);
+    assert.equal(retriedCalls.lookup.length, 2, 'the lookup retries until READY');
+    assert.equal(retriedCalls.axiom.length, 1, 'the annotation posts once');
+    assert.match(retried.stdout, /Deployment not READY yet \(attempt 1, state=BUILDING\)/);
+
+    // Five unsuccessful attempts never reach Axiom.
+    const exhausted = runAnnotation({ curlDeployments: [buildingJson] });
+    const exhaustedCalls = parseCurlCalls(exhausted);
+    assert.equal(exhausted.status, 0, exhausted.stderr);
+    assert.equal(exhaustedCalls.lookup.length, 5, 'the lookup exhausts five attempts');
+    assert.equal(exhaustedCalls.axiom.length, 0, 'no annotation without READY');
+    assert.match(exhausted.stdout, /Deployment not READY yet \(attempt 5, state=BUILDING\)/);
+
+    const failed = runAnnotation({ curlDeployments: ['FAIL'] });
+    const failedCalls = parseCurlCalls(failed);
+    assert.equal(failed.status, 0, failed.stderr);
+    assert.equal(failedCalls.lookup.length, 5, 'a failed lookup retries five times');
+    assert.equal(failedCalls.axiom.length, 0, 'a failed lookup never annotates');
+    assert.match(failed.stdout, /Vercel deployment lookup failed \(attempt 5\)/);
+
+    // A deployment that is not this project's production release is never annotated.
+    for (const [name, overrides] of [
+      ['project', { name: 'other-app' }],
+      ['target', { target: 'preview' }],
+      ['id', { id: 'not-a-deployment' }],
+    ]) {
+      const rejected = runAnnotation({
+        curlDeployments: [JSON.stringify({ ...deployment, ...overrides })],
+      });
+      const rejectedCalls = parseCurlCalls(rejected);
+      assert.equal(rejected.status, 0, rejected.stderr);
+      assert.equal(rejectedCalls.axiom.length, 0, `a mismatched ${name} never annotates`);
+      assert.match(rejected.stdout, /Skipping annotation for unexpected deployment/);
+    }
 
     // A URL that is not a bare https origin never reaches curl.
     for (const deploymentUrl of [
@@ -3067,16 +3181,11 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       'https://probe.vercel.app?team=other',
       'https://user@probe.vercel.app',
     ]) {
-      const malformed = runStep({
-        document: promote,
-        name: 'Annotate production deployment in Axiom',
-        context: contextFor({ vercelToken: 'sts-token', stsAxiom: 'sts-axiom', deploymentUrl }),
-        curlDeployment: deploymentJson,
-      });
+      const malformed = runAnnotation({ deploymentUrl, curlDeployments: [deploymentJson] });
       assert.equal(malformed.status, 0, malformed.stderr);
       assert.equal(
-        malformed.argv.some(entry => entry.startsWith('CURL ')),
-        false,
+        parseCurlCalls(malformed).ids.length,
+        0,
         `the annotation rejects ${deploymentUrl}`
       );
       assert.match(malformed.stdout, /DEPLOYMENT_URL is not a bare https origin/);

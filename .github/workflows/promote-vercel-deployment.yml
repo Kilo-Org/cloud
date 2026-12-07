@@ -149,11 +149,12 @@ jobs:
           # Vercel's API can briefly lag behind a promotion, so retry until the
           # deployment reports READY instead of failing on the first check. The
           # token reaches curl through its stdin config, never through argv, and
-          # a warning never carries the response body.
+          # a warning never carries the response body. `-q` comes first so a
+          # runner `.curlrc` cannot rewrite or trace the request.
           deployment=""
           for attempt in 1 2 3 4 5; do
             if ! deployment=$(printf 'header = "Authorization: Bearer %s"\n' "$VERCEL_TOKEN" |
-              curl --silent --show-error --fail-with-body \
+              curl -q -fsS \
                 --config - \
                 --connect-timeout 10 \
                 --max-time 15 \
@@ -221,7 +222,7 @@ jobs:
             '{datasets:[$dataset], type:$type, time:$time, title:$title, description:$description, url:$url}')
 
           for attempt in 1 2 3; do
-            if axiom_response=$(curl --fail-with-body --silent --show-error \
+            if axiom_response=$(curl -q --fail-with-body --silent --show-error \
               --connect-timeout 10 \
               --max-time 30 \
               --request POST \

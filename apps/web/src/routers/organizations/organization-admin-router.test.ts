@@ -2316,6 +2316,53 @@ describe('organization admin router', () => {
     });
   });
 
+  describe('list — search ignores page mode', () => {
+    it('finds organizations outside the page mode by name', async () => {
+      const searchPrefix = `Admin Search Mode ${crypto.randomUUID()}`;
+      const unpaidOrg = await createTestOrganization(`${searchPrefix} unpaid`, adminUser.id, 0);
+      const paidOrg = await createTestOrganization(`${searchPrefix} paid`, adminUser.id, 0);
+      const [purchase] = await db
+        .insert(organization_seats_purchases)
+        .values({
+          organization_id: paidOrg.id,
+          subscription_stripe_id: `sub_test_admin_search_mode_${crypto.randomUUID()}`,
+          subscription_status: 'active',
+          seat_count: 2,
+          amount_usd: 42,
+          starts_at: '2026-04-01T00:00:00.000Z',
+          expires_at: '2027-04-01T00:00:00.000Z',
+          billing_cycle: 'yearly',
+        })
+        .returning();
+
+      try {
+        const caller = await createSessionCallerForUser(adminUser.id);
+        const listIds = async (mode: 'paying' | 'trial', search: string) =>
+          (
+            await caller.organizations.admin.list({
+              page: 1,
+              limit: 25,
+              sortBy: 'name',
+              sortOrder: 'asc',
+              search,
+              mode,
+              include_deleted: false,
+            })
+          ).organizations.map(organization => organization.id);
+
+        expect(await listIds('paying', unpaidOrg.name)).toEqual([unpaidOrg.id]);
+        expect(await listIds('trial', paidOrg.name)).toEqual([paidOrg.id]);
+      } finally {
+        if (purchase) {
+          await db
+            .delete(organization_seats_purchases)
+            .where(eq(organization_seats_purchases.id, purchase.id));
+        }
+        await db.delete(organizations).where(inArray(organizations.id, [unpaidOrg.id, paidOrg.id]));
+      }
+    });
+  });
+
   describe('list — organization Kilo Pass tier sorting', () => {
     it('sorts by the organization-owned agreement tier selected for display', async () => {
       const searchPrefix = `Admin Kilo Pass Sort ${crypto.randomUUID()}`;

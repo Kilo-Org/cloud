@@ -116,7 +116,6 @@ describe('session-ingest wrangler.jsonc', () => {
       'kv_namespaces',
       'queues',
       'r2_buckets',
-      'secrets_store_secrets',
       'services',
     ]);
     expect(production.kv_namespaces).toEqual([
@@ -161,23 +160,7 @@ describe('session-ingest wrangler.jsonc', () => {
         props: { caller: 'session-ingest' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'NEXTAUTH_SECRET_PROD',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-      {
-        binding: 'INTERNAL_API_SECRET_PROD',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-      {
-        binding: 'SESSION_SHARE_JWT_SECRET_PROD',
-        store_id: PRODUCTION_STORE,
-        secret_name: 'SESSION_SHARE_JWT_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 
   it('closes staging: its live v2 Durable Objects only, no ingress, schedule or Workers Logs', () => {

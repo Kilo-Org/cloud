@@ -45,7 +45,6 @@ export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> & {
   STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
   STS_ENVIRONMENT?: string;
 };
 

@@ -309,7 +309,6 @@ const baseConfig: BenchmarkConfig = {
 
 const env = {
   BENCH_DB: {} as D1Database,
-  INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
   STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
 } as unknown as Env;
@@ -523,16 +522,15 @@ describe('fetchProductionAutoMetrics', () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const secret = vi.fn(async () => 'secret');
+    const readBundle = vi.fn();
     const minted: unknown[] = [];
 
     await expect(
       fetchProductionAutoMetrics({
         ...env,
-        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
-          ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+          getBundle: readBundle,
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -554,7 +552,7 @@ describe('fetchProductionAutoMetrics', () => {
       'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
       expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
     );
-    expect(secret).not.toHaveBeenCalled();
+    expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
     ]);
@@ -564,17 +562,16 @@ describe('fetchProductionAutoMetrics', () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const secret = vi.fn(async () => 'secret');
+    const readBundle = vi.fn();
     const minted: unknown[] = [];
 
     await expect(
       fetchProductionAutoMetrics({
         ...env,
-        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
         STS_ENVIRONMENT: 'production',
         WEB_INTERNAL_AUTH: 'legacy',
         STS: {
-          ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+          getBundle: readBundle,
           async mintTokens(request) {
             minted.push(request);
             return {
@@ -596,7 +593,7 @@ describe('fetchProductionAutoMetrics', () => {
       'https://app.kilo.ai/api/internal/auto-routing-benchmark/production-profile',
       expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
     );
-    expect(secret).not.toHaveBeenCalled();
+    expect(readBundle).not.toHaveBeenCalled();
     expect(minted).toEqual([
       { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
     ]);

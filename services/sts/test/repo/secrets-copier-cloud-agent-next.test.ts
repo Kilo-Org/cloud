@@ -55,23 +55,6 @@ const NAMES: readonly CloudAgentNextSecretName[] = [
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
 ];
 
-/**
- * The manifest entry kept for the retired grant: the policy no longer grants the name and no
- * production path reads it, but the Secrets Store item stays until its deletion pass. Pinned in
- * full, so a repointed binding or store item fails here instead of passing by binding name alone.
- */
-const RETAINED_STORE_ENTRIES: readonly {
-  binding: string;
-  store_id: string;
-  secret_name: string;
-}[] = [
-  {
-    binding: 'INTERNAL_API_SECRET_PROD',
-    store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-    secret_name: 'INTERNAL_API_SECRET_PROD',
-  },
-];
-
 /** One row of the copier table: the four columns the PR body publishes. */
 type CopierRow = {
   /** The binding the Worker reads today, and the name the copier keeps or retires. */
@@ -206,32 +189,10 @@ describe('the secrets copier table for cloud-agent-next', () => {
       });
     }
 
-    // One-to-one: no two rows share a binding, and every production Secrets Store binding the
-    // manifest keeps is either a row or a retired grant.
+    expect(storeEntries, WORKLOAD).toEqual([]);
     expect(rows.map(row => row.oldBinding).sort(), WORKLOAD).toEqual(
       [...new Set(rows.map(row => row.oldBinding))].sort()
     );
-    for (const entry of storeEntries) {
-      const retained = RETAINED_STORE_ENTRIES.find(
-        candidate => candidate.binding === entry.binding
-      );
-      if (retained !== undefined) {
-        expect(entry, `${WORKLOAD}: ${entry.binding}`).toMatchObject(retained);
-        continue;
-      }
-      expect(
-        rows.map(row => row.oldBinding),
-        `${WORKLOAD}: ${entry.binding}`
-      ).toContain(entry.binding);
-    }
-    // A retained row must be spent: a renamed or removed entry fails here instead of leaving the
-    // pin accepted but unchecked.
-    for (const retained of RETAINED_STORE_ENTRIES) {
-      expect(
-        storeEntries.some(entry => entry.binding === retained.binding),
-        `${WORKLOAD}: ${retained.binding}`
-      ).toBe(true);
-    }
     expect(rows, WORKLOAD).toHaveLength(NAMES.length);
     // Every row is a policy entry the workload's policy grants, in the folder STS reads first.
     for (const row of rows) {

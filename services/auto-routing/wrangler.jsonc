@@ -45,8 +45,7 @@
     "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Every runtime secret read goes through the `STS` binding, in production and under
-    // `pnpm dev` (whose local renderer binds a local STS). The Secrets Store bindings below stay
-    // bound but no longer serve a read.
+    // `pnpm dev` (whose local renderer binds a local STS).
   },
   "durable_objects": {
     "bindings": [
@@ -78,8 +77,8 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its four secrets. The Secrets Store bindings remain but serve no
-  // read; a shared-key rollback must restore the revoked INTERNAL_API_SECRET grant first.
+  // auto-routing.yaml grants its four secrets. A shared-key rollback must restore the revoked
+  // INTERNAL_API_SECRET grant first.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },
     // The custom-router UTS gate verifies a user bearer against the revocation feed this binding
@@ -102,38 +101,6 @@
     {
       "binding": "AUTO_ROUTING_CONFIG",
       "id": "4316b8db31e347e19cfadad1b6386ad5",
-    },
-  ],
-  // The Secrets Store bindings below stay bound but no longer serve a read. The
-  // INTERNAL_API_SECRET_PROD entry outlives the revoked policy grant: a rollback that re-admits
-  // the shared key must restore it in services/sts/policy/auto-routing.yaml first. Every entry
-  // stays until the separate deletion pass.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "OPENROUTER_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "OPENROUTER_API_KEY",
-    },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      // Shared with the gateway, which verifies decision IDs (ADR 0005).
-      "binding": "AUTO_ROUTING_DECISION_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "AUTO_ROUTING_DECISION_SECRET_PROD",
     },
   ],
 }

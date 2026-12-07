@@ -7,8 +7,7 @@ import {
 /**
  * Names read from the STS bundle. `O11Y_KILO_GATEWAY_CLIENT_SECRET` is not one of them: the admin
  * routes became STS-only (#13678), so the policy grants no gateway client secret and nothing here
- * asks STS for it. Its Secrets Store binding stays as a retired production binding until Layer-3
- * cleanup.
+ * asks STS for it.
  */
 export type O11ySecretName =
   | 'CF_ANALYTICS_ENGINE_TOKEN'

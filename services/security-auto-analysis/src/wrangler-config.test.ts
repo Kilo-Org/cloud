@@ -40,7 +40,7 @@ describe('security-auto-analysis wrangler.jsonc', () => {
     expect(parseErrors).toEqual([]);
   });
 
-  it('serves production from the STS bundle and keeps the legacy bindings', () => {
+  it('serves production from the STS bundle without Secrets Store bindings', () => {
     const manifest = Manifest.parse(config);
 
     expect(manifest.vars).not.toHaveProperty('SECRETS_SOURCE');
@@ -53,17 +53,7 @@ describe('security-auto-analysis wrangler.jsonc', () => {
       props: { caller: 'security-auto-analysis' },
     });
 
-    // The bindings stay configured and hold their values; production no longer reads them.
-    expect(manifest.secrets_store_secrets?.map(entry => entry.binding).sort()).toEqual([
-      'CALLBACK_TOKEN_SECRET',
-      'INTERNAL_API_SECRET',
-      'NEXTAUTH_SECRET',
-    ]);
-    expect(manifest.secrets_store_secrets?.map(entry => entry.secret_name).sort()).toEqual([
-      'CALLBACK_TOKEN_SECRET_PROD',
-      'INTERNAL_API_SECRET_PROD',
-      'NEXTAUTH_SECRET_PROD',
-    ]);
+    expect(manifest.secrets_store_secrets).toBeUndefined();
   });
 
   it('accepts only binding callers and creates typed binding callback targets in production', () => {

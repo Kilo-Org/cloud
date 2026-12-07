@@ -102,14 +102,6 @@
       "props": { "caller": "cloudflare-security-sync" },
     },
   ],
-  // Retain this binding for rollback; production no longer reads it.
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-  ],
   "env": {
     "dev": {
       "name": "cloudflare-security-sync-dev",

@@ -96,9 +96,9 @@ declare type CloudflareEnv = {
   REMEDIATION_CALLBACK_QUEUE: Queue<import('./src/remediation').SecurityRemediationCallbackMessage>;
   CLOUD_AGENT_NEXT: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
   GIT_TOKEN_SERVICE: GitTokenService;
-  NEXTAUTH_SECRET: SecretBinding;
-  INTERNAL_API_SECRET: SecretBinding;
-  CALLBACK_TOKEN_SECRET: SecretBinding;
+  NEXTAUTH_SECRET?: SecretBinding;
+  INTERNAL_API_SECRET?: SecretBinding;
+  CALLBACK_TOKEN_SECRET?: SecretBinding;
   STS?: import('@kilocode/secrets-client').BundleBinding &
     import('@kilocode/service-token-client').MintBinding;
   /** `legacy` (absent: `legacy`) or `sts`: `@kilocode/worker-utils/web-internal-credential`. */

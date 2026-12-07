@@ -300,7 +300,9 @@ describe('internal web credentials', () => {
   });
 
   it('admits a scoped web STS token without reading the shared secret', async () => {
-    const readSecret = vi.spyOn(CONTROL_ENV.INTERNAL_API_SECRET, 'get');
+    const binding = CONTROL_ENV.INTERNAL_API_SECRET;
+    if (binding === undefined) throw new Error('INTERNAL_API_SECRET fixture is missing');
+    const readSecret = vi.spyOn(binding, 'get');
     const response = await worker.fetch(
       manualRemediationRequest(await controlHeaders()),
       CONTROL_ENV

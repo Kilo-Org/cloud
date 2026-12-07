@@ -61,8 +61,7 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-chat.yaml grants the four secrets below. The Secrets Store bindings remain available
-    // for rollback; INTERNAL_API_SECRET is bound there for the local profile only.
+    // kilo-chat.yaml grants the four secrets the production Worker reads.
     {
       "binding": "STS",
       "service": "sts",
@@ -74,34 +73,6 @@
       "service": "uts-feed",
       "entrypoint": "FeedReader",
       "props": { "caller": "kilo-chat" },
-    },
-  ],
-
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "GATEWAY_TOKEN_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "GATEWAY_TOKEN_SECRET",
-    },
-    {
-      "binding": "R2_ACCESS_KEY_ID",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "R2_ACCESS_KEY_ID_KILOCHAT_MEDIA",
-    },
-    {
-      "binding": "R2_SECRET_ACCESS_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "R2_SECRET_ACCESS_KEY_KILOCHAT_MEDIA",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
   "env": {

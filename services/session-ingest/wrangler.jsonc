@@ -146,8 +146,7 @@
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // session-ingest.yaml grants NEXTAUTH_SECRET and SESSION_SHARE_JWT_SECRET. INTERNAL_API_SECRET
-    // has no production read: a shared-key rollback must restore the grant first, since the
-    // retained Secrets Store binding is no runtime fallback.
+    // has no production read: a shared-key rollback must restore the grant first.
     {
       "binding": "STS",
       "service": "sts",
@@ -161,29 +160,6 @@
       "props": { "caller": "session-ingest" },
     },
   ],
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-      // To set: wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name NEXTAUTH_SECRET_PROD --scopes workers
-      // docs https://developers.cloudflare.com/workers/wrangler/commands/#secrets-store-secret
-    },
-    {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "SESSION_SHARE_JWT_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      // This Worker both signs and verifies share tokens, so `pnpm dev:env`
-      // generates a random local value; no other service reads it.
-      // @dev-generate base64 32
-      "secret_name": "SESSION_SHARE_JWT_SECRET_PROD",
-    },
-  ],
-
   // The one named environment. Wrangler refuses any other `--env` instead of
   // resolving it to this production config and its bindings.
   //

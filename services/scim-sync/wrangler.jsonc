@@ -68,38 +68,13 @@
   // STS serves the runtime secret bundle and mints the scoped service tokens over the
   // account-internal binding. `props.caller` is what STS authorizes on and must equal this
   // Worker's top-level name; services/sts/policy/cloudflare-scim-sync.yaml grants
-  // WORKOS_API_KEY and WORKOS_CLIENT_ID. The Secrets Store bindings remain available for
-  // staging and rollback.
+  // WORKOS_API_KEY and WORKOS_CLIENT_ID. Staging uses its own Secrets Store bindings.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "cloudflare-scim-sync" },
-    },
-  ],
-  // One key pair per WorkOS environment. The Events API is scoped to whichever
-  // WorkOS environment issued the key, so these names are what decide which
-  // directory stream a deployment consumes — not `ENVIRONMENT`.
-  "secrets_store_secrets": [
-    {
-      "binding": "WORKOS_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "WORKOS_API_KEY",
-    },
-    // `x-internal-api-key` for the app's `/api/internal/scim/*` endpoints.
-    // A missing or wrong value is an operator problem rather than a bad
-    // event, so the loop classifies the resulting 401 as `unavailable` and
-    // retries indefinitely instead of parking the stream.
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-    {
-      "binding": "WORKOS_CLIENT_ID",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "WORKOS_CLIENT_ID",
     },
   ],
   "durable_objects": {

@@ -100,43 +100,6 @@
    * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
    * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
-  /**
-   * Secrets Store
-   * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
-   * cleanup; they are not a rollback path for the production analytics lookup.
-   * A store secret itself goes only once its last consumer reads it through STS (design C.5):
-   * other Workers also bind O11Y_CF_AE_API_TOKEN. The o11y admin routes stopped reading
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET when they became STS-only (#13678), so the STS policy no
-   * longer grants it; its binding stays as a retired production binding until Layer-3 cleanup.
-   */
-  "secrets_store_secrets": [
-    {
-      "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-    },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-    },
-    {
-      "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-    },
-  ],
   "env": {
     // Local development only: the `dev` and `start` scripts run
     // `wrangler dev --env local --name o11y`; no deploy workflow targets this name. Bindings are
@@ -183,35 +146,6 @@
         "STS_ENVIRONMENT": "staging",
         "STS_ISSUER": "http://localhost:8825",
       },
-      // Canonical secret names (design 4.7) in a local placeholder store, never the production
-      // one. Nothing reads them: the local run reads sts-local. `pnpm dev:env` still seeds them.
-      "secrets_store_secrets": [
-        {
-          "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-        },
-        {
-          "binding": "O11Y_CF_AE_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_AE_API_TOKEN",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-        },
-        {
-          "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-        },
-      ],
     },
   },
 }

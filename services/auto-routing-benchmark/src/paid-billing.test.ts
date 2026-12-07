@@ -135,7 +135,6 @@ function env() {
   return {
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-    INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   };
 }
@@ -378,15 +377,14 @@ describe('paid billing outbox', () => {
     it('sends a web:auto-routing.pool-pins.write STS token under sts, never the secret', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
-      const secret = vi.fn(async () => 'secret');
+      const readBundle = vi.fn();
       const minted: unknown[] = [];
       const summary = await drainPaidBillingOutbox(
         {
           ...env(),
-          INTERNAL_API_SECRET_PROD: { get: secret },
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
-            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -409,7 +407,7 @@ describe('paid billing outbox', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]?.get('authorization')).toBe('Bearer sts-pins-token');
       expect(seen[0]?.has('x-internal-api-key')).toBe(false);
-      expect(secret).not.toHaveBeenCalled();
+      expect(readBundle).not.toHaveBeenCalled();
       expect(minted).toEqual([
         { tokens: [{ audience: 'web', scope: 'web:auto-routing.pool-pins.write' }] },
       ]);
@@ -418,16 +416,15 @@ describe('paid billing outbox', () => {
     it('mints the pool-pins token in production whatever WEB_INTERNAL_AUTH says', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
-      const secret = vi.fn(async () => 'secret');
+      const readBundle = vi.fn();
       const minted: unknown[] = [];
       const summary = await drainPaidBillingOutbox(
         {
           ...env(),
           STS_ENVIRONMENT: 'production',
-          INTERNAL_API_SECRET_PROD: { get: secret },
           WEB_INTERNAL_AUTH: 'legacy',
           STS: {
-            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -450,7 +447,7 @@ describe('paid billing outbox', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]?.get('authorization')).toBe('Bearer sts-pins-token');
       expect(seen[0]?.has('x-internal-api-key')).toBe(false);
-      expect(secret).not.toHaveBeenCalled();
+      expect(readBundle).not.toHaveBeenCalled();
       expect(minted).toEqual([
         { tokens: [{ audience: 'web', scope: 'web:auto-routing.pool-pins.write' }] },
       ]);

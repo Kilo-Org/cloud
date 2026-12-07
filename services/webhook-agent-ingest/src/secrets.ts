@@ -34,7 +34,17 @@ export type WebhookSecretsSelection = {
 
 /** The selection plus the binding that `development` reads for `N`. */
 export type WebhookSecretsEnv<N extends WebhookSecretName> = WebhookSecretsSelection &
-  Record<N, SecretsStoreSecret | string>;
+  Partial<Record<N, SecretsStoreSecret | string>>;
+
+/** The development profile's binding for `name`; a missing binding refuses the read. */
+function requireBindingValue<N extends WebhookSecretName>(
+  bindings: Partial<Record<N, SecretsStoreSecret | string>>,
+  name: N
+): SecretsStoreSecret | string {
+  const value = bindings[name];
+  if (value === undefined) throw new Error(`${name} is not configured`);
+  return value;
+}
 
 /** Why no value was read. Every value is fixed here; none comes from an error. */
 export type SecretRefusal =
@@ -138,9 +148,8 @@ export async function readSecret<N extends WebhookSecretName>(
   name: N
 ): Promise<string> {
   const source = secretsSource(env);
-  // Widening to the binding record keeps `bindings[name]` typed as the binding.
-  const bindings: Record<N, SecretsStoreSecret | string> = env;
-  if (source === 'secrets-store') return getSecretValue(bindings[name]);
+  const bindings: Partial<Record<N, SecretsStoreSecret | string>> = env;
+  if (source === 'secrets-store') return getSecretValue(requireBindingValue(bindings, name));
   const read = source === 'sts' ? await readStsSecret(env, name) : UNSUPPORTED_ENVIRONMENT;
   if (read.ok) {
     logStsReadOnce(read.value);
@@ -172,9 +181,13 @@ export async function expectedSecret<N extends WebhookSecretName>(
   presented: string | null | undefined
 ): Promise<ExpectedSecret> {
   const source = secretsSource(env);
-  const bindings: Record<N, SecretsStoreSecret | string> = env;
+  const bindings: Partial<Record<N, SecretsStoreSecret | string>> = env;
   if (source === 'secrets-store') {
-    return { status: 'read', source, secret: await getSecretValue(bindings[name]) };
+    return {
+      status: 'read',
+      source,
+      secret: await getSecretValue(requireBindingValue(bindings, name)),
+    };
   }
   if (source === undefined) return { status: 'refused', reason: 'unsupported_environment' };
   if (!presented) return { status: 'keyless', source };

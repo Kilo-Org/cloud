@@ -20,8 +20,6 @@ async function expectSandboxAllocation(
   expect((await stub.getConfig())?.sandboxAllocation).toBe(sandboxAllocation);
   expect((await stub.getConfigForResponse())?.sandboxAllocation).toBe(sandboxAllocation);
   await runInDurableObject(stub, async (_instance, state) => {
-    const config = await state.storage.get<{ sandboxAllocation?: SandboxAllocation }>('config');
-    expect(config?.sandboxAllocation).toBe(sandboxAllocation);
     const row = drizzle(state.storage)
       .select({ sandboxAllocation: triggerConfig.sandbox_allocation })
       .from(triggerConfig)
@@ -37,8 +35,6 @@ async function expectEnvironmentId(
   expect((await stub.getConfig())?.environmentId).toBe(environmentId);
   expect((await stub.getConfigForResponse())?.environmentId).toBe(environmentId);
   await runInDurableObject(stub, async (_instance, state) => {
-    const config = await state.storage.get<{ environmentId?: string | null }>('config');
-    expect(config?.environmentId).toBe(environmentId);
     const row = drizzle(state.storage)
       .select({ environmentId: triggerConfig.environment_id })
       .from(triggerConfig)
@@ -171,15 +167,12 @@ describe('TriggerDO', () => {
         await stub.updateConfig({ promptTemplate: 'Updated {{body}}' });
         expect((await stub.getConfigForResponse())?.executionUserId).toBe('oauth/creator');
         await runInDurableObject(stub, async (instance, state) => {
-          const cached = await state.storage.get<{ executionUserId?: string }>('config');
-          expect(cached?.executionUserId).toBe('oauth/creator');
           expect(
             drizzle(state.storage)
               .select({ executionUserId: triggerConfig.execution_user_id })
               .from(triggerConfig)
               .get()?.executionUserId
           ).toBe('oauth/creator');
-          await state.storage.delete('config');
           expect((await instance.getConfig())?.executionUserId).toBe('oauth/creator');
           await expect(
             instance.configure(testOrgNamespace, triggerId, {
@@ -226,7 +219,7 @@ describe('TriggerDO', () => {
 
     it('rejects personal, KiloClaw and unauthenticated creator configs without writes', async () => {
       const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('invalid-creator'));
-      await runInDurableObject(stub, async (instance, state) => {
+      await runInDurableObject(stub, async instance => {
         const input = {
           executionUserId: 'creator',
           promptTemplate: 'test',
@@ -248,7 +241,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Webhook auth is required');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
     });
 
@@ -289,7 +281,7 @@ describe('TriggerDO', () => {
       ['webhook', undefined],
       ['scheduled', '* * * * *'],
     ] as const)(
-      'persists sandbox allocation for %s triggers independently from KV hydration',
+      'persists sandbox allocation for %s triggers',
       async (activationMode, cronExpression) => {
         const triggerId = `sandbox-allocation-${activationMode}`;
         const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -305,20 +297,7 @@ describe('TriggerDO', () => {
           cronExpression,
         });
 
-        await runInDurableObject(stub, async (_instance, state) => {
-          const config = await state.storage.get<{ sandboxAllocation?: SandboxAllocation }>(
-            'config'
-          );
-          expect(config?.sandboxAllocation).toBe('isolated-standard');
-          const row = drizzle(state.storage)
-            .select({ sandboxAllocation: triggerConfig.sandbox_allocation })
-            .from(triggerConfig)
-            .get();
-          expect(row?.sandboxAllocation).toBe('isolated-standard');
-          await state.storage.delete('config');
-        });
-
-        expect((await stub.getConfig())?.sandboxAllocation).toBe('isolated-standard');
+        await expectSandboxAllocation(stub, 'isolated-standard');
       }
     );
 
@@ -326,7 +305,7 @@ describe('TriggerDO', () => {
       ['webhook', undefined],
       ['scheduled', '* * * * *'],
     ] as const)(
-      'updates, preserves, and clears sandbox allocation in SQLite and KV for %s triggers',
+      'updates, preserves, and clears sandbox allocation in SQLite for %s triggers',
       async (activationMode, cronExpression) => {
         const triggerId = `sandbox-allocation-update-${activationMode}`;
         const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -445,7 +424,7 @@ describe('TriggerDO', () => {
         promptTemplate: 'Process {{body}}',
       };
 
-      await runInDurableObject(kiloclawStub, async (instance, state) => {
+      await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.configure(testUserNamespace, 'sandbox-allocation-kiloclaw', {
             ...baseConfig,
@@ -454,7 +433,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Sandbox allocation is only supported for cloud agent triggers');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
 
       await kiloclawStub.configure(testUserNamespace, 'sandbox-allocation-kiloclaw', {
@@ -585,7 +563,7 @@ describe('TriggerDO', () => {
         promptTemplate: 'Process {{body}}',
       };
 
-      await runInDurableObject(kiloclawStub, async (instance, state) => {
+      await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.configure(testUserNamespace, 'environment-kiloclaw', {
             ...baseConfig,
@@ -594,7 +572,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Environment selection is only supported for Cloud Agent triggers');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
 
       await kiloclawStub.configure(testUserNamespace, 'environment-kiloclaw', {
@@ -1218,15 +1195,6 @@ describe('TriggerDO', () => {
         await runInDurableObject(stub, async (_instance, state) => {
           expect(await state.storage.getAlarm()).toBe(beforeAlarm);
           expect(await state.storage.get<boolean>('alarmRetry')).toBe(beforeRetry);
-          const storedConfig = await state.storage.get<Record<string, unknown>>('config');
-          expect(storedConfig).toBeDefined();
-          if (!storedConfig) throw new Error('Expected stored trigger config');
-          expect(storedConfig).not.toHaveProperty('lastScheduledAt');
-          const { lastScheduledAt: _lastScheduledAt, ...storedConfigWithoutLastScheduledAt } =
-            storedConfig;
-          const { lastScheduledAt: _beforeLastScheduledAt, ...beforeWithoutLastScheduledAt } =
-            before ?? {};
-          expect(storedConfigWithoutLastScheduledAt).toEqual(beforeWithoutLastScheduledAt);
           const schedule = drizzle(state.storage)
             .select({
               lastScheduledAt: triggerConfig.last_scheduled_at,
@@ -1814,14 +1782,25 @@ describe('TriggerDO', () => {
         contentType: null,
         sourceIp: null,
       });
+      await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put('sentinel', 'deleteAll must remove this too');
+        await state.storage.setAlarm(Date.now() + 60_000);
+      });
 
       const result = await stub.deleteTrigger();
 
       expect(result.success).toBe(true);
 
-      // Verify trigger is no longer active
-      const isActive = await stub.isActive();
-      expect(isActive).toBe(false);
+      await expect(
+        runInDurableObject(stub, async (_instance, state) => ({
+          keys: [...(await state.storage.list()).keys()],
+          alarm: await state.storage.getAlarm(),
+        }))
+      ).resolves.toEqual({ keys: [], alarm: null });
+
+      // The schema is rebuilt lazily on the warm instance, so requests still answer.
+      await expect(stub.isActive()).resolves.toBe(false);
+      await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
     });
   });
 });
@@ -1891,7 +1870,7 @@ describe('webhook body validation', () => {
     expect((await stub.listRequests()).requests).toEqual([]);
   });
 
-  it('persists schema/profile updates in SQLite and KV, preserves omission and clears null', async () => {
+  it('persists schema/profile updates in SQLite, preserves omission and clears null', async () => {
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/schema/persistence'));
     await stub.configure('user/schema', 'persistence', {
       promptTemplate: '{{body}}',
@@ -1901,11 +1880,6 @@ describe('webhook body validation', () => {
     await stub.updateConfig({ promptTemplate: 'Changed' });
     expect(await stub.getConfig()).toMatchObject({ bodySchema, profileId: 'saved-profile' });
     await runInDurableObject(stub, async (instance, state) => {
-      expect(await state.storage.get('config')).toMatchObject({
-        bodySchema,
-        profileId: 'saved-profile',
-      });
-      await state.storage.delete('config');
       expect(await instance.getConfig()).toMatchObject({ bodySchema, profileId: 'saved-profile' });
       expect(drizzle(state.storage).select().from(triggerConfig).get()).toMatchObject({
         body_schema: bodySchema,
@@ -1915,10 +1889,6 @@ describe('webhook body validation', () => {
     await stub.updateConfig({ bodySchema: null, profileId: null });
     expect(await stub.getConfigForResponse()).toMatchObject({ bodySchema: null, profileId: null });
     await runInDurableObject(stub, async (_instance, state) => {
-      expect(await state.storage.get('config')).toMatchObject({
-        bodySchema: null,
-        profileId: null,
-      });
       expect(drizzle(state.storage).select().from(triggerConfig).get()).toMatchObject({
         body_schema: null,
         profile_id: null,

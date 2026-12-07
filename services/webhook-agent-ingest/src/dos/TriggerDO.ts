@@ -196,6 +196,13 @@ type UpdateConfigInput = {
 export class TriggerDO extends DurableObject<Env> {
   private db;
 
+  /**
+   * True between `deleteTrigger()` wiping storage and the next request: `deleteAll()` drops the
+   * SQLite tables and Drizzle's migration table, so the schema must be rebuilt lazily rather than
+   * from `deleteTrigger()` itself, which would recreate an empty database and keep it forever.
+   */
+  private schemaDropped = false;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage, { logger: false });
@@ -204,11 +211,26 @@ export class TriggerDO extends DurableObject<Env> {
     });
   }
 
+  /** Re-runs the migrations after a wipe, before a warm request touches a table. */
+  private async ensureSchema(): Promise<void> {
+    if (!this.schemaDropped) {
+      return;
+    }
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (!this.schemaDropped) {
+        return;
+      }
+      await migrate(this.db, migrations);
+      this.schemaDropped = false;
+    });
+  }
+
   async configure(
     namespace: string,
     triggerId: string,
     configOverrides?: ConfigureInput
   ): Promise<{ success: boolean }> {
+    await this.ensureSchema();
     const { userId, orgId } = parseNamespace(namespace);
 
     if (!configOverrides) {
@@ -358,8 +380,6 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .run();
 
-    await this.ctx.storage.put('config', config);
-
     if (config.activationMode === 'scheduled' && config.cronExpression) {
       await this.scheduleNextAlarm(config);
     }
@@ -386,6 +406,7 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async getConfig(): Promise<TriggerConfig | null> {
+    await this.ensureSchema();
     const rows = this.db.select().from(triggerConfigTable).limit(1).all();
 
     if (rows.length === 0) {
@@ -557,19 +578,15 @@ export class TriggerDO extends DurableObject<Env> {
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();
 
-    await this.ctx.storage.put('config', updatedConfig);
-
     if (updatedConfig.activationMode === 'scheduled') {
       if (!updatedConfig.isActive) {
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.delete('alarmRetry');
-        updatedConfig.nextScheduledAt = null;
         this.db
           .update(triggerConfigTable)
           .set({ next_scheduled_at: null })
           .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
           .run();
-        await this.ctx.storage.put('config', updatedConfig);
       } else if (
         updates.isActive === true ||
         updates.cronExpression !== undefined ||
@@ -856,6 +873,7 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async listRequests(limit: number = 50): Promise<{ requests: CapturedRequest[] }> {
+    await this.ensureSchema();
     const clampedLimit = clampRequestLimit(limit);
     const rows = this.db
       .select()
@@ -870,6 +888,7 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async getRequest(requestId: string): Promise<CapturedRequest | null> {
+    await this.ensureSchema();
     const rows = this.db.select().from(requestsTable).where(eq(requestsTable.id, requestId)).all();
 
     if (rows.length === 0) {
@@ -880,6 +899,7 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async updateRequest(requestId: string, updates: RequestUpdates): Promise<{ success: boolean }> {
+    await this.ensureSchema();
     const setValues: Partial<typeof requestsTable.$inferInsert> = {};
     if (updates.process_status !== undefined) setValues.process_status = updates.process_status;
     if (updates.cloud_agent_session_id !== undefined)
@@ -912,6 +932,7 @@ export class TriggerDO extends DurableObject<Env> {
     },
     sts = false
   ): Promise<'settled' | 'already-completed' | 'missing' | 'session-mismatch' | 'wrong-target'> {
+    await this.ensureSchema();
     // Existing-chat triggers cannot change type without deleting their requests. Only their
     // deliveries and new Cloud Agent executions store a Cloud Agent session ID on the request.
     if (
@@ -959,6 +980,7 @@ export class TriggerDO extends DurableObject<Env> {
     failure: { process_status: 'failed'; completed_at: string; error_message: string },
     dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null
   ): Promise<{ failed: boolean }> {
+    await this.ensureSchema();
     const captured = eq(requestsTable.process_status, 'captured');
     const owned =
       dispatch === null
@@ -996,6 +1018,7 @@ export class TriggerDO extends DurableObject<Env> {
    * never returned or logged.
    */
   async claimDispatch(requestId: string, claim: DispatchClaim): Promise<DispatchClaimResult> {
+    await this.ensureSchema();
     const workGrant =
       claim.workGrantId === undefined
         ? sql`${requestsTable.uts_work_grant_id} IS NULL`
@@ -1060,7 +1083,10 @@ export class TriggerDO extends DurableObject<Env> {
     };
   }
 
-  authorizeAutomationDispatch(input: z.infer<typeof AutomationRuntimeAdmissionSchema>): boolean {
+  async authorizeAutomationDispatch(
+    input: z.infer<typeof AutomationRuntimeAdmissionSchema>
+  ): Promise<boolean> {
+    await this.ensureSchema();
     const { source, cloudAgentSessionId, phase, repository } = input;
     if (!('requestId' in source) || phase === 'credit' || phase === 'health') return false;
     const [match] = this.db
@@ -1114,6 +1140,7 @@ export class TriggerDO extends DurableObject<Env> {
    * value.
    */
   async hasLiveCallbackCapability(requestId: string, presentedHash: string): Promise<boolean> {
+    await this.ensureSchema();
     const [row] = this.db
       .select({
         hash: requestsTable.callback_capability_hash,
@@ -1163,7 +1190,6 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ last_scheduled_at: timestamp })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
-    await this.ctx.storage.put('config', updatedConfig);
 
     logger.info('Scheduled trigger fired', {
       triggerId: config.triggerId,
@@ -1340,15 +1366,17 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ next_scheduled_at: nextScheduledAt })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
-    await this.ctx.storage.put('config', { ...config, nextScheduledAt });
   }
 
   async deleteTrigger(): Promise<{ success: boolean }> {
-    await this.ctx.storage.deleteAll();
-
-    // Re-run migrations so the schema is present if this instance receives further requests
-    // before Cloudflare evicts it (deleteAll wipes the __drizzle_migrations tracking table too)
-    await migrate(this.db, migrations);
+    // The alarm is its own key: cancel it before the wipe. `deleteAll()` also drops the SQLite
+    // tables and Drizzle's migration table, so arm the lazy re-migration instead of migrating
+    // here, which would recreate an empty database and keep it with the object forever.
+    this.schemaDropped = true;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+    });
 
     logger.info('Trigger deleted');
 

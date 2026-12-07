@@ -2,6 +2,7 @@ import {
   createDeviceSocketAdmission,
   findActiveDeviceSession,
 } from '@kilocode/worker-utils/device-session-auth';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { clientMessageSchema, MAX_CONTEXTS } from '@kilocode/event-service';
 import { configureDevLogging, logger, withLogTags } from '../util/logger';
@@ -22,6 +23,12 @@ type SerializedState = {
 };
 
 export class UserSessionDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.hasContext);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private readonly deviceAdmission = createDeviceSocketAdmission('event-service');
 
   constructor(ctx: DurableObjectState, env: Env) {

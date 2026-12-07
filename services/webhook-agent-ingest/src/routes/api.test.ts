@@ -3,13 +3,6 @@ import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '../../test/unit/sts-token-fixture';
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import type { CapturedRequest } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';

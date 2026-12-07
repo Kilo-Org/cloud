@@ -11,6 +11,7 @@ import {
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
 import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
 import { writeClassifierUsage } from './classifier-usage';
@@ -70,6 +71,13 @@ export function clearClassificationHotCache(): void {
 }
 
 export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    // Pure read: one storage.get batch, and the TTL filter rewrites only the returned Map.
+    retryable(this.prototype.readConversationState);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   async readConversationState(classificationKey: string): Promise<StoredConversationState> {
     const entries = await this.ctx.storage.get<StoredEntry>([
       classificationKey,

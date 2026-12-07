@@ -7,10 +7,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
-| `.github/workflows/decide-vercel-apps.yml` | `verify` | `ci-vercel-decision` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
-| `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
-| `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
-| `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
+| `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
@@ -47,10 +44,14 @@ The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/mai
 `production-vercel-decision` and the three events its callers run on. Both values resolve from the
 production manager's `/shared` folder; D115 forbids a duplicate `/ci` copy.
 
-**Vercel and Cloud Agent Sentry read STS only.** The decision, stage, promote and Cloud Agent
-Sentry upload jobs read their bundle on every run, on `refs/heads/main`. None keeps a legacy secret
-arm: their policies pin `refs/heads/main`, so a run off main is refused rather than falling back,
-and a refused or failed read fails the job.
+**Vercel reads Vercel OIDC policies; STS serves only the Axiom token.** The decision, stage and
+promote jobs exchange their GitHub OIDC token for a short-lived Vercel token through
+`.github/actions/vercel-oidc-token` (one policy per GitHub environment), so `VERCEL_TOKEN`,
+`VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` and `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` no longer
+come from this bundle. The policies stay in `services/sts/policy/` for the rollout window; the
+promote job still reads `AXIOM_ANNOTATION_TOKEN` here, and the secure proxy reads no bundle at all.
+The Cloud Agent Sentry upload job reads its bundle on every run, on `refs/heads/main`. A refused or
+failed read fails its job.
 
 The GitHub App installation-token callers (`extension-store-release.yml`, `kilo-app-release.yml`,
 `kilo-app-changelog-history.yml`, `kilo-mcp-release.yml`, and `meta-janitor-approve.yml`) no longer

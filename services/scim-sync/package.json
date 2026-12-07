@@ -10,7 +10,7 @@
     "deploy:staging": "wrangler deploy --env staging",
     "dev": "wrangler dev --env staging",
     "start": "wrangler dev --env staging",
-    "types": "wrangler types --include-runtime false",
+    "types": "wrangler types --include-runtime false --env-interface=ScimSyncBindings",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/scim-sync/src",
     "format": "oxfmt src",
     "format:check": "oxfmt --list-different src",

@@ -5,13 +5,6 @@ import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
-
 import { callbacks } from './callbacks';
 
 const CALLBACK_SECRET = 'test-callback-token-secret';

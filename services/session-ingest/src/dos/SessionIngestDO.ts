@@ -1,3 +1,4 @@
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import {
   getSessionShareExpiresAt,
@@ -671,6 +672,24 @@ function isSameCloneStage(
 }
 
 export class SessionIngestDO extends DurableObject<Env> {
+  static {
+    // Every marked method reads SQLite rows and, for the transcript reads, R2 bodies. None writes
+    // storage, sets an alarm, or advances a cursor: a redelivered call returns the same answer.
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(
+      this.prototype.isEmpty,
+      this.prototype.isDeleted,
+      this.prototype.hasMessageItem,
+      this.prototype.inspectCloneStage,
+      this.prototype.exportCloneBatch,
+      this.prototype.readKiloSdkSessionSnapshot,
+      this.prototype.readKiloSdkMessages,
+      this.prototype.readLatestAssistantResult,
+      this.prototype.readSessionDiff
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private db: DrizzleSqliteDODatabase;
   private readonly activeR2Writes = new Set<Promise<unknown>>();
   private cleanupOperation: Promise<void> | undefined;
@@ -2993,6 +3012,10 @@ async function enqueueItemData(
   }
 }
 
-export function getSessionIngestDO(env: Env, params: { kiloUserId: string; sessionId: string }) {
-  return env.SESSION_INGEST_DO.getByName(`${params.kiloUserId}/${params.sessionId}`);
+export function getSessionIngestDO(
+  env: Env,
+  params: { kiloUserId: string; sessionId: string },
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+) {
+  return env.SESSION_INGEST_DO.getByName(`${params.kiloUserId}/${params.sessionId}`, options);
 }

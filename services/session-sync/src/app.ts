@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
@@ -17,7 +16,7 @@ import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
 import { internal, internalReceiver } from './internal';
-import { isOverloaded, overloaded, rpcError, ServiceOverloaded } from './overload';
+import { isOverloaded, overloaded } from './overload';
 import {
   ERROR_STATUS,
   LIMITS,
@@ -70,7 +69,7 @@ function invalid(error: z.ZodError): SyncError {
   return { code: 'invalid_request', message: z.prettifyError(error).slice(0, 2000) };
 }
 
-/** Calls the session object of the authenticated tenant with retries for transient failures. */
+/** Calls the session object of the authenticated tenant once; the runtime owns retrying. */
 async function call<T>(
   c: C,
   sessionID: string,
@@ -79,27 +78,21 @@ async function call<T>(
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
   return timed(c.req.raw, 'doMs', async () => {
-    const result = await withDORetry(
-      () => {
-        try {
-          return getSessionSyncDOStub(c.env, { tenant, sessionID });
-        } catch (error) {
-          diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-          throw rpcError(error);
-        }
-      },
-      async stub => {
-        try {
-          return await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
-        } catch (error) {
-          throw rpcError(error);
-        }
-      },
-      `SessionSyncDO.${name}`
-    ).catch((error: unknown) => {
-      if (error instanceof ServiceOverloaded) return overloaded();
+    let stub: DurableObjectStub<SessionSyncDO>;
+    try {
+      stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
+    } catch (error) {
+      diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
+      if (isOverloaded(error)) return overloaded();
       throw error;
-    });
+    }
+    let result: Result<T>;
+    try {
+      result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
+    } catch (error) {
+      if (isOverloaded(error)) return overloaded();
+      throw error;
+    }
     if (!result.ok) {
       diagnostic(c.env, {
         operation: name,

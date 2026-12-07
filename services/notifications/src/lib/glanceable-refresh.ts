@@ -56,6 +56,18 @@ export function glanceableRetryDelayMs(attempts: number): number {
   return Math.min(delay, GLANCEABLE_REFRESH_RETRY_MAX_MS);
 }
 
+/** KV `storage.delete(keys)` throws above this many keys in one call. */
+const DELETE_BATCH_SIZE = 128;
+
+async function deleteStorageKeys(
+  storage: DurableObjectStorage,
+  keys: readonly string[]
+): Promise<void> {
+  for (let i = 0; i < keys.length; i += DELETE_BATCH_SIZE) {
+    await storage.delete(keys.slice(i, i + DELETE_BATCH_SIZE));
+  }
+}
+
 const scopeSchema = z.object({
   userId: z.string().min(1),
   organizationId: z.string().min(1).nullable(),
@@ -639,7 +651,7 @@ export async function reclaimUndeliverableGlanceableRefreshesSafely(
       if (expiresAt <= nowMs()) expired.push(key);
       else if (earliestExpiry === null || expiresAt < earliestExpiry) earliestExpiry = expiresAt;
     }
-    if (expired.length > 0) await storage.delete(expired);
+    if (expired.length > 0) await deleteStorageKeys(storage, expired);
     return earliestExpiry;
   } catch (error) {
     console.warn('Glanceable pending refresh reclaim failed', {

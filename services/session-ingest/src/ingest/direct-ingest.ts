@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -314,32 +313,28 @@ export async function handleDirectIngestRequest(
 
   let ingestResult: DirectIngestResult;
   try {
-    ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
-      () =>
-        getSessionIngestDO(request.env, {
-          kiloUserId: request.kiloUserId,
-          sessionId: request.sessionId,
-        }),
-      async stub =>
-        request.expectedOrganizationId === undefined
-          ? stub.ingest(
-              validation.items,
-              request.kiloUserId,
-              request.sessionId,
-              request.ingestVersion,
-              request.ingestedAt
-            )
-          : stub.ingestScoped(
-              validation.items,
-              request.kiloUserId,
-              request.sessionId,
-              request.ingestVersion,
-              request.ingestedAt,
-              request.expectedOrganizationId
-            ),
-      'SessionIngestDO.ingest.direct',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+    const stub = getSessionIngestDO(request.env, {
+      kiloUserId: request.kiloUserId,
+      sessionId: request.sessionId,
+    });
+    // Ingest writes, so no native retry can redeliver it: one attempt.
+    ingestResult =
+      request.expectedOrganizationId === undefined
+        ? await stub.ingest(
+            validation.items,
+            request.kiloUserId,
+            request.sessionId,
+            request.ingestVersion,
+            request.ingestedAt
+          )
+        : await stub.ingestScoped(
+            validation.items,
+            request.kiloUserId,
+            request.sessionId,
+            request.ingestVersion,
+            request.ingestedAt,
+            request.expectedOrganizationId
+          );
   } catch (error) {
     return fallbackAfterDirectFailure(
       request,

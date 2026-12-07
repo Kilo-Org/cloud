@@ -1,8 +1,11 @@
 import {
   DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseIdSchema,
   StsEnvironmentSchema,
+  isDbOperatorLeaseTarget,
   type AuditEvent,
   type DbMigrationLeaseLimitedReason,
   type DbMigrationLeaseTarget,
@@ -94,6 +97,8 @@ export type DbMigrationLeaseIssueRequest = {
   caller: DbMigrationLeaseAuditCaller;
   grant: DbMigrationLeaseGrant;
   ttlSeconds: number;
+  /** Operator targets only: the resolved `statement_timeout`, clamped to the grant maximum. */
+  statementTimeoutMs?: number;
   requestedAt: number;
 };
 
@@ -107,11 +112,26 @@ const DbMigrationLeaseIssueRequestSchema = z
       .int()
       .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
       .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
+    statementTimeoutMs: z
+      .number()
+      .int()
+      .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+      .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+      .optional(),
     requestedAt: z.number().int().positive(),
   })
   .refine(req => req.ttlSeconds <= req.grant.ttlSeconds, {
     message: 'ttlSeconds is above grant maximum',
-  });
+  })
+  .refine(
+    req =>
+      isDbOperatorLeaseTarget(req.grant.target)
+        ? req.statementTimeoutMs !== undefined &&
+          req.statementTimeoutMs <=
+            (req.grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+        : req.statementTimeoutMs === undefined,
+    { message: 'statementTimeoutMs does not match the granted target' }
+  );
 
 export type DbMigrationLeaseIssueResult =
   | {
@@ -122,6 +142,7 @@ export type DbMigrationLeaseIssueResult =
       connectionUrl: string;
       expiresAt: number;
       ttlSeconds: number;
+      statementTimeoutMs?: number;
     }
   | { status: 'limited'; reason: DbMigrationLeaseLimitedReason; retryAfterSeconds: number }
   | { status: 'refused'; reason: 'not_configured' }
@@ -244,7 +265,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (limited !== null) return limited;
 
     const leaseId = crypto.randomUUID();
-    const roleName = newMigrationRoleName(input.caller.run.runId);
+    const roleName = newMigrationRoleName(input.caller.run.runId, input.grant.target);
     const { slot } = this.#db
       .insert(schema.dbMigrationLease)
       .values({
@@ -273,6 +294,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         input.caller,
         input.grant,
         input.ttlSeconds,
+        input.statementTimeoutMs,
         deadline
       );
     } finally {
@@ -440,6 +462,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     caller: DbMigrationLeaseAuditCaller,
     grant: DbMigrationLeaseGrant,
     ttlSeconds: number,
+    statementTimeoutMs: number | undefined,
     deadline: number
   ): Promise<DbMigrationLeaseIssueResult> {
     const resolved = await this.#resolveConnection(grant.target);
@@ -477,7 +500,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       () =>
         DbMigrationLeaseDO.postgresClient.createLease(
           resolved.connection,
-          { roleName, passwordVerifier: verifier, validUntil },
+          {
+            roleName,
+            passwordVerifier: verifier,
+            validUntil,
+            target: grant.target,
+            ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+          },
           deadline
         ),
       deadline
@@ -549,6 +578,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           roleName,
           ttlSeconds,
           expiresAt,
+          ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
         })
       );
     } catch (error) {
@@ -598,6 +628,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       connectionUrl,
       expiresAt,
       ttlSeconds,
+      ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
     };
   }
 

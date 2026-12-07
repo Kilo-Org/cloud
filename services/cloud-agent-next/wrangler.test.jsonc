@@ -63,6 +63,7 @@
         "name": "PREVIEW_TUNNEL",
       },
       { "class_name": "AwsStackProxy", "name": "AWS_STACK_PROXY" },
+      { "class_name": "VercelSnapshotBuild", "name": "VERCEL_SNAPSHOT_BUILD" },
     ],
   },
   "migrations": [
@@ -116,6 +117,10 @@
     {
       "new_sqlite_classes": ["AwsStackProxy"],
       "tag": "v15",
+    },
+    {
+      "new_sqlite_classes": ["VercelSnapshotBuild"],
+      "tag": "v16",
     },
   ],
   "r2_buckets": [

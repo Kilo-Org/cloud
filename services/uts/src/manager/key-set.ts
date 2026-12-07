@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { getManagerAuthStub } from '../dos/stubs';
 import type {
   ManagerJwks,
@@ -84,17 +83,13 @@ export async function managerKeySet(env: Env, config: UtsConfig): Promise<Respon
   const loginsBefore = signedLogins;
   let result: ManagerJwksResult | { status: 'failed' };
   try {
-    result = await withDORetry(
-      () => getManagerAuthStub(env, config),
-      stub =>
-        plain<ManagerJwksResult>(
-          () => stub.jwks(),
-          answer =>
-            answer.status === 'ok'
-              ? { status: 'ok', jwks: { keys: answer.jwks.keys.map(key => ({ ...key })) } }
-              : { status: 'misconfigured', reason: answer.reason }
-        ),
-      'uts.managerAuth.jwks'
+    const stub = getManagerAuthStub(env, config);
+    result = await plain<ManagerJwksResult>(
+      () => stub.jwks(),
+      answer =>
+        answer.status === 'ok'
+          ? { status: 'ok', jwks: { keys: answer.jwks.keys.map(key => ({ ...key })) } }
+          : { status: 'misconfigured', reason: answer.reason }
     );
   } catch (error) {
     console.error(

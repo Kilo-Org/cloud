@@ -29,7 +29,15 @@ warn() {
   printf '::warning title=sts-db-lease::%s\n' "${message:0:300}"
 }
 
-for tool in cat curl jq mktemp rm sleep; do
+unconfirmed_revoke() {
+  if [[ $fail_on_unconfirmed_revoke == true ]]; then
+    fail "$1"
+  fi
+  warn "$1"
+  exit 0
+}
+
+for tool in cat curl date jq mktemp rm sleep; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed on the runner"
 done
 
@@ -37,7 +45,26 @@ mode=${INPUT_MODE:-issue}
 target=${INPUT_TARGET:-}
 lease_id=${INPUT_LEASE_ID:-}
 ttl_seconds=${INPUT_TTL_SECONDS:-}
+statement_timeout_ms=${INPUT_STATEMENT_TIMEOUT_MS:-}
 sts_url=${INPUT_STS_URL:-https://sts.kiloapps.io}
+fail_on_unconfirmed_revoke=${INPUT_FAIL_ON_UNCONFIRMED_REVOKE:-false}
+max_total_seconds=${INPUT_MAX_TOTAL_SECONDS:-}
+
+case $fail_on_unconfirmed_revoke in
+  true | false) ;;
+  *) fail "input fail-on-unconfirmed-revoke must be true or false" ;;
+esac
+
+# An optional wall-clock budget lets a revoke step stay inside the job's reserved time. Empty keeps
+# the existing unbounded (3 attempts, sleeps up to 60s) behavior for migration workflows.
+if [[ -n $max_total_seconds ]]; then
+  if [[ ! $max_total_seconds =~ ^[0-9]{1,3}$ ]]; then
+    fail "input max-total-seconds must be an integer"
+  fi
+  if ((10#$max_total_seconds < 15 || 10#$max_total_seconds > 300)); then
+    fail "input max-total-seconds must be between 15 and 300"
+  fi
+fi
 
 case $mode in
   issue | revoke) ;;
@@ -51,11 +78,29 @@ esac
 
 if [[ $mode == issue ]]; then
   case $target in
-    app | uts) ;;
-    *) fail "input target must be app or uts" ;;
+    app | uts)
+      role_prefix=kilo_mig_
+      [[ -z $statement_timeout_ms ]] ||
+        fail "input statement-timeout-ms is not accepted for a migration target"
+      ;;
+    app-readonly)
+      role_prefix=kilo_ro_
+      ;;
+    app-dml)
+      role_prefix=kilo_op_
+      ;;
+    *) fail "input target must be app, uts, app-readonly or app-dml" ;;
   esac
   if [[ -n $ttl_seconds && ! $ttl_seconds =~ ^[0-9]{1,5}$ ]]; then
     fail "input ttl-seconds must be a positive integer"
+  fi
+  if [[ -n $statement_timeout_ms ]]; then
+    if [[ ! $statement_timeout_ms =~ ^[0-9]{1,7}$ ]]; then
+      fail "input statement-timeout-ms must be an integer"
+    fi
+    if ((10#$statement_timeout_ms < 5000 || 10#$statement_timeout_ms > 1800000)); then
+      fail "input statement-timeout-ms must be between 5000 and 1800000"
+    fi
   fi
   [[ -n ${GITHUB_OUTPUT-} && -f $GITHUB_OUTPUT ]] ||
     fail "GITHUB_OUTPUT is not set; run this action in a GitHub Actions job"
@@ -97,13 +142,25 @@ separator='?'
 [[ $ACTIONS_ID_TOKEN_REQUEST_URL == *\?* ]] && separator='&'
 oidc_url="$ACTIONS_ID_TOKEN_REQUEST_URL${separator}audience=$audience"
 
+# Wall-clock budget for every OIDC/STS call and retry sleep, when the caller sets one.
+budget_enabled=false
+deadline_epoch=0
+if [[ -n $max_total_seconds ]]; then
+  budget_enabled=true
+  deadline_epoch=$(( $(date +%s) + 10#$max_total_seconds ))
+fi
+remaining_budget() {
+  echo $((deadline_epoch - $(date +%s)))
+}
+
 request_oidc_token() {
+  local max_time=${1:-30}
   local status curl_exit=0
   rm -f -- "$tmp/oidc.json"
   status=$(
     printf 'header = "Authorization: Bearer %s"\nurl = "%s"\n' \
       "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$oidc_url" |
-      curl -q --config - "${curl_options[@]}" --max-time 30 --output "$tmp/oidc.json" 2>/dev/null
+      curl -q --config - "${curl_options[@]}" --max-time "$max_time" --output "$tmp/oidc.json" 2>/dev/null
   ) || curl_exit=$?
   if ((curl_exit != 0)); then
     retryable_curl_exit "$curl_exit" ||
@@ -182,9 +239,16 @@ retry_wait_from_response() {
 
 if [[ $mode == issue ]]; then
   endpoint="$sts_url/v1/ci/db-migration-lease"
-  if [[ -n $ttl_seconds ]]; then
+  if [[ -n $ttl_seconds && -n $statement_timeout_ms ]]; then
+    jq -n --arg target "$target" --argjson ttl "$ttl_seconds" \
+      --argjson timeout "$((10#$statement_timeout_ms))" \
+      '{ target: $target, ttlSeconds: $ttl, statementTimeoutMs: $timeout }' >"$tmp/request.json"
+  elif [[ -n $ttl_seconds ]]; then
     jq -n --arg target "$target" --argjson ttl "$ttl_seconds" \
       '{ target: $target, ttlSeconds: $ttl }' >"$tmp/request.json"
+  elif [[ -n $statement_timeout_ms ]]; then
+    jq -n --arg target "$target" --argjson timeout "$((10#$statement_timeout_ms))" \
+      '{ target: $target, statementTimeoutMs: $timeout }' >"$tmp/request.json"
   else
     jq -n --arg target "$target" '{ target: $target }' >"$tmp/request.json"
   fi
@@ -194,17 +258,40 @@ else
 fi
 
 attempt=1
+budget_exhausted=false
 while :; do
   problem=""
   wait_seconds=$DEFAULT_RETRY_WAIT_SECONDS
-  if request_oidc_token; then
+  oidc_max_time=30
+  sts_max_time=30
+  if [[ $budget_enabled == true ]]; then
+    remaining=$(remaining_budget)
+    if ((remaining <= 0)); then
+      problem="the ${max_total_seconds}s step budget is exhausted"
+      budget_exhausted=true
+      break
+    fi
+    # Cap each call so a slow endpoint cannot consume the whole budget in one attempt.
+    oidc_max_time=$((remaining < 15 ? remaining : 15))
+  fi
+  if request_oidc_token "$oidc_max_time"; then
+    if [[ $budget_enabled == true ]]; then
+      # The OIDC call may have consumed most of the budget: never start STS with no time left.
+      remaining=$(remaining_budget)
+      if ((remaining <= 0)); then
+        problem="the ${max_total_seconds}s step budget is exhausted"
+        budget_exhausted=true
+        break
+      fi
+      sts_max_time=$((remaining < 15 ? remaining : 15))
+    fi
     rm -f -- "$tmp/response.json"
     jq -r '"header = \"Authorization: Bearer " + .value + "\""' "$tmp/oidc.json" >"$tmp/curl.cfg"
     printf 'header = "Content-Type: application/json"\nurl = "%s"\n' "$endpoint" >>"$tmp/curl.cfg"
     curl_exit=0
     status=$(
       curl -q --config "$tmp/curl.cfg" "${curl_options[@]}" \
-        --max-time 30 --request POST --data-binary "@$tmp/request.json" \
+        --max-time "$sts_max_time" --request POST --data-binary "@$tmp/request.json" \
         --output "$tmp/response.json" 2>/dev/null
     ) || curl_exit=$?
     rm -f -- "$tmp/curl.cfg" "$tmp/oidc.json"
@@ -222,15 +309,13 @@ while :; do
         if retryable_curl_exit "$curl_exit"; then
           problem="STS revoke request failed (curl exit $curl_exit)"
         else
-          warn "STS revoke request failed (curl exit $curl_exit); expiry alarm will drop the role"
-          exit 0
+          unconfirmed_revoke "STS revoke request failed (curl exit $curl_exit); expiry alarm will drop the role"
         fi
       fi
     elif [[ $status == 200 ]]; then
       if [[ $mode == revoke ]]; then
         if ! single_json_object || ! revoke_confirmed; then
-          warn "STS revoke answer did not confirm lease ${lease_id:0:8}; expiry alarm will drop the role"
-          exit 0
+          unconfirmed_revoke "STS revoke answer did not confirm lease ${lease_id:0:8}; expiry alarm will drop the role"
         fi
       elif ! single_json_object; then
         fail "STS returned a DB migration lease response that is not one JSON object"
@@ -253,8 +338,7 @@ while :; do
     else
       detail=$(refusal_detail)
       if [[ $mode == revoke ]]; then
-        warn "STS revoke returned HTTP ${status:0:3}${detail:+ ($detail)}; expiry alarm will drop the role"
-        exit 0
+        unconfirmed_revoke "STS revoke returned HTTP ${status:0:3}${detail:+ ($detail)}; expiry alarm will drop the role"
       fi
       fail "STS refused DB migration lease with HTTP ${status:0:3}${detail:+ ($detail)}"
     fi
@@ -262,14 +346,35 @@ while :; do
 
   if ((attempt >= MAX_ATTEMPTS)); then
     if [[ $mode == revoke ]]; then
-      warn "STS revoke failed after $MAX_ATTEMPTS attempts ($problem); expiry alarm will drop the role"
-      exit 0
+      unconfirmed_revoke "STS revoke failed after $MAX_ATTEMPTS attempts ($problem); expiry alarm will drop the role"
     fi
     fail "STS DB migration lease failed after $MAX_ATTEMPTS attempts ($problem)"
+  fi
+  if [[ $budget_enabled == true ]]; then
+    remaining=$(remaining_budget)
+    cap=$((remaining - 5))
+    if ((cap <= 0)); then
+      problem="the ${max_total_seconds}s step budget is exhausted"
+      budget_exhausted=true
+      break
+    fi
+    if ((wait_seconds > 20)); then
+      wait_seconds=20
+    fi
+    if ((wait_seconds > cap)); then
+      wait_seconds=$cap
+    fi
   fi
   attempt=$((attempt + 1))
   sleep "$wait_seconds"
 done
+
+if [[ $budget_exhausted == true ]]; then
+  if [[ $mode == revoke ]]; then
+    unconfirmed_revoke "STS revoke stopped ($problem); expiry alarm will drop the role"
+  fi
+  fail "STS DB migration lease stopped ($problem)"
+fi
 
 if [[ $mode == revoke ]]; then
   echo "sts-db-lease: revoked lease $lease_id."
@@ -280,15 +385,25 @@ fi
 # answer must be one object, for the requested target, and carry the lease's own fields: a UUID the
 # revoke path accepts, a single-line ISO-8601 expiry (GITHUB_OUTPUT takes one line), and a
 # connection URL with a non-empty password to mask.
-jq -s -e --arg expected_target "$target" '
+operator=false
+[[ $target == app-readonly || $target == app-dml ]] && operator=true
+jq -s -e --arg expected_target "$target" --arg expected_prefix "$role_prefix" \
+  --arg expected_timeout "$statement_timeout_ms" --arg operator "$operator" '
   length == 1 and
-  (.[0] | type == "object" and
-    .status == "ok" and
-    .target == $expected_target and
-    (.leaseId | type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
-    (.roleName | type == "string" and test("^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$")) and
-    (.connectionUrl | type == "string" and test("^postgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
-    (.expiresAt | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z")))
+  (.[0] as $lease |
+    ($lease | type == "object" and
+      .status == "ok" and
+      .target == $expected_target and
+      (.leaseId | type == "string" and test("\\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\z")) and
+      (.roleName | type == "string" and startswith($expected_prefix) and test("\\Akilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}\\z")) and
+      (.connectionUrl | type == "string" and test("\\Apostgresql://[^:@/\\s]+:[^@/\\s]+@[^\\s]+\\z")) and
+      (.connectionUrl | capture("\\Apostgresql://(?<user>[^:@/]+):") | .user == $lease.roleName) and
+      (($operator == "true" and
+          (.statementTimeoutMs | type == "number" and . == floor and . >= 5000 and . <= 1800000) and
+          (($expected_timeout | length) == 0 or .statementTimeoutMs <= ($expected_timeout | tonumber)))
+        or ($operator == "false" and (has("statementTimeoutMs") | not))) and
+      (.ttlSeconds | type == "number" and . == floor) and
+      (.expiresAt | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z\\z"))))
 ' "$tmp/response.json" >/dev/null 2>&1 || fail "STS returned an unexpected DB migration lease payload"
 
 # Mask the connection URL and its password segment (escaping % for GitHub workflow commands).
@@ -305,6 +420,8 @@ jq -r '
   jq -r '"LEASE_ID=" + .leaseId' "$tmp/response.json"
   jq -r '"ROLE_NAME=" + .roleName' "$tmp/response.json"
   jq -r '"EXPIRES_AT=" + .expiresAt' "$tmp/response.json"
+  jq -r '"TTL_SECONDS=" + (.ttlSeconds | tostring)' "$tmp/response.json"
+  jq -r 'if has("statementTimeoutMs") then "STATEMENT_TIMEOUT_MS=" + (.statementTimeoutMs | tostring) else "STATEMENT_TIMEOUT_MS=" end' "$tmp/response.json"
 } >>"$GITHUB_OUTPUT"
 
 role_name=$(jq -r '.roleName' "$tmp/response.json")

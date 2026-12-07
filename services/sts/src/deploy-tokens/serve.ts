@@ -128,10 +128,9 @@ export async function serveDeployTokenRevoke(
     return { status: 'not_found' };
   }
   const result = await revokeThroughObject({
-    getStub: () => getDeployTokenStub(env, config),
+    getStub: options => getDeployTokenStub(env, config, options),
     revoke: async (stub): Promise<DeployTokenRevokeOutcome> =>
       stub.revoke({ environment: config.environment, caller: auditCaller, tokenId }),
-    operationName: 'sts.revokeDeployToken',
     label: 'deploy-token',
     workload: caller.workload,
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

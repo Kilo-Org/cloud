@@ -29,7 +29,7 @@ import {
   type RecordCloudAgentWorktreeCleanupParams,
   type CanDestroyCloudAgentWorktreeSandboxParams,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, normalizeGitUrl, withDORetry } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, normalizeGitUrl } from '@kilocode/worker-utils';
 import type { Env } from '../env';
 import { errorClass } from '../util/error-class';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
@@ -899,27 +899,18 @@ async function deleteWorktreeContentCore(
     return { result: { success: true, deletedSessionIds: sessionIds }, deletedSessions: [] };
   }
   async function clearAccessCache(sessionId: string): Promise<void> {
-    await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      stub => stub.deleteSession(sessionId),
-      'SessionAccessCacheDO.deleteSession'
-    );
+    await getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }).deleteSession(sessionId);
   }
   for (const sessionId of sessionIds) {
     timing.setStage('ingestCleanup');
-    await withDORetry(
-      () => getSessionIngestDO(env, { kiloUserId: params.kiloUserId, sessionId }),
-      stub => stub.clearForWorktree(params.kiloUserId, sessionId),
-      'SessionIngestDO.clearForWorktree'
-    );
+    await getSessionIngestDO(env, {
+      kiloUserId: params.kiloUserId,
+      sessionId,
+    }).clearForWorktree(params.kiloUserId, sessionId);
     timing.setStage('accessCacheCleanup');
     await clearAccessCache(sessionId);
     timing.setStage('connectionCleanup');
-    await withDORetry(
-      () => getUserConnectionDO(env, { kiloUserId: params.kiloUserId }),
-      stub => stub.clearSession(sessionId),
-      'UserConnectionDO.clearSession'
-    );
+    await getUserConnectionDO(env, { kiloUserId: params.kiloUserId }).clearSession(sessionId);
   }
   timing.setStage('sqlTransaction');
   const { deletedSessionIds, deletedSessions } = await db.transaction(async tx => {

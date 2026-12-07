@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { isDbOperatorLeaseTarget, type DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
 import { SCRAM_VERIFIER_PATTERN } from './scram';
@@ -91,6 +92,16 @@ export type DropLeaseOutcome =
       sqlState?: string;
       errno?: string;
     };
+/** What one lease creation hands Postgres, after the Durable Object resolved the target. */
+export type CreateLeaseParams = {
+  roleName: string;
+  passwordVerifier: string;
+  validUntil: Date;
+  target: DbMigrationLeaseTarget;
+  /** Operator targets only: the login's `statement_timeout`, in milliseconds. */
+  statementTimeoutMs?: number;
+};
+
 export interface DbMigrationPostgresClient {
   /**
    * `deadlineMs` is an absolute time: no connection or query starts at or past it, and each step
@@ -98,7 +109,7 @@ export interface DbMigrationPostgresClient {
    */
   createLease(
     connection: DbMigrationIssuerConnection,
-    params: { roleName: string; passwordVerifier: string; validUntil: Date },
+    params: CreateLeaseParams,
     deadlineMs?: number
   ): Promise<CreateLeaseOutcome>;
   dropLease(
@@ -368,11 +379,19 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
 
   async createLease(
     connection: DbMigrationIssuerConnection,
-    params: { roleName: string; passwordVerifier: string; validUntil: Date },
+    params: CreateLeaseParams,
     deadlineMs?: number
   ): Promise<CreateLeaseOutcome> {
     if (!SCRAM_VERIFIER_PATTERN.test(params.passwordVerifier)) {
       return { status: 'refused', detail: 'invalid SCRAM verifier format' };
+    }
+    const operator = isDbOperatorLeaseTarget(params.target);
+    if (operator) {
+      if (params.statementTimeoutMs === undefined) {
+        return { status: 'refused', detail: 'operator lease requires a statement timeout' };
+      }
+    } else if (params.statementTimeoutMs !== undefined) {
+      return { status: 'refused', detail: 'migration lease takes no statement timeout' };
     }
     let client: pg.Client | null = null;
     try {
@@ -380,12 +399,27 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
       await client.connect();
       // The connect may have spent the rest of the budget: this throws before the query if so.
-      await runQuery(
-        client,
-        'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
-        [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
-        deadlineMs
-      );
+      if (operator) {
+        await runQuery(
+          client,
+          'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
+          [
+            params.roleName,
+            params.passwordVerifier,
+            params.validUntil.toISOString(),
+            params.target === 'app-readonly' ? 'readonly' : 'dml',
+            String(params.statementTimeoutMs),
+          ],
+          deadlineMs
+        );
+      } else {
+        await runQuery(
+          client,
+          'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
+          [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
+          deadlineMs
+        );
+      }
       return { status: 'ok' };
     } catch (error) {
       return classifyDbError(error);

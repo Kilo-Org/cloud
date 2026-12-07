@@ -16,7 +16,7 @@ import {
   type CloudAgentSessionScopeAssertion,
   type CloudAgentSessionScopeV2,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, zodJsonValidator, withDORetry } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, zodJsonValidator } from '@kilocode/worker-utils';
 
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
@@ -472,16 +472,11 @@ async function warmScopedSessionAccessCache(
   }
 ): Promise<void> {
   try {
-    await withDORetry(
-      () => getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId }),
-      sessionCache =>
-        sessionCache.putValidated({
-          sessionId: params.sessionId,
-          organizationId: params.organizationId,
-          cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
-        }),
-      'SessionAccessCacheDO.putValidated'
-    );
+    await getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId }).putValidated({
+      sessionId: params.sessionId,
+      organizationId: params.organizationId,
+      cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
+    });
   } catch (error) {
     console.error('Failed to warm session access cache after scoped session bootstrap', {
       kiloUserId: params.kiloUserId,

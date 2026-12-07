@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 
 vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }));
+vi.mock('cloudflare:durable-objects', () => ({ retryable: () => undefined }));
 
 const closeDeviceSockets = vi.fn(async (_id: string) => 1);
 const closeAllSockets = vi.fn(async () => 2);

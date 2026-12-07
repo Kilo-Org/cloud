@@ -56,6 +56,25 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: jest.fn(),
 }));
 
+const mockMintVercelWifAccessToken = jestGlobal.fn<
+  (options: { serviceAccountEmail: string; scopes: string[] }) => Promise<{
+    accessToken: string;
+    expiresAt: number;
+  }>
+>();
+const mockInvalidateVercelWifAccessToken =
+  jestGlobal.fn<
+    (options: { serviceAccountEmail: string; scopes: string[] }, rejectedToken: string) => void
+  >();
+jest.mock('../gcp/vercel-wif-auth', () => ({
+  mintVercelWifAccessToken: (options: { serviceAccountEmail: string; scopes: string[] }) =>
+    mockMintVercelWifAccessToken(options),
+  invalidateVercelWifAccessToken: (
+    options: { serviceAccountEmail: string; scopes: string[] },
+    rejectedToken: string
+  ) => mockInvalidateVercelWifAccessToken(options, rejectedToken),
+}));
+
 const mockCaptureMessage = jest.mocked(captureMessage);
 const mockWarnExceptInTest = jest.mocked(warnExceptInTest);
 
@@ -133,32 +152,6 @@ describe('verifyPlayIntegrity without credentials', () => {
     );
   });
 
-  test('fails closed in exact Production without the STS reader, never either raw key', async () => {
-    mockCaptureMessage.mockClear();
-    mockGetEnvVariable.mockClear();
-    mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
-    process.env.WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'prefixed-env-fixture';
-    globalThis.__kilocodeServerSecretRead = undefined;
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    try {
-      await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
-        'Google Play Integrity credentials not configured'
-      );
-    } finally {
-      delete process.env.VERCEL_ENV;
-      delete process.env.VERCEL_TARGET_ENV;
-      delete process.env.WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
-    }
-    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
-      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-    );
-    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
-      'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-    );
-    expect(mockCaptureMessage).toHaveBeenCalledWith('google_play_integrity_missing_credentials');
-  });
-
   test.each([undefined, '', ' , , '])(
     'reports and throws on a %s certificate-digest allowlist',
     async allowlist => {
@@ -196,6 +189,119 @@ describe('verifyPlayIntegrity without credentials', () => {
     expect(mockCaptureMessage).not.toHaveBeenCalledWith(
       'play_integrity_cert_digest_allowlist_missing'
     );
+  });
+});
+
+// ── Keyless production ────────────────────────────────────────────────────
+
+describe('verifyPlayIntegrity keyless production', () => {
+  const originalFetch = global.fetch;
+  const mockFetch = jest.fn();
+  const configured: typeof mockConfig = { ...mockConfig };
+
+  beforeAll(() => {
+    global.fetch = mockFetch as unknown as typeof fetch;
+  });
+
+  afterAll(() => {
+    global.fetch = originalFetch;
+  });
+
+  beforeEach(() => {
+    Object.assign(mockConfig, configured);
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockFetch.mockReset();
+    mockMintVercelWifAccessToken.mockReset();
+    mockInvalidateVercelWifAccessToken.mockReset();
+    mockMintVercelWifAccessToken.mockResolvedValue({
+      accessToken: 'wif-access-token',
+      expiresAt: Date.now() + 3_600_000,
+    });
+    resetAccessTokenCacheForTests();
+    resetAdmissionCountersForTests();
+    mockCaptureMessage.mockClear();
+    mockGetEnvVariable.mockClear();
+  });
+
+  afterEach(() => {
+    Object.assign(mockConfig, configured);
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  test('mints through Vercel OIDC and reads no static key', async () => {
+    // Production holds no static key: a read would throw and fail the verify.
+    const staticRead = jest.fn(async () => {
+      throw new Error('static key read');
+    });
+    globalThis.__kilocodeServerSecretRead = Object.assign(staticRead, { fromSts: () => true });
+    mockFetch.mockResolvedValueOnce(verdictWithAppVerdict('PLAY_RECOGNIZED'));
+
+    const result = await verifyPlayIntegrity('integrity-token', 'challenge-value');
+
+    expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+    expect(mockMintVercelWifAccessToken).toHaveBeenCalledWith({
+      serviceAccountEmail: 'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com',
+      scopes: ['https://www.googleapis.com/auth/playintegrity'],
+    });
+    expect(staticRead).not.toHaveBeenCalled();
+    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
+      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    );
+    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
+      'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    );
+    // The keyless path makes no token call of its own: only the decode call.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://playintegrity.googleapis.com/v1/com.kilocode.kiloapp:decodeIntegrityToken',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer wif-access-token' }),
+      })
+    );
+  });
+
+  test('drops a refused keyless token so the next admission mints a new one', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 403 });
+
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).rejects.toThrow(
+      'Play Integrity API returned 403'
+    );
+    expect(mockInvalidateVercelWifAccessToken).toHaveBeenCalledWith(
+      {
+        serviceAccountEmail: 'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com',
+        scopes: ['https://www.googleapis.com/auth/playintegrity'],
+      },
+      'wif-access-token'
+    );
+
+    mockFetch.mockResolvedValueOnce(verdictWithAppVerdict('PLAY_RECOGNIZED'));
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).resolves.toEqual({
+      ok: true,
+      packageName: 'com.kilocode.kiloapp',
+    });
+    expect(mockMintVercelWifAccessToken).toHaveBeenCalledTimes(2);
+  });
+
+  test('surfaces a failed mint as an infrastructure fault', async () => {
+    mockMintVercelWifAccessToken.mockRejectedValue(new Error('WIF refused'));
+
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).rejects.toThrow(
+      'Failed to obtain Play Integrity access token'
+    );
+    expect(mockCaptureMessage).toHaveBeenCalledWith('google_play_integrity_auth_failure');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('still requires the certificate allowlist', async () => {
+    mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = '';
+
+    await expect(verifyPlayIntegrity('integrity-token', 'challenge-value')).rejects.toThrow(
+      'Google Play Integrity certificate allowlist not configured'
+    );
+    expect(mockMintVercelWifAccessToken).not.toHaveBeenCalled();
   });
 });
 

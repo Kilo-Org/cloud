@@ -272,6 +272,46 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
+  {
+    workload: 'ci-prod-operator-read',
+    stsEnvironment: 'production',
+    environment: 'production-operator-scripts-read',
+    workflow: 'prod-operator-script.yml',
+    events: ['workflow_dispatch'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'db-migration-lease',
+        target: 'app-readonly',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 30,
+        defaultStatementTimeoutMs: 120000,
+        maxStatementTimeoutMs: 1800000,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-prod-operator-write',
+    stsEnvironment: 'production',
+    environment: 'production-operator-scripts-write',
+    workflow: 'prod-operator-script.yml',
+    events: ['workflow_dispatch'],
+    secrets: [],
+    dynamic: [
+      {
+        grant: 'db-migration-lease',
+        target: 'app-dml',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 20,
+        defaultStatementTimeoutMs: 120000,
+        maxStatementTimeoutMs: 1800000,
+      },
+    ],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
@@ -280,6 +320,8 @@ const GITHUB_ENVIRONMENTS = [
   'production-vercel-decision',
   'production-vercel-promote-secure-proxy',
   'production-catalog-merge',
+  'production-operator-scripts-read',
+  'production-operator-scripts-write',
   ...VERCEL_STAGE.map(stage => stage.environment),
   'release',
   'release-kilo-mcp',

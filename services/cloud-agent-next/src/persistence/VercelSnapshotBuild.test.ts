@@ -232,6 +232,17 @@ function createStorage(database: DatabaseSync) {
     deleteAlarm: vi.fn(async () => {
       alarm = null;
     }),
+    /** Mirrors the SQLite backend: the whole database, tables included, is gone. */
+    deleteAll: vi.fn(async () => {
+      alarm = null;
+      for (const table of database
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()) {
+        const name = table.name;
+        if (typeof name !== 'string' || name.startsWith('sqlite_')) continue;
+        database.exec(`DROP TABLE IF EXISTS "${name}"`);
+      }
+    }),
     getAlarm: vi.fn(async () => alarm),
   };
 }

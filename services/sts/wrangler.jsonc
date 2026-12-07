@@ -65,7 +65,7 @@
     // Cloudflare account STS mints CI deploy tokens in; empty mints none (README "Cloudflare deploy tokens").
     "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     // JSON map of CI DB migration lease targets (README "Database migration leases"); empty turns leases off.
-    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"app-readonly\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"app-dml\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit" }],

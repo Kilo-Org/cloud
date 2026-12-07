@@ -6,21 +6,33 @@ inputs:
     required: false
     default: 'issue'
   target:
-    description: 'Target database (app or uts); required when mode is issue'
+    description: 'Target database (app, uts, app-readonly or app-dml); required when mode is issue'
     required: false
     default: ''
   lease-id:
-    description: 'Lease UUID returned by mode=issue; required when mode is revoke'
+    description: 'Lease UUID returned by mode=issue; required when mode=revoke'
     required: false
     default: ''
   ttl-seconds:
     description: 'Optional requested lease TTL in seconds (300..1800, clamped to policy max)'
     required: false
     default: ''
+  statement-timeout-ms:
+    description: 'Optional operator-lease statement timeout in milliseconds (5000..1800000; app-readonly/app-dml only)'
+    required: false
+    default: ''
   sts-url:
     description: 'STS origin, https://sts.kiloapps.io or https://sts-staging.kiloapps.io; also the OIDC audience'
     required: false
     default: 'https://sts.kiloapps.io'
+  fail-on-unconfirmed-revoke:
+    description: 'revoke only: fail the step when STS does not confirm the revoke (default keeps the old warning-only behavior)'
+    required: false
+    default: 'false'
+  max-total-seconds:
+    description: 'Optional wall-clock budget for all OIDC/STS attempts and retry sleeps (15..300); empty keeps the unbounded retry default'
+    required: false
+    default: ''
 outputs:
   DATABASE_URL:
     description: 'Masked short-lived postgresql:// connection URL (mode=issue)'
@@ -34,6 +46,12 @@ outputs:
   EXPIRES_AT:
     description: 'ISO-8601 UTC expiry timestamp of the migration login (mode=issue)'
     value: ${{ steps.lease.outputs.EXPIRES_AT }}
+  TTL_SECONDS:
+    description: 'Effective lease TTL in seconds (mode=issue)'
+    value: ${{ steps.lease.outputs.TTL_SECONDS }}
+  STATEMENT_TIMEOUT_MS:
+    description: 'Effective statement timeout in milliseconds, empty for a migration lease (mode=issue)'
+    value: ${{ steps.lease.outputs.STATEMENT_TIMEOUT_MS }}
 runs:
   using: 'composite'
   steps:
@@ -45,5 +63,8 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_LEASE_ID: ${{ inputs['lease-id'] }}
         INPUT_TTL_SECONDS: ${{ inputs['ttl-seconds'] }}
+        INPUT_STATEMENT_TIMEOUT_MS: ${{ inputs['statement-timeout-ms'] }}
         INPUT_STS_URL: ${{ inputs['sts-url'] }}
+        INPUT_FAIL_ON_UNCONFIRMED_REVOKE: ${{ inputs['fail-on-unconfirmed-revoke'] }}
+        INPUT_MAX_TOTAL_SECONDS: ${{ inputs['max-total-seconds'] }}
       run: bash "$GITHUB_ACTION_PATH/sts-db-lease.sh"

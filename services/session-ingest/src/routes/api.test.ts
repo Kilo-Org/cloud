@@ -640,6 +640,52 @@ describe('api routes', () => {
     }
   );
 
+  it('POST /session bounds the tombstone probe retry window by its deadline', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: 'ses_12345678901234567890123456',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: vi.fn(async () => false) } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      putValidated: vi.fn(async () => undefined),
+    } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    expect(getSessionIngestDO).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(getSessionIngestDO).mock.calls) {
+      const retry = call[2]?.retry;
+      // A 2-second probe budget: the runtime may not retry past it.
+      if (retry === undefined || !('timeoutMs' in retry)) {
+        throw new Error('Expected a deadline-bounded retry window');
+      }
+      expect(retry.timeoutMs).toBeGreaterThan(0);
+      expect(retry.timeoutMs).toBeLessThanOrEqual(2_000);
+    }
+  });
+
   it('POST /session does not compensate with a separate delete when the final probe fails', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -2300,11 +2346,10 @@ describe('api routes', () => {
       new Error("Durable Object's isolate exceeded its memory limit and was reset."),
       { retryable: true }
     );
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      readKiloSdkMessages: vi.fn(async () => {
-        throw reset;
-      }),
-    } as never);
+    const readKiloSdkMessages = vi.fn(async () => {
+      throw reset;
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
 
     const res = await makeApiApp().fetch(
       new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
@@ -2321,6 +2366,14 @@ describe('api routes', () => {
       history: { kind: 'retryable_failure', phase: 'message_scan' },
       sessionMetadata: null,
     });
+    // The caller makes one attempt: retries are the runtime's, on a marked read.
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
+    // The runtime retry window is bounded by the read budget, never open-ended.
+    expect(getSessionIngestDO).toHaveBeenCalledWith(
+      expect.anything(),
+      { kiloUserId: 'usr_test', sessionId: 'ses_12345678901234567890123456' },
+      { retry: { timeoutMs: expect.any(Number) } }
+    );
   });
 
   it('answers an unreadable read outcome as retryable instead of claiming the history is gone', async () => {
@@ -4812,52 +4865,53 @@ describe('api routes', () => {
     );
   });
 
-  it('POST /user/web-ticket retries a retryable Durable Object error', async () => {
+  it('POST /user/web-ticket attempts an unmarked mint once and stays retryable', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
       retryable: true,
     });
     const mint = vi
       .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-      .mockRejectedValueOnce(reset)
-      .mockResolvedValueOnce(undefined);
+      .mockRejectedValue(reset);
     const env = makeTestEnv();
     env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'b'.repeat(64) });
     env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const res = await makeApiApp().fetch(
+        new Request('http://local/user/web-ticket', { method: 'POST' }),
+        env
+      );
 
-    const res = await makeApiApp().fetch(
-      new Request('http://local/user/web-ticket', { method: 'POST' }),
-      env
-    );
-
-    expect(res.status).toBe(200);
-    expect(mint).toHaveBeenCalledTimes(2);
-    expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
-    const [[firstTicket, firstCorrelation], [secondTicket, secondCorrelation]] = mint.mock.calls;
-    expect(secondTicket).toEqual(firstTicket);
-    expect(firstCorrelation).toEqual({ mintId: expect.any(String), attempt: 1 });
-    expect(secondCorrelation).toEqual({ mintId: firstCorrelation.mintId, attempt: 2 });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
+      expect(mint.mock.calls[0]?.[1]).toEqual({ mintId: expect.any(String), attempt: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'web_ticket_mint_unavailable',
+          outcome: 'transient_failure',
+          attempts: [expect.objectContaining({ attempt: 1 })],
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it.each([
-    { route: '/user/web-ticket', status: 503 },
-    { route: '/user/web-subscription-ticket', status: 200 },
-  ])(
-    'POST $route retains both attempts when a slow mint returns $status',
-    async ({ route, status }) => {
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s answers retryable after one slow mint settles inside the budget',
+    async route => {
       const reset = Object.assign(new Error('test reset'), { retryable: true });
-      const retry = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementationOnce(
+        .mockImplementation(
           () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
-        )
-        .mockReturnValueOnce(retry.promise);
+        );
       const env = makeTestEnv();
       env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
-      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const jitter = vi.spyOn(Math, 'random').mockReturnValue(0.5);
       vi.useFakeTimers();
       try {
         const start = Date.now();
@@ -4865,56 +4919,61 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
-        await vi.advanceTimersByTimeAsync(2_600);
-        const succeeded = status === 200;
-        if (succeeded) retry.resolve();
-        else await vi.advanceTimersByTimeAsync(400);
+        await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
-        expect(res.status).toBe(status);
-        if (!succeeded) {
-          expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
-          retry.resolve();
-          await retry.promise;
-        }
-        expect(mint).toHaveBeenCalledTimes(2);
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+        expect(mint).toHaveBeenCalledTimes(1);
         const mintId = mint.mock.calls[0][1].mintId;
-        expect(mint.mock.calls.map(([, correlation]) => correlation)).toEqual([
-          { mintId, attempt: 1 },
-          { mintId, attempt: 2 },
-        ]);
-        const timing = {
+        expect(warn).toHaveBeenCalledWith({
+          event: 'web_ticket_mint_unavailable',
+          stage: 'web_ticket_do_mint',
+          budget: 'session_ingest_web_ticket_mint',
+          outcome: 'transient_failure',
           mintId,
-          attempts: [
-            { attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 },
-            {
-              attempt: 2,
-              dispatchedAtMs: start + 2_550,
-              settledAtMs: succeeded ? start + 2_600 : null,
-            },
-          ],
-          observedAtMs: start + (succeeded ? 2_600 : 3_000),
-        };
-        if (succeeded) {
-          expect(info).toHaveBeenCalledExactlyOnceWith({
-            event: 'web_ticket_mint_slow',
-            ...timing,
-          });
-        } else {
-          expect(warn).toHaveBeenCalledWith({
-            event: 'web_ticket_mint_unavailable',
-            stage: 'web_ticket_do_mint',
-            budget: 'session_ingest_web_ticket_mint',
-            outcome: 'timeout',
-            ...timing,
-          });
-        }
+          attempts: [{ attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 }],
+          observedAtMs: start + 2_500,
+        });
       } finally {
-        retry.resolve();
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s logs one slow successful mint',
+    async route => {
+      const mint = vi
+        .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
+        .mockImplementation(() => new Promise<void>(resolve => setTimeout(resolve, 2_500)));
+      const env = makeTestEnv();
+      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'd'.repeat(64) });
+      env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const start = Date.now();
+        const pending = makeApiApp().fetch(
+          new Request(`http://local${route}`, { method: 'POST' }),
+          env
+        );
+        await vi.advanceTimersByTimeAsync(2_500);
+
+        const res = await pending;
+        expect(res.status).toBe(200);
+        expect(mint).toHaveBeenCalledTimes(1);
+        const mintId = mint.mock.calls[0][1].mintId;
+        expect(info).toHaveBeenCalledExactlyOnceWith({
+          event: 'web_ticket_mint_slow',
+          mintId,
+          attempts: [{ attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 }],
+          observedAtMs: start + 2_500,
+        });
+      } finally {
         vi.useRealTimers();
         info.mockRestore();
-        warn.mockRestore();
-        jitter.mockRestore();
       }
     }
   );

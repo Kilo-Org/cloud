@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
@@ -398,11 +397,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
       Array.from({ length: TOKEN_SIGNER_SHARDS }, async (_, shard) => {
         const outcome = await callWithDeadline(
           async (): Promise<TokenJwks> =>
-            await withDORetry(
-              () => getTokenSignerStub(this.env, this.#config, shard),
-              stub => stub.getJwks(),
-              'sts.tokenKeySet.getJwks'
-            ),
+            await getTokenSignerStub(this.env, this.#config, shard).getJwks(),
           TOKEN_SIGNER_DEADLINE_MS
         );
         // TokenSignerDO.getJwks() awaits any in-flight invalidate(shard) before returning its keys,

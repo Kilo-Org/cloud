@@ -22,7 +22,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERCEL_VERSION: '59.5.0'
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
 
 jobs:

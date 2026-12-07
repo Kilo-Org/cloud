@@ -24,9 +24,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 }));
 
 // Mock module-level imports before importing the unit under test. These mocks
-// stand in for: DB lookup of sandbox id, the kilo-chat service binding cast
-// helper, and the durable-object retry wrapper. Logger and prompt-template
-// are left unmocked because they are pure and side-effect-free.
+// stand in for the DB lookup of the sandbox id and the kilo-chat service
+// binding cast helper. Logger and prompt-template are left unmocked because
+// they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
@@ -48,16 +48,6 @@ vi.mock('./kilo-chat-binding', () => ({
   getKiloChat: () => ({
     postMessageAsUser: (params: PostMessageAsUserParams) => mockPostMessageAsUser(params),
   }),
-}));
-
-// withDORetry: run the operation once with the stub. Tests do not exercise
-// retry behaviour for these branches; they verify status-flip invariants.
-vi.mock('./util/do-retry', () => ({
-  withDORetry: async <Stub, T>(
-    getStub: () => Stub,
-    op: (stub: Stub) => Promise<T>,
-    _label: string
-  ): Promise<T> => op(getStub()),
 }));
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));

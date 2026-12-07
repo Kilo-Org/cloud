@@ -261,7 +261,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'kiloclaw-billing': {
     group: 'kiloclaw',
-    dependsOn: ['postgres', 'nextjs', 'kiloclaw'],
+    dependsOn: ['postgres', 'nextjs', 'kiloclaw', 'sts'],
     dir: 'services/kiloclaw-billing',
   },
   'event-service': {

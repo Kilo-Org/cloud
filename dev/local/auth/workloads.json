@@ -55,7 +55,7 @@
     "scopes": ["uts:token-exchange"]
   },
   "kiloclaw-billing": {
-    "secrets": [],
+    "secrets": ["INTERNAL_API_SECRET"],
     "scopes": []
   },
   "security-auto-analysis": {

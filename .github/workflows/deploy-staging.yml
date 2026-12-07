@@ -69,7 +69,7 @@ jobs:
       id-token: write
 
     env:
-      DATABASE_CA: ${{ secrets.DATABASE_CA }}
+      DATABASE_CA: ${{ vars.DATABASE_CA }}
 
     steps:
       - name: Checkout code

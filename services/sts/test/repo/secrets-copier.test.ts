@@ -314,7 +314,11 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'kiloclaw-billing',
         configPath: 'services/kiloclaw-billing/wrangler.jsonc',
         names: ['INTERNAL_API_SECRET'],
-        read: readKiloclawBillingSecret,
+        read: async (env, name) => {
+          const value = env[name];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readKiloclawBillingSecret({ STS: routingSts({ [name]: value }) }, name);
+        },
       })),
     ];
 

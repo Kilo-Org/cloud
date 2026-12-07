@@ -2807,7 +2807,13 @@ async function processScheduledChunk(
   if (!(await startChunk(env.BENCH_DB, id, token, Date.now()))) return;
   let state: RunState | undefined;
   try {
-    state = await getRunState(env, claim.run_id);
+    try {
+      state = await getRunState(env, claim.run_id);
+    } catch {
+      // The reserved claim has not opened a paid case or called the model: a transient
+      // snapshot read is a no-model-call wait, not an automatic attempt.
+      throw new BenchmarkInfraUnavailableError('Benchmark run snapshot read failed');
+    }
     // An already-delivered queue message can outlive the deploy that scheduled it, so the
     // claim itself re-checks the cutover: a run that started before it is finished here
     // without a container, a provider call or a lane failure.
@@ -4173,6 +4179,17 @@ async function processDeciderJob(
               errorCategory: benchmarkErrorCategory(restartError),
             })
           );
+          if (isKilledBeforeEventsResult(first)) {
+            // No event ever reached the provider and the retry never started: grading the
+            // first result would record a zero for a case that did not run.
+            const cleared = await releaseUnbilledPaidGeneration(env, {
+              key: caseKey,
+              execution: { ...execution, attemptStartedAt: startedAt },
+              generation: canonicalGeneration,
+            }).catch(() => 'quarantined' as const);
+            if (cleared === 'quarantined') return null;
+            throw new ChunkClaimLostError();
+          }
           return { result: first, retried: false, promptRevision };
         }
 

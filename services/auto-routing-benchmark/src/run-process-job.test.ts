@@ -1943,10 +1943,13 @@ describe('processJob — scheduler-owned execution', () => {
     expect(finishChunk).not.toHaveBeenCalled();
   });
 
-  it('defers a transient run-snapshot read failure instead of parking an active slot', async () => {
+  it('defers a transient run-snapshot read failure without spending an attempt', async () => {
+    // The claim is reserved but no paid case opened and no model ran, so the failure takes
+    // the bounded no-model path. For a user pool that refunds the block's sole billed
+    // attempt (`deferNoModelCallChunk`, proven on real SQLite in scheduler.test.ts).
     vi.mocked(getRunWithModels).mockRejectedValueOnce(new Error('D1 temporary read failure'));
     await processJob(env, deciderMessage());
-    expect(deferChunk).toHaveBeenCalledWith(
+    expect(deferNoModelCallChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
       'chunk-1',
       'token-1',
@@ -1954,6 +1957,7 @@ describe('processJob — scheduler-owned execution', () => {
       false,
       expect.anything()
     );
+    expect(deferChunk).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledWith(
       { runId, kind: 'decider', model, schedulerWake: true },
       { delaySeconds: 15 }
@@ -3522,6 +3526,43 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(failChunk).not.toHaveBeenCalled();
     expect(deferChunk).not.toHaveBeenCalled();
     expect(recordLaneFailure).not.toHaveBeenCalled();
+  });
+
+  it('releases a pre-event kill when the restart batch fails instead of grading a zero', async () => {
+    // The retry never started (the restart batch rolled back) and the first attempt emitted no
+    // event at all, so there is no measurement to score. It is released like the retry-refused
+    // path, not recorded as a zero.
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: -1,
+      costUsd: 0,
+      eventCount: 0,
+      lastEventTypes: [],
+    });
+    fixtureRetryRestartError = true;
+    await processJob(env, deciderMessage());
+    expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
+    expect(upsertCaseResult).not.toHaveBeenCalled();
+    expect(failChunk).not.toHaveBeenCalled();
+    expect(deferChunk).not.toHaveBeenCalled();
+    expect(deferNoModelCallChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      expect.any(Number),
+      false,
+      expect.anything()
+    );
+    expect(
+      vi
+        .mocked(dbBatch)
+        .mock.calls.some(([statements]) =>
+          (statements as FakeStatement[]).some(statement =>
+            statement.sql.includes('MAX(attempts - 1, 0)')
+          )
+        )
+    ).toBe(true);
   });
 
   it('refuses the in-process retry once the block’s automatic attempts are spent', async () => {

@@ -34,6 +34,7 @@ import {
   SCHEDULER_MAX_PLATFORM_ATTEMPTS,
   SCHEDULER_MAX_USER_ATTEMPTS,
   SCHEDULER_MATERIALIZED_PAGE_SIZE,
+  SCHEDULER_INIT_BUDGET_MS,
   SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS,
   consumeRetryAttemptStatement,
   refundUnspentRetryAttempt,
@@ -2121,7 +2122,11 @@ describe('scheduler (production migrations and real SQLite)', () => {
       .run('deepinfra', until);
     await cooldownModel(db, throttled.model, until);
     const cooldowns = () =>
-      sqlite.prepare('SELECT scope, key, until FROM scheduler_cooldowns ORDER BY scope, key').all();
+      sqlite
+        .prepare(
+          "SELECT scope, key, until FROM scheduler_cooldowns WHERE scope IN ('model', 'provider') ORDER BY scope, key"
+        )
+        .all();
     expect(cooldowns()).toEqual([
       { scope: 'model', key: 'a/throttled', until },
       { scope: 'provider', key: 'deepinfra', until },
@@ -2915,6 +2920,100 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
     expect(
       storedChunks(sqlite).find(row => row.case_ids === JSON.stringify(['case-3']))
     ).toMatchObject({ status: 'failed', attempts: 1 });
+  });
+
+  it('keeps case dedup and counters across an interrupted prepended re-plan', async () => {
+    // The first plan writes 50 rows (of 60) and records its version. A re-plan prepends 51 new
+    // eligible cases, so every new chunk lands above the old last index; after its first
+    // 50 inserts the pass stops. The re-plan must not record its version early: the resumed
+    // pass has to rescan and keep each case in exactly one row.
+    insertRun(sqlite, 'prepend-replan', { purpose: 'user' });
+    const block = { model: 'cap/model', variant: '' };
+    const laneKey = JSON.stringify([block.model, block.variant, 0]);
+    const original = Array.from({ length: 60 }, (_, index) => `case-${index}`);
+    let interrupt = true;
+    const advancing = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await db.batch(statements);
+        if (interrupt) {
+          interrupt = false;
+          vi.setSystemTime(Date.now() + SCHEDULER_INIT_BUDGET_MS + 1);
+        }
+        return results;
+      },
+    } as unknown as D1Database;
+    expect(
+      await scheduleRunChunks(advancing, {
+        runId: 'prepend-replan',
+        entries: [block],
+        repetitions: 1,
+        caseIds: original,
+        chunkSize: 1,
+        laneCaseIds: new Map([[laneKey, original]]),
+      })
+    ).toBe(false);
+    expect(storedChunks(sqlite)).toHaveLength(50);
+    const originalFingerprint = (
+      sqlite
+        .prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'prepend-replan'")
+        .get() as { plan_fingerprint: string }
+    ).plan_fingerprint;
+    const failed = storedChunks(sqlite).find(
+      row => row.case_ids === JSON.stringify(['case-3'])
+    );
+    if (!failed) throw new Error('Expected the partial case-3 chunk');
+    sqlite
+      .prepare("UPDATE scheduler_chunks SET status = 'failed', attempts = 1 WHERE id = ?")
+      .run(failed.id);
+
+    const prepended = Array.from({ length: 51 }, (_, index) => `new-${index}`);
+    const replanned = [...prepended, ...original];
+    interrupt = true;
+    expect(
+      await scheduleRunChunks(advancing, {
+        runId: 'prepend-replan',
+        entries: [block],
+        repetitions: 1,
+        caseIds: replanned,
+        chunkSize: 1,
+        laneCaseIds: new Map([[laneKey, replanned]]),
+      })
+    ).toBe(false);
+    expect(storedChunks(sqlite)).toHaveLength(100);
+    // The interrupted re-plan did not record its version, so the resume cannot trust a
+    // moved position and must rescan the existing rows.
+    expect(
+      sqlite
+        .prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'prepend-replan'")
+        .get()
+    ).toEqual({ plan_fingerprint: originalFingerprint });
+    expect(
+      sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'prepend-replan'").get()
+    ).toBeUndefined();
+
+    expect(
+      await scheduleRunChunks(db, {
+        runId: 'prepend-replan',
+        entries: [block],
+        repetitions: 1,
+        caseIds: replanned,
+        chunkSize: 1,
+        laneCaseIds: new Map([[laneKey, replanned]]),
+      })
+    ).toBe(true);
+    const scheduled = storedChunks(sqlite).flatMap(row => JSON.parse(row.case_ids) as string[]);
+    expect(scheduled).toHaveLength(111);
+    expect(new Set(scheduled).size).toBe(scheduled.length);
+    expect(scheduled.sort()).toEqual([...original, ...prepended].sort());
+    expect(
+      storedChunks(sqlite).find(row => row.case_ids === JSON.stringify(['case-3']))
+    ).toMatchObject({ status: 'failed', attempts: 1 });
+    expect(
+      sqlite
+        .prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'prepend-replan'")
+        .get()
+    ).not.toEqual({ plan_fingerprint: originalFingerprint });
   });
 
   it('hashes every repetition, so a plan that fills a reused lane still reads as changed', async () => {

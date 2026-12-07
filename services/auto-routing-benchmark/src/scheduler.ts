@@ -439,6 +439,12 @@ export async function scheduleRunChunks(
       cursor = last.id;
     }
   }
+  // A first plan (no fingerprint recorded yet) writes its rows in lane order, so its partial
+  // batch is a prefix that can resume without a rescan. A re-plan moves cases past the rows
+  // already written, so only a completed scan may record its version: an interrupted re-plan
+  // must rescan and keep case-level deduplication rather than trust a moved position.
+  const recordedPlanFingerprint = recordedFingerprint?.plan_fingerprint ?? null;
+  const persistFingerprintEarly = planChanged && recordedPlanFingerprint === null;
   let fingerprintPersisted = !planChanged;
   const writeBatch = async (final: boolean): Promise<boolean> => {
     const status = await db
@@ -446,11 +452,11 @@ export async function scheduleRunChunks(
       .bind(run.runId)
       .first<{ status: string }>();
     if (status?.status !== 'running') return false;
-    // The plan version commits with the first batch that writes rows. A pass that then stops
-    // at its deadline resumes from its lane prefixes on the next call instead of re-reading
-    // every row written so far; the prefix cursor is exact while the plan is unchanged, and a
-    // changed plan hashes differently and still rescans.
-    const persistFingerprint = planChanged && !fingerprintPersisted;
+    // A first plan's version commits with the first batch that writes rows, so a pass that
+    // stops at its deadline resumes from its lane prefixes instead of re-reading every row.
+    // A re-plan records only when its scan completes: its relocated rows are not a prefix.
+    const persistFingerprint =
+      planChanged && !fingerprintPersisted && (final || persistFingerprintEarly);
     await db.batch([
       ...(persistFingerprint
         ? [

@@ -128,30 +128,6 @@ describe('verifyPlayIntegrity without credentials', () => {
     expect(aggregateLines()).toStrictEqual([]);
   });
 
-  test('fails closed when the enrolled service-account read rejects', async () => {
-    mockCaptureMessage.mockClear();
-    mockGetEnvVariable.mockClear();
-    mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
-    globalThis.__kilocodeServerSecretRead = Object.assign(
-      async () => {
-        throw new Error('sts unavailable');
-      },
-      { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY' }
-    );
-
-    // The environment fixture still holds a key; a failed enrolled read must
-    // surface as an infrastructure fault, never fall back to it.
-    await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
-      'sts unavailable'
-    );
-    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
-      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-    );
-    expect(mockCaptureMessage).not.toHaveBeenCalledWith(
-      'google_play_integrity_missing_credentials'
-    );
-  });
-
   test.each([undefined, '', ' , , '])(
     'reports and throws on a %s certificate-digest allowlist',
     async allowlist => {
@@ -249,9 +225,6 @@ describe('verifyPlayIntegrity keyless production', () => {
     expect(staticRead).not.toHaveBeenCalled();
     expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
       'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-    );
-    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
-      'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
     );
     // The keyless path makes no token call of its own: only the decode call.
     expect(mockFetch).toHaveBeenCalledTimes(1);

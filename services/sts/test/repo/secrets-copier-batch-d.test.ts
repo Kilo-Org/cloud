@@ -27,8 +27,6 @@ type WorkerUnderTest<N extends string> = {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  /** Grants that outlive the reader by one rollout window; Phase 2 removes them. */
-  retiring?: readonly string[];
   reader:
     | { source: 'legacy'; read: (env: Record<string, string>, name: N) => Promise<string> }
     | {
@@ -64,9 +62,7 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
   // Policy ↔ reader: every name the policy grants is a name the reader serves, exactly once.
-  expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [...worker.names, ...(worker.retiring ?? [])].sort()
-  );
+  expect([...policy.secrets].sort(), worker.workload).toEqual([...worker.names].sort());
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
     expect(name, `${worker.workload}: ${name}`).not.toMatch(ENVIRONMENT_SUFFIX);
@@ -159,7 +155,6 @@ describe('the secrets copier table for batch D', () => {
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
       ],
-      retiring: ['BITBUCKET_CLIENT_ID'],
       reader: {
         source: 'legacy',
         read: (env, name) =>

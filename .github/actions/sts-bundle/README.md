@@ -40,18 +40,12 @@ secret as a fallback. Release tag and pull-request tokens are minted directly by
 `.github/actions/sts-github-app-token` (`POST /v1/ci/github-app-token`) rather than reading an App
 private key from the bundle.
 
-The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/main`, the environment
-`production-vercel-decision` and the three events its callers run on. Both values resolve from the
-production manager's `/shared` folder; D115 forbids a duplicate `/ci` copy.
-
 **Vercel reads Vercel OIDC policies; STS serves only the Axiom token.** The decision, stage and
 promote jobs exchange their GitHub OIDC token for a short-lived Vercel token through
-`.github/actions/vercel-oidc-token` (one policy per GitHub environment), so `VERCEL_TOKEN`,
-`VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` and `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` no longer
-come from this bundle. The policies stay in `services/sts/policy/` for the rollout window; the
-promote job still reads `AXIOM_ANNOTATION_TOKEN` here, and the secure proxy reads no bundle at all.
-The Cloud Agent Sentry upload job reads its bundle on every run, on `refs/heads/main`. A refused or
-failed read fails its job.
+`.github/actions/vercel-oidc-token` (one policy per GitHub environment), so no Vercel token comes
+from this bundle. The promote job still reads `AXIOM_ANNOTATION_TOKEN` here, and the secure proxy
+reads no bundle at all. The Cloud Agent Sentry upload job reads its bundle on every run, on
+`refs/heads/main`. A refused or failed read fails its job.
 
 The GitHub App installation-token callers (`extension-store-release.yml`, `kilo-app-release.yml`,
 `kilo-app-changelog-history.yml`, `kilo-mcp-release.yml`, and `meta-janitor-approve.yml`) no longer
@@ -121,10 +115,9 @@ requests it. Outputs of keys the job did not request are empty strings.
 - A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
   that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
   the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
-  The stage and promotion workflows also have explicit caller lists. A caller grants
-  `id-token: write` as the ceiling of the called reader job. The Vercel and Cloud Agent Sentry
-  readers read their bundle unconditionally; the release workflows select theirs with a repository
-  variable.
+  The promotion workflow also has an explicit caller list. A caller grants `id-token: write` as
+  the ceiling of the called reader job. The promotion and Cloud Agent Sentry readers read their
+  bundle unconditionally; the release workflows select theirs with a repository variable.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.
@@ -135,28 +128,17 @@ requests it. Outputs of keys the job did not request are empty strings.
   a pull request. With `id-token: write`, any step can request its own OIDC token and read the
   bundle itself.
 
-**Exception, `decide-vercel-apps.yml` `verify` (M64).** The decision workflow is reusable because
-the deploy pipeline calls it with its own guarded inputs, so its token carries its own
-`job_workflow_ref` whatever caller invoked it. The policy therefore pins the one file, one
-environment (`production-vercel-decision`, which admits `main` alone) and the three events its
-caller runs on, and its bundle holds only the two project tokens the read needs. The read runs
-before any candidate checkout or package install, and the job that checks out and installs has no
-`id-token`. M64 authorizes this exact exception; it does not widen the D53/M112 carve-out to this
-file.
-
 **Exception, a tool that consumes the token.** Where the credential's only consumer is a
 third-party CLI, that CLI runs with the token; no split can avoid it. Each such job installs
 nothing: a helper job that cannot read the bundle installs or builds, packs the result and uploads
 it as an artifact, and the reader job reads the bundle first, then downloads and unpacks it and runs
 the tool by its path, without a package manager and without adding it to `PATH`.
 
-- `stage-vercel-deployment.yml` `stage` and `promote-vercel-deployment.yml` `promote`: the pinned
-  Vercel CLI, installed once per run by the caller's `vercel-cli` job
-  (`install-vercel-cli.yml`, no `id-token`). Exposure: the runtime code of the pinned CLI version
-  and of the dependencies npm resolves for it at install time, as before this change. The `stage`
-  job checks out the deployed commit, so it loads this action from a side checkout of the run's
-  own commit (`sts-action/`) and reads the bundle before the deployed commit reaches the runner.
-  Both credential sources use the same verified CLI artifact; no reader installs packages.
+- `promote-vercel-deployment.yml` `promote`: the pinned Vercel CLI, installed once per run by the
+  caller's `vercel-cli` job (`install-vercel-cli.yml`, no `id-token`). The job's Vercel token comes
+  from the Vercel OIDC exchange, and its one bundle read is the Axiom annotation token. Exposure:
+  the runtime code of the pinned CLI version and of the dependencies npm resolves for it at
+  install time. The stage job uses the same verified CLI artifact; neither job installs packages.
 
 `catalog-merge` mints a short-lived catalog token through STS before unpacking a verified same-run
 workspace. `catalog-prepare` installs the CLI and package tree without OIDC. The scripts run with

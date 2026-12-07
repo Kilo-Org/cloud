@@ -800,11 +800,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Secrets |
 |---|---|---|---|---|---|
-| `ci-vercel-stage-production-app` | production | `production-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
-| `ci-vercel-stage-production-ai-gateway` | production | `production-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
-| `ci-vercel-stage-production-ai-gateway-secure-proxy` | production | `production-vercel-ai-gateway-secure-proxy` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
-| `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
-| `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
+| `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
@@ -813,36 +809,21 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 
-The stage job runs in one GitHub environment per Vercel environment and project, and each of those
-environments has its own policy holding that project's token alone: every caller of the file
-presents the same `job_workflow_ref`, so the `environment` claim is what keeps one project's stage
-job from opening another project's token. The promote policy holds the one team token
-(`VERCEL_TOKEN`), which a project token cannot replace: promotion with the project tokens failed
-and was reverted (#5513). Those policies back reusable workflows: the
-reader jobs live in files of their own, and `scripts/deployment-workflows.test.mjs` pins
-every caller of `decide-vercel-apps.yml` and the OIDC scope its jobs request. Their callers run on
-`workflow_run`, `schedule` and `workflow_dispatch`, which those policies accept under the D53/M112
-carve-out (manager ruling M112, extending D53):
+The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
+short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy
+per GitHub environment. The promote policy keeps one bundle read, `AXIOM_ANNOTATION_TOKEN`, for
+deployment annotations; its Vercel token also comes from the OIDC exchange. The promote job is a
+reusable workflow: the reader job lives in a file of its own, and
+`scripts/deployment-workflows.test.mjs` pins its callers and the OIDC policy each run selects. Its
+callers run on `workflow_run`, `schedule` and `workflow_dispatch`, which the policy accepts under
+the D53/M112 carve-out (manager ruling M112, extending D53):
 `D53_M112_CI_BUNDLE_CARVE_OUT` in `src/policy/schema.ts` lists exactly
-`stage-vercel-deployment.yml`, `promote-vercel-deployment.yml` and
-`cloud-agent-sentry-sourcemaps.yml`, and admits a policy only when it is a `Kilo-Org/cloud` policy
-on `refs/heads/main`, binds a GitHub environment, names exactly one of those files, accepts no
-event beyond those three, holds at least one secret, and grants no token, dynamic grant or
-environment grant. These jobs already received the same values as GitHub secrets on the same
-triggers; the environments `production` and `release` admit deployments from `main`
-only (read back 2026-11-27), and the `*-vercel-*` environments must be created with the same
-`main`-only branch policy before the first run.
-
-`ci-vercel-decision` is the M64 exception (Igor, 2026-11-28), separate from D53/M112 so that other
-policies over `decide-vercel-apps.yml` inherit nothing: the Vercel decision job reads both projects'
-tokens to compare each serving deployment against the candidate, and it is reusable, so its token
-names its own `job_workflow_ref` whatever caller invoked it. `CI_VERCEL_DECISION_BUNDLE_EXCEPTION`
-in `src/policy/schema.ts` pins the workload, the environment `production-vercel-decision` (with a
-`main`-only branch policy), `refs/heads/main`, the one workflow file, the three events, the
-manager environment and exactly `VERCEL_TOKEN_APP` and `VERCEL_TOKEN_AI_GATEWAY` from the
-production `/shared` folder (D115: no duplicate local copy), with no token, dynamic or environment
-grant. The trusted read runs before any candidate checkout or package install; the job that runs
-candidate code has no `id-token`.
+`promote-vercel-deployment.yml` and `cloud-agent-sentry-sourcemaps.yml`, and admits a policy only
+when it is a `Kilo-Org/cloud` policy on `refs/heads/main`, binds a GitHub environment, names exactly
+one of those files, accepts no event beyond those three, holds at least one secret, and grants no
+token, dynamic grant or environment grant. These jobs already received the same values as GitHub
+secrets on the same triggers; the environments `production` and `release` admit deployments from
+`main` only (read back 2026-11-27).
 
 Out-of-band alerting stays outside STS, like its bootstrap credentials:
 
@@ -1124,13 +1105,11 @@ Rules the loader enforces:
   policy's own repository and refs (no wildcard): the token's `workflow_ref` must equal one, and a
   missing or other caller is refused `identity_rejected` with `caller_workflow` `missing` or
   `mismatch` in its denial claims. It cannot be combined with `repoContextRef` or
-  `directWorkflow`. The Kilo-Org/cloud deploy and Vercel policies set it: `ci-deploy-cloud`
-  (deploy-production.yml, worker-version-deploy.yml, a manual deploy-workers.yml), every
-  `ci-vercel-stage-*` (the workflow that stages that project), every `ci-vercel-promote*`
-  (deploy-production.yml, redeploy-web.yml, the secure-proxy deploy) and `ci-vercel-decision`
-  (deploy-production.yml). A policy without it accepts any caller on a listed
-  ref that calls a listed reusable workflow there, with a listed event and in the policy's
-  environment. Neither format compares `workflow_sha` or `job_workflow_sha`.
+  `directWorkflow`. The Kilo-Org/cloud deploy policies set it: `ci-deploy-cloud`
+  (deploy-production.yml, worker-version-deploy.yml, a manual deploy-workers.yml) and
+  `ci-vercel-promote` (deploy-production.yml, redeploy-web.yml, the secure-proxy deploy). A policy
+  without it accepts any caller on a listed ref that calls a listed reusable workflow there, with a
+  listed event and in the policy's environment. Neither format compares `workflow_sha` or `job_workflow_sha`.
 - `events` is an allowlist of `push`, `schedule`, `workflow_dispatch`, `workflow_run` and
   `issue_comment`. `issue_comment` is admitted for exactly one policy,
   `ci-meta-janitor-approve`, and only when the whole policy equals

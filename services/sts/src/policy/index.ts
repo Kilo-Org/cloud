@@ -49,12 +49,7 @@ import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-j
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
 import ciUtsMigratePolicy from '../../policy/ci-uts-migrate.yaml';
-import ciVercelDecisionPolicy from '../../policy/ci-vercel-decision.yaml';
-import ciVercelPromoteSecureProxyPolicy from '../../policy/ci-vercel-promote-secure-proxy.yaml';
 import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
-import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
-import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
-import ciVercelStageProductionAppPolicy from '../../policy/ci-vercel-stage-production-app.yaml';
 import cloudAgentNextPolicy from '../../policy/cloud-agent-next.yaml';
 import cloudflareGmailPushPolicy from '../../policy/cloudflare-gmail-push.yaml';
 import cloudflareScimSyncPolicy from '../../policy/cloudflare-scim-sync.yaml';
@@ -96,13 +91,7 @@ const sources: Record<PolicyFile, string> = {
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
   'bouncer-watch.yaml': bouncerWatchPolicy,
-  'ci-vercel-stage-production-app.yaml': ciVercelStageProductionAppPolicy,
-  'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,
-  'ci-vercel-stage-production-ai-gateway-secure-proxy.yaml':
-    ciVercelStageProductionAiGatewaySecureProxyPolicy,
   'ci-vercel-promote.yaml': ciVercelPromotePolicy,
-  'ci-vercel-decision.yaml': ciVercelDecisionPolicy,
-  'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
   'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,

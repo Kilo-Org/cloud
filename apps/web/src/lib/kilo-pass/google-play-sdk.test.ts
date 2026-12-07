@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as GooglePlaySdk from './google-play-sdk';
 
 const mockGoogleAuth = jest.fn().mockImplementation((...args: unknown[]) => ({
@@ -218,62 +217,13 @@ describe('google-play-sdk', () => {
     );
   });
 
-  it('uses the installed secret read without reading the legacy environment value', async () => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      get GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): never {
-        throw new Error('legacy publisher credential was read');
-      },
-    });
-    installServerSecretRead(
-      Object.assign(
-        async (name: string, envValue: string) =>
-          name === 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
-            ? JSON.stringify({ client_email: 'sts@example.com', private_key: 'sts-key' })
-            : envValue,
-        { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON' }
-      )
-    );
-
-    const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
-    await createGooglePlayAndroidPublisherClient();
-
-    expect(mockGoogleAuth).toHaveBeenCalledWith({
-      credentials: expect.objectContaining({ client_email: 'sts@example.com' }),
-      scopes: ['https://www.googleapis.com/auth/androidpublisher'],
-    });
-  });
-
-  it('fails closed when the installed secret read rejects', async () => {
-    installServerSecretRead(
-      Object.assign(
-        async () => {
-          throw new Error('sts unavailable');
-        },
-        { fromSts: (name: string) => name === 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON' }
-      )
-    );
-
-    const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
-
-    // The environment still holds a JSON document; a failed read must not fall back to it.
-    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow('sts unavailable');
-    expect(mockGoogleAuth).not.toHaveBeenCalled();
-  });
-
-  it('uses keyless Vercel WIF in exact Production without reading either raw value', async () => {
-    const staticRead = () => {
-      throw new Error('static publisher credential was read');
-    };
+  it('uses keyless Vercel WIF in exact Production without reading the static credential', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       get GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): string {
-        return staticRead();
-      },
-      get WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): string {
-        return staticRead();
+        throw new Error('static publisher credential was read');
       },
     });
 

@@ -202,6 +202,20 @@ describe('logWebhookEvent R2 storage', () => {
     expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([webhookEventObjectKey(event)]);
   });
 
+  test('deletes the object when a PUT that failed may have stored it after a release', async () => {
+    mockPutWebhookEventObject.mockRejectedValueOnce(new Error('response lost'));
+    const signature = `r2-${crypto.randomUUID()}`;
+    const { event } = await logWebhookEvent(eventInput(user.id, signature));
+    if (!event) throw new Error('expected a stored event');
+    const [upload] = takeAfterCallbacks();
+    await releaseWebhookEvent(event, signature);
+    takeAfterCallbacks();
+
+    await upload?.();
+
+    expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([webhookEventObjectKey(event)]);
+  });
+
   test('reports a failed delete of a released event without failing the release', async () => {
     mockDeleteWebhookEventObjects.mockRejectedValueOnce(new Error('R2 unavailable'));
     const signature = `r2-${crypto.randomUUID()}`;

@@ -107,13 +107,18 @@ function scheduleWebhookEventObjectUpload(
       const key = webhookEventObjectKey(event);
       try {
         await putWebhookEventObject(key, serialized);
+      } catch (error) {
+        // A failed PUT may still have stored the object, so the check below runs anyway.
+        reportWebhookEventObjectFailure('upload', event, error);
+      }
+      try {
         // A release or user deletion that removed the row before this upload
         // finished could not delete the object, so it is deleted here.
         if (!(await webhookEventExists(event))) {
           await deleteWebhookEventObjects([key]);
         }
       } catch (error) {
-        reportWebhookEventObjectFailure('upload', event, error);
+        reportWebhookEventObjectFailure('delete', event, error);
       }
     });
   } catch (error) {

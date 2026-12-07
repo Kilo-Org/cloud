@@ -6,7 +6,7 @@ jest.mock('@/lib/r2/webhook-events', () => ({
   deleteWebhookEventObjects: (keys: readonly string[]) => mockDeleteWebhookEventObjects(keys),
 }));
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { cloud_agent_code_reviews, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -75,6 +75,39 @@ describe('owned-by-user batch delete', () => {
     for (const key of otherEvents.map(webhookEventObjectKey)) {
       expect(calls.flat()).not.toContain(key);
     }
+  });
+
+  it('derives the R2 key from the UTC date whatever the session time zone and date style', async () => {
+    const user = await insertTestUser({
+      google_user_email: `batch-r2-tz-${crypto.randomUUID()}@example.com`,
+    });
+    // Just after midnight UTC, which is still the previous day in the session time zone below.
+    const createdAt = new Date();
+    createdAt.setUTCHours(0, 0, 0, 1);
+    const [event] = await db
+      .insert(webhook_events_v2)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'github',
+        event_type: 'push',
+        event_signature: `sig-${crypto.randomUUID()}`,
+        created_at: createdAt.toISOString(),
+      })
+      .returning({ id: webhook_events_v2.id });
+    if (!event) throw new Error('expected a stored event');
+
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL TimeZone = 'Pacific/Pago_Pago'`);
+      await tx.execute(sql`SET LOCAL DateStyle = 'SQL, DMY'`);
+      await deleteOwnedByUserIdPage(tx, 'webhook_events_v2', user.id, 2);
+    });
+
+    expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([
+      webhookEventObjectKey({ id: event.id, createdAt: createdAt.toISOString() }),
+    ]);
+    expect(webhookEventObjectKey({ id: event.id, createdAt: createdAt.toISOString() })).toBe(
+      `${createdAt.toISOString().slice(0, 10).replaceAll('-', '/')}/${event.id}.json`
+    );
   });
 
   it('keeps the page of partitioned webhook events when deleting their R2 objects fails', async () => {

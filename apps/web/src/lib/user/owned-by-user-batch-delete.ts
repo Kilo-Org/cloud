@@ -36,7 +36,7 @@ export async function deleteOwnedByUserIdPage(
       WHERE owned_by_user_id = ${userId}
       LIMIT ${sql.raw(String(limit))}
     )
-    RETURNING id, created_at::text AS created_at
+    RETURNING id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
   `);
   if (table === 'webhook_events_v2') {
     // After the delete, so an upload still in flight waits for this

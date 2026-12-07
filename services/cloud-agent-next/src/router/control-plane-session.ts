@@ -21,10 +21,6 @@ type ControlCancelSession = Pick<SandboxSessionV2, 'stop'>;
 
 type ControlSessionCancelDependencies = {
   getStub?: () => ControlCancelSession;
-  retry?: <T>(
-    operation: (session: ControlCancelSession) => Promise<T>,
-    operationName: string
-  ) => Promise<T>;
 };
 
 /**
@@ -44,11 +40,7 @@ export async function interruptControlSession(
   const stub =
     dependencies.getStub ??
     (() => getSandboxSessionStub(input.env, input.ownerId, input.sessionId));
-  const retry =
-    dependencies.retry ??
-    (<T>(operation: (session: ControlCancelSession) => Promise<T>, operationName: string) =>
-      operation(stub()));
-  const result = await retry(session => session.stop(), 'stop');
+  const result = await stub().stop();
   if ('state' in result) return result;
   if (!result.interrupted) return undefined;
   return controlCancelReceiptSchema.parse({ state: 'confirmed' });

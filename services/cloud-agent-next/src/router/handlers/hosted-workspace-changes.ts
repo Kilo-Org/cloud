@@ -24,9 +24,6 @@ import type { TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
 
-const CHANGE_STATES_OPERATION = 'getHostedWorkspaceChangeStates';
-const CHANGE_REFRESH_OPERATION = 'refreshHostedWorkspaceChanges';
-
 type WorkspaceRootSession = CloudAgentWorkspaceSummary['sessions'][number];
 type SnapshotFile = WorktreeChangesSnapshot['files'][number];
 
@@ -48,7 +45,7 @@ async function readSessionChangeStates(
   workspace: CloudAgentWorkspaceSummary,
   session: WorkspaceRootSession
 ): Promise<WorkspaceChangeStates> {
-  return await await sessionStub(ctx, workspace, session).getWorktreeChangeStates();
+  return await sessionStub(ctx, workspace, session).getWorktreeChangeStates();
 }
 
 /**
@@ -237,7 +234,7 @@ export const getHostedWorkspaceChangeFile = protectedProcedure
       };
     }
     const result = getWorktreeFileOutputSchema.parse(
-      await await sessionStub(ctx, workspace, resolved.session).getWorktreeFile({
+      await sessionStub(ctx, workspace, resolved.session).getWorktreeFile({
         path: input.path,
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         expectedRevision: input.expectedRevision,
@@ -259,7 +256,7 @@ export const refreshHostedWorkspaceChanges = protectedProcedure
       };
     }
     const refresh = refreshWorktreeChangesOutputSchema.parse(
-      await await sessionStub(ctx, workspace, resolved.session).refreshWorktreeChanges()
+      await sessionStub(ctx, workspace, resolved.session).refreshWorktreeChanges()
     );
     const states = await readSessionChangeStates(ctx, workspace, resolved.session);
     return {

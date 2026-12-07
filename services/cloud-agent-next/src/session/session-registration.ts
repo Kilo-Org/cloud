@@ -97,6 +97,7 @@ import {
 } from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
 import { withCallScope } from '@kilocode/worker-utils';
+import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
 import type { RegistrationRejectionReason } from '../control-plane/session/registration-rejection.js';
@@ -1232,11 +1233,10 @@ async function allocateNewSession(
       initialMessageId: initialTurn.messageId,
       intentFingerprint,
     };
-    const result = await await getSandboxSessionStub(
-      ctx.env,
-      ctx.userId,
-      sessionId
-    ).reserveBotRuntime(reservation, grant.token);
+    const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).reserveBotRuntime(
+      reservation,
+      grant.token
+    );
     if (result.kind === 'denied') throw botGrantDenied();
     if (result.kind === 'unavailable') throw botDependencyUnavailable();
     botRuntimeToken = result.token;
@@ -1869,10 +1869,11 @@ async function registerSplitSessionWithReplay(
     try {
       const replay = await withCallScope(
         { deadlineAt, ...(signal === undefined ? {} : { signal }) },
-        async () => {
+        async scopeSignal => {
           const waited = Promise.withResolvers<void>();
           setTimeout(waited.resolve, 25 + Math.random() * 75);
           await waited.promise;
+          scopeSignal.throwIfAborted();
           return register(getStub());
         }
       );
@@ -3196,7 +3197,7 @@ async function readSessionMetadata(
 ): Promise<SessionMetadata | null> {
   let metadata: SessionMetadata | null;
   try {
-    metadata = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).getMetadata();
+    metadata = await readSessionMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
     throw creationInProgressError();
   }

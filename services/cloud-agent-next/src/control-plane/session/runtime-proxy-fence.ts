@@ -140,7 +140,7 @@ export async function readRuntimeProxyFence(input: {
   if (peer === null) return null;
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
   try {
-    resolution = (await input.getPeer()) ?? peer.getRuntimeCredentialProxyFence(input.request);
+    resolution = await (input.getPeer() ?? peer).getRuntimeCredentialProxyFence(input.request);
   } catch (error) {
     logRuntimeProxyFenceFailure({ ...input.correlation, stage: 'sandbox_rpc_failed' });
     throw new RuntimeProxyFenceTransportError(error);

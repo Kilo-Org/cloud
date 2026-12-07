@@ -20,7 +20,7 @@ import {
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
-import { retryable } from 'cloudflare:durable-objects';
+import { markRetryable } from '../../utils/retryable-registry.js';
 import {
   cloudWakeupCommandSchema,
   cloudWakeupInstruction,
@@ -934,7 +934,7 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 export class SandboxSessionV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    retryable(
+    markRetryable(
       this.prototype.getMetadata,
       this.prototype.getAvailableCommands,
       this.prototype.exportWorkspaceAuthoritySeed,
@@ -1126,7 +1126,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer === null) {
       return { status: 'not_running' };
     }
-    return (this.sandboxPeerFor(sandboxId) ?? peer).previewTarget(scope);
+    return peer.previewTarget(scope);
   }
 
   private async currentWrapperId(): Promise<string | undefined> {
@@ -2457,7 +2457,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const peer = this.sandboxPeerFor(sandboxId);
     if (!peer) throw new Error('Runtime credential proxy sandbox peer unavailable');
     return withTimeout(
-      read(this.sandboxPeerFor(sandboxId) ?? peer),
+      read(peer),
       this.sessionTimers().scopeResolutionMs,
       `Runtime credential proxy ${operation} timed out`
     );
@@ -2919,18 +2919,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private publishWakeupEnd(id: string): void {
     const peer = this.sandboxPeer();
-    if (peer)
-      this.ctx.waitUntil(
-        (async () => {
-          await (this.sandboxPeer() ?? peer).endWakeup?.(this.sessionId, id);
-        })().catch(() => {
-          logControlDiagnostic(
-            'cloud_wakeup_end_failed',
-            { sessionId: this.sessionId, id },
-            'warn'
-          );
-        })
-      );
+    const ended = peer?.endWakeup?.(this.sessionId, id);
+    if (!ended) return;
+    this.ctx.waitUntil(
+      ended.catch(() => {
+        logControlDiagnostic('cloud_wakeup_end_failed', { sessionId: this.sessionId, id }, 'warn');
+      })
+    );
   }
 
   async send(intent: ControlPlanePromptPayload): Promise<ControlPlaneSendResult> {
@@ -5141,9 +5136,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sandboxId === undefined) return null;
     const peer = this.sandboxPeerFor(sandboxId);
     if (peer === null) return null;
-    const context = await (this.sandboxPeerFor(sandboxId) ?? peer).getAcceptedHandleIssuerLocator(
-      this.sessionId
-    );
+    const context = await peer.getAcceptedHandleIssuerLocator(this.sessionId);
     if (context === null) return null;
     return { version: 1, sandboxId, ...context };
   }
@@ -5226,7 +5219,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
     const peer = this.sandboxPeerFor(sandboxId);
     if (peer === null) return { services: [], status: 'not_running' };
-    return (this.sandboxPeerFor(sandboxId) ?? peer).previewServices(scope);
+    return peer.previewServices(scope);
   }
 
   async fetch(request: Request): Promise<Response> {

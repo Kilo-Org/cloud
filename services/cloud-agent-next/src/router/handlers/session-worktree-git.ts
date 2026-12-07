@@ -3,10 +3,7 @@ import { withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { TRPCContext } from '../../types.js';
-import type {
-  AdoptWorktreeBaseResponse,
-  WorktreeBranchOperationInput,
-} from '../../session/worktree-branch-operation.js';
+import type { WorktreeBranchOperationInput } from '../../session/worktree-branch-operation.js';
 import type { WorktreeBranchOperationResult } from '../../shared/worktree-git-operations.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import {

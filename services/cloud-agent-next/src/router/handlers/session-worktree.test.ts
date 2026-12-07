@@ -1465,7 +1465,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
 
   it.each([false, true])(
     'creates the sibling when source catalog reads fail (retryable: %s)',
-    async retryable => {
+    async _retryable => {
       const { caller, input, sourceStub, destinationStub } = fixture();
       sourceStub.getAvailableCommands.mockRejectedValue(
         Object.assign(new Error('catalog unavailable'), { retryable })
@@ -1985,22 +1985,23 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     }
   );
 
-  it('records reconciliation pending when a retryable registration transport failure is not replayed', async () => {
-    const { caller, input, destinationStub } = fixture();
+  it('reads committed metadata to recover a retryable registration failure without registering again', async () => {
+    const { caller, input, metadata, destinationStub } = fixture();
     const transportError = Object.assign(new Error('retryable transport failure'), {
       retryable: true,
     });
     destinationStub.registerSessionFromMetadata.mockRejectedValueOnce(transportError);
+    destinationStub.getMetadata.mockResolvedValueOnce(destinationMetadata(metadata));
 
-    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
+    await expect(caller.createWorktreeChat(input)).resolves.toEqual({
+      cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
+      kiloSessionId: DESTINATION_KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
     });
-    expect(destinationStub.getMetadata).not.toHaveBeenCalled();
+    expect(destinationStub.getMetadata).toHaveBeenCalledTimes(1);
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
-    expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.anything(), {
-      rowId: LEDGER_ROW_ID,
-    });
     expect(deleteSessionForCloudAgentMock).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
   });
 
   it('resumes the recorded IDs when ownership exists but destination metadata is absent', async () => {
@@ -2159,9 +2160,7 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
         });
       }
 
-      await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
-        code: path === 'transport retry' ? 'INTERNAL_SERVER_ERROR' : 'CONFLICT',
-      });
+      await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'CONFLICT' });
 
       expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(
         path === 'transport retry' ? 1 : 0

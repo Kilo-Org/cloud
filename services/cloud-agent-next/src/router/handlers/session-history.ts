@@ -121,16 +121,15 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
     let detail: ToolPartDetail | null;
     try {
       // Stored JSON values do not narrow through the RPC stub's serializable types.
-      detail = await (async stub => {
-        const result: unknown = await stub.getSessionToolPartDetail({
-          kiloSessionId: input.kiloSessionId,
-          expectedRootKiloSessionId: access.kiloSessionId,
-          messageId: input.messageId,
-          partId: input.partId,
-          callId: input.callId,
-        });
-        return result as ToolPartDetail | null;
-      })(getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId));
+      const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId);
+      const result: unknown = await stub.getSessionToolPartDetail({
+        kiloSessionId: input.kiloSessionId,
+        expectedRootKiloSessionId: access.kiloSessionId,
+        messageId: input.messageId,
+        partId: input.partId,
+        callId: input.callId,
+      });
+      detail = result as ToolPartDetail | null;
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({

@@ -1,9 +1,5 @@
 import { withTimeout } from '@kilocode/worker-utils';
-import type {
-  NativeSnapshot,
-  NativeSnapshotCursor,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type { NativeSnapshot, NativeSnapshotCursor } from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { StreamEvent } from '../websocket/types.js';

@@ -10,6 +10,7 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
+import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
 import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
@@ -125,9 +126,14 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     if (!claims) return null;
     const credential = await withCallScope({ deadlineAt }, () =>
       // The token is not forwarded: this reads only the grant's identity.
-      getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
-        retry: stubRetryForDeadline(deadlineAt),
-      }).resolveRuntimeCredentialProxyGrant(handle, originProof, 'ingest-binding')
+      readRuntimeCredentialProxyGrant(
+        getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }),
+        handle,
+        originProof,
+        'ingest-binding'
+      )
     );
     if (
       !credential ||

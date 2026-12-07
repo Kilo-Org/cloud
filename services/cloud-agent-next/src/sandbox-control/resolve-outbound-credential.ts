@@ -15,28 +15,16 @@ export async function resolveOutboundCredential(
       retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
     });
   if (builderEnvironmentId !== null) {
-    return (async stub => {
-      try {
-        return await stub.resolveCredential(input);
-      } catch (error) {
-        throw sanitize(error);
-      }
-    })(env.ENVIRONMENT_BUILD.getByName(builderEnvironmentId));
-  }
-  if (!env.SANDBOX_CONTROL) return null;
-  return (async stub => {
     try {
-      return await stub.resolveCredential(input);
+      return await env.ENVIRONMENT_BUILD.getByName(builderEnvironmentId).resolveCredential(input);
     } catch (error) {
       throw sanitize(error);
     }
-  })(
-    (() => {
-      try {
-        return getSandboxControlStub(env, parsed.sandboxId);
-      } catch (error) {
-        throw sanitize(error);
-      }
-    })()
-  );
+  }
+  if (!env.SANDBOX_CONTROL) return null;
+  try {
+    return await getSandboxControlStub(env, parsed.sandboxId).resolveCredential(input);
+  } catch (error) {
+    throw sanitize(error);
+  }
 }

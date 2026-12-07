@@ -66,16 +66,7 @@ export async function proxySandboxEgress(
         credentials,
       });
       const deadlineAt = Date.now() + 5_000;
-      await withCallScope({ deadlineAt }, async () => {
-        try {
-          await audit.store().recordEgressRequest(input);
-        } catch (error) {
-          throw Object.assign(new Error('Egress audit persistence failed'), {
-            retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
-            overloaded: error instanceof Error && Reflect.get(error, 'overloaded') === true,
-          });
-        }
-      });
+      await withCallScope({ deadlineAt }, () => audit.store().recordEgressRequest(input));
     } catch {
       return new Response('Egress audit unavailable', { status: 502 });
     }

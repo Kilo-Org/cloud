@@ -44,6 +44,7 @@ import {
 } from '../../persistence/session-metadata.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
+import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { registrationRejectionReasonSchema } from '../../control-plane/session/registration-rejection.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
@@ -1101,6 +1102,15 @@ async function completeOperation(
   }
 }
 
+function isAmbiguousRegistrationFailure(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'retryable' in error &&
+    error.retryable === true &&
+    !('overloaded' in error && error.overloaded === true)
+  );
+}
+
 async function registerWorktreeSession(
   db: WorkerDb,
   rowId: string,
@@ -1119,9 +1129,9 @@ async function registerWorktreeSession(
     cloudAgentSessionId: progress.cloudAgentSessionId,
     kiloSessionId: progress.kiloSessionId,
   };
-  let registrationAttempted = false;
   let response: unknown;
 
+  const destinationStub = getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId);
   try {
     const initialCommands = await getSandboxSessionStub(
       ctx.env,
@@ -1137,45 +1147,42 @@ async function registerWorktreeSession(
         );
         return undefined;
       });
-    response = await (async stub => {
-      if (registrationAttempted) {
-        const existing = await stub.getMetadata();
-        if (existing) {
-          assertRegisteredMetadata(existing, source, progress);
-          await assertDestinationRuntimeAuthorizationActive(
-            ctx,
-            progress.cloudAgentSessionId,
-            preissuedRuntimeAuthorization !== undefined
-          );
-          logControlDiagnostic('worktree_chat_reconciliation', {
-            ...diagnostic,
-            result: 'registration_recovered',
-            durationMs: Date.now() - startedAt,
-          });
-          return { success: true };
-        }
-      }
-      registrationAttempted = true;
-      const runtimeAuthorization =
-        preissuedRuntimeAuthorization ??
-        (await createDestinationRuntimeAuthorization(
-          ctx,
-          progress,
-          source.ownership.organizationId ?? undefined
-        ));
-      return stub.registerSessionFromMetadata({
-        ...buildRegistrationInput(
-          source,
-          ctx,
-          progress,
-          runtimeAuthorization,
-          options?.agent,
-          options?.continuation
-        ),
-        initialCommands,
-      });
-    })(getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId));
+    const runtimeAuthorization =
+      preissuedRuntimeAuthorization ??
+      (await createDestinationRuntimeAuthorization(
+        ctx,
+        progress,
+        source.ownership.organizationId ?? undefined
+      ));
+    response = await destinationStub.registerSessionFromMetadata({
+      ...buildRegistrationInput(
+        source,
+        ctx,
+        progress,
+        runtimeAuthorization,
+        options?.agent,
+        options?.continuation
+      ),
+      initialCommands,
+    });
   } catch (error) {
+    const recovered = isAmbiguousRegistrationFailure(error)
+      ? await readSessionMetadata(destinationStub).catch(() => null)
+      : null;
+    if (recovered) {
+      assertRegisteredMetadata(recovered, source, progress);
+      await assertDestinationRuntimeAuthorizationActive(
+        ctx,
+        progress.cloudAgentSessionId,
+        preissuedRuntimeAuthorization !== undefined
+      );
+      logControlDiagnostic('worktree_chat_reconciliation', {
+        ...diagnostic,
+        result: 'registration_recovered',
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
     logControlDiagnostic(
       'worktree_chat_result',
       {

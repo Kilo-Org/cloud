@@ -1,11 +1,7 @@
 import { z } from 'zod';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import {
-  cloudWakeupReplySchema,
-  cloudWakeupSchema,
-  type CloudWakeupReply,
-} from '../../shared/cloud-wakeup.js';
+import { cloudWakeupReplySchema, cloudWakeupSchema } from '../../shared/cloud-wakeup.js';
 import type { SessionId } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';

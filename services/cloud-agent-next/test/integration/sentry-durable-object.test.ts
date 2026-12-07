@@ -19,6 +19,7 @@ import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { SandboxContainers } from '../../src/sandbox-containers/SandboxContainers.js';
 import { instrumentCloudAgentDurableObject } from '../../src/sentry.js';
+import { isRegisteredRetryable } from '../../src/utils/retryable-registry.js';
 import type { Env } from '../../src/types.js';
 import type {
   SentryBillingAdmissionContainer,
@@ -570,4 +571,15 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     },
     10_000
   );
+
+  it('propagates retryable marks through the Sentry proxy', async () => {
+    const probe = probes.SENTRY_SESSION_PROBE.getByName('retryable-probe');
+    await expect(probe.markedRead(7)).resolves.toBe(7);
+
+    const marked = await runInDurableObject(probe, instance =>
+      isRegisteredRetryable(Reflect.get(instance, 'markedRead'))
+    );
+
+    expect(marked).toBe(true);
+  });
 });

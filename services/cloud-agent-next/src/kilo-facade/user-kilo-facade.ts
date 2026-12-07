@@ -36,10 +36,7 @@ import {
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { isControlSession } from '../session-identity.js';
 import type { SessionId } from '../types/ids.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type {
   ControlPlaneAnswerReply,
   ControlPlaneControlResult,

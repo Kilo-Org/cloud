@@ -19,10 +19,7 @@ import type { SessionId } from '../types/ids.js';
 import type { Env } from '../types.js';
 import type { QueueAckResponse } from '../router/schemas.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import {
   buildControlPlaneMessagePayload,

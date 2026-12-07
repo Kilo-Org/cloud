@@ -6,7 +6,8 @@ import {
   WRAPPER_REQUEST_TIMED_OUT,
 } from '../../control-plane/sandbox/wrapper-control-errors.js';
 import { logger } from '../../logger.js';
-import { getSandboxSessionStub, type SessionStub } from '../../sandbox-session/session-stub.js';
+import { readKiloRequest } from '../../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type {
   ControlPlaneControlResult,
   ControlPlaneRequestError,
@@ -43,7 +44,7 @@ export async function readPassiveSession<T>(
   messages: { unavailable: string; temporarilyUnavailable: string }
 ): Promise<T | null> {
   const request = () =>
-    getSandboxSessionStub(ctx.env, ctx.userId, sessionId).kiloRequest({
+    readKiloRequest(getSandboxSessionStub(ctx.env, ctx.userId, sessionId), {
       name: operations[procedure],
     });
   let lossClass: ReturnType<typeof classifyWrapperSocketLoss>;

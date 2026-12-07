@@ -7,7 +7,7 @@ import type {
   ControlPlaneControlResult,
   ControlPlaneNativeOperation,
 } from '../shared/control-plane-protocol.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {

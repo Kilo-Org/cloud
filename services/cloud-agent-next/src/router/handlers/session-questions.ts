@@ -16,6 +16,7 @@ import {
   protectedProcedure,
 } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
+import { readPendingInteractions } from '../../sandbox-session/session-rpc.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
 import type { ResolvedPayer } from '../../session/prompt-balance.js';
@@ -328,11 +329,9 @@ export function createSessionQuestionHandlers() {
             ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
           });
         }
-        const pending = await getSandboxSessionStub(
-          env,
-          userId,
-          sessionId
-        ).getPendingInteractions();
+        const pending = await readPendingInteractions(
+          getSandboxSessionStub(env, userId, sessionId)
+        );
         return ctx.cloudAgentAuthority ? { ...pending, permissions: [] } : pending;
       }),
   };

@@ -1,4 +1,9 @@
 import { withLogTags } from '../../logger.js';
+import {
+  readWorktreeChanges,
+  readWorktreeFile,
+  refreshWorktreeChanges,
+} from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { SessionId } from '../../types.js';
@@ -15,7 +20,7 @@ type ControlPlaneSessionStub = ReturnType<typeof getSandboxSessionStub>;
 
 /**
  * Runs a worktree-changes operation against the control-plane Session DO (with
- * a fresh stub per retry).
+ * a fresh stub per call).
  */
 function worktreeChangesFor<T>(
   env: Parameters<typeof getSandboxSessionStub>[0],
@@ -43,7 +48,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
-            getStub => getStub().getWorktreeChanges()
+            getStub => readWorktreeChanges(getStub())
           );
         })
       ),
@@ -64,7 +69,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
             getStub =>
-              getStub().getWorktreeFile({
+              readWorktreeFile(getStub(), {
                 path: input.path,
                 ...(input.scope === undefined ? {} : { scope: input.scope }),
                 expectedRevision: input.expectedRevision,
@@ -88,7 +93,7 @@ export function createSessionWorktreeChangesHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId as SessionId,
-            getStub => getStub().refreshWorktreeChanges()
+            getStub => refreshWorktreeChanges(getStub())
           );
         })
       ),

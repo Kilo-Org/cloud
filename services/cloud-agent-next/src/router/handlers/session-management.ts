@@ -734,16 +734,9 @@ export function createSessionManagementHandlers() {
         });
 
         try {
-          return await (async getStub => {
-            try {
-              return GetSandboxStatusOutput.parse(await getStub().getSandboxStatus());
-            } catch (error) {
-              throw Object.assign(new Error('Sandbox status unavailable'), {
-                retryable:
-                  error instanceof Error && 'retryable' in error && error.retryable === true,
-              });
-            }
-          })(() => getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
+          return GetSandboxStatusOutput.parse(
+            await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).getSandboxStatus()
+          );
         } catch {
           return {
             status: 'unknown',

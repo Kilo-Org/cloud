@@ -9,7 +9,6 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
-  type EnvironmentBuildRequestResult,
 } from '../../shared/environment-build-status.js';
 import type { TRPCContext } from '../../types.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
@@ -96,7 +95,7 @@ export const buildEnvironment = protectedProcedure
     if (!balance.success && balance.status === 402) {
       return { status: 'rejected' as const, reason: 'billing_blocked' as const };
     }
-    return coordinator(ctx, input.environmentId).requestBuild({
+    return coordinator(ctx, input.environmentId)().requestBuild({
       environmentId: input.environmentId,
       owner: reference.owner,
       expectedRevision: input.expectedRevision,
@@ -111,7 +110,7 @@ export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
   .output(environmentBuildStatusSchema)
   .query(async ({ input, ctx }) => {
     const reference = await authorize(ctx, input, 'read');
-    return coordinator(ctx, input.environmentId).status({
+    return coordinator(ctx, input.environmentId)().status({
       environmentId: input.environmentId,
       owner: reference.owner,
       configurationRevision: reference.configurationRevision,
@@ -129,7 +128,7 @@ export const getEnvironmentBuildLogs = personalEnvironmentBuildReadProcedure
   .output(environmentBuildLogsSchema)
   .query(async ({ input, ctx }) => {
     await authorize(ctx, input, 'manage');
-    const logs = await coordinator(ctx, input.environmentId).logs({
+    const logs = await coordinator(ctx, input.environmentId)().logs({
       environmentId: input.environmentId,
       buildId: input.buildId,
       cursor: input.cursor,
@@ -144,7 +143,7 @@ export const cancelEnvironmentBuild = protectedProcedure
   .output(environmentBuildCancelResultSchema)
   .mutation(async ({ input, ctx }) => {
     await authorize(ctx, input, 'manage');
-    return coordinator(ctx, input.environmentId).cancel({
+    return coordinator(ctx, input.environmentId)().cancel({
       environmentId: input.environmentId,
       buildId: input.buildId,
     });
@@ -159,7 +158,7 @@ export const notifyEnvironmentDeleted = protectedProcedure
   .input(z.object({ environmentId: z.string().uuid() }).strict())
   .output(z.object({ ok: z.literal(true) }))
   .mutation(async ({ input, ctx }) => {
-    await coordinator(ctx, input.environmentId).environmentDeleted({
+    await coordinator(ctx, input.environmentId)().environmentDeleted({
       environmentId: input.environmentId,
     });
     return { ok: true as const };

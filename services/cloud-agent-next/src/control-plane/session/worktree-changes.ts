@@ -139,17 +139,12 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     current: NonNullable<ReturnType<typeof context>>,
     operation: (peer: SharedWorktreeChangesPeer, input: SharedWorktreeChangesInput) => Promise<T>
   ): Promise<T> {
-    const result = await operation(
-      (() => {
-        const peer = deps.getSharedPeer(current.sandboxId);
-        if (!peer) throw new Error('Sandbox is not available');
-        return peer;
-      })(),
-      {
-        context: current,
-        saved: seededWorktree === current.worktreeId ? undefined : manager.saved(),
-      }
-    );
+    const peer = deps.getSharedPeer(current.sandboxId);
+    if (!peer) throw new Error('Sandbox is not available');
+    const result = await operation(peer, {
+      context: current,
+      saved: seededWorktree === current.worktreeId ? undefined : manager.saved(),
+    });
     seededWorktree = current.worktreeId;
     return result;
   }

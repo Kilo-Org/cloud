@@ -40,7 +40,7 @@ import {
   runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
 import { DurableObject } from 'cloudflare:workers';
-import { retryable } from 'cloudflare:durable-objects';
+import { markRetryable } from '../../utils/retryable-registry.js';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
 import type {
   SandboxEgressAdmission,
@@ -1110,7 +1110,7 @@ type RouteRenewal =
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    retryable(
+    markRetryable(
       this.prototype.getSnapshotValidatorStatus,
       this.prototype.getAllocationState,
       this.prototype.getProviderRuntime,
@@ -1119,7 +1119,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
-      this.prototype.getRuntimeCredentialProxyFence,
       this.prototype.getAcceptedHandleIssuerLocator
     );
     /* oxlint-enable typescript/unbound-method */
@@ -8746,19 +8745,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
               };
               const sessionPeer = this.sessionPeerFor(owner, frame.sessionId);
               if (!sessionPeer) throw new Error('Session unavailable');
-              const result = await (async peer => {
-                if (!peer.changeWakeup) {
-                  logControlDiagnostic('cloud_wakeup_rejected', {
-                    sessionId: frame.sessionId,
-                    reason: 'unsupported_session_peer',
-                  });
-                  return {
-                    ok: false,
-                    error: 'The session does not support Cloud wakeups.',
-                  } as const;
-                }
-                return peer.changeWakeup(frame.command, scope);
-              })(sessionPeer);
+              if (!sessionPeer.changeWakeup) {
+                logControlDiagnostic('cloud_wakeup_rejected', {
+                  sessionId: frame.sessionId,
+                  reason: 'unsupported_session_peer',
+                });
+                reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
+                return;
+              }
+              const result = await sessionPeer.changeWakeup(frame.command, scope);
               if (result.ok && result.wakeup.state === 'pending') {
                 await this.enqueue(async () => {
                   this.wakeupPolicy().add(frame.sessionId, orgId, result.wakeup);

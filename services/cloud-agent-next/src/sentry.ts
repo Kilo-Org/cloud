@@ -12,6 +12,7 @@ import type { Env } from './types.js';
 import { logger, sentryLogIdentity, withSentryLogTagCapture } from './logger.js';
 import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
 import { sessionIdFromDoName } from './session-identity.js';
+import { isRegisteredRetryable, markRetryable } from './utils/retryable-registry.js';
 import {
   type CloudAgentSentryIdentity,
   getSentryConfig,
@@ -227,7 +228,21 @@ export function instrumentCloudAgentDurableObject<
         target
       );
       const instance = Reflect.construct(instrumented, args, newTarget) as T;
-      return instance;
+      const propagated = new WeakSet<object>();
+      return new Proxy(instance, {
+        get(targetInstance, property, receiver) {
+          const value = Reflect.get(targetInstance, property, receiver);
+          if (
+            typeof value === 'function' &&
+            isRegisteredRetryable(Reflect.get(target.prototype, property)) &&
+            !propagated.has(value)
+          ) {
+            markRetryable(value);
+            propagated.add(value);
+          }
+          return value;
+        },
+      }) as T;
     },
   });
 }

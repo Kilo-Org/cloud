@@ -30,10 +30,11 @@ export function createDOReplayBudget(
       try {
         const value = await withCallScope(
           { deadlineAt, ...(signal === undefined ? {} : { signal }) },
-          async () => {
+          async scopeSignal => {
             const waited = Promise.withResolvers<void>();
             setTimeout(waited.resolve, jitterMs);
             await waited.promise;
+            scopeSignal.throwIfAborted();
             try {
               return await operation();
             } catch (cause) {

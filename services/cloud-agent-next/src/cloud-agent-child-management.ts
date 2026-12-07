@@ -10,8 +10,8 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
-import type { SandboxSessionV2 } from './control-plane/session/session-do.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
+import { readSessionMetadata } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from './session-access.js';
 import type { Env } from './types.js';
@@ -112,11 +112,9 @@ async function readChildMetadata(
     cloudAgentSessionId: childSessionId,
     expectedOrganizationId: authority.organizationId,
   });
-  const metadata = await getSandboxSessionStub(
-    env,
-    authority.ownerId,
-    childSessionId
-  ).getMetadata();
+  const metadata = await readSessionMetadata(
+    getSandboxSessionStub(env, authority.ownerId, childSessionId)
+  );
   if (
     metadata === null ||
     metadata.identity.sessionId !== childSessionId ||
@@ -225,11 +223,9 @@ export async function assertCloudAgentManagementRequest(input: {
         cloudAgentSessionId: stack.data.cloudAgentSessionId,
         expectedOrganizationId: input.authority.organizationId,
       });
-      const metadata = await getSandboxSessionStub(
-        input.env,
-        input.authority.ownerId,
-        stack.data.cloudAgentSessionId
-      ).getMetadata();
+      const metadata = await readSessionMetadata(
+        getSandboxSessionStub(input.env, input.authority.ownerId, stack.data.cloudAgentSessionId)
+      );
       if (metadata?.workspace?.worktreeId !== stack.data.stackOnWorktreeId)
         throw forbidden('Stack source chat does not belong to the target workspace');
       return;

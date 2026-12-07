@@ -22,15 +22,11 @@ import {
   type PromptBalanceParams,
   type ResolvedPayer,
 } from './prompt-balance.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import type {
-  ControlPlaneAnswerReply,
-  ControlPlaneAnswerResult,
-  ControlPlaneContinuationAdmissionResult,
-} from '../shared/control-plane-protocol.js';
+import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
 import { preflightAndAdmitPromptMessage, type QueueMessageInput } from './queue-message.js';
 
 /** The payer balance preflight, injectable in tests exactly like the prompt route. */

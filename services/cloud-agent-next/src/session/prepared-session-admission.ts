@@ -10,10 +10,7 @@ import {
 } from './control-plane-session-input.js';
 import { fetchSessionMetadata } from './metadata.js';
 import { classifyStoredInitialTurn, initialTurnTerminalFailure } from './initial-turn-outcome.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from './message-result.js';
 import { readSessionDO } from './session-read-rpc.js';
 import {

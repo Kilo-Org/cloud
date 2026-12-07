@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
-import type { SandboxSessionV2 } from '../../control-plane/session/session-do.js';
+import type {} from '../../control-plane/session/session-do.js';
 import type { SessionId } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';

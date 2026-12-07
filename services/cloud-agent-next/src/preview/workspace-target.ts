@@ -3,14 +3,12 @@ import {
   type CloudAgentWorkspaceSummary,
 } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
-import type {
-  PreviewTargetResult,
-  ResolvedPreviewTarget,
-} from '../control-plane/sandbox/preview-target.js';
-import type { SessionMetadata } from '../persistence/session-metadata.js';
+import type { ResolvedPreviewTarget } from '../control-plane/sandbox/preview-target.js';
+import type {} from '../persistence/session-metadata.js';
 import { isTerminalSessionEligible } from '../terminal/access.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
-import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
+import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
 
 type WorkspacePreviewRequest = {
@@ -55,11 +53,9 @@ export async function resolveWorkspacePreviewTarget(
   const workspace = await requireCurrentWorkspaceAccess(request);
   const root = workspace.sessions[0];
   if (root === undefined) return { status: 'not_running' };
-  const metadata = await getSandboxSessionStub(
-    request.env,
-    request.kiloUserId,
-    root.cloudAgentSessionId
-  ).getMetadata();
+  const metadata = await readSessionMetadata(
+    getSandboxSessionStub(request.env, request.kiloUserId, root.cloudAgentSessionId)
+  );
   if (metadata === null) return { status: 'not_ready' };
   if (
     root.workspaceId !== workspace.workspaceId ||

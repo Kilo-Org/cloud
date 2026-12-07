@@ -2,7 +2,8 @@ import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-
 import { TRPCError } from '@trpc/server';
 import { egressAuditStore } from '../../egress/sandbox-egress.js';
 import { withLogTags } from '../../logger.js';
-import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import type {} from '../../persistence/session-metadata.js';
+import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { cloudAgentManagedProcedure } from '../auth.js';
@@ -24,11 +25,9 @@ export function createSessionEgressAuditHandlers() {
               : { expectedOrganizationId: input.organizationId }),
           });
 
-          const metadata = await getSandboxSessionStub(
-            ctx.env,
-            ctx.userId,
-            input.cloudAgentSessionId
-          ).getMetadata();
+          const metadata = await readSessionMetadata(
+            getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId)
+          );
           if (!metadata) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
           }

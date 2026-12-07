@@ -8,7 +8,7 @@ import { billingFailureFromAdmission } from '../billing-failure.js';
 import { getBillingContext } from '@kilocode/container-usage';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
-import { retryable } from 'cloudflare:durable-objects';
+import { markRetryable } from '../utils/retryable-registry.js';
 import { containerCapacityEnforced } from '../container-concurrency.js';
 import type { SandboxBillingAdmissionResult } from '../container-usage-context.js';
 import { billingHeartbeatSeconds } from '../container-usage.js';
@@ -275,7 +275,7 @@ function stopPath(
 export class SandboxContainers extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    retryable(this.prototype.getEgressAudit, this.prototype.currentImage);
+    markRetryable(this.prototype.getEgressAudit, this.prototype.currentImage);
     /* oxlint-enable typescript/unbound-method */
   }
 

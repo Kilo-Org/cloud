@@ -15,8 +15,8 @@
 import type { Context } from 'hono';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
-import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
-import type { CloudAgentSessionState } from '../persistence/types.js';
+import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { HonoContext } from '../hono-context.js';
 import type { AllocationView } from '../control-plane/sandbox/allocation.js';
 import type { SandboxProviderConfiguration } from '../sandbox-control/provider.js';
@@ -90,7 +90,7 @@ export async function handleAllocationInspect(c: Context<HonoContext>): Promise<
   }
 
   const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-  const metadata = await getStub().getMetadata();
+  const metadata = await readSessionMetadata(getStub());
   if (!metadata) {
     return new Response('Session not found', { status: 404 });
   }

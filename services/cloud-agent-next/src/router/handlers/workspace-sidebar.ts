@@ -27,7 +27,7 @@ export const authorizeWorkspaceSidebar = t.procedure
       });
     }
     try {
-      return await await getWorkspaceStub(
+      return await getWorkspaceStub(
         ctx.env,
         authority.ownerId,
         authority.parentSessionId

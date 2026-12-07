@@ -182,11 +182,9 @@ describe('AWS stack proxy DO', () => {
       const original = storage.transaction.bind(storage);
       storage.transaction = fn =>
         original(async txn => {
-          const proxyTxn = Object.create(txn as object) as {
-            delete: () => Promise<void>;
-          };
-          proxyTxn.delete = () => Promise.reject(new Error('delete failed'));
-          return fn(proxyTxn);
+          (txn as { delete: () => Promise<void> }).delete = () =>
+            Promise.reject(new Error('delete failed'));
+          return fn(txn);
         });
       try {
         await instance.revoke(sandbox.address, sandbox.allocationId);

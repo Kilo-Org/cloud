@@ -761,6 +761,7 @@ deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation toke
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
 | `ci-kilocode-release` | `release-keys` | `publish.yml` | `workflow_dispatch` |
+| `ci-kilocode-release-macos` | `release-macos` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `docs-sync.yml` (its `publish` job) | `schedule`, `workflow_dispatch` |
@@ -769,7 +770,7 @@ deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation toke
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its ten
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eleven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
 `kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only a
@@ -783,7 +784,7 @@ These kilocode-side rules hold these policies to what they name:
 - None of these workflow files may gain an `on: workflow_call` trigger. A called workflow's jobs
   carry its own `job_workflow_ref` with the caller's `ref` and `event_name`, so any workflow on
   `main` that called it with a listed event would get the bundle.
-- The GitHub environments `automation`, `release-keys` and `release-jetbrains` admit deployments
+- The GitHub environments `automation`, `release-keys`, `release-macos` and `release-jetbrains` admit deployments
   from `main` only, except `automation`, which admits `main` and `v2` (a deployment branch policy;
   `automation` read back on 2026-11-27). STS trusts the `environment` claim; the branch rule is
   what makes it mean those branches, and the policy's ref and workflow pins hold each policy to its
@@ -793,6 +794,9 @@ These kilocode-side rules hold these policies to what they name:
   repository code and runtimes pinned by version and digest: STS cannot tell the jobs of one
   workflow file apart, so another job of `publish.yml` declaring the environment receives the
   bundle too.
+- `publish.yml`'s `sign-cli-macos` job is the only job that may declare `environment: release-macos`,
+  and it reads `OSX_BUILD_CERTIFICATE_BASE64` and `OSX_P12_PASSWORD` from `/shared` in file-only
+  mode without installing dependencies or executing the CLI.
 - In `docs-sync.yml`, only `publish` may use `automation` with `id-token: write`. The agent job
   uses `agent`, and the pull request self-test gets no OIDC permission.
 

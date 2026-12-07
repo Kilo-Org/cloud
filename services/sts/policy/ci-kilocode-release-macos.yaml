@@ -1,0 +1,22 @@
+# kilocode macOS CLI signing: the `sign-cli-macos` job of publish.yml in the protected
+# `release-macos` environment. Resolves the shared Apple Developer ID signing identity and
+# passphrase from `/shared`.
+# legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
+# GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
+workload: ci-kilocode-release-macos
+environments:
+  - production
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-macos
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets:
+  - OSX_BUILD_CERTIFICATE_BASE64
+  - OSX_P12_PASSWORD

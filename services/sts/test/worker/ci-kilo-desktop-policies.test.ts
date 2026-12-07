@@ -129,7 +129,9 @@ describe.each(CASES)('$workload', entry => {
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
       expect(identity.repoContextRef).toEqual({ callerWorkflowRef: workflow(entry.caller) });
       expect(policy.secrets).toEqual(entry.names);
-      expect(policy.localOnlySecrets).toEqual(entry.names);
+      // Wave 2 of the Infisical dedup moves every name to /shared; the /ci folder may hold a
+      // plain value while the local rows are converted to references, so none is local-only.
+      expect(policy.localOnlySecrets).toBeUndefined();
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
       const aliasNames =
@@ -192,6 +194,9 @@ describe.each(CASES)('$workload', entry => {
         ),
       });
       expect(Object.keys(bundle.secrets)).toEqual(entry.names);
+      // Without a /ci copy every name falls through to its canonical /shared row. The aliases on
+      // build and release-preview stay until Wave 3 deletes the local reference rows; an alias
+      // constrains a reference row, not the same-named /shared fallback, so it stays inert here.
       expect(
         resolveWorkloadSecrets(
           path,
@@ -201,7 +206,14 @@ describe.each(CASES)('$workload', entry => {
           policy.aliases,
           policy.localOnlySecrets
         )
-      ).toEqual({ secrets: {}, missing: entry.names });
+      ).toMatchObject({
+        missing: [],
+        secrets: Object.fromEntries(
+          entry.names.map(name => [name, { value: `fixture-for-${name}`, source: 'shared' }])
+        ),
+      });
+      // A plain /ci row is what the Wave 2 rollout still holds before Wave 3 converts it to a
+      // reference; it serves as written, alias or not.
       expect(
         resolveWorkloadSecrets(
           path,
@@ -211,7 +223,32 @@ describe.each(CASES)('$workload', entry => {
           policy.aliases,
           policy.localOnlySecrets
         ).missing
-      ).toEqual(aliasNames);
+      ).toEqual([]);
+      if (aliasNames.length > 0) {
+        // The kept alias is still load-bearing: a reference row to a row /shared holds but the
+        // policy does not approve for this name is refused, and the name stays missing.
+        const unapproved = acceptFolderRead(
+          plain.map(row =>
+            aliases[row.name] === undefined
+              ? row
+              : { ...row, value: '${prod.shared.SENTRY_AUTH_TOKEN}' }
+          ),
+          null,
+          'prod',
+          sharedReferenceTargets(shared),
+          new Map([[path, aliases]])
+        );
+        expect(
+          resolveWorkloadSecrets(
+            path,
+            policy.secrets,
+            unapproved.copy,
+            shared,
+            policy.aliases,
+            policy.localOnlySecrets
+          ).missing
+        ).toEqual(aliasNames);
+      }
     }
   );
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { SecretsBroker } from '../../src/broker';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
@@ -24,6 +25,17 @@ const UTS_SECRETS = [
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
 ];
 const RUNTIME_PEPPER = 'UTS_RUNTIME_DELEGATION_PEPPER';
+/**
+ * The production aliases this Worker reads instead of a second copy: each local name references
+ * the one canonical row /shared holds, which the web app reads too.
+ */
+const UTS_ALIASES = {
+  SIGNIN_OPENAI_CLIENT_SECRET: 'OPENAI_CLIENT_SECRET',
+  SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'CLAUDE_FEDERATION_PRIVATE_KEY',
+  UTS_MAILGUN_SENDING_KEY: 'MAILGUN_API_KEY',
+  SIGNIN_WORKOS_API_KEY: 'WORKOS_API_KEY',
+  SIGNIN_LINKEDIN_CLIENT_SECRET: 'LINKEDIN_CLIENT_SECRET',
+} as const;
 
 /** The ExecutionContext a SecretsBroker binding with `props: { caller }` gives the entrypoint. */
 function bindingContext(caller: string, pending: Promise<unknown>[]): ExecutionContext {
@@ -94,11 +106,73 @@ describe('the uts policy', () => {
           : ['web:uts-sign-in.resolve', 'web:uts-sign-in.create'],
         dynamic: [],
         environmentGrants: {},
+        ...(production ? { aliases: UTS_ALIASES } : {}),
       });
       if (policy === null) throw new Error('expected the uts policy');
       expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/uts' });
     }
   );
+
+  it('approves the five canonical /shared aliases in production and none in staging', () => {
+    expect(policyIndex.get('production', 'uts')?.aliases).toEqual(UTS_ALIASES);
+    expect(policyIndex.get('staging', 'uts')?.aliases).toBeUndefined();
+  });
+
+  it('resolves an aliased production name from a plain row, an approved reference, and nothing else', () => {
+    const policy = policyIndex.get('production', 'uts');
+    if (policy === null) throw new Error('expected the uts policy');
+    const path = bundleFolder(policy).path;
+    const aliases = Object.entries(UTS_ALIASES);
+    const names = aliases.map(([name]) => name);
+    const shared: FolderCopy = {
+      entries: aliases.map(([, target]) => ({
+        path: '/shared',
+        name: target,
+        value: `shared:${target}`,
+        id: `/shared/${target}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const row = (name: string, target?: string) => ({
+      path,
+      name,
+      value: target === undefined ? `local:${name}` : `shared:${target}`,
+      id: `${path}/${name}`,
+      version: 1,
+      ...(target === undefined ? {} : { sharedTarget: target }),
+    });
+    const resolve = (entries: FolderCopy['entries']) =>
+      resolveWorkloadSecrets(
+        path,
+        names,
+        { entries, refused: [] },
+        shared,
+        policy.aliases,
+        policy.localOnlySecrets
+      );
+
+    // Wave 2 rollout: /workloads/uts still holds plain values, so the aliases refuse nothing.
+    expect(resolve(names.map(name => row(name))).missing).toEqual([]);
+
+    // Wave 3 cutover: each row references the canonical /shared row the policy approves.
+    const referenced = resolve(aliases.map(([name, target]) => row(name, target)));
+    expect(referenced.missing).toEqual([]);
+    for (const [name, target] of aliases) {
+      expect(referenced.secrets[name]).toMatchObject({
+        value: `shared:${target}`,
+        sharedTarget: target,
+      });
+    }
+
+    // A reference to a row the policy does not approve for that name is refused.
+    const wrongTarget = resolve(
+      aliases.map(([name, target]) =>
+        name === 'SIGNIN_OPENAI_CLIENT_SECRET' ? row(name, 'MAILGUN_API_KEY') : row(name, target)
+      )
+    );
+    expect(wrongTarget.missing).toEqual(['SIGNIN_OPENAI_CLIENT_SECRET']);
+  });
 
   it('is a policy, not a registration', () => {
     expect(policyIndex.has('uts')).toBe(true);

@@ -345,12 +345,18 @@ describe('UTS bot work-grant scopes of the shipped web policy', () => {
         status: 'ok',
         tokens: [{ status: 'denied', audience: 'uts-feed', scope, reason: 'unknown_scope' }],
       });
-      // Staging Web holds no uts audience, and the AI gateway holds it without either bot grant.
-      for (const [environment, workload, reason] of [
-        ['staging', 'web', 'audience_not_allowed'],
-        ['production', 'ai-gateway', 'scope_not_allowed'],
+      // Staging Web holds the uts audience but neither bot grant: both are production only.
+      expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+      // Another workload with the uts audience is refused the scope, and a workload without that
+      // audience is refused the audience.
+      for (const [workload, reason] of [
+        ['ai-gateway', 'scope_not_allowed'],
+        ['container-usage-meter', 'audience_not_allowed'],
       ] as const) {
-        expect(await mintAsShipped(environment, workload, entry)).toEqual({
+        expect(await mintAsShipped('production', workload, entry)).toEqual({
           status: 'ok',
           tokens: [{ status: 'denied', ...entry, reason }],
         });

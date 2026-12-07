@@ -72,6 +72,33 @@ function always(
   };
 }
 
+/** A 200 answer whose body never arrives; aborting `signal` ends it with the abort reason. */
+function stalledResponse(signal: AbortSignal): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        if (signal.aborted) controller.error(signal.reason);
+        else {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        }
+      },
+    }),
+    { status: 200 }
+  );
+}
+
+/** A 200 answer whose body the connection drops in transit. */
+function droppedBody(): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('terminated'));
+      },
+    }),
+    { status: 200 }
+  );
+}
+
 function headersOf(init: RequestInit | undefined): Headers {
   return new Headers(init?.headers);
 }
@@ -515,7 +542,62 @@ describe('failure codes', () => {
     expect((error as SecretUnavailableError).cause).toBeInstanceOf(SecretTransportError);
     expect((error as SecretUnavailableError).cause).toMatchObject({
       code: 'upstream_unavailable',
+      status: 503,
       retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies an answer whose body the deadline aborts as a timeout', async () => {
+    const abort = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
+    const fetchFn = vi.fn<typeof fetch>(async () => stalledResponse(abort.signal));
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken: () => 'identity-token',
+      fetch: fetchFn,
+    });
+
+    const reading = secrets.get(SECRET).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(0);
+    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    const error = await failureOf(reading);
+
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'timeout' });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      code: 'timeout',
+      status: 200,
+    });
+  });
+
+  it('classifies an answer whose body fails in transit as the upstream, not as malformed', async () => {
+    const { secrets } = always(droppedBody);
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      code: 'upstream_unavailable',
+      status: 200,
+    });
+  });
+
+  it('classifies a 200 body that is not JSON as malformed', async () => {
+    const { secrets } = always(() => new Response('upstream proxy error', { status: 200 }));
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ code: 'malformed_response' });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      code: 'malformed_response',
+      status: 200,
     });
   });
 

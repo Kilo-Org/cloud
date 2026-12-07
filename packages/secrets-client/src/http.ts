@@ -5,10 +5,14 @@ import {
   STS_STALE_HEADER,
   bundleResultHttpStatus,
   type BundleRequest,
-  type BundleResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { FIRST_LOAD_DEADLINE_MS, PendingIdentityDenialError, createSecrets } from './client';
+import {
+  FIRST_LOAD_DEADLINE_MS,
+  PendingIdentityDenialError,
+  createSecrets,
+  type BundleAnswer,
+} from './client';
 import { SecretTransportError } from './errors';
 import type { Secrets } from './types';
 
@@ -69,20 +73,20 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
 
     const first = await postBundle(fetchFn, url, request, token, deadline);
     if (
-      first.status !== 'denied' ||
-      first.reason !== 'identity_rejected' ||
+      first.result.status !== 'denied' ||
+      first.result.reason !== 'identity_rejected' ||
       identity.invalidate === undefined
     ) {
       return first;
     }
 
     /** One more try with `fresh`; a refusal there reaches `invalidate` too. */
-    async function retryWith(fresh: string): Promise<BundleResult> {
+    async function retryWith(fresh: string): Promise<BundleAnswer> {
       if (Date.now() >= deadline) {
         throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
       }
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
-      if (second.status === 'denied' && second.reason === 'identity_rejected') {
+      if (second.result.status === 'denied' && second.result.reason === 'identity_rejected') {
         // A source that dropped the first token and still confirms dropping this one has nothing
         // left STS would accept, and one that never answers may still drop it: the refusal stays
         // provisional. Only a source that keeps this token ends the denial.
@@ -169,7 +173,7 @@ async function postBundle(
   request: BundleRequest,
   token: string,
   deadline: number
-): Promise<BundleResult> {
+): Promise<BundleAnswer> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
@@ -205,7 +209,7 @@ function isDeadlineAbort(cause: unknown): boolean {
   return cause.name === 'TimeoutError' || cause.name === 'AbortError';
 }
 
-async function bundleResultFor(response: Response): Promise<BundleResult> {
+async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   if (response.status === 304) {
     const etag = response.headers.get('ETag');
     if (etag === null) {
@@ -230,10 +234,13 @@ async function bundleResultFor(response: Response): Promise<BundleResult> {
       );
     }
     return {
-      status: 'not_modified',
-      etag,
-      stale: staleHeader(stale),
-      fetchedAt: fetchedAtHeader(fetchedAt),
+      result: {
+        status: 'not_modified',
+        etag,
+        stale: staleHeader(stale),
+        fetchedAt: fetchedAtHeader(fetchedAt),
+      },
+      httpStatus: response.status,
     };
   }
 
@@ -251,8 +258,8 @@ async function bundleResultFor(response: Response): Promise<BundleResult> {
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    throw classifiedResponse(response, 'STS answered without a JSON body');
+  } catch (cause) {
+    throw bodyReadError(response, cause);
   }
   const parsed = BundleResultSchema.safeParse(body);
   if (!parsed.success) {
@@ -266,7 +273,34 @@ async function bundleResultFor(response: Response): Promise<BundleResult> {
       `STS answered ${response.status} for a ${result.status} result`
     );
   }
-  return result;
+  return { result, httpStatus: response.status };
+}
+
+/**
+ * A body that the request deadline aborts is a timeout; a body interrupted in transit is an
+ * upstream failure a retry may clear; a body that arrived but is not JSON breaks the contract.
+ * The request signal stays attached to the response, so the body read ends with the attempt.
+ */
+function bodyReadError(response: Response, cause: unknown): SecretTransportError {
+  if (isDeadlineAbort(cause)) {
+    return new SecretTransportError(
+      'timeout',
+      'the STS bundle answer did not arrive before the deadline',
+      { status: response.status, cause }
+    );
+  }
+  if (!(cause instanceof SyntaxError)) {
+    return new SecretTransportError(
+      'upstream_unavailable',
+      'the STS bundle answer failed in transit',
+      {
+        status: response.status,
+        retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
+        cause,
+      }
+    );
+  }
+  return classifiedResponse(response, 'STS answered without a JSON body');
 }
 
 /** The status answers 5xx or 429 as an upstream failure; every other unusable answer breaks the contract. */

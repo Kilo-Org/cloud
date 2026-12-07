@@ -18,8 +18,14 @@ import type {
   ServiceTokensExecutionContext,
 } from './types';
 
+/**
+ * A transport answer: the result, and the HTTP status the transport observed. A binding answer
+ * carries no status, because no HTTP response produced it.
+ */
+export type MintAnswer = { result: MintResult; httpStatus?: number };
+
 /** Sends one mint request and returns the result; a transport error rejects. */
-export type MintTransport = (request: MintRequest) => Promise<MintResult>;
+export type MintTransport = (request: MintRequest) => Promise<MintResult | MintAnswer>;
 
 /**
  * How long a read that needs a mint waits for other reads to join its call: reads of one request
@@ -509,7 +515,7 @@ export function createServiceTokens(
 /** Sends one call and maps its answer to one outcome per requested token, in request order. */
 async function mint(transport: MintTransport, request: MintRequest): Promise<CallOutcome[]> {
   const all = (outcome: CallOutcome) => request.tokens.map(() => outcome);
-  let raw: MintResult;
+  let raw: MintResult | MintAnswer;
   try {
     raw = await transport(request);
   } catch (cause) {
@@ -520,9 +526,10 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
       code: cause instanceof ServiceTokenTransportError ? cause.code : 'upstream_unavailable',
     });
   }
+  const answer = 'result' in raw ? raw : { result: raw };
   // The HTTP transport validates its own body; a binding transport answers raw data, so the
   // client keeps the contract check here and classifies a mismatch as a broken answer.
-  const parsed = MintResultSchema.safeParse(raw);
+  const parsed = MintResultSchema.safeParse(answer.result);
   if (!parsed.success) {
     return all({
       kind: 'failed',
@@ -542,6 +549,7 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
         kind: 'failed',
         retryAfterMs: result.retryAfterSeconds * 1000,
         cause: new ServiceTokenTransportError('upstream_unavailable', 'STS answered unavailable', {
+          status: answer.httpStatus,
           retryAfterSeconds: result.retryAfterSeconds,
         }),
         code: 'upstream_unavailable',

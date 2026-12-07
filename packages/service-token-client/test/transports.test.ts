@@ -21,6 +21,21 @@ function issued(request: MintRequest): MintResult {
   };
 }
 
+/** A 200 answer whose body never arrives; aborting `signal` ends it with the abort reason. */
+function stalledResponse(signal: AbortSignal): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        if (signal.aborted) controller.error(signal.reason);
+        else {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        }
+      },
+    }),
+    { status: 200 }
+  );
+}
+
 async function settle<T>(promise: Promise<T>, ms = MINT_BATCH_WINDOW_MS + 5): Promise<T> {
   await vi.advanceTimersByTimeAsync(ms);
   return await promise;
@@ -31,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -283,7 +299,70 @@ describe('failure codes', () => {
     expect((error as ServiceTokenError).cause).toBeInstanceOf(ServiceTokenTransportError);
     expect((error as ServiceTokenError).cause).toMatchObject({
       code: 'upstream_unavailable',
+      status: 503,
       retryAfterSeconds: 5,
+    });
+  });
+
+  it('classifies a mint answer whose body the deadline aborts as a timeout', async () => {
+    const abort = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
+    const tokens = http(
+      async () => stalledResponse(abort.signal),
+      () => 'identity-token'
+    );
+
+    const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    const error = await settle(reading, HTTP_ATTEMPT_TIMEOUT_MS);
+
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'timeout',
+      status: 200,
+    });
+  });
+
+  it('classifies a mint answer whose body fails in transit as the upstream, not as malformed', async () => {
+    const tokens = http(
+      (async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'upstream_unavailable',
+      status: 200,
+    });
+  });
+
+  it('classifies a 200 mint body that is not JSON as malformed', async () => {
+    const tokens = http(
+      (async () => new Response('upstream proxy error', { status: 200 })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'malformed_response',
+      status: 200,
     });
   });
 

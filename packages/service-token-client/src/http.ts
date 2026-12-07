@@ -5,7 +5,7 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { createServiceTokens } from './client';
+import { createServiceTokens, type MintAnswer } from './client';
 import { ServiceTokenTransportError } from './errors';
 import type { ServiceTokens } from './types';
 
@@ -119,6 +119,33 @@ function mintResponseError(response: Response, message: string): ServiceTokenTra
   return new ServiceTokenTransportError('malformed_response', message, { status: response.status });
 }
 
+/**
+ * A body that the request deadline aborts is a timeout; a body interrupted in transit is an
+ * upstream failure a retry may clear; a body that arrived but is not JSON breaks the contract.
+ * The request signal stays attached to the response, so the body read ends with the attempt.
+ */
+function mintBodyError(response: Response, cause: unknown): ServiceTokenTransportError {
+  if (isDeadlineAbort(cause)) {
+    return new ServiceTokenTransportError(
+      'timeout',
+      'the STS mint answer did not arrive before the deadline',
+      { status: response.status, cause }
+    );
+  }
+  if (!(cause instanceof SyntaxError)) {
+    return new ServiceTokenTransportError(
+      'upstream_unavailable',
+      'the STS mint answer failed in transit',
+      {
+        status: response.status,
+        retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
+        cause,
+      }
+    );
+  }
+  return mintResponseError(response, 'STS answered a mint without a JSON body');
+}
+
 /** `Retry-After` in seconds, when it is a positive integer; an HTTP date is left to the backoff. */
 function retryAfterSeconds(header: string | null): number | undefined {
   if (header === null) return undefined;
@@ -145,7 +172,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
   async function mintWith(
     request: MintRequest,
     deadline: number
-  ): Promise<{ token: string; result: MintResult }> {
+  ): Promise<{ token: string; result: MintResult; httpStatus: number }> {
     const token = await identityBefore(identity, deadline - MINT_RESERVE_MS);
     if (!token)
       throw new ServiceTokenTransportError('configuration', 'STS identity token is empty');
@@ -181,8 +208,8 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
     let body: unknown;
     try {
       body = await response.json();
-    } catch {
-      throw mintResponseError(response, 'STS answered a mint without a JSON body');
+    } catch (cause) {
+      throw mintBodyError(response, cause);
     }
     const parsed = MintResultSchema.safeParse(body);
     if (!parsed.success) {
@@ -200,22 +227,21 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Serv
         `STS answered ${response.status} for a ${result.status} result`
       );
     }
-    return { token, result };
+    return { token, result, httpStatus: response.status };
   }
 
   return createServiceTokens(
     async request => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
       const first = await mintWith(request, deadline);
-      if (first.result.status !== 'identity_rejected') return first.result;
-      if (!(await invalidatedBefore(identity, first.token, deadline))) {
-        return first.result;
-      }
+      const firstAnswer: MintAnswer = { result: first.result, httpStatus: first.httpStatus };
+      if (first.result.status !== 'identity_rejected') return firstAnswer;
+      if (!(await invalidatedBefore(identity, first.token, deadline))) return firstAnswer;
       const second = await mintWith(request, deadline);
       if (second.result.status === 'identity_rejected') {
         await invalidatedBefore(identity, second.token, deadline);
       }
-      return second.result;
+      return { result: second.result, httpStatus: second.httpStatus };
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }
   );

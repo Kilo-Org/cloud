@@ -11,8 +11,14 @@ import { SecretTransportError, SecretUnavailableError } from './errors';
 import type { SecretUnavailableCode } from './errors';
 import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues } from './types';
 
+/**
+ * A transport answer: the result, and the HTTP status the transport observed. A binding answer
+ * carries no status, because no HTTP response produced it.
+ */
+export type BundleAnswer = { result: BundleResult; httpStatus?: number };
+
 /** Sends one bundle request and returns the validated result; a transport error rejects. */
-export type BundleTransport = (request: BundleRequest) => Promise<BundleResult>;
+export type BundleTransport = (request: BundleRequest) => Promise<BundleResult | BundleAnswer>;
 
 /**
  * Raised by a transport when STS refused the identity but the source that issues identities did
@@ -79,7 +85,7 @@ type Outcome =
   | { kind: 'not_modified'; result: NotModifiedResult }
   | { kind: 'denied' }
   | { kind: 'pending_denial'; error: SecretUnavailableError }
-  | { kind: 'unavailable'; result: UnavailableResult }
+  | { kind: 'unavailable'; result: UnavailableResult; httpStatus?: number }
   | { kind: 'transport_error'; cause: unknown };
 
 type CachedBundle = {
@@ -270,6 +276,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
             code: 'upstream_unavailable',
             retryAfterSeconds,
             cause: new SecretTransportError('upstream_unavailable', 'STS answered unavailable', {
+              status: outcome.httpStatus,
               retryAfterSeconds,
             }),
           }),
@@ -542,7 +549,7 @@ async function requestBundle(
   ifNoneMatch: string | undefined
 ): Promise<Outcome> {
   const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
-  let raw: BundleResult;
+  let raw: BundleResult | BundleAnswer;
   try {
     raw = await transport(request);
   } catch (cause) {
@@ -559,9 +566,10 @@ async function requestBundle(
     }
     return { kind: 'transport_error', cause };
   }
+  const answer = 'result' in raw ? raw : { result: raw };
   // The HTTP transport validates its own body; a binding transport answers raw data, so the
   // client keeps the contract check here and classifies a mismatch as a broken answer.
-  const parsed = BundleResultSchema.safeParse(raw);
+  const parsed = BundleResultSchema.safeParse(answer.result);
   if (!parsed.success) {
     return {
       kind: 'transport_error',
@@ -581,6 +589,6 @@ async function requestBundle(
     case 'denied':
       return { kind: 'denied' };
     case 'unavailable':
-      return { kind: 'unavailable', result };
+      return { kind: 'unavailable', result, httpStatus: answer.httpStatus };
   }
 }

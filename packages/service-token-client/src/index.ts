@@ -18,7 +18,7 @@ export {
   MINT_BATCH_WINDOW_MS,
   createServiceTokens,
 } from './client';
-export type { MintTransport, ServiceTokensOptions } from './client';
+export type { MintAnswer, MintTransport, ServiceTokensOptions } from './client';
 export type {
   ServiceTokenReadOptions,
   ServiceTokenRequest,

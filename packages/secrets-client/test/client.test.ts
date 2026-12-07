@@ -431,6 +431,12 @@ describe('createSecrets', () => {
 
     const error = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    // A binding answer has no HTTP status, so the cause names none.
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      status: undefined,
+      retryAfterSeconds: 30,
+    });
 
     await advance(20);
     expect(await secrets.get(SECRET).catch((err: unknown) => err)).toBe(error);

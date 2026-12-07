@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -930,11 +931,11 @@ async function createRuntime(options: {
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
-  const chunks: Uint8Array[] = [];
+  const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer: unknown = chunk;
-    if (!(buffer instanceof Uint8Array)) throw new HttpError(400, { error: 'invalid_body_chunk' });
+    if (!Buffer.isBuffer(buffer)) throw new HttpError(400, { error: 'invalid_body_chunk' });
     size += buffer.length;
     if (size > MAX_BODY_BYTES) throw new HttpError(413, { error: 'body_too_large' });
     chunks.push(buffer);

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { providerSubjectKeys } from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';

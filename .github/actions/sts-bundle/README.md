@@ -12,9 +12,8 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
-| `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
 
-Two callers are outside this repository, both in Kilo-Org/community-contributions-dashboard:
+One caller is outside this repository, in Kilo-Org/community-contributions-dashboard:
 
 - `cron-sync.yml` pins this action from `Kilo-Org/cloud` at a `main` SHA and requests
   `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY` and
@@ -25,10 +24,6 @@ Two callers are outside this repository, both in Kilo-Org/community-contribution
   and Supabase key live only in `/ci/ci-community-dashboard-cron` and never fall back to `/shared`.
   The cron secret reads from `/shared`: the dashboard's Vercel project
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
-- `deploy-production.yml` does the same and requests only `VERCEL_TOKEN_COMMUNITY_DASHBOARD`. Its
-  policy `ci-deploy-community-dashboard` pins `refs/heads/main`, the GitHub environment
-  `production-vercel-community-dashboard` and the events `push` and `workflow_dispatch`. The token
-  is that project's own credential and lives in `/ci/ci-deploy-community-dashboard` only.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`

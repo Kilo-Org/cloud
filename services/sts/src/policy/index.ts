@@ -11,7 +11,6 @@ import ciCommunityDashboardCronPolicy from '../../policy/ci-community-dashboard-
 import ciDbMigrateAppPolicy from '../../policy/ci-db-migrate-app.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
-import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-dashboard.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
@@ -112,7 +111,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud.yaml': ciDeployCloudPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
-  'ci-deploy-community-dashboard.yaml': ciDeployCommunityDashboardPolicy,
   'ci-deploy-kilo-bench.yaml': ciDeployKiloBenchPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,

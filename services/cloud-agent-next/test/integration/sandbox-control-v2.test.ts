@@ -205,6 +205,8 @@ type StartOptions = {
   sandboxKind?: StoredProviderPin['sandboxKind'];
   /** Shrink sandbox timers (e.g. `providerCreateMs`) for expiry tests. */
   timers?: Partial<typeof TIMERS>;
+  /** Replaces the runtime-release reader, so a preflight failure can be driven. */
+  runtimeReleaseBucket?: { head(key: string): Promise<{ size: number } | null> };
 };
 
 /** Injects the fake adapter, then triggers `ensure` through a real DO RPC so
@@ -218,6 +220,11 @@ async function startAllocation(
   await runInDurableObject(stub, async (instance, state) => {
     await instance.getAllocationState();
     if (options.provider === 'vercel') Object.assign(instance.env, VERCEL_RUNTIME_ENV);
+    if (options.runtimeReleaseBucket !== undefined) {
+      Object.assign(instance.env as object, {
+        RUNTIME_RELEASE_BUCKET: options.runtimeReleaseBucket,
+      });
+    }
     if (options.meter !== undefined) await state.storage.put('control_plane_owner', 'owner-1');
     Object.assign(instance, {
       createProviderAdapter: () => provider.adapter,
@@ -1130,6 +1137,57 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       reason: 'billing_unavailable',
     });
     expect(provider.createCalls).toBe(1);
+  });
+
+  it('keeps the billing admission retry after a storage retry', async () => {
+    const provider = createFakeProvider();
+    const create = provider.adapter.create;
+    provider.adapter.create = async intent => {
+      if (provider.createCalls === 0) {
+        provider.createCalls += 1;
+        throw new ProviderCreationError('meter_unavailable');
+      }
+      return create(intent);
+    };
+    let reads = 0;
+    const stub = await startAllocation(provider, {
+      provider: 'cloudflare-containers',
+      configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+      runtimeReleaseBucket: {
+        async head() {
+          reads += 1;
+          if (reads === 1) {
+            throw new Error('head: We encountered an internal error. Please try again. (10001)');
+          }
+          return { size: 1 };
+        },
+      },
+    });
+
+    // The storage failure pauses without reaching billing.
+    await waitFor(async () =>
+      expect((await readState(stub)).createStorageRetry).toMatchObject({ retries: 1, paused: true })
+    );
+    await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    // The first provider call then fails on the meter: the storage retry did not
+    // spend the ordinary attempt, so the admission retry still applies instead
+    // of an immediate billing_unavailable.
+    await waitFor(async () => {
+      expect(provider.createCalls).toBe(1);
+      expect((await readState(stub)).createAttempt).toBe(1);
+      expect((await stub.status({ sessionId: 'waiting' })).view.state).toBe('preparing');
+    });
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('creating'));
+    await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    expect(provider.createCalls).toBe(2);
+    expect((await stub.status({ sessionId: 'waiting' })).view.state).toBe('preparing');
   });
 
   it('retries a transient native meter outage within the original preparation attempt', async () => {

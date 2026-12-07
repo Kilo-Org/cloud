@@ -21,6 +21,12 @@ export const allocation = sqliteTable('allocation', {
   first_connect_deadline_at: integer('first_connect_deadline_at'),
   /** Create attempts the current preparing episode made; see AllocationState. */
   create_attempt: integer('create_attempt').notNull().default(0),
+  /** The bounded storage-preflight retry: window end, ladder position, pause. */
+  create_storage_retry_until: integer('create_storage_retry_until'),
+  create_storage_retry_count: integer('create_storage_retry_count').notNull().default(0),
+  create_storage_retry_paused: integer('create_storage_retry_paused', { mode: 'boolean' })
+    .notNull()
+    .default(false),
   stop_attempt: integer('stop_attempt').notNull(),
   stop_pending: integer('stop_pending', { mode: 'boolean' }).notNull(),
   stop_at: integer('stop_at'),

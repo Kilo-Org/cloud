@@ -381,7 +381,9 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
   Retired SDK pins cannot create compute. Vercel executes the trusted installer as root
   against the customer snapshot. Its base digest excludes the downloaded CLI and wrapper release.
   Any invalid pair, a `downloaded` pin without a descriptor, or a missing descriptor or payload object fails
-  `invalid_configuration` before provider work. An R2 read error is a transient create error.
+  `invalid_configuration` before provider work. An R2 internal-error read (`10001`) is a transient
+  create error and retries inside the bounded storage window below; a permission denial or an
+  unclassified storage error keeps the one-retry budget.
 - **State.** The repository-launch record stores the allocation's mode, and both record writers
   keep it. There is no other new
   allocation state. Install time is inside the wrapper first-connect timer. Success is the wrapper
@@ -429,7 +431,7 @@ so a later report changes nothing.
 | `stopped` | `creating` | `prepare` for a session or pending retry work after reconstruction | Existing route retry interval when work remains |
 | `creating` | `starting` | Provider created the sandbox and launched the startup command | Provider call 2 min |
 | `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` | Existing ladder |
-| `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop | — |
+| `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop. A runtime-release storage read failure uses the bounded storage-retry window below | — |
 | `creating` | `stopping` or `stopped` | Classified permanent create/launch error: fail preparing routes immediately; an owned physical ref uses the existing stop ladder | Existing ladder when a ref exists |
 | `starting` | `connected` | Wrapper `hello` accepted | 5 min without `hello` → `stopping` |
 | `connected` | `disconnected` | Socket closed, or no heartbeat for 45 s | — |
@@ -470,6 +472,17 @@ so a later report changes nothing.
   routes at once, the permanent one with its classified reason and the exhausted budget with
   `sandbox_create_failed`; the Sandbox DO creates a new allocation for the remaining cases. At the
   deadline the route fails.
+- A create that fails while reading the runtime release from storage, before any provider call,
+  retries at 10, 30, 90 and 210 s after the first such failure, and only for R2's transient
+  internal-error code (`10001`). The window closes 4 min after that first failure and is persisted
+  with its ladder position, so a restart cannot reset it; a pause is never scheduled past the route
+  attempt deadline. A scheduled retry that runs after the outage ends completes the same queued
+  turn. When all four retries are used, or a failure arrives too late to schedule the next retry
+  inside the window, the routes fail at once with `sandbox_create_failed`, as a spent attempt budget
+  does. Provider, launch, billing and create-timeout failures keep the table's one-retry budget, and
+  a storage retry does not spend it. A permanent configuration failure (a missing or mismatched
+  release object) fails on the first attempt; a storage permission denial or an unclassified read
+  error is not positively transient, so it gets the ordinary single retry.
 - Provider adapters preserve structured admission causes. Only actual `insufficient_credits` fails
   as `billing_blocked`. Native meter outages retry with the ten-second pause for one minute, then
   fail as `billing_unavailable`. The Sandbox DO persists the admission deadline, fenced by route
@@ -494,9 +507,11 @@ so a later report changes nothing.
 
 `preparing` → `ready` → `failed`. Each preparation attempt has a deadline that outlasts its
 own steps in sequence (sandbox create, wrapper first connect and hello, snapshot restore with
-the clone fallback, Kilo runtime start, session import), including one create retry, one
-snapshot launch retry (a stop confirmed within 4 minutes, then its own launch bound) and one retry each of the last
-two steps. Environment snapshot builds run separately. An attempt starts when a route enters
+the clone fallback, Kilo runtime start, session import), including the bounded create-retry
+window (§6: one create attempt, the 4 min storage window, then one more create attempt), one
+snapshot launch retry (a stop confirmed within 4 minutes, then its own launch bound) and one
+retry each of the last two steps. Environment snapshot builds run separately. An attempt starts
+when a route enters
 `preparing`: the first `prepare`, a `prepare` after `failed`, or a
 re-prepare after a wrapper restart. A repeated `prepare`, a reconnect or a new allocation inside the
 attempt keeps its deadline. Setup commands keep their own per-command limits, and how many run is
@@ -1618,6 +1633,7 @@ them through one development-only override.
 | Sandbox DO | Provider create call | 2 min | Retry after the pause below while a route deadline remains |
 | Sandbox DO | Native billing admission | 1 min across meter retries, durable per route attempt | Route `failed` (`billing_unavailable`) |
 | Sandbox DO | Provider create retry pause | 10 s after a transient failed create | Create again within the unchanged route attempt; classified permanent errors fail promptly |
+| Sandbox DO | Runtime-release storage retry | 10, 30, 90 and 210 s after the first transient (`10001`) preflight read, inside a 4 min window | Create again while the window and a route attempt allow; four spent retries or an earlier window close fail the routes (`sandbox_create_failed`) |
 | Sandbox DO | Wrapper first connect | 5 min from launch; includes the `downloaded` install | Stop the sandbox |
 | Sandbox DO | Unbound wrapper hello | 30 s from socket admission, not scaled | Close candidate only; attachment deadline survives hibernation and participates in the existing alarm even while stopped |
 | Sandbox DO | Heartbeat | 45 s | Treat the socket as lost |
@@ -1657,6 +1673,7 @@ The Kilo v2 wrapper replaces the native timers only for eligible workspace chats
 | Wakeup admission retries exhausted | Session DO | Send a message to continue | Wakeup failed; no message admitted |
 | Wakeup early capture failed or was fenced | Sandbox DO | Keep normal idle policy | Wakeup stays pending |
 | Transient provider create error | Sandbox DO | One retry after a 10 s pause, within the unchanged route deadline | A second create error fails queued promptly (`sandbox_create_failed`) |
+| Transient runtime-release storage read (`10001`) | `runtime-release-loader.ts` through Sandbox DO | Retry at 10, 30, 90 and 210 s inside a 4 min window, never past the route attempt deadline | A scheduled retry that runs after the burst ends completes the same queued turn; a spent ladder or an earlier window close fails it (`sandbox_create_failed`) |
 | Native billing meter or database unavailable | Sandbox DO | Retry within one minute; new message after service recovery | Queued fail (`billing_unavailable`) |
 | Actual compute credit denial | Provider adapter / existing Vercel billing admission | New message after adding credits | Queued fail promptly (`billing_blocked`) |
 | Native compute budget exhausted | Native container through Sandbox DO | Add credits, then send a new message in the same session | Accepted fail promptly (`billing_blocked`) with payer and available balance |
@@ -2964,7 +2981,8 @@ counts.
     Native meter/database outages retry for one minute, including a hanging RPC,
     then fail as `billing_unavailable`. Reconstruction keeps the admission deadline. A healthy admission
     before the deadline succeeds. Stopping and later nonbilling startup retries receive a fresh
-    admission budget. Other transient failures keep the ten-second pause, immutable attempt and original deadline. Owned refs
+    admission budget. Other transient failures keep the ten-second pause, immutable attempt and original deadline; a
+    runtime-release storage failure uses its bounded window (§6) and does not spend that budget. Owned refs
     use the existing stop ladder and retain unconfirmed physical evidence. Late results after hello
     cannot fail a healthy sibling or clean up its allocation. After restoration, a new message in
     the same session succeeds without changing the earlier terminal message or duplicating effects.

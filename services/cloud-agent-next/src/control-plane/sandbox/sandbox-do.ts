@@ -429,6 +429,7 @@ import {
   onRouteProgress,
   onRouteReady,
   onWrapperConnected,
+  pendingRouteDeadlineAt,
   readRoute,
   routeRetryAllowed,
   routeView,
@@ -976,6 +977,9 @@ function stateToRow(state: AllocationState): typeof allocationTable.$inferInsert
     create_deadline_at: state.createDeadlineAt,
     first_connect_deadline_at: state.firstConnectDeadlineAt,
     create_attempt: state.createAttempt,
+    create_storage_retry_until: state.createStorageRetry?.until ?? null,
+    create_storage_retry_count: state.createStorageRetry?.retries ?? 0,
+    create_storage_retry_paused: state.createStorageRetry?.paused ?? false,
     stop_attempt: state.stopAttempt,
     stop_pending: state.stopPending,
     stop_at: state.stopAt,
@@ -995,6 +999,14 @@ function rowToState(row: AllocationRow): AllocationState {
     createDeadlineAt: row.create_deadline_at,
     firstConnectDeadlineAt: row.first_connect_deadline_at,
     createAttempt: row.create_attempt,
+    createStorageRetry:
+      row.create_storage_retry_until === null
+        ? null
+        : {
+            until: row.create_storage_retry_until,
+            retries: row.create_storage_retry_count,
+            paused: row.create_storage_retry_paused,
+          },
     stopAttempt: row.stop_attempt,
     stopPending: row.stop_pending,
     stopAt: row.stop_at,
@@ -7106,13 +7118,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 this.currentProvider() === 'cloudflare-containers'
               ? 'launch_deadline'
               : undefined;
+        // Only a positively identified transient storage read failure reaches
+        // the bounded storage ladder, and only before any provider work: a
+        // release read during a snapshot relaunch already spent a create and a
+        // launch, so it keeps the ordinary create budget.
+        const transientStorage =
+          error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
         logControlDiagnostic(
           'create_failed',
           {
             allocationName: this.providerPin?.allocationName ?? this.sandboxId,
             stage: createdRef === null ? 'create' : 'launch',
             step: error instanceof RuntimeReleaseStorageError ? error.step : undefined,
+            attempt: state.createAttempt,
+            storageRetries: state.createStorageRetry?.retries,
             launchFailure,
+            transientStorage,
             permanentReason:
               error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
             errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
@@ -7161,7 +7182,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           error instanceof ProviderCreationError && error.code === 'meter_unavailable'
             ? billingAdmissionDeadlineAt
             : undefined,
-          launchFailure
+          launchFailure,
+          transientStorage
         );
       } finally {
         logSnapshotCreateFailure?.(willRetrySnapshotCreate);
@@ -8178,17 +8200,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async dispatchCreateFailed(
     allocationId: string,
     retryDeadlineAt?: number,
-    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure']
+    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure'],
+    transientStorage = false
   ): Promise<boolean> {
     const nextAllocationId = crypto.randomUUID();
+    // A storage retry must not outlive the attempt the routes still have time
+    // in, so its pause is capped at that deadline.
+    const routeDeadlineAt = transientStorage ? await pendingRouteDeadlineAt(this.db) : null;
     const event = {
       type: 'create-failed' as const,
       at: Date.now(),
       allocationId,
       nextAllocationId,
       retryAllowed: await this.retryAllowed(),
-      retryDeadlineAt,
+      retryDeadlineAt: retryDeadlineAt ?? routeDeadlineAt ?? undefined,
       launchFailure,
+      transientStorage,
     };
     const next = await this.enqueue(() => this.applyEvent(event));
     return next.kind === 'creating' && next.allocationId === nextAllocationId;

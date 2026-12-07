@@ -40,6 +40,9 @@ const EXPECTED_ALLOCATION_COLUMNS: ColumnSignature[] = [
   { name: 'connection_id', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'create_attempt', type: 'integer', notnull: 1, dflt_value: '0', pk: 0 },
   { name: 'create_deadline_at', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
+  { name: 'create_storage_retry_count', type: 'integer', notnull: 1, dflt_value: '0', pk: 0 },
+  { name: 'create_storage_retry_paused', type: 'integer', notnull: 1, dflt_value: 'false', pk: 0 },
+  { name: 'create_storage_retry_until', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'first_connect_deadline_at', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
   { name: 'id', type: 'text', notnull: 1, dflt_value: null, pk: 1 },
   { name: 'last_activity_at', type: 'integer', notnull: 0, dflt_value: null, pk: 0 },
@@ -80,6 +83,7 @@ const BILLING_FAILURE_MIGRATION_AT = 1794258032795;
 const WORKSPACE_ARTIFACTS_MIGRATION_AT = 1794406959569;
 const NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT = 1794934771584;
 const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
+const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -244,6 +248,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: WORKSPACE_ARTIFACTS_MIGRATION_AT },
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
+        { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
       ]);
       const applied = appliedMigrations(db);
       await migrate(db, migrations);
@@ -288,6 +293,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: WORKSPACE_ARTIFACTS_MIGRATION_AT },
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
+        { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

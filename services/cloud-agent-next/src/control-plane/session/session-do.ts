@@ -264,6 +264,8 @@ const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
  * notification: one status read per tick instead of the former 500 ms poll.
  */
 const WORKTREE_GIT_PREPARE_POLL_MS = 5_000;
+/** Budget the last branch-operation status read may use before the deadline. */
+const WORKTREE_GIT_PREPARE_FINAL_PROBE_MS = 1_000;
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
 import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
 import type {
@@ -1401,14 +1403,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (prepared.state === 'failed') return { ok: false, message: prepared.reason };
     }
     const deadline = Date.now() + WORKTREE_GIT_PREPARE_TIMEOUT_MS;
+    let finalProbe = false;
     for (;;) {
-      const settled = await this.probeBranchOperationRoute();
+      if (Date.now() >= deadline) break;
+      const settled = await this.probeBranchOperationRoute(deadline);
       if (settled !== null) return settled;
-      const remaining = deadline - Date.now();
-      // The last wait ends at the deadline; the loop then probes exactly once
-      // more (catching a transition whose notification was lost) and breaks
-      // here without a second post-deadline read.
-      if (remaining <= 0) break;
+      if (finalProbe || Date.now() >= deadline) break;
+      // The wait reserves the final-probe window, so the last read starts
+      // before the deadline and races only the budget that remains.
+      finalProbe = deadline - Date.now() <= WORKTREE_GIT_PREPARE_FINAL_PROBE_MS;
       await this.waitForBranchOperationRoute(deadline);
     }
     return {
@@ -1417,43 +1420,67 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
-  /** One route read; `null` while the route is still preparing. */
-  private async probeBranchOperationRoute(): Promise<
-    { ok: true } | { ok: false; message: string } | null
-  > {
+  /**
+   * One route read; `null` while the route is still preparing. A status RPC
+   * races the remaining budget, so no read runs past `deadline` and a late
+   * rejection cannot escape.
+   */
+  private async probeBranchOperationRoute(
+    deadline: number
+  ): Promise<{ ok: true } | { ok: false; message: string } | null> {
+    if (Date.now() >= deadline) return null;
     if (this.routeIsReady()) return { ok: true };
     const failed = this.branchOperationRouteFailure();
     if (failed !== undefined) return { ok: false, message: failed };
     const peer = this.sandboxPeer();
     if (peer === null) return null;
-    try {
-      const status = await peer.status({ sessionId: this.sessionId });
-      if (status.view.state !== 'preparing') {
-        await this.applyView(status.view, this.transportPass());
-      }
-    } catch {
-      // A transient Sandbox RPC failure is retried within the bound.
+    const status = await this.sandboxStatusWithin(peer, deadline);
+    if (status === null) return null;
+    if (status.view.state !== 'preparing') {
+      await this.applyView(status.view, this.transportPass());
     }
-    if (this.routeIsReady()) return { ok: true };
+    if (this.routeIsReady()) return Date.now() <= deadline ? { ok: true } : null;
     const afterPoll = this.branchOperationRouteFailure();
     return afterPoll === undefined ? null : { ok: false, message: afterPoll };
+  }
+
+  /** The sandbox status read, bounded to the caller's remaining budget. */
+  private async sandboxStatusWithin(peer: ControlPlaneSandboxPeer, deadline: number) {
+    const { promise: timedOut, resolve: onTimeout } = Promise.withResolvers<void>();
+    const timer = setTimeout(onTimeout, Math.max(1, deadline - Date.now()));
+    try {
+      return await Promise.race([
+        // Swallow a late rejection: the race may already have settled on the
+        // timeout, and an unhandled rejection would surface as a DO error.
+        peer.status({ sessionId: this.sessionId }).catch(() => null),
+        timedOut.then(() => null),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
    * Waits for the next route notification or the bounded poll tick, whichever
    * comes first. `applyView` wakes every waiter when the route becomes ready
-   * or fails, so a healthy preparation returns without polling at all.
+   * or fails, so a healthy preparation returns without polling at all. The
+   * wait always leaves at most `WORKTREE_GIT_PREPARE_FINAL_PROBE_MS` of the
+   * budget for the loop's final bounded read.
    */
   private waitForBranchOperationRoute(deadline: number): Promise<void> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return Promise.resolve();
+    const wait = Math.max(
+      0,
+      Math.min(WORKTREE_GIT_PREPARE_POLL_MS, remaining - WORKTREE_GIT_PREPARE_FINAL_PROBE_MS)
+    );
     const { promise, resolve } = Promise.withResolvers<void>();
     const finish = () => {
       this.branchOperationWaiters.delete(finish);
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(finish, Math.min(WORKTREE_GIT_PREPARE_POLL_MS, remaining));
+    const timer = setTimeout(finish, wait);
     this.branchOperationWaiters.add(finish);
     return promise;
   }

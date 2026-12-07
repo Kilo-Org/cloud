@@ -262,6 +262,12 @@ export type SessionStatus =
 export type ConnectedEventData = {
   bootstrapPending?: boolean;
   ancillaryOmittedItemCount?: number;
+  /**
+   * The client's replay cursor was older than the retained event log, so some
+   * events it missed are gone. A client refreshes one bounded snapshot page to
+   * repair its state.
+   */
+  replayGap?: boolean;
   sessionStatus?: SessionStatus;
   cloudStatus?: { type: CloudStatusType; step?: string; message?: string };
   activeMessageId?: string | null;

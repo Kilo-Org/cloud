@@ -190,6 +190,14 @@ export function createStreamHandler(
         const updateCursor = options?.getUpdateCursor?.();
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
+        const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
+        // Replay still starts at the requested cursor so every surviving
+        // protected row is delivered; the gap is reported on `connected` so a
+        // client can refresh a snapshot page for the state it lost.
+        const replayGap =
+          !skipReplay &&
+          filters.afterCursor !== undefined &&
+          filters.afterCursor < prunedThrough;
 
         // Store filters in attachment for hibernation-safe access
         const attachment: StreamAttachment = {
@@ -206,11 +214,7 @@ export function createStreamHandler(
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          const prunedThrough = options?.getPrunedThroughCursor?.() ?? 0;
-          if (filters.afterCursor !== undefined && filters.afterCursor < prunedThrough) {
-            // Replay still starts at the requested cursor so every surviving
-            // protected row (message, status, commit, ...) is delivered. The
-            // dropped rows are not recoverable; record the gap only.
+          if (replayGap) {
             logger
               .withFields({
                 sessionId,
@@ -315,6 +319,7 @@ export function createStreamHandler(
         const connectedData: ConnectedEventData = {};
         if (ancillary) connectedData.ancillaryOmittedItemCount = ancillary.omittedItemCount;
         if (bootstrap) connectedData.bootstrapPending = true;
+        if (replayGap) connectedData.replayGap = true;
         if (cloudStatus) connectedData.cloudStatus = cloudStatus;
         if (sessionStatus) connectedData.sessionStatus = sessionStatus;
         if (pendingInteractions) connectedData.pendingInteractions = pendingInteractions;

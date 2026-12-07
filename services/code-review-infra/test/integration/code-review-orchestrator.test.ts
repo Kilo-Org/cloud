@@ -2,7 +2,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
+import { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
 import {
   buildGitHubCloudReviewSkillCue,
   GITHUB_CLOUD_REVIEW_SKILL_NAME,
@@ -3537,5 +3537,116 @@ describe('CodeReviewOrchestrator recovery', () => {
       async (_instance: CodeReviewOrchestrator, state) => state.storage.get('state')
     );
     expect(stored).toBeUndefined();
+  });
+});
+
+describe('native Durable Object retry policy', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    globalThis.fetch = originalFetch;
+  });
+
+  it('repeats empty getStatus and status reads without writing', async () => {
+    const stub = getReviewStub();
+
+    await expect(stub.getStatus()).resolves.toBeNull();
+    await expect(stub.getStatus()).resolves.toBeNull();
+    await expect(stub.status()).rejects.toThrow('Review not found');
+    await expect(stub.getStatus()).resolves.toBeNull();
+
+    await expect(storedReview(stub)).resolves.toBeUndefined();
+    await expect(storedAlarm(stub)).resolves.toBeNull();
+  });
+
+  it('returns identical state on repeated getStatus and status reads', async () => {
+    const stub = getReviewStub();
+    const review = codeReview({
+      status: 'running',
+      sessionId: 'agent-reading',
+      cliSessionId: 'ses_reading',
+      startedAt: '2026-12-07T10:00:00.000Z',
+    });
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+    });
+
+    const first = await stub.getStatus();
+    const second = await stub.getStatus();
+    const third = await stub.status();
+
+    expect(first).toMatchObject({
+      reviewId: review.reviewId,
+      status: 'running',
+      sessionId: 'agent-reading',
+      cliSessionId: 'ses_reading',
+    });
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    await expect(storedReview(stub)).resolves.toEqual(review);
+    await expect(storedAlarm(stub)).resolves.toBeNull();
+  });
+
+  it('rejects an invalid stub retry budget with RangeError', () => {
+    const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(`retry-budget-${crypto.randomUUID()}`);
+
+    expect(() => env.CODE_REVIEW_ORCHESTRATOR.get(id, { retry: { maxRetries: 11 } })).toThrow(
+      RangeError
+    );
+    expect(() => env.CODE_REVIEW_ORCHESTRATOR.get(id, { retry: { maxRetries: 1.5 } })).toThrow(
+      RangeError
+    );
+    expect(() => env.CODE_REVIEW_ORCHESTRATOR.get(id, { retry: { timeoutMs: 499 } })).toThrow(
+      RangeError
+    );
+  });
+
+  const failureModes = [
+    { retryable: true },
+    { retryable: true, overloaded: true },
+    { overloaded: true },
+  ];
+
+  it.each(failureModes)('runs start once when the DO fails with %o', async failure => {
+    const start = vi
+      .spyOn(CodeReviewOrchestrator.prototype, 'start')
+      .mockRejectedValue(Object.assign(new Error('transient DO failure'), failure));
+
+    const response = await postReview(sessionInput(), personalOwner());
+
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
+  });
+
+  it.each(failureModes)('runs cancel once when the DO fails with %o', async failure => {
+    const review = codeReview({ status: 'running' });
+    const stub = getReviewStub(review.reviewId);
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+    });
+    const cancel = vi
+      .spyOn(CodeReviewOrchestrator.prototype, 'cancel')
+      .mockRejectedValue(Object.assign(new Error('transient DO failure'), failure));
+
+    const response = await fetchReview('cancel', `/reviews/${review.reviewId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'stop' }),
+    });
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
   });
 });

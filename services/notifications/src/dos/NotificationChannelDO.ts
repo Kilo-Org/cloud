@@ -84,11 +84,11 @@ const STORAGE_BATCH_SIZE = 128;
 const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 /**
- * The one-time drain of the KV-backed channel, recorded in the SQLite channel's
- * storage: absent before the badge copy, `pending_clear` once the copy
- * committed, `done` once the legacy keys are confirmed gone. `pending_clear`
- * carries the user id the legacy object is named after, because an alarm's
- * context carries no `ctx.id.name`.
+ * The one-time whole-object copy of the KV-backed channel into the SQLite
+ * channel, recorded in the SQLite channel's storage: absent before the copy,
+ * `pending_clear` once the storage and alarm are here, `done` once the legacy
+ * object is confirmed cleared. `pending_clear` carries the user id the legacy
+ * object is named after, because an alarm's context carries no `ctx.id.name`.
  */
 const LEGACY_MIGRATION_KEY = 'meta:migrated_v1';
 const LEGACY_MIGRATION_PENDING = 'pending_clear';
@@ -97,21 +97,38 @@ type LegacyMigrationRecord =
   | { state: typeof LEGACY_MIGRATION_PENDING; userId: string }
   | { state: typeof LEGACY_MIGRATION_DONE };
 
-/** A user's badges as the KV-backed channel holds them, for its one-time copy. */
-export type LegacyBadgeExport = {
-  buckets: { badgeBucket: string; badgeCount: number }[];
-  total: number;
+/**
+ * The legacy object's freeze fence: set before its state is read for the copy.
+ * Once it is visible, an old Worker's badge, dispatch or refresh call throws
+ * instead of writing state the copy already passed, and its alarm does nothing.
+ */
+const LEGACY_FROZEN_KEY = 'meta:frozen_for_v2';
+
+/** One legacy channel's whole storage and pending alarm, for its one-time copy. */
+export type LegacyStateSnapshot = {
+  entries: Array<[string, unknown]>;
+  alarmAt: number | null;
+  hadStorage: boolean;
 };
 
-export class NotificationChannelDO extends DurableObject<Env> {
+/**
+ * The channel's bindings: the Worker's `Env` plus the read/drain-only KV object
+ * every user's state was written to before the SQLite class existed. The
+ * intersection keeps the binding typed without depending on the ambient `Env`
+ * of another Worker that compiles this module (services/session-ingest).
+ */
+type ChannelEnv = Env & {
+  LEGACY_NOTIFICATION_CHANNEL_DO?: DurableObjectNamespace<NotificationChannelDO>;
+};
+
+export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
-    // Reads a storage prefix and returns the scan's result. `retryable` lets a
-    // retry after a dropped connection run it again: `exportLegacyBadges` writes
-    // nothing, and the SQLite channel's one-time legacy drain is idempotent (its
-    // marker makes a replay a read). Every other method here mutates badge state
-    // or dispatches a push.
-    retryable(this.prototype.listNonZeroBuckets, this.prototype.exportLegacyBadges);
+    // Both are storage scans plus, for the export, one idempotent fence write:
+    // `freezeAndExportLegacyState` returns the same frozen snapshot on every
+    // replay, so a retry after a dropped connection is safe. Every other method
+    // here mutates channel state or dispatches a push.
+    retryable(this.prototype.listNonZeroBuckets, this.prototype.freezeAndExportLegacyState);
   }
   /* oxlint-enable typescript/unbound-method */
 
@@ -126,19 +143,30 @@ export class NotificationChannelDO extends DurableObject<Env> {
   private readonly inFlight = new Set<string>();
 
   /**
-   * Drain the KV-backed channel this Worker wrote before the SQLite class
-   * existed, once per user. `NotificationChannelSqlDO` overrides this; the KV
-   * channel is that source itself, so it has nothing to drain.
+   * Refuse a mutation on a KV object the SQLite channel froze for its one-time
+   * copy. `NotificationChannelSqlDO` overrides this: it is the destination, not
+   * the frozen source.
    */
-  protected async ensureLegacyBadgesMigrated(_userId: string | undefined): Promise<void> {
-    // The KV channel is where every badge in it already lives.
+  protected async assertNotFrozenForV2(): Promise<void> {
+    if ((await this.ctx.storage.get<boolean>(LEGACY_FROZEN_KEY)) === true) {
+      throw new Error('Legacy notification channel migrated to v2');
+    }
   }
 
   /**
-   * Finish a drain whose badge copy committed but whose legacy clear did not.
-   * Returns the epoch deadline to retry by, or null when nothing is pending.
-   * Runs before the alarm decides whether this object's storage is empty, so a
-   * pending clear never loses the record that stops a second copy.
+   * Copy the KV-backed channel this Worker wrote before the SQLite class
+   * existed, once per user. `NotificationChannelSqlDO` overrides this; the KV
+   * channel is that source itself, so it has nothing to copy.
+   */
+  protected async ensureMigratedFromLegacy(_userId: string | undefined): Promise<void> {
+    // The KV channel is where every record in it already lives.
+  }
+
+  /**
+   * Finish a copy whose state and alarm are already here but whose legacy clear
+   * did not. Returns the epoch deadline to retry by, or null when nothing is
+   * pending. Runs before the alarm decides whether this object's storage is
+   * empty, so a pending clear never loses the record that stops a second copy.
    */
   protected async retryPendingLegacyClear(): Promise<number | null> {
     return null;
@@ -147,10 +175,21 @@ export class NotificationChannelDO extends DurableObject<Env> {
   /**
    * Whether the alarm may reclaim this object's storage. The KV channel keeps
    * nothing back, so an empty storage is all it needs; the SQLite channel also
-   * keeps its drain marker, and that marker alone is still reclaimable.
+   * keeps its migration marker, and a sole `done` marker is still reclaimable.
    */
   protected storageIsReclaimable(remaining: ReadonlyMap<string, unknown>): boolean {
     return remaining.size === 0;
+  }
+
+  /**
+   * Move the alarm to `deadline` unless one already fires earlier. `setAlarm`
+   * replaces, so an unconditional call would delay work already queued.
+   */
+  protected async requestAlarmAt(deadline: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || deadline < current) {
+      await this.ctx.storage.setAlarm(deadline);
+    }
   }
 
   async refreshGlanceableSnapshot(params: {
@@ -162,6 +201,8 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // deployment writes no refresh state and reads no snapshot, database row
     // or credential. The adapter gates below stay as a second line.
     if (skipProviderPush(this.env, 'glanceable_refresh')) return;
+    await this.assertNotFrozenForV2();
+    await this.ensureMigratedFromLegacy(params.userId);
     const { userId, organizationId, approvalChanged } = params;
     // A thrown error leaves this Durable Object as an exported exception record:
     // only the fixed label crosses, never a database message with its params.
@@ -177,6 +218,8 @@ export class NotificationChannelDO extends DurableObject<Env> {
   }
 
   async dispatchPush(input: DispatchPushInput): Promise<DispatchPushOutcome> {
+    await this.assertNotFrozenForV2();
+    await this.ensureMigratedFromLegacy(input.userId);
     if (this.inFlight.has(input.idempotencyKey)) {
       return { kind: 'duplicate' };
     }
@@ -189,9 +232,6 @@ export class NotificationChannelDO extends DurableObject<Env> {
   }
 
   private async dispatchPushInner(input: DispatchPushInput): Promise<DispatchPushOutcome> {
-    // Drain the KV channel once, before this channel writes any badge: every
-    // badge path below is expressed against this object's own storage.
-    await this.ensureLegacyBadgesMigrated(input.userId);
     // 1. Idempotency. DO is single-threaded — requests for a given
     //    user serialize on this instance. Retryable send failures leave the
     //    record at `pending` so upstream can retry the send without
@@ -693,7 +733,8 @@ export class NotificationChannelDO extends DurableObject<Env> {
    * first and defaults to this object's own name.
    */
   async markBucketRead(bucket: string, userId?: string): Promise<number> {
-    await this.ensureLegacyBadgesMigrated(userId);
+    await this.assertNotFrozenForV2();
+    await this.ensureMigratedFromLegacy(userId);
     const key = `${BUCKET_PREFIX}${bucket}`;
     const current = (await this.ctx.storage.get<number>(key)) ?? 0;
     if (current <= 0) {
@@ -715,7 +756,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
   async listNonZeroBuckets(
     userId?: string
   ): Promise<{ badgeBucket: string; badgeCount: number }[]> {
-    await this.ensureLegacyBadgesMigrated(userId);
+    await this.ensureMigratedFromLegacy(userId);
     const entries = await this.ctx.storage.list<number>({ prefix: BUCKET_PREFIX });
     const out: { badgeBucket: string; badgeCount: number }[] = [];
     for (const [key, count] of entries) {
@@ -727,6 +768,10 @@ export class NotificationChannelDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    // A frozen KV object is (being) copied into the SQLite channel. Its alarm
+    // must do nothing: any write would land after the copy passed and be lost
+    // with the clear.
+    if ((await this.ctx.storage.get<boolean>(LEGACY_FROZEN_KEY)) === true) return;
     const now = Date.now();
     // Deliver any glanceable refresh the rate-limit window deferred. Its
     // remaining deadline folds into this sweep's alarm so the trailing
@@ -831,7 +876,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
   // push cleanup forward indefinitely on a busy user. The alarm sweep
   // (`alarm()`) reschedules to the earliest unexpired record across both
   // `idem:` and `rl:` prefixes.
-  private async ensureCleanupAlarm(refTs: number): Promise<void> {
+  protected async ensureCleanupAlarm(refTs: number): Promise<void> {
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(refTs + IDEM_TTL_MS);
     }
@@ -935,69 +980,67 @@ export class NotificationChannelDO extends DurableObject<Env> {
   }
 
   /**
-   * Every badge this KV channel still holds, without changing any key.
-   * `NotificationChannelSqlDO` reads this before it copies the badges into its
-   * own storage; nothing is deleted until that copy committed.
+   * Freeze this KV channel and return everything it holds, for the SQLite
+   * channel's one-time copy. The fence makes a replay idempotent: once it is
+   * visible, an old Worker's write throws instead of landing after the copy
+   * passed, and its alarm does nothing. An object with nothing to move writes no
+   * fence.
    */
-  async exportLegacyBadges(): Promise<LegacyBadgeExport> {
-    const entries = await this.ctx.storage.list<number>({ prefix: BUCKET_PREFIX });
-    const buckets: LegacyBadgeExport['buckets'] = [];
-    for (const [key, count] of entries) {
-      if (count > 0) {
-        buckets.push({ badgeBucket: key.slice(BUCKET_PREFIX.length), badgeCount: count });
-      }
+  async freezeAndExportLegacyState(): Promise<LegacyStateSnapshot> {
+    const alarmAt = await this.ctx.storage.getAlarm();
+    const before = await this.ctx.storage.list();
+    if (before.size === 0 && alarmAt === null) {
+      return { entries: [], alarmAt: null, hadStorage: false };
     }
-    const storedTotal = await this.ctx.storage.get<number>(TOTAL_KEY);
+    await this.ctx.storage.put(LEGACY_FROZEN_KEY, true);
+    // Read after the fence so a write that landed before it is part of the copy.
+    const frozen = await this.ctx.storage.list();
     return {
-      buckets,
-      total: storedTotal ?? buckets.reduce((sum, bucket) => sum + bucket.badgeCount, 0),
+      entries: [...frozen].filter(([key]) => key !== LEGACY_FROZEN_KEY),
+      alarmAt,
+      hadStorage: true,
     };
   }
 
-  /**
-   * Delete the badge keys `exportLegacyBadges` returned, in bounded batches, and
-   * reclaim this KV object when they were all it held. Called only after the
-   * SQLite channel committed its copy, so a crash before this loses nothing.
-   */
-  async clearLegacyBadges(): Promise<void> {
-    const keys = [...(await this.ctx.storage.list({ prefix: BUCKET_PREFIX })).keys()];
-    if ((await this.ctx.storage.get<number>(TOTAL_KEY)) !== undefined) keys.push(TOTAL_KEY);
-    for (let i = 0; i < keys.length; i += STORAGE_BATCH_SIZE) {
-      await this.ctx.storage.delete(keys.slice(i, i + STORAGE_BATCH_SIZE));
-    }
-    if ((await this.ctx.storage.list({ limit: 1 })).size === 0) {
-      await this.ctx.storage.deleteAlarm();
-      await this.ctx.storage.deleteAll();
-    }
+  /** Drop every key and the alarm, once the SQLite copy committed. */
+  async clearLegacyState(): Promise<void> {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
   }
 }
 
 /**
  * The SQLite-backed notification channel. It holds the same badge, idempotency,
  * rate-limit and glanceable state as `NotificationChannelDO`; what it adds is a
- * one-time, zero-loss drain of the KV-backed channel every user's badges were
+ * one-time, whole-object copy of the KV-backed channel every user's state was
  * written to before this class existed.
  *
- * The drain copies first and deletes second. `meta:migrated_v1` records which
- * half ran: absent before the copy, `pending_clear` once the badges are in this
- * object's storage, `done` once the legacy keys are gone. A crash between the
- * two leaves `pending_clear`, and the replay then skips the copy, so a badge can
- * neither be lost (the legacy keys stay until this object's copy commits) nor
- * counted twice (a replay never adds the same counts again).
+ * The copy runs before any entry point acts, so nothing is computed against
+ * half the state. `meta:migrated_v1` records which half ran: absent before the
+ * copy, `pending_clear` once the storage and alarm are here, `done` once the
+ * legacy object is cleared. A crash between the two leaves `pending_clear`, and
+ * the retry then skips the copy, so state can neither be lost (the legacy object
+ * keeps it until this object's copy commits) nor applied twice (a replay never
+ * copies again).
  */
 export class NotificationChannelSqlDO extends NotificationChannelDO {
-  /** Set once this isolate finished the drain, so badge calls stop reading the marker. */
-  private legacyDrained = false;
-  /** A cold start's single in-flight drain, shared by the badge calls that wake it. */
-  private legacyDrain: Promise<void> | null = null;
+  /** Set once the copy is here, so entry points stop reading the marker. */
+  private migrated = false;
+  /** A cold start's single in-flight copy, shared by the entry points that wake it. */
+  private migrationPromise: Promise<void> | null = null;
 
-  override async ensureLegacyBadgesMigrated(userId: string | undefined): Promise<void> {
-    if (this.legacyDrained) return;
+  /** This object is the migration target: the KV object's freeze fence does not apply. */
+  protected override async assertNotFrozenForV2(): Promise<void> {
+    // The SQLite channel is never the frozen source.
+  }
+
+  override async ensureMigratedFromLegacy(userId: string | undefined): Promise<void> {
+    if (this.migrated) return;
     const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
     if (legacy === undefined) {
       // No legacy channel is bound (the unit tests, and the closed staging
-      // environment), so there is nothing to drain.
-      this.legacyDrained = true;
+      // environment), so there is nothing to copy.
+      this.migrated = true;
       return;
     }
     // The object's own name is the user id every caller derives it from
@@ -1006,22 +1049,23 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     const name = this.ctx.id.name ?? userId;
     if (name === undefined) {
       // An alarm's context (and a directly constructed object) carries no
-      // `ctx.id.name`; only a drain that recorded its user id can be finished.
-      await this.retryPendingLegacyClear();
+      // `ctx.id.name`; only a copy that recorded its user id can be finished.
+      const deadline = await this.retryPendingLegacyClear();
+      if (deadline !== null) await this.requestAlarmAt(deadline);
       return;
     }
-    const inFlight = this.legacyDrain;
+    const inFlight = this.migrationPromise;
     if (inFlight !== null) {
       await inFlight;
       return;
     }
-    const drain = this.drainLegacyBadges(legacy, name);
-    this.legacyDrain = drain;
-    try {
-      await drain;
-    } finally {
-      this.legacyDrain = null;
-    }
+    const migration = this.migrateFromLegacy(legacy, name);
+    // Fail closed: a pre-copy failure rejects every caller of this window, and
+    // clearing the promise lets the next call retry instead of reusing it.
+    this.migrationPromise = migration.finally(() => {
+      this.migrationPromise = null;
+    });
+    await this.migrationPromise;
   }
 
   /**
@@ -1030,26 +1074,18 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
    * when nothing is pending or the clear succeeded.
    */
   override async retryPendingLegacyClear(): Promise<number | null> {
-    if (this.legacyDrained) return null;
+    if (this.migrated) return null;
     const record = await this.ctx.storage.get<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY);
     if (record?.state !== LEGACY_MIGRATION_PENDING) return null;
     const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
     if (legacy === undefined) return null;
-    try {
-      await this.finishLegacyClear(legacy.get(legacy.idFromName(record.userId)));
-      return null;
-    } catch (error) {
-      // Keep the marker: reclaiming it now would let the next wake copy the
-      // same badges a second time.
-      console.warn('Legacy channel badges are not cleared yet; retrying later', {
-        error: toDiagnosticError('legacy_badge_clear', error).message,
-      });
-      return Date.now() + RETRY_AFTER_MS;
-    }
+    const cleared = await this.clearLegacySource(legacy.get(legacy.idFromName(record.userId)));
+    return cleared ? null : Date.now() + RETRY_AFTER_MS;
   }
 
-  /** A sole `done` marker is reclaimable; a `pending_clear` one protects a copy. */
+  /** An empty storage, or a sole `done` marker, is reclaimable; `pending_clear` is not. */
   protected override storageIsReclaimable(remaining: ReadonlyMap<string, unknown>): boolean {
+    if (remaining.size === 0) return true;
     const record = remaining.get(LEGACY_MIGRATION_KEY);
     return (
       remaining.size === 1 &&
@@ -1061,75 +1097,104 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
   }
 
   /**
-   * Copy the legacy badges once, then delete the legacy keys. A failed drain is
-   * logged and retried by the next badge call, never thrown at the caller.
+   * Copy the legacy object's whole storage and pending alarm here, then clear it.
+   * A failure before the copy commits propagates so the caller retries; only the
+   * post-copy clear is best-effort, retried by the alarm.
    */
-  private async drainLegacyBadges(
+  private async migrateFromLegacy(
     legacy: DurableObjectNamespace<NotificationChannelDO>,
     name: string
   ): Promise<void> {
-    try {
-      const record = await this.ctx.storage.get<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY);
-      if (record?.state === LEGACY_MIGRATION_DONE) {
-        this.legacyDrained = true;
-        return;
-      }
-      if (record?.state === LEGACY_MIGRATION_PENDING) {
-        await this.finishLegacyClear(legacy.get(legacy.idFromName(record.userId)));
-        return;
-      }
-      const source = legacy.get(legacy.idFromName(name));
-      const exported = await source.exportLegacyBadges();
-      await this.commitLegacyBadges(exported, name);
-      if (exported.buckets.length > 0 || exported.total > 0) {
-        await this.finishLegacyClear(source);
-      }
-    } catch (error) {
-      // A drain failure never fails the user's badge read, mark-read or push:
-      // the legacy keys stay, so the next badge call retries the drain.
-      console.warn('Legacy channel badges were not drained; the next badge call retries', {
-        error: toDiagnosticError('legacy_badge_drain', error).message,
-      });
+    const record = await this.ctx.storage.get<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY);
+    if (record?.state === LEGACY_MIGRATION_DONE) {
+      this.migrated = true;
+      return;
     }
+    if (record?.state === LEGACY_MIGRATION_PENDING) {
+      // The copy is here; only its clear is left. Re-copying would overwrite
+      // state the user changed since (a cleared bucket, a new idem record).
+      await this.retryClear(legacy.get(legacy.idFromName(record.userId)));
+      return;
+    }
+    const source = legacy.get(legacy.idFromName(name));
+    const snapshot = await withDiagnosticStage('legacy_state_drain', () =>
+      source.freezeAndExportLegacyState()
+    );
+    await this.commitLegacyState(snapshot, name);
+    if (!snapshot.hadStorage) {
+      this.migrated = true;
+      return;
+    }
+    await this.retryClear(source);
   }
 
   /**
-   * Write the exported badges, merged with anything this object already holds,
-   * and record `pending_clear` last. `Math.max` makes a re-run after a crash
-   * between batches idempotent; the legacy keys stay until this returns, so they
-   * are never the only copy of a badge.
+   * Write every legacy entry here in bounded batches, record `pending_clear`
+   * last, and carry the legacy alarm over. A crash before the marker leaves the
+   * legacy object intact, so the replay writes the same state again.
    */
-  private async commitLegacyBadges(exported: LegacyBadgeExport, userId: string): Promise<void> {
-    if (exported.buckets.length === 0 && exported.total === 0) {
+  private async commitLegacyState(snapshot: LegacyStateSnapshot, userId: string): Promise<void> {
+    if (!snapshot.hadStorage) {
       await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
         state: LEGACY_MIGRATION_DONE,
       });
-      this.legacyDrained = true;
+      // A lone marker still needs a sweep to be reclaimed.
+      await this.scheduleCleanup(() => this.ensureCleanupAlarm(Date.now()));
       return;
     }
-    const merged = await this.ctx.storage.list<number>({ prefix: BUCKET_PREFIX });
-    for (const { badgeBucket, badgeCount } of exported.buckets) {
-      const key = `${BUCKET_PREFIX}${badgeBucket}`;
-      merged.set(key, Math.max(merged.get(key) ?? 0, badgeCount));
+    for (let i = 0; i < snapshot.entries.length; i += STORAGE_BATCH_SIZE) {
+      await this.ctx.storage.put(
+        Object.fromEntries(snapshot.entries.slice(i, i + STORAGE_BATCH_SIZE))
+      );
     }
-    const entries = [...merged].filter(([, badgeCount]) => badgeCount > 0);
-    for (let i = 0; i < entries.length; i += STORAGE_BATCH_SIZE) {
-      await this.ctx.storage.put(Object.fromEntries(entries.slice(i, i + STORAGE_BATCH_SIZE)));
-    }
-    const total = (await this.ctx.storage.get<number>(TOTAL_KEY)) ?? 0;
-    await this.ctx.storage.put<number>(TOTAL_KEY, Math.max(total, exported.total));
     await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
       state: LEGACY_MIGRATION_PENDING,
       userId,
     });
+    // The transferred deadline must still fire, and the pending clear needs a
+    // retry; never push an alarm already set earlier than both.
+    await this.scheduleCleanup(() =>
+      this.requestAlarmAt(Math.min(snapshot.alarmAt ?? Infinity, Date.now() + RETRY_AFTER_MS))
+    );
   }
 
-  /** Delete the legacy keys the copy covers, then record the drain `done`. */
-  private async finishLegacyClear(source: DurableObjectStub<NotificationChannelDO>): Promise<void> {
-    await source.clearLegacyBadges();
+  /**
+   * Delete the legacy object's state once the copy committed, then record the
+   * copy `done`. A failure leaves `pending_clear` so the alarm retries; cleanup
+   * never fails the request that triggered the copy.
+   */
+  private async clearLegacySource(
+    source: DurableObjectStub<NotificationChannelDO>
+  ): Promise<boolean> {
+    try {
+      await source.clearLegacyState();
+    } catch (error) {
+      console.warn('Legacy notification channel state is not cleared yet; retrying later', {
+        error: toDiagnosticError('legacy_state_clear', error).message,
+      });
+      return false;
+    }
     await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
       state: LEGACY_MIGRATION_DONE,
     });
-    this.legacyDrained = true;
+    this.migrated = true;
+    return true;
+  }
+
+  /** Clear the legacy state, arming a retry alarm when the clear fails. */
+  private async retryClear(source: DurableObjectStub<NotificationChannelDO>): Promise<void> {
+    if (await this.clearLegacySource(source)) return;
+    await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
+  }
+
+  /** Best-effort alarm scheduling: a failed write must not fail a committed copy. */
+  private async scheduleCleanup(schedule: () => Promise<void>): Promise<void> {
+    try {
+      await schedule();
+    } catch (error) {
+      console.warn('Failed to schedule legacy migration cleanup; continuing', {
+        error: toDiagnosticError('cleanup_alarm', error).message,
+      });
+    }
   }
 }

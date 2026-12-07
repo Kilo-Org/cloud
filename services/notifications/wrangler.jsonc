@@ -31,6 +31,10 @@
     // `development` (local `wrangler dev`, through .dev.vars.example) read the
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
+    // Two-stage channel rollout. `legacy` routes every request to
+    // `NOTIFICATION_CHANNEL_DO` (the KV class); flip to `sqlite` once this
+    // version is at 100% to send it to `NOTIFICATION_CHANNEL_SQL_DO`.
+    "NOTIFICATION_CHANNEL_BACKEND": "legacy",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     // The AI Gateway's low-balance push is its own STS-only contract on
@@ -73,14 +77,21 @@
 
   "durable_objects": {
     "bindings": [
+      // The routed channel. Stage 1 keeps it on the KV class: a gradual deploy
+      // leaves old isolates serving this name, and they do not implement the
+      // SQLite class, so routing here cannot produce a missing-method error.
       {
         "name": "NOTIFICATION_CHANNEL_DO",
+        "class_name": "NotificationChannelDO",
+      },
+      // Bound in both rollout stages so Stage 2 is a variable change, not a new
+      // deployment shape. Migration v2 creates it.
+      {
+        "name": "NOTIFICATION_CHANNEL_SQL_DO",
         "class_name": "NotificationChannelSqlDO",
       },
-      // Read/drain-only: the KV class every user's badges were written to before
-      // the SQLite class above existed. The SQLite class copies them into its own
-      // storage on a user's first badge call, then clears the legacy keys
-      // (src/dos/NotificationChannelDO.ts).
+      // The KV object the SQLite channel copies each user's state out of, then
+      // clears behind a freeze tombstone (src/dos/NotificationChannelDO.ts).
       {
         "name": "LEGACY_NOTIFICATION_CHANNEL_DO",
         "class_name": "NotificationChannelDO",
@@ -137,8 +148,8 @@
       "tag": "v1",
       "new_classes": ["NotificationChannelDO"],
     },
-    // The SQLite class a user's badges move to; `LEGACY_NOTIFICATION_CHANNEL_DO`
-    // above is its read/drain source.
+    // The SQLite class a user's state moves to; `NOTIFICATION_CHANNEL_SQL_DO`
+    // and `LEGACY_NOTIFICATION_CHANNEL_DO` are its two bindings.
     {
       "tag": "v2",
       "new_sqlite_classes": ["NotificationChannelSqlDO"],
@@ -166,6 +177,7 @@
       "vars": {
         "WORKER_ENV": "staging",
         "NOTIFICATIONS_PUSH_ENABLED": "false",
+        "NOTIFICATION_CHANNEL_BACKEND": "legacy",
       },
       // The staging database, cache disabled; never the production config.
       "hyperdrive": [
@@ -178,6 +190,10 @@
         "bindings": [
           {
             "name": "NOTIFICATION_CHANNEL_DO",
+            "class_name": "NotificationChannelDO",
+          },
+          {
+            "name": "NOTIFICATION_CHANNEL_SQL_DO",
             "class_name": "NotificationChannelSqlDO",
           },
           {

@@ -1,12 +1,13 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { NotificationChannelDO, NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
 const MIGRATION_KEY = 'meta:migrated_v1';
 const FROZEN_KEY = 'meta:frozen_for_v2';
+const MIGRATED_ERROR = 'Legacy notification channel migrated to v2';
 
-// The test config binds both classes from wrangler.jsonc, with the same name
+// The test config binds both classes from wrangler.jsonc with the same name
 // mapping the Worker uses: `idFromName(userId)`.
 function legacyStub(userId: string): DurableObjectStub<NotificationChannelDO> {
   const namespace = env.LEGACY_NOTIFICATION_CHANNEL_DO;
@@ -15,7 +16,7 @@ function legacyStub(userId: string): DurableObjectStub<NotificationChannelDO> {
 }
 
 function sqlStub(userId: string): DurableObjectStub<NotificationChannelSqlDO> {
-  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
+  return env.NOTIFICATION_CHANNEL_SQL_DO.get(env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(userId));
 }
 
 async function seedLegacy(
@@ -38,6 +39,16 @@ async function storedState<T extends NotificationChannelDO>(stub: DurableObjectS
   }));
 }
 
+// A drained source keeps only its freeze tombstone; everything else is gone.
+async function drainedLegacy(userId: string) {
+  const { entries, alarm } = await storedState(legacyStub(userId));
+  return {
+    alarm,
+    entries: entries.filter(([key]) => key !== FROZEN_KEY),
+    fence: entries.find(([key]) => key === FROZEN_KEY)?.[1],
+  };
+}
+
 function pushInput(userId: string, idempotencyKey: string, badgeBucket?: string) {
   return {
     userId,
@@ -58,11 +69,12 @@ async function copiedChannel(stub: DurableObjectStub<NotificationChannelSqlDO>) 
     remaining: await state.storage.get<number>('bucket:conv-2'),
     total: await state.storage.get<number>('total'),
     marker: await state.storage.get(MIGRATION_KEY),
+    alarm: await state.storage.getAlarm(),
   }));
 }
 
 describe('legacy state migration', () => {
-  it('copies the whole legacy storage and its alarm, then clears the legacy object', async () => {
+  it('copies the whole legacy storage and its alarm, then clears it', async () => {
     const userId = 'legacy-whole';
     const now = Date.now();
     const legacyAlarmAt = now + 10_000;
@@ -103,7 +115,14 @@ describe('legacy state migration', () => {
       ],
       alarm: legacyAlarmAt,
     });
-    expect(await storedState(legacyStub(userId))).toEqual({ entries: [], alarm: null });
+    const legacy = await drainedLegacy(userId);
+    expect(legacy.entries).toEqual([]);
+    expect(legacy.alarm).toBeNull();
+    expect(legacy.fence).toMatchObject({
+      userId,
+      hadStorage: true,
+      originalAlarmAt: legacyAlarmAt,
+    });
   });
 
   it('migrates before a first mark-read subtracts from the total', async () => {
@@ -113,13 +132,13 @@ describe('legacy state migration', () => {
 
     expect(await stub.markBucketRead('conv-1')).toBe(2);
 
-    expect(await copiedChannel(stub)).toEqual({
+    expect(await copiedChannel(stub)).toMatchObject({
       bucket: undefined,
       remaining: 2,
       total: 2,
       marker: { state: 'done' },
     });
-    expect(await storedState(legacyStub(userId))).toEqual({ entries: [], alarm: null });
+    expect((await drainedLegacy(userId)).entries).toEqual([]);
   });
 
   it('migrates before a first dispatchPush applies its badge', async () => {
@@ -133,13 +152,13 @@ describe('legacy state migration', () => {
       kind: 'no_tokens',
     });
 
-    expect(await copiedChannel(stub)).toEqual({
+    expect(await copiedChannel(stub)).toMatchObject({
       bucket: 4,
       remaining: undefined,
       total: 4,
       marker: { state: 'done' },
     });
-    expect(await storedState(legacyStub(userId))).toEqual({ entries: [], alarm: null });
+    expect((await drainedLegacy(userId)).entries).toEqual([]);
   });
 
   it('migrates before a first glanceable refresh', async () => {
@@ -155,13 +174,13 @@ describe('legacy state migration', () => {
       vi.unstubAllGlobals();
     }
 
-    expect(await copiedChannel(stub)).toEqual({
+    expect(await copiedChannel(stub)).toMatchObject({
       bucket: 2,
       remaining: undefined,
       total: 2,
       marker: { state: 'done' },
     });
-    expect(await storedState(legacyStub(userId))).toEqual({ entries: [], alarm: null });
+    expect((await drainedLegacy(userId)).entries).toEqual([]);
   });
 
   it('does not resend or double-count a cutover push', async () => {
@@ -175,9 +194,8 @@ describe('legacy state migration', () => {
     expect(
       await sqlStub(deliveredUser).dispatchPush(pushInput(deliveredUser, 'k-cutover', 'conv-1'))
     ).toEqual({ kind: 'duplicate' });
-    expect(await copiedChannel(sqlStub(deliveredUser))).toEqual({
+    expect(await copiedChannel(sqlStub(deliveredUser))).toMatchObject({
       bucket: 3,
-      remaining: undefined,
       total: 3,
       marker: { state: 'done' },
     });
@@ -194,68 +212,53 @@ describe('legacy state migration', () => {
     expect(await stub.dispatchPush(pushInput(pendingUser, 'k-pending', 'conv-1'))).toEqual({
       kind: 'no_tokens',
     });
-    expect(await copiedChannel(stub)).toEqual({
-      bucket: 3,
-      remaining: undefined,
-      total: 3,
-      marker: { state: 'done' },
-    });
+    expect(await copiedChannel(stub)).toMatchObject({ bucket: 3, total: 3 });
   });
 
-  it('freezes the legacy object against late old-Worker writes and alarm work', async () => {
-    const userId = 'legacy-frozen';
-    const now = Date.now();
-    const legacyAlarmAt = now + 60_000;
-    const expiredIdem = { stage: 'delivered', ts: now - 2 * 60 * 60 * 1000 };
-    await seedLegacy(
-      userId,
-      { 'bucket:conv-1': 3, total: 3, 'idem:expired': expiredIdem },
-      legacyAlarmAt
-    );
-    const legacy = legacyStub(userId);
+  it('fences late writes before and after the clear, populated and empty', async () => {
+    const populated = 'legacy-fenced';
+    await seedLegacy(populated, { 'bucket:conv-1': 3, total: 3 });
+    const legacy = legacyStub(populated);
 
-    const exported = await legacy.freezeAndExportLegacyState();
-    expect(exported.hadStorage).toBe(true);
-    expect(exported.alarmAt).toBe(legacyAlarmAt);
-    expect(exported.entries).toEqual([
+    const page = await legacy.freezeAndExportLegacyState(populated);
+    expect(page.nextCursor).toBeNull();
+    expect(page.hadStorage).toBe(true);
+    expect(page.entries).toEqual([
       ['bucket:conv-1', 3],
-      ['idem:expired', expiredIdem],
       ['total', 3],
     ]);
 
-    const migrated = 'Legacy notification channel migrated to v2';
-    await expect(legacy.markBucketRead('conv-1')).rejects.toThrow(migrated);
-    await expect(legacy.dispatchPush(pushInput(userId, 'frozen'))).rejects.toThrow(migrated);
+    await expect(legacy.markBucketRead('conv-1')).rejects.toThrow(MIGRATED_ERROR);
+    await expect(legacy.dispatchPush(pushInput(populated, 'fenced'))).rejects.toThrow(
+      MIGRATED_ERROR
+    );
     await expect(
-      legacy.refreshGlanceableSnapshot({ userId, organizationId: null })
-    ).rejects.toThrow(migrated);
+      legacy.refreshGlanceableSnapshot({ userId: populated, organizationId: null })
+    ).rejects.toThrow(MIGRATED_ERROR);
 
-    // Its alarm does nothing at all: the expired record is still there and the
-    // alarm is still armed, so no write can land after the copy passed.
-    const afterAlarm = await runInDurableObject(legacy, async (instance, state) => {
-      await instance.alarm();
-      return {
-        entries: Array.from((await state.storage.list()).entries()),
-        alarm: await state.storage.getAlarm(),
-      };
-    });
-    expect(afterAlarm).toEqual({
-      entries: [
-        ['bucket:conv-1', 3],
-        ['idem:expired', expiredIdem],
-        [FROZEN_KEY, true],
-        ['total', 3],
-      ],
-      alarm: legacyAlarmAt,
-    });
+    // A full migration leaves the tombstone behind, so the fence outlives it.
+    await sqlStub(populated).listNonZeroBuckets();
+    await expect(legacy.markBucketRead('conv-1')).rejects.toThrow(MIGRATED_ERROR);
+    await expect(legacy.dispatchPush(pushInput(populated, 'after-clear'))).rejects.toThrow(
+      MIGRATED_ERROR
+    );
+
+    // An empty source is fenced just the same: the tombstone is written even
+    // when there is nothing to copy.
+    const empty = 'legacy-fenced-empty';
+    expect(await sqlStub(empty).listNonZeroBuckets()).toEqual([]);
+    const emptyLegacy = await drainedLegacy(empty);
+    expect(emptyLegacy.fence).toMatchObject({ userId: empty, hadStorage: false });
+    await expect(legacyStub(empty).markBucketRead('conv-1')).rejects.toThrow(MIGRATED_ERROR);
   });
 
   it('treats a zero-valued legacy state as state to clear', async () => {
     const userId = 'legacy-zero';
     await seedLegacy(userId, { total: 0 });
 
-    expect(await legacyStub(userId).freezeAndExportLegacyState()).toEqual({
+    expect(await legacyStub(userId).freezeAndExportLegacyState(userId)).toMatchObject({
       entries: [['total', 0]],
+      nextCursor: null,
       alarmAt: null,
       hadStorage: true,
     });
@@ -263,14 +266,14 @@ describe('legacy state migration', () => {
     const migratedUser = 'legacy-zero-migrate';
     await seedLegacy(migratedUser, { total: 0 });
     expect(await sqlStub(migratedUser).listNonZeroBuckets()).toEqual([]);
-    expect(await storedState(sqlStub(migratedUser))).toEqual({
+    expect(await storedState(sqlStub(migratedUser))).toMatchObject({
       entries: [
         [MIGRATION_KEY, { state: 'done' }],
         ['total', 0],
       ],
       alarm: expect.any(Number),
     });
-    expect(await storedState(legacyStub(migratedUser))).toEqual({ entries: [], alarm: null });
+    expect((await drainedLegacy(migratedUser)).entries).toEqual([]);
   });
 
   it('fails closed when the legacy export fails, and succeeds on the retry', async () => {
@@ -279,8 +282,8 @@ describe('legacy state migration', () => {
     const legacy = legacyStub(userId);
     const stub = sqlStub(userId);
 
-    // The first read of the legacy storage fails before the freeze fence, so
-    // the snapshot never formed.
+    // The first read of the legacy storage fails before the freeze tombstone,
+    // so the page never formed.
     await runInDurableObject(legacy, async (_instance, state) => {
       const storage = state.storage as unknown as {
         list: (options?: unknown) => Promise<Map<string, unknown>>;
@@ -298,7 +301,7 @@ describe('legacy state migration', () => {
 
     await expect(stub.markBucketRead('conv-1')).rejects.toThrow(/legacy_state_drain/);
     // Nothing was acknowledged or half-copied: no marker here, and the legacy
-    // object still owns its state (no fence either).
+    // object still owns its state (no tombstone either).
     expect(await storedState(stub)).toEqual({ entries: [], alarm: null });
     expect(await storedState(legacy)).toEqual({
       entries: [
@@ -309,7 +312,7 @@ describe('legacy state migration', () => {
     });
 
     expect(await stub.markBucketRead('conv-1')).toBe(0);
-    expect(await storedState(legacy)).toEqual({ entries: [], alarm: null });
+    expect((await drainedLegacy(userId)).entries).toEqual([]);
   });
 
   it('never resurrects a cleared bucket while the legacy clear is pending', async () => {
@@ -321,23 +324,22 @@ describe('legacy state migration', () => {
     // Fail the first three clears: the copy's, the mark-read's retry and the
     // read's retry. The alarm's fourth attempt succeeds.
     await runInDurableObject(legacy, async (_instance, state) => {
-      const storage = state.storage as unknown as { deleteAll: () => Promise<void> };
-      const originalDeleteAll = storage.deleteAll.bind(state.storage);
+      const storage = state.storage as unknown as {
+        delete: (keys: string | string[]) => Promise<unknown>;
+      };
+      const originalDelete = storage.delete.bind(state.storage);
       let failures = 3;
-      storage.deleteAll = async () => {
+      storage.delete = async keys => {
         if (failures > 0) {
           failures -= 1;
           throw new Error('transient legacy clear failure');
         }
-        return originalDeleteAll();
+        return originalDelete(keys);
       };
     });
 
     expect(await stub.listNonZeroBuckets()).toEqual([{ badgeBucket: 'conv-1', badgeCount: 3 }]);
-    expect((await copiedChannel(stub)).marker).toEqual({
-      state: 'pending_clear',
-      userId,
-    });
+    expect((await copiedChannel(stub)).marker).toEqual({ state: 'pending_clear', userId });
 
     // The copy is here, so the user's mark-read applies even while the clear
     // keeps failing.
@@ -346,8 +348,8 @@ describe('legacy state migration', () => {
     const armed = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
     expect(armed).not.toBeNull();
 
-    // Nothing but the marker is left. The alarm's clear now succeeds, and the
-    // reclaim may drop the marker too.
+    // Nothing but the marker is left. The alarm's clear now succeeds, the
+    // source keeps only its tombstone, and the sweep reclaims the marker.
     expect(
       await runInDurableObject(stub, async (instance, state) => {
         await state.storage.delete('total');
@@ -358,7 +360,7 @@ describe('legacy state migration', () => {
         };
       })
     ).toEqual({ entries: [], alarm: null });
-    expect(await storedState(legacy)).toEqual({ entries: [], alarm: null });
+    expect((await drainedLegacy(userId)).entries).toEqual([]);
   });
 
   it('reclaims an empty channel in one sweep', async () => {
@@ -375,5 +377,194 @@ describe('legacy state migration', () => {
     });
 
     expect(deleteAllCalls).toEqual({ calls: 1, entries: [], alarm: null });
+  });
+});
+
+describe('legacy migration recovery', () => {
+  it('waits for an in-flight legacy operation before snapshotting its writes', async () => {
+    const userId = 'legacy-in-flight';
+    const stub = legacyStub(userId);
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const storage = state.storage as unknown as {
+        get: (key: string) => Promise<unknown>;
+      };
+      const originalGet = storage.get.bind(state.storage);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      let reads = 0;
+      let deferred = false;
+      storage.get = (async (key: string) => {
+        reads += 1;
+        if (!deferred) {
+          deferred = true;
+          entered.resolve();
+          await gate.promise;
+        }
+        return originalGet(key);
+      }) as unknown as typeof state.storage.get;
+
+      const push = instance.dispatchPush(pushInput(userId, 'in-flight', 'conv-1'));
+      await entered.promise;
+      const freeze = instance.freezeAndExportLegacyState(userId);
+      // The export is waiting on the admitted push: it has made no storage read,
+      // and it already refuses a new admitted operation synchronously.
+      const readsWhileWaiting = reads;
+      const refused = await instance
+        .markBucketRead('conv-1')
+        .then(() => null)
+        .catch((error: unknown) => (error instanceof Error ? error.message : null));
+
+      gate.resolve();
+      const outcome = await push;
+      const page = await freeze;
+      return { readsWhileWaiting, refused, outcome, page };
+    });
+
+    // The export waited for the admitted push, so its badge write is in the
+    // snapshot instead of landing after it.
+    expect(result.readsWhileWaiting).toBe(1);
+    expect(result.refused).toBe('Legacy notification channel migrated to v2');
+    expect(result.outcome).toEqual({ kind: 'no_tokens' });
+    expect(result.page.entries).toContainEqual(['bucket:conv-1', 1]);
+    expect(result.page.entries.map(([key]) => key)).not.toContain(FROZEN_KEY);
+  });
+
+  it('pages the export through cursors without losing or repeating a key', async () => {
+    const userId = 'legacy-paged';
+    const entries: Record<string, unknown> = { 'bucket:conv-1': 3, total: 3 };
+    for (let i = 0; i < 5; i += 1) entries[`item:${i}`] = i;
+    await seedLegacy(userId, entries);
+    const legacy = legacyStub(userId);
+
+    const copied: Array<[string, unknown]> = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      const page = await legacy.freezeAndExportLegacyState(userId, {
+        cursor,
+        maxBytes: 1,
+      });
+      copied.push(...page.entries);
+      pages += 1;
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+
+    // One entry per page, every seeded key exactly once, and never the fence.
+    expect(pages).toBe(7);
+    expect(copied.map(([key]) => key)).not.toContain(FROZEN_KEY);
+    expect(copied.sort(([a], [b]) => a.localeCompare(b))).toEqual(
+      Object.entries(entries).sort(([a], [b]) => a.localeCompare(b))
+    );
+  });
+
+  it('copies more than one full page during a migration', async () => {
+    const userId = 'legacy-many-keys';
+    const seeded: Record<string, unknown> = {};
+    for (let i = 0; i < 250; i += 1) seeded[`item:${String(i).padStart(3, '0')}`] = i;
+    await seedLegacy(userId, seeded);
+
+    expect(await sqlStub(userId).listNonZeroBuckets()).toEqual([]);
+
+    const { entries } = await storedState(sqlStub(userId));
+    const itemKeys = entries.filter(([key]) => key.startsWith('item:'));
+    expect(itemKeys).toHaveLength(250);
+    expect(itemKeys).toContainEqual(['item:000', 0]);
+    expect(itemKeys).toContainEqual(['item:249', 249]);
+    expect(entries).toContainEqual([MIGRATION_KEY, { state: 'done' }]);
+    expect((await drainedLegacy(userId)).entries).toEqual([]);
+  });
+
+  it('arms the transferred alarm before clearing the source, and retries in between', async () => {
+    const userId = 'legacy-alarm-commit';
+    const legacyAlarmAt = Date.now() + 5_000;
+    await seedLegacy(userId, { 'bucket:conv-1': 3, total: 3 }, legacyAlarmAt);
+    const legacy = legacyStub(userId);
+    const stub = sqlStub(userId);
+
+    // The first destination alarm write fails. The copy is already here, so the
+    // marker must stay `pending_alarm` and the source must not be cleared.
+    await runInDurableObject(stub, async (_instance, state) => {
+      vi.spyOn(state.storage, 'setAlarm').mockRejectedValueOnce(new Error('alarm unavailable'));
+    });
+
+    await expect(stub.listNonZeroBuckets()).rejects.toThrow();
+    const stuck = await copiedChannel(stub);
+    expect(stuck.marker).toEqual({
+      state: 'pending_alarm',
+      userId,
+      transferredAlarmAt: legacyAlarmAt,
+    });
+    expect(stuck.bucket).toBe(3);
+    expect(stuck.alarm).toBeNull();
+    expect(await storedState(legacy)).toEqual({
+      entries: [
+        ['bucket:conv-1', 3],
+        [FROZEN_KEY, expect.anything()],
+        ['total', 3],
+      ],
+      alarm: legacyAlarmAt,
+    });
+
+    // The retry arms the transferred deadline first, then clears the source.
+    expect(await stub.listNonZeroBuckets()).toEqual([{ badgeBucket: 'conv-1', badgeCount: 3 }]);
+    const copied = await copiedChannel(stub);
+    expect(copied.marker).toEqual({ state: 'done' });
+    expect(copied.alarm).toBe(legacyAlarmAt);
+    const drained = await drainedLegacy(userId);
+    expect(drained.entries).toEqual([]);
+    expect(drained.alarm).toBeNull();
+  });
+
+  it('recovers an interrupted freeze from the legacy alarm, and re-arms on failure', async () => {
+    const userId = 'legacy-recovery';
+    const legacyAlarmAt = Date.now() + 60_000;
+    // A cold isolate that finds the durable fence: the destination froze the
+    // source, wrote its page cursor, and died before committing anything.
+    await seedLegacy(
+      userId,
+      {
+        'bucket:conv-1': 3,
+        total: 3,
+        [FROZEN_KEY]: {
+          frozenAt: Date.now(),
+          userId,
+          originalAlarmAt: legacyAlarmAt,
+          hadStorage: true,
+        },
+      },
+      legacyAlarmAt
+    );
+    const legacy = legacyStub(userId);
+    const stub = sqlStub(userId);
+
+    // First attempt: the destination fails, so the legacy alarm stays armed.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const storage = state.storage as unknown as {
+        get: (key: string) => Promise<unknown>;
+      };
+      const originalGet = storage.get.bind(state.storage);
+      let failures = 1;
+      storage.get = (async (key: string) => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error('destination unavailable');
+        }
+        return originalGet(key);
+      }) as unknown as typeof storage.get;
+    });
+    expect(await runDurableObjectAlarm(legacy)).toBe(true);
+    expect((await storedState(legacy)).alarm).not.toBeNull();
+    expect((await storedState(stub)).entries).toEqual([]);
+
+    // The next alarm finishes the copy and clears the source.
+    expect(await runDurableObjectAlarm(legacy)).toBe(true);
+    const copied = await copiedChannel(stub);
+    expect(copied.marker).toEqual({ state: 'done' });
+    expect(copied.bucket).toBe(3);
+    const drained = await drainedLegacy(userId);
+    expect(drained.entries).toEqual([]);
+    expect(drained.alarm).toBeNull();
   });
 });

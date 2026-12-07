@@ -9,8 +9,10 @@ type DOStub = DurableObjectStub<do_module.NotificationChannelDO> & {
 };
 
 function getDO(name: string): DOStub {
-  const id = env.NOTIFICATION_CHANNEL_DO.idFromName(name);
-  return env.NOTIFICATION_CHANNEL_DO.get(id) as unknown as DOStub;
+  // The SQLite channel is the migration target and the eventual routed
+  // backend, so its badge helpers are what these tests exercise.
+  const id = env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(name);
+  return env.NOTIFICATION_CHANNEL_SQL_DO.get(id) as unknown as DOStub;
 }
 
 // Seed buckets directly into DO storage so these tests stay focused on the

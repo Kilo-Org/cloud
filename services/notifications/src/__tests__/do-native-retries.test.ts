@@ -1,15 +1,16 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
-import type { NotificationChannelDO } from '../dos/NotificationChannelDO';
+import type { NotificationChannelSqlDO } from '../dos/NotificationChannelDO';
 
-function getDO(name: string): DurableObjectStub<NotificationChannelDO> {
-  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(name));
+function getDO(name: string): DurableObjectStub<NotificationChannelSqlDO> {
+  // The SQLite channel is the migration target and the eventual routed backend.
+  return env.NOTIFICATION_CHANNEL_SQL_DO.get(env.NOTIFICATION_CHANNEL_SQL_DO.idFromName(name));
 }
 
 // Every stored key plus the pending alarm: a pure read must leave both as they
 // were, so a native retry of it cannot replay a write.
-async function snapshot(stub: DurableObjectStub<NotificationChannelDO>) {
+async function snapshot(stub: DurableObjectStub<NotificationChannelSqlDO>) {
   return runInDurableObject(stub, async (_inst, state) => ({
     entries: Array.from((await state.storage.list()).entries()),
     alarm: await state.storage.getAlarm(),

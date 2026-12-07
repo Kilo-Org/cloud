@@ -44,8 +44,6 @@ import {
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
-  type DispatchPushInput,
-  type DispatchPushOutcome,
   type SendAgentSessionNotificationParams,
   type SendAgentSessionNotificationResult,
   type SendCloudAgentSessionNotificationParams,
@@ -84,7 +82,33 @@ import {
   type GuardRoute,
 } from './secrets';
 
+import type { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+
 export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+
+/**
+ * The channel namespace a request routes to. Stage 1 keeps every call on the KV
+ * class (`NOTIFICATION_CHANNEL_BACKEND` unset or `legacy`): a gradual rollout
+ * leaves old isolates serving that name, and they do not implement the SQLite
+ * class. Stage 2 flips the var to `sqlite`; both classes are bound in both
+ * stages, so the flip is one variable change.
+ */
+type ChannelRouteEnv = {
+  NOTIFICATION_CHANNEL_BACKEND?: string;
+  NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
+  NOTIFICATION_CHANNEL_SQL_DO?: DurableObjectNamespace<NotificationChannelSqlDO>;
+};
+
+function getNotificationChannelStub(
+  env: ChannelRouteEnv,
+  userId: string
+): DurableObjectStub<NotificationChannelDO> {
+  const namespace: DurableObjectNamespace<NotificationChannelDO> =
+    env.NOTIFICATION_CHANNEL_BACKEND === 'sqlite' && env.NOTIFICATION_CHANNEL_SQL_DO !== undefined
+      ? env.NOTIFICATION_CHANNEL_SQL_DO
+      : env.NOTIFICATION_CHANNEL_DO;
+  return namespace.get(namespace.idFromName(userId));
+}
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 
@@ -123,7 +147,7 @@ app.use('/v1/*', authMiddleware);
 
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
-  const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
+  const stub = getNotificationChannelStub(c.env, userId);
   const buckets = await stub.listNonZeroBuckets(userId);
   const response = { buckets } satisfies ListBadgesResponse;
   return c.json(response);
@@ -136,7 +160,7 @@ app.post('/v1/badges/mark-read', async c => {
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
-  const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
+  const stub = getNotificationChannelStub(c.env, userId);
   const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket, userId);
   const response = { badgeCount } satisfies MarkBadgeReadResponse;
   return c.json(response);
@@ -402,8 +426,7 @@ app.post('/internal/v1/dispatch', async c => {
     ? null
     : getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
-    getRecipientDOStub: (userId: string) =>
-      c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)),
+    getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
     readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
@@ -438,14 +461,10 @@ app.post('/internal/v1/glanceable-refresh', async c => {
   }
 
   const { userId, organizationId } = parsed.data;
-  const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
+  const stub = getNotificationChannelStub(c.env, userId);
   await stub.refreshGlanceableSnapshot({ userId, organizationId });
   return c.json({ ok: true });
 });
-
-type RecipientDOStub = {
-  dispatchPush: (input: DispatchPushInput) => Promise<DispatchPushOutcome>;
-};
 
 /**
  * HTTP and RPC entrypoint for the notifications Worker.
@@ -480,9 +499,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async clearBadgeBucketForUser(
     input: ClearBadgeBucketForUserInput
   ): Promise<ClearBadgeBucketForUserOutput> {
-    const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-      this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
-    );
+    const stub = getNotificationChannelStub(this.env, input.userId);
     const badgeCount = await stub.markBucketRead(input.badgeBucket, input.userId);
     return { badgeCount } satisfies ClearBadgeBucketForUserOutput;
   }
@@ -559,9 +576,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const approvalScopes = scopesOf(approvalChangedSessionIds ?? []);
 
     // Every entrypoint uses the same user DO. The snapshot route still rechecks membership.
-    const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-      this.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)
-    );
+    const stub = getNotificationChannelStub(this.env, userId);
     const results = await Promise.allSettled(
       [...scopes].map(organizationId =>
         stub.refreshGlanceableSnapshot({
@@ -659,12 +674,8 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
-      dispatchPush: async input => {
-        const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-          this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
-        ) as unknown as RecipientDOStub;
-        return stub.dispatchPush(input);
-      },
+      dispatchPush: input =>
+        getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
 
@@ -723,12 +734,8 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
-      dispatchPush: async input => {
-        const stub = this.env.NOTIFICATION_CHANNEL_DO.get(
-          this.env.NOTIFICATION_CHANNEL_DO.idFromName(input.userId)
-        ) as unknown as RecipientDOStub;
-        return stub.dispatchPush(input);
-      },
+      dispatchPush: input =>
+        getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
 }

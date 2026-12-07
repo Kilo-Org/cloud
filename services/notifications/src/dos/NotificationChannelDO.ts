@@ -16,6 +16,7 @@ import {
   type DispatchPushInput,
   type DispatchPushOutcome,
 } from '@kilocode/notifications';
+import { withDORetry } from '@kilocode/worker-utils';
 import { eq, inArray } from 'drizzle-orm';
 
 import { skipProviderPush } from '../lib/push-gate';
@@ -85,49 +86,69 @@ const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 /**
  * The one-time whole-object copy of the KV-backed channel into the SQLite
- * channel, recorded in the SQLite channel's storage: absent before the copy,
- * `pending_clear` once the storage and alarm are here, `done` once the legacy
- * object is confirmed cleared. `pending_clear` carries the user id the legacy
- * object is named after, because an alarm's context carries no `ctx.id.name`.
+ * channel, recorded in the SQLite channel's storage. `pending_alarm` carries the
+ * alarm the source held and the user id the source is named after (an alarm's
+ * context carries no `ctx.id.name`); `pending_clear` means the alarm is durable
+ * here and only the source's keys are left; `done` means the copy is complete.
  */
 const LEGACY_MIGRATION_KEY = 'meta:migrated_v1';
-const LEGACY_MIGRATION_PENDING = 'pending_clear';
-const LEGACY_MIGRATION_DONE = 'done';
+const MIGRATION_PENDING_ALARM = 'pending_alarm';
+const MIGRATION_PENDING_CLEAR = 'pending_clear';
+const MIGRATION_DONE = 'done';
 type LegacyMigrationRecord =
-  | { state: typeof LEGACY_MIGRATION_PENDING; userId: string }
-  | { state: typeof LEGACY_MIGRATION_DONE };
+  | {
+      state: typeof MIGRATION_PENDING_ALARM;
+      userId: string;
+      transferredAlarmAt: number | null;
+    }
+  | { state: typeof MIGRATION_PENDING_CLEAR; userId: string }
+  | { state: typeof MIGRATION_DONE };
 
 /**
- * The legacy object's freeze fence: set before its state is read for the copy.
- * Once it is visible, an old Worker's badge, dispatch or refresh call throws
- * instead of writing state the copy already passed, and its alarm does nothing.
+ * The legacy object's durable freeze fence. It is written before the first page
+ * is read, empty sources included, and survives `clearLegacyState`: it is what
+ * refuses a late old-Worker call for the whole rollout, not just while this
+ * isolate is warm.
  */
 const LEGACY_FROZEN_KEY = 'meta:frozen_for_v2';
+const LEGACY_FROZEN_ERROR = 'Legacy notification channel migrated to v2';
+/** One export page stays well under the Workers RPC message limit. */
+const LEGACY_EXPORT_MAX_ENTRIES = 100;
+const LEGACY_EXPORT_MAX_BYTES = 1_000_000;
 
-/** One legacy channel's whole storage and pending alarm, for its one-time copy. */
-export type LegacyStateSnapshot = {
+type LegacyFreezeRecord = {
+  frozenAt: number;
+  userId: string;
+  originalAlarmAt: number | null;
+  hadStorage: boolean;
+};
+
+/** One bounded page of a legacy channel's storage, for its one-time copy. */
+export type LegacyStatePage = {
   entries: Array<[string, unknown]>;
+  nextCursor: string | null;
   alarmAt: number | null;
   hadStorage: boolean;
 };
 
 /**
- * The channel's bindings: the Worker's `Env` plus the read/drain-only KV object
- * every user's state was written to before the SQLite class existed. The
- * intersection keeps the binding typed without depending on the ambient `Env`
- * of another Worker that compiles this module (services/session-ingest).
+ * The channel's bindings: the Worker's `Env` plus the KV object being drained
+ * and the SQLite object the legacy alarm wakes to finish an interrupted copy.
+ * The intersection keeps both typed without depending on the ambient `Env` of
+ * another Worker that compiles this module (services/session-ingest).
  */
 type ChannelEnv = Env & {
   LEGACY_NOTIFICATION_CHANNEL_DO?: DurableObjectNamespace<NotificationChannelDO>;
+  NOTIFICATION_CHANNEL_SQL_DO?: DurableObjectNamespace<NotificationChannelSqlDO>;
 };
 
 export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
     // Both are storage scans plus, for the export, one idempotent fence write:
-    // `freezeAndExportLegacyState` returns the same frozen snapshot on every
-    // replay, so a retry after a dropped connection is safe. Every other method
-    // here mutates channel state or dispatches a push.
+    // `freezeAndExportLegacyState` returns the same page for the same cursor on
+    // every replay, so a retry after a dropped connection is safe. Every other
+    // method here mutates channel state or dispatches a push.
     retryable(this.prototype.listNonZeroBuckets, this.prototype.freezeAndExportLegacyState);
   }
   /* oxlint-enable typescript/unbound-method */
@@ -143,13 +164,49 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   private readonly inFlight = new Set<string>();
 
   /**
-   * Refuse a mutation on a KV object the SQLite channel froze for its one-time
-   * copy. `NotificationChannelSqlDO` overrides this: it is the destination, not
-   * the frozen source.
+   * The in-memory half of the freeze fence: set synchronously by the export
+   * before it waits, so a call that arrives during the wait is refused at once.
    */
+  private frozenInMemory = false;
+  /** Admitted legacy operations whose writes or sends must not cross the copy. */
+  private activeLegacyOps = 0;
+  private readonly legacyDrainWaiters: Array<() => void> = [];
+
+  /**
+   * Run one legacy operation behind the freeze gate. The in-memory and durable
+   * fences stop a new operation from starting, and the counter lets the export
+   * wait for every operation already admitted to settle before it snapshots.
+   */
+  protected async withLegacyAdmission<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.frozenInMemory) throw new Error(LEGACY_FROZEN_ERROR);
+    this.activeLegacyOps += 1;
+    try {
+      await this.assertNotFrozenForV2();
+      return await fn();
+    } finally {
+      this.releaseLegacyOp();
+    }
+  }
+
+  private releaseLegacyOp(): void {
+    this.activeLegacyOps -= 1;
+    if (this.activeLegacyOps !== 0) return;
+    for (const resolve of this.legacyDrainWaiters.splice(0)) resolve();
+  }
+
+  /** Resolve once every operation admitted before this point has settled. */
+  private async drainLegacyOps(): Promise<void> {
+    while (this.activeLegacyOps > 0) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      this.legacyDrainWaiters.push(resolve);
+      await promise;
+    }
+  }
+
+  /** The durable half of the fence, read on every admission. */
   protected async assertNotFrozenForV2(): Promise<void> {
-    if ((await this.ctx.storage.get<boolean>(LEGACY_FROZEN_KEY)) === true) {
-      throw new Error('Legacy notification channel migrated to v2');
+    if ((await this.ctx.storage.get(LEGACY_FROZEN_KEY)) !== undefined) {
+      throw new Error(LEGACY_FROZEN_ERROR);
     }
   }
 
@@ -192,6 +249,41 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     }
   }
 
+  /** Best-effort alarm scheduling: a failed write must not fail the caller. */
+  protected async scheduleCleanup(schedule: () => Promise<void>): Promise<void> {
+    try {
+      await schedule();
+    } catch (error) {
+      console.warn('Failed to schedule channel cleanup; continuing', {
+        error: toDiagnosticError('cleanup_alarm', error).message,
+      });
+    }
+  }
+
+  /**
+   * The durable fence says the SQLite channel started copying this object and
+   * never committed. Drive its migration from here so deferred work cannot
+   * strand, and keep this alarm armed until the destination commits.
+   */
+  private async recoverFrozenAlarm(frozen: LegacyFreezeRecord): Promise<void> {
+    const sqlite = this.env.NOTIFICATION_CHANNEL_SQL_DO;
+    if (sqlite) {
+      try {
+        await withDORetry(
+          () => sqlite.get(sqlite.idFromName(frozen.userId)),
+          stub => stub.ensureMigratedFromLegacyRpc(frozen.userId),
+          'notification_channel_legacy_recovery'
+        );
+        return;
+      } catch (error) {
+        console.warn('Legacy notification channel recovery failed; retrying later', {
+          error: toDiagnosticError('legacy_state_drain', error).message,
+        });
+      }
+    }
+    await this.ctx.storage.setAlarm(Date.now() + RETRY_AFTER_MS);
+  }
+
   async refreshGlanceableSnapshot(params: {
     userId: string;
     organizationId: string | null;
@@ -201,34 +293,36 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     // deployment writes no refresh state and reads no snapshot, database row
     // or credential. The adapter gates below stay as a second line.
     if (skipProviderPush(this.env, 'glanceable_refresh')) return;
-    await this.assertNotFrozenForV2();
-    await this.ensureMigratedFromLegacy(params.userId);
-    const { userId, organizationId, approvalChanged } = params;
-    // A thrown error leaves this Durable Object as an exported exception record:
-    // only the fixed label crosses, never a database message with its params.
-    await withDiagnosticStage('glanceable_refresh', () =>
-      refreshGlanceableSnapshot(
-        { userId, organizationId },
-        this.ctx.storage,
-        glanceableDeliveryDeps(this.env, this.ctx),
-        Date.now,
-        { approvalChanged }
-      )
-    );
+    await this.withLegacyAdmission(async () => {
+      await this.ensureMigratedFromLegacy(params.userId);
+      const { userId, organizationId, approvalChanged } = params;
+      // A thrown error leaves this Durable Object as an exported exception record:
+      // only the fixed label crosses, never a database message with its params.
+      await withDiagnosticStage('glanceable_refresh', () =>
+        refreshGlanceableSnapshot(
+          { userId, organizationId },
+          this.ctx.storage,
+          glanceableDeliveryDeps(this.env, this.ctx),
+          Date.now,
+          { approvalChanged }
+        )
+      );
+    });
   }
 
   async dispatchPush(input: DispatchPushInput): Promise<DispatchPushOutcome> {
-    await this.assertNotFrozenForV2();
-    await this.ensureMigratedFromLegacy(input.userId);
-    if (this.inFlight.has(input.idempotencyKey)) {
-      return { kind: 'duplicate' };
-    }
-    this.inFlight.add(input.idempotencyKey);
-    try {
-      return await this.dispatchPushInner(input);
-    } finally {
-      this.inFlight.delete(input.idempotencyKey);
-    }
+    return this.withLegacyAdmission(async () => {
+      await this.ensureMigratedFromLegacy(input.userId);
+      if (this.inFlight.has(input.idempotencyKey)) {
+        return { kind: 'duplicate' };
+      }
+      this.inFlight.add(input.idempotencyKey);
+      try {
+        return await this.dispatchPushInner(input);
+      } finally {
+        this.inFlight.delete(input.idempotencyKey);
+      }
+    });
   }
 
   private async dispatchPushInner(input: DispatchPushInput): Promise<DispatchPushOutcome> {
@@ -733,19 +827,20 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    * first and defaults to this object's own name.
    */
   async markBucketRead(bucket: string, userId?: string): Promise<number> {
-    await this.assertNotFrozenForV2();
-    await this.ensureMigratedFromLegacy(userId);
-    const key = `${BUCKET_PREFIX}${bucket}`;
-    const current = (await this.ctx.storage.get<number>(key)) ?? 0;
-    if (current <= 0) {
-      return this.getTotalWithoutPersisting();
-    }
+    return this.withLegacyAdmission(async () => {
+      await this.ensureMigratedFromLegacy(userId);
+      const key = `${BUCKET_PREFIX}${bucket}`;
+      const current = (await this.ctx.storage.get<number>(key)) ?? 0;
+      if (current <= 0) {
+        return this.getTotalWithoutPersisting();
+      }
 
-    const total = await this.getTotal();
-    await this.ctx.storage.delete(key);
-    const nextTotal = Math.max(0, total - current);
-    await this.ctx.storage.put<number>(TOTAL_KEY, nextTotal);
-    return nextTotal;
+      const total = await this.getTotal();
+      await this.ctx.storage.delete(key);
+      const nextTotal = Math.max(0, total - current);
+      await this.ctx.storage.put<number>(TOTAL_KEY, nextTotal);
+      return nextTotal;
+    });
   }
 
   /**
@@ -768,10 +863,32 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   }
 
   override async alarm(): Promise<void> {
-    // A frozen KV object is (being) copied into the SQLite channel. Its alarm
-    // must do nothing: any write would land after the copy passed and be lost
-    // with the clear.
-    if ((await this.ctx.storage.get<boolean>(LEGACY_FROZEN_KEY)) === true) return;
+    // A frozen KV object belongs to the SQLite channel now. Run the recovery
+    // path so a copy interrupted before it committed is finished (and deferred
+    // glanceable or receipt work is not stranded), and otherwise do no work.
+    if (this.frozenInMemory) return;
+    const frozen = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
+    if (frozen !== undefined) {
+      await this.recoverFrozenAlarm(frozen);
+      return;
+    }
+    if (this.frozenInMemory) return;
+    this.activeLegacyOps += 1;
+    try {
+      if ((await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY)) !== undefined) {
+        // The freeze landed between the two reads: release this turn and let
+        // the next alarm (or the running export) finish the migration.
+        await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
+        return;
+      }
+      await this.runAlarmSweep();
+    } finally {
+      this.releaseLegacyOp();
+    }
+  }
+
+  /** The alarm sweep itself, shared by the legacy channel and its successor. */
+  protected async runAlarmSweep(): Promise<void> {
     const now = Date.now();
     // Deliver any glanceable refresh the rate-limit window deferred. Its
     // remaining deadline folds into this sweep's alarm so the trailing
@@ -980,48 +1097,87 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
   }
 
   /**
-   * Freeze this KV channel and return everything it holds, for the SQLite
-   * channel's one-time copy. The fence makes a replay idempotent: once it is
-   * visible, an old Worker's write throws instead of landing after the copy
-   * passed, and its alarm does nothing. An object with nothing to move writes no
-   * fence.
+   * Freeze this KV channel and return one bounded page of its storage, for the
+   * SQLite channel's one-time copy. The in-memory fence plus the drain wait stop
+   * new work and let every admitted operation settle first; the durable fence is
+   * written before the first page is read, empty sources included, and outlives
+   * the clear, so a late old-Worker call is refused for the whole rollout.
    */
-  async freezeAndExportLegacyState(): Promise<LegacyStateSnapshot> {
-    const alarmAt = await this.ctx.storage.getAlarm();
-    const before = await this.ctx.storage.list();
-    if (before.size === 0 && alarmAt === null) {
-      return { entries: [], alarmAt: null, hadStorage: false };
+  async freezeAndExportLegacyState(
+    userId: string,
+    options: { cursor?: string; maxEntries?: number; maxBytes?: number } = {}
+  ): Promise<LegacyStatePage> {
+    this.frozenInMemory = true;
+    await this.drainLegacyOps();
+    let fence = await this.ctx.storage.get<LegacyFreezeRecord>(LEGACY_FROZEN_KEY);
+    if (fence === undefined) {
+      const alarmAt = await this.ctx.storage.getAlarm();
+      const hadStorage = (await this.ctx.storage.list({ limit: 1 })).size > 0 || alarmAt !== null;
+      fence = { frozenAt: Date.now(), userId, originalAlarmAt: alarmAt, hadStorage };
+      await this.ctx.storage.put<LegacyFreezeRecord>(LEGACY_FROZEN_KEY, fence);
     }
-    await this.ctx.storage.put(LEGACY_FROZEN_KEY, true);
-    // Read after the fence so a write that landed before it is part of the copy.
-    const frozen = await this.ctx.storage.list();
+    const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? LEGACY_EXPORT_MAX_ENTRIES));
+    const maxBytes = Math.max(1, Math.floor(options.maxBytes ?? LEGACY_EXPORT_MAX_BYTES));
+    const fetched = await this.ctx.storage.list({
+      startAfter: options.cursor,
+      limit: maxEntries + 1,
+    });
+    const entries: Array<[string, unknown]> = [];
+    let bytes = 0;
+    let lastEmitted: string | null = null;
+    let stopped = false;
+    for (const [key, value] of fetched) {
+      if (key === LEGACY_FROZEN_KEY) continue;
+      const size = key.length + (JSON.stringify(value)?.length ?? 0);
+      if (entries.length > 0 && bytes + size > maxBytes) {
+        stopped = true;
+        break;
+      }
+      entries.push([key, value]);
+      bytes += size;
+      lastEmitted = key;
+    }
+    // `limit + 1` proves more keys follow; a byte stop leaves the first refused
+    // entry for the next page. Either way the cursor is the last key emitted, so
+    // the next page starts after it and progress is guaranteed.
+    const more = stopped || fetched.size === maxEntries + 1;
     return {
-      entries: [...frozen].filter(([key]) => key !== LEGACY_FROZEN_KEY),
-      alarmAt,
-      hadStorage: true,
+      entries,
+      nextCursor: more ? lastEmitted : null,
+      alarmAt: fence.originalAlarmAt,
+      hadStorage: fence.hadStorage,
     };
   }
 
-  /** Drop every key and the alarm, once the SQLite copy committed. */
+  /**
+   * Delete every key and the alarm, once the SQLite copy committed. The freeze
+   * tombstone survives: it is what keeps a late old-Worker call refused until
+   * the class itself is retired.
+   */
   async clearLegacyState(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    const keys = [...(await this.ctx.storage.list()).keys()].filter(
+      key => key !== LEGACY_FROZEN_KEY
+    );
+    for (let i = 0; i < keys.length; i += STORAGE_BATCH_SIZE) {
+      await this.ctx.storage.delete(keys.slice(i, i + STORAGE_BATCH_SIZE));
+    }
   }
 }
 
 /**
  * The SQLite-backed notification channel. It holds the same badge, idempotency,
  * rate-limit and glanceable state as `NotificationChannelDO`; what it adds is a
- * one-time, whole-object copy of the KV-backed channel every user's state was
- * written to before this class existed.
+ * one-time, paged copy of the KV-backed channel every user's state was written
+ * to before this class existed.
  *
  * The copy runs before any entry point acts, so nothing is computed against
- * half the state. `meta:migrated_v1` records which half ran: absent before the
- * copy, `pending_clear` once the storage and alarm are here, `done` once the
- * legacy object is cleared. A crash between the two leaves `pending_clear`, and
- * the retry then skips the copy, so state can neither be lost (the legacy object
- * keeps it until this object's copy commits) nor applied twice (a replay never
- * copies again).
+ * half the state. `meta:migrated_v1` records the step: absent before the copy,
+ * `pending_alarm` once every page is here and the source's alarm still has to
+ * be armed, `pending_clear` once the alarm is durable and only the source's keys
+ * are left, `done` once they are gone. The alarm is committed before the source
+ * is cleared, so a crash can never leave deferred work on an unrescheduled
+ * object.
  */
 export class NotificationChannelSqlDO extends NotificationChannelDO {
   /** Set once the copy is here, so entry points stop reading the marker. */
@@ -1034,10 +1190,20 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     // The SQLite channel is never the frozen source.
   }
 
+  /** This object is the destination, so its operations take no legacy admission. */
+  protected override async withLegacyAdmission<T>(fn: () => Promise<T>): Promise<T> {
+    return fn();
+  }
+
+  /** The SQLite channel runs the shared sweep with its own migration hooks. */
+  override async alarm(): Promise<void> {
+    await this.runAlarmSweep();
+  }
+
   override async ensureMigratedFromLegacy(userId: string | undefined): Promise<void> {
     if (this.migrated) return;
     const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
-    if (legacy === undefined) {
+    if (!legacy) {
       // No legacy channel is bound (the unit tests, and the closed staging
       // environment), so there is nothing to copy.
       this.migrated = true;
@@ -1068,22 +1234,35 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
     await this.migrationPromise;
   }
 
+  /** Finish an interrupted copy when the legacy object's own alarm wakes us. */
+  async ensureMigratedFromLegacyRpc(userId: string): Promise<void> {
+    await this.ensureMigratedFromLegacy(userId);
+  }
+
   /**
-   * Finish a clear a transient failure left pending, from the user id the
-   * committed copy recorded. Returns the epoch deadline to retry by, or null
-   * when nothing is pending or the clear succeeded.
+   * Advance a copy a crash or a failed clear left behind: arm the transferred
+   * alarm first, then clear the source. Returns the epoch deadline to retry by,
+   * or null when nothing is pending or the step completed.
    */
   override async retryPendingLegacyClear(): Promise<number | null> {
     if (this.migrated) return null;
     const record = await this.ctx.storage.get<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY);
-    if (record?.state !== LEGACY_MIGRATION_PENDING) return null;
-    const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
-    if (legacy === undefined) return null;
-    const cleared = await this.clearLegacySource(legacy.get(legacy.idFromName(record.userId)));
+    if (record === undefined || record.state === MIGRATION_DONE) return null;
+    if (record.state === MIGRATION_PENDING_ALARM) {
+      try {
+        await this.commitTransferredAlarm(record);
+      } catch (error) {
+        console.warn('Migrated alarm is not armed yet; retrying later', {
+          error: toDiagnosticError('cleanup_alarm', error).message,
+        });
+        return Date.now() + RETRY_AFTER_MS;
+      }
+    }
+    const cleared = await this.clearPendingSource(record.userId);
     return cleared ? null : Date.now() + RETRY_AFTER_MS;
   }
 
-  /** An empty storage, or a sole `done` marker, is reclaimable; `pending_clear` is not. */
+  /** An empty storage, or a sole `done` marker, is reclaimable; pending work is not. */
   protected override storageIsReclaimable(remaining: ReadonlyMap<string, unknown>): boolean {
     if (remaining.size === 0) return true;
     const record = remaining.get(LEGACY_MIGRATION_KEY);
@@ -1092,82 +1271,128 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
       typeof record === 'object' &&
       record !== null &&
       'state' in record &&
-      record.state === LEGACY_MIGRATION_DONE
+      record.state === MIGRATION_DONE
     );
   }
 
   /**
-   * Copy the legacy object's whole storage and pending alarm here, then clear it.
-   * A failure before the copy commits propagates so the caller retries; only the
-   * post-copy clear is best-effort, retried by the alarm.
+   * Copy the legacy object page by page, commit its alarm durably, then clear
+   * it. A failure before the commit propagates so the caller retries; only the
+   * final clear is best-effort, retried by the alarm.
    */
   private async migrateFromLegacy(
     legacy: DurableObjectNamespace<NotificationChannelDO>,
     name: string
   ): Promise<void> {
     const record = await this.ctx.storage.get<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY);
-    if (record?.state === LEGACY_MIGRATION_DONE) {
+    if (record?.state === MIGRATION_DONE) {
       this.migrated = true;
       return;
     }
-    if (record?.state === LEGACY_MIGRATION_PENDING) {
+    if (record?.state === MIGRATION_PENDING_ALARM) {
+      // The alarm write never landed; arm it before touching the source again.
+      await this.commitTransferredAlarm(record);
+    }
+    if (record?.state === MIGRATION_PENDING_ALARM || record?.state === MIGRATION_PENDING_CLEAR) {
       // The copy is here; only its clear is left. Re-copying would overwrite
       // state the user changed since (a cleared bucket, a new idem record).
-      await this.retryClear(legacy.get(legacy.idFromName(record.userId)));
+      if (await this.clearPendingSource(record.userId)) return;
+      await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
       return;
     }
-    const source = legacy.get(legacy.idFromName(name));
-    const snapshot = await withDiagnosticStage('legacy_state_drain', () =>
-      source.freezeAndExportLegacyState()
-    );
-    await this.commitLegacyState(snapshot, name);
-    if (!snapshot.hadStorage) {
+
+    let cursor: string | undefined;
+    let alarmAt: number | null = null;
+    let hadStorage = false;
+    let first = true;
+    for (;;) {
+      const page = await withDiagnosticStage('legacy_state_drain', () =>
+        this.readLegacyPage(legacy, name, cursor)
+      );
+      if (first) {
+        alarmAt = page.alarmAt;
+        hadStorage = page.hadStorage;
+        first = false;
+      }
+      await this.writeLegacyEntries(page.entries);
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+
+    if (!hadStorage) {
+      // A lone marker still needs a sweep to be reclaimed, so arm it first; a
+      // scheduling failure stays best-effort because there is nothing to lose.
+      await this.scheduleCleanup(() => this.ensureCleanupAlarm(Date.now()));
+      await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
+        state: MIGRATION_DONE,
+      });
       this.migrated = true;
       return;
     }
-    await this.retryClear(source);
+
+    // The transferred alarm is part of the commit: record it, write it durably,
+    // and only then may the source be cleared.
+    await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
+      state: MIGRATION_PENDING_ALARM,
+      userId: name,
+      transferredAlarmAt: alarmAt,
+    });
+    await this.commitTransferredAlarm({ userId: name, transferredAlarmAt: alarmAt });
+    if (!(await this.clearPendingSource(name))) {
+      await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
+    }
   }
 
-  /**
-   * Write every legacy entry here in bounded batches, record `pending_clear`
-   * last, and carry the legacy alarm over. A crash before the marker leaves the
-   * legacy object intact, so the replay writes the same state again.
-   */
-  private async commitLegacyState(snapshot: LegacyStateSnapshot, userId: string): Promise<void> {
-    if (!snapshot.hadStorage) {
-      await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
-        state: LEGACY_MIGRATION_DONE,
-      });
-      // A lone marker still needs a sweep to be reclaimed.
-      await this.scheduleCleanup(() => this.ensureCleanupAlarm(Date.now()));
-      return;
-    }
-    for (let i = 0; i < snapshot.entries.length; i += STORAGE_BATCH_SIZE) {
-      await this.ctx.storage.put(
-        Object.fromEntries(snapshot.entries.slice(i, i + STORAGE_BATCH_SIZE))
-      );
-    }
-    await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
-      state: LEGACY_MIGRATION_PENDING,
-      userId,
-    });
-    // The transferred deadline must still fire, and the pending clear needs a
-    // retry; never push an alarm already set earlier than both.
-    await this.scheduleCleanup(() =>
-      this.requestAlarmAt(Math.min(snapshot.alarmAt ?? Infinity, Date.now() + RETRY_AFTER_MS))
+  /** Read one page from a fresh stub, retrying transport failures. */
+  private async readLegacyPage(
+    legacy: DurableObjectNamespace<NotificationChannelDO>,
+    userId: string,
+    cursor?: string
+  ): Promise<LegacyStatePage> {
+    return withDORetry<DurableObjectStub<NotificationChannelDO>, LegacyStatePage>(
+      () => legacy.get(legacy.idFromName(userId)),
+      stub => stub.freezeAndExportLegacyState(userId, { cursor }),
+      'notification_channel_legacy_export'
     );
   }
 
+  /** Persist one page's entries in storage-sized batches. */
+  private async writeLegacyEntries(entries: Array<[string, unknown]>): Promise<void> {
+    for (let i = 0; i < entries.length; i += STORAGE_BATCH_SIZE) {
+      await this.ctx.storage.put(Object.fromEntries(entries.slice(i, i + STORAGE_BATCH_SIZE)));
+    }
+  }
+
   /**
-   * Delete the legacy object's state once the copy committed, then record the
-   * copy `done`. A failure leaves `pending_clear` so the alarm retries; cleanup
+   * Arm the alarm the copy transferred, then record that only the clear is
+   * left. A failure here must reach the caller: without the alarm neither the
+   * transferred deadline nor the pending clear has a trigger.
+   */
+  private async commitTransferredAlarm(record: {
+    userId: string;
+    transferredAlarmAt: number | null;
+  }): Promise<void> {
+    const target =
+      record.transferredAlarmAt === null
+        ? Date.now() + RETRY_AFTER_MS
+        : Math.min(record.transferredAlarmAt, Date.now() + RETRY_AFTER_MS);
+    await this.requestAlarmAt(target);
+    await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
+      state: MIGRATION_PENDING_CLEAR,
+      userId: record.userId,
+    });
+  }
+
+  /**
+   * Clear the legacy source's keys (its freeze tombstone stays), then record
+   * the copy `done`. A failure leaves `pending_clear` for the alarm; cleanup
    * never fails the request that triggered the copy.
    */
-  private async clearLegacySource(
-    source: DurableObjectStub<NotificationChannelDO>
-  ): Promise<boolean> {
+  private async clearPendingSource(userId: string): Promise<boolean> {
+    const legacy = this.env.LEGACY_NOTIFICATION_CHANNEL_DO;
+    if (!legacy) return false;
     try {
-      await source.clearLegacyState();
+      await legacy.get(legacy.idFromName(userId)).clearLegacyState();
     } catch (error) {
       console.warn('Legacy notification channel state is not cleared yet; retrying later', {
         error: toDiagnosticError('legacy_state_clear', error).message,
@@ -1175,26 +1400,9 @@ export class NotificationChannelSqlDO extends NotificationChannelDO {
       return false;
     }
     await this.ctx.storage.put<LegacyMigrationRecord>(LEGACY_MIGRATION_KEY, {
-      state: LEGACY_MIGRATION_DONE,
+      state: MIGRATION_DONE,
     });
     this.migrated = true;
     return true;
-  }
-
-  /** Clear the legacy state, arming a retry alarm when the clear fails. */
-  private async retryClear(source: DurableObjectStub<NotificationChannelDO>): Promise<void> {
-    if (await this.clearLegacySource(source)) return;
-    await this.scheduleCleanup(() => this.requestAlarmAt(Date.now() + RETRY_AFTER_MS));
-  }
-
-  /** Best-effort alarm scheduling: a failed write must not fail a committed copy. */
-  private async scheduleCleanup(schedule: () => Promise<void>): Promise<void> {
-    try {
-      await schedule();
-    } catch (error) {
-      console.warn('Failed to schedule legacy migration cleanup; continuing', {
-        error: toDiagnosticError('cleanup_alarm', error).message,
-      });
-    }
   }
 }

@@ -16,6 +16,8 @@ import {
   type RosterSelection,
 } from '../types/tenant-roster';
 import { checkUtsSession } from '../uts-user-gate';
+import { errorClass } from '../util/error-class';
+import { closeWebSocketQuietly } from './websocket-close';
 
 const attachmentSchema = rosterGrantSchema.extend({
   incarnation: z.uuid(),
@@ -42,8 +44,7 @@ const messageSchema = z.discriminatedUnion('type', [
 type DispatchResult = 'interrupted' | 'stale' | 'denied' | 'unavailable' | 'unconfirmed';
 
 export function getTenantConnection(env: Env, userId: string, organizationId: string | null) {
-  const namespace = env.TENANT_CONNECTION_DO;
-  return namespace.get(namespace.idFromName(JSON.stringify([userId, organizationId])));
+  return env.TENANT_CONNECTION_DO.getByName(JSON.stringify([userId, organizationId]));
 }
 
 export const ROSTER_GRANT_HEADER = 'X-Kilo-Roster-Grant';
@@ -237,7 +238,34 @@ export class TenantConnectionDO extends DurableObject<Env> {
     }
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    try {
+      await this.releaseRosterClaims(ws);
+    } catch (error) {
+      // The lease expires on its own; a failed release must not stop the handshake.
+      console.error('Failed to release tenant roster claims', { errorClass: errorClass(error) });
+    } finally {
+      // The peer's frame ended the connection; complete the handshake with its code.
+      closeWebSocketQuietly(ws, code, reason);
+    }
+  }
+
+  async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
+    console.error('Tenant connection WebSocket error', { errorClass: errorClass(error) });
+    try {
+      // A transport failure ends the session too, so the lease is released now rather than
+      // waiting for its expiry.
+      await this.releaseRosterClaims(ws);
+    } catch (releaseError) {
+      console.error('Failed to release tenant roster claims', {
+        errorClass: errorClass(releaseError),
+      });
+    } finally {
+      closeWebSocketQuietly(ws, 1011, 'Connection error');
+    }
+  }
+
+  private async releaseRosterClaims(ws: WebSocket): Promise<void> {
     await this.heartbeats.get(ws);
     const grant = attachmentSchema.parse(ws.deserializeAttachment());
     await releaseLiveRoster(getWorkerDb(this.env.HYPERDRIVE.connectionString), {

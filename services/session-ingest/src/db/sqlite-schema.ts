@@ -32,7 +32,11 @@ export const sessions = sqliteTable(
     cloud_agent_session_scope_id: text('cloud_agent_session_scope_id'),
     authorization_expires_at: integer('authorization_expires_at').notNull().default(0),
   },
-  table => [index('sessions_organization_id_idx').on(table.organization_id)]
+  table => [
+    index('sessions_organization_id_idx').on(table.organization_id),
+    // The write path purges by expiry; without this index every cache write scans the table.
+    index('sessions_authorization_expires_at_idx').on(table.authorization_expires_at),
+  ]
 );
 
 /**

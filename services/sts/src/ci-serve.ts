@@ -5,7 +5,7 @@ import {
 } from '@kilocode/worker-utils';
 import { recordDenial, type Denial } from './audit/denials';
 import type { WaitUntil } from './broker';
-import { errorName, type GithubHttpCaller } from './dos/common';
+import { errorName, type GithubAppTokenCaller, type GithubHttpCaller } from './dos/common';
 import type { Env, StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
@@ -25,6 +25,19 @@ export type CiCaller = {
 export function githubAuditCaller(caller: CiCaller): GithubHttpCaller | null {
   if (caller.identity !== 'github' || caller.run === null) return null;
   return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
+}
+
+/**
+ * The audit caller of a GitHub App installation-token mint: a GitHub job, or a Vercel deployment,
+ * which names no run. Any other verified caller is null: it may hold no installation-token grant.
+ */
+export function appTokenAuditCaller(caller: CiCaller): GithubAppTokenCaller | null {
+  if (caller.run !== null) {
+    return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
+  }
+  return caller.identity === 'vercel'
+    ? { workload: caller.workload, identity: 'vercel', channel: 'http', run: null }
+    : null;
 }
 
 /** Records one refused CI request after the response: at most one denial-object hop. */

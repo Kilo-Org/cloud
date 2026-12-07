@@ -88,6 +88,17 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kilo-ai-attribution': ['AI_ATTRIBUTION_ADMIN_SECRET'],
 };
 
+/**
+ * Grants that outlive their reader by exactly one rollout window. The Worker now reads each name
+ * from a plain `vars` entry, but `deploy-workers.yml` deploys `services/sts` before the Worker, so
+ * dropping the grant in the same change would fail the deployment still reading its bundle. Phase 2
+ * removes the name from both this table and the policy once that deployment is gone.
+ */
+const PHASE1_RETIRING_GRANTS: Readonly<Record<string, readonly string[]>> = {
+  'cloudflare-scim-sync': ['WORKOS_CLIENT_ID'],
+  'git-token-service': ['BITBUCKET_CLIENT_ID'],
+};
+
 /** Every deployable Worker config, by the directory it is deployed from, and by its top-level name. */
 function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, string> } {
   const byDir = new Map<string, WorkerConfig>();
@@ -128,12 +139,24 @@ describe('policy secrets match the reader that serves them', () => {
     // the only place that can pin them.
     if (reader === undefined) continue;
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
+      const retiring = PHASE1_RETIRING_GRANTS[policy.workload] ?? [];
       const names = reader
         .map(([stsName]) => stsName)
         .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name));
-      expect(names.sort()).toEqual([...policy.secrets].sort());
+      const grants = policy.secrets.filter(name => !retiring.includes(name));
+      expect(names.sort()).toEqual([...grants].sort());
     });
   }
+
+  it('keeps every Phase 1 retiring grant granted until Phase 2 drops it', () => {
+    const missing = Object.entries(PHASE1_RETIRING_GRANTS).flatMap(([workload, names]) => {
+      const policy = policies.find(candidate => candidate.policy.workload === workload)?.policy;
+      return names
+        .filter(name => !(policy?.secrets ?? []).includes(name))
+        .map(name => `${workload}:${name}`);
+    });
+    expect(missing).toEqual([]);
+  });
 
   it('keeps every local-only reader name while its reader still declares it', () => {
     const unknown = Object.entries(LOCAL_ONLY_READER_NAMES).flatMap(([workload, names]) =>

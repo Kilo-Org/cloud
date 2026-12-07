@@ -4,7 +4,8 @@ import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 
 // The cloudflare-scim-sync Worker holds its own WorkOS API key, distinct from the shared Web/UTS
-// key in /shared, so that one name must never fall back.
+// key in /shared, so that one name must never fall back. The public WORKOS_CLIENT_ID reads from
+// `vars`; its grant stays one rollout window and Phase 2 drops it.
 const WORKLOAD = 'cloudflare-scim-sync';
 
 describe('shipped cloudflare-scim-sync policy', () => {

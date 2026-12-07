@@ -131,6 +131,10 @@ describe('cursor', () => {
       async mintTokens() {
         throw new Error('WorkOS polling does not mint service tokens');
       },
+      fetch: async () => new Response(null),
+      connect: () => {
+        throw new Error('the fake STS binding has no sockets');
+      },
     };
     try {
       await runInDurableObject(target, async instance => {

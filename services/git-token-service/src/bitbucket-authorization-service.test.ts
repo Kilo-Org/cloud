@@ -180,8 +180,8 @@ function activeRow(expiresInMs?: number, owner: TestOwner = { type: 'user', id: 
 function service() {
   return new BitbucketAuthorizationService({
     HYPERDRIVE: { connectionString: 'postgres://test' },
+    BITBUCKET_CLIENT_ID: 'client-id',
     STS: testSts({
-      BITBUCKET_CLIENT_ID: 'client-id',
       BITBUCKET_CLIENT_SECRET: 'client-secret',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
     }),

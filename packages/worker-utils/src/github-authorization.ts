@@ -27,6 +27,14 @@ export const githubRepositoryAuthorizationFailureReasonSchema = z.enum([
  */
 export const GITHUB_INSTALLATION_TOKEN_REJECTED = 'github_installation_token_rejected';
 
+/**
+ * A capability-issuance result only, never a lookup or direct-token result:
+ * GitHub refused the installation token because the organization's IP allow
+ * list excludes Kilo. The token service classifies the provider message once;
+ * this reason carries that decision to the caller.
+ */
+export const GITHUB_IP_ALLOW_LIST = 'github_ip_allow_list';
+
 export const githubRepositoryAuthorizationResultSchema = z.discriminatedUnion('success', [
   z.object({ success: z.literal(true) }),
   z.object({

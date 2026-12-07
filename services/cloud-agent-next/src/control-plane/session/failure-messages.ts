@@ -26,6 +26,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
   github_installation_token_rejected:
     'GitHub did not issue a repository credential. Try again shortly.',
+  github_ip_allow_list:
+    'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.',
   agent_unavailable: 'The agent became unavailable',
   billing_blocked: 'Sandbox billing requires additional credits',
   billing_unavailable:
@@ -92,6 +94,7 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
 const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
   'byoc_aws_stack_outdated',
   'github_installation_token_rejected',
+  'github_ip_allow_list',
 ]);
 
 export function immediateFailureText(reason: string): string {

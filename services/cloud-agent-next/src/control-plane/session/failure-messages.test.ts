@@ -19,6 +19,12 @@ describe('immediateFailureText', () => {
     );
   });
 
+  it('shows the IP allow-list copy before a message settles', () => {
+    expect(immediateFailureText('github_ip_allow_list')).toBe(
+      'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.'
+    );
+  });
+
   it('keeps other reasons and free text unchanged until settlement', () => {
     expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
     expect(immediateFailureText('A specific failure')).toBe('A specific failure');
@@ -72,6 +78,12 @@ describe('messageFailureText', () => {
   it('names the bounded GitHub credential denial and keeps retry advice', () => {
     expect(messageFailureText('github_installation_token_rejected')).toBe(
       'GitHub did not issue a repository credential. Try again shortly.'
+    );
+  });
+
+  it('names the IP allow-list denial without listing addresses', () => {
+    expect(messageFailureText('github_ip_allow_list')).toBe(
+      'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.'
     );
   });
 });

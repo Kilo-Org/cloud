@@ -196,6 +196,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'credential_upgrade_required',
   'repository_access_failed',
   'github_installation_token_rejected',
+  'github_ip_allow_list',
   'agent_unavailable',
   'billing_blocked',
   'billing_unavailable',

@@ -1576,6 +1576,34 @@ describe('SandboxSessionV2 queued status check', () => {
     });
   });
 
+  it('shows the IP allow-list copy instead of workspace setup failed', async () => {
+    const { stub, peer } = await setup();
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'github_ip_allow_list',
+    };
+
+    await expect(bounded(stub.send(prompt('m1')))).resolves.toEqual({ type: 'ok' });
+
+    const copy =
+      'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.';
+    expect(await latestCloudStatus(stub)).toEqual({ type: 'error', message: copy });
+    await expect(freshConnectedSnapshot(stub)).resolves.toMatchObject({
+      cloudStatus: { type: 'error', message: copy },
+    });
+
+    const failed = (await rows(stub)).find(row => row.message_id === 'm1');
+    expect(failed).toMatchObject({
+      state: 'failed',
+      reason: 'github_ip_allow_list',
+    });
+    await expect(stub.getMessageResult('m1')).resolves.toMatchObject({
+      type: 'found',
+      result: { status: 'failed', failure: { code: 'workspace_setup_failed' } },
+    });
+  });
+
   it('shows the bounded GitHub credential copy and accepts a retry in the same chat', async () => {
     const { stub, peer } = await setup();
     peer.prepareView = {

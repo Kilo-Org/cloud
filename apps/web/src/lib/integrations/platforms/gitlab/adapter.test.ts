@@ -53,7 +53,6 @@ import {
   revokeProjectAccessToken,
   updateProjectWebhook,
   fetchMRInlineComments,
-  setCommitStatus,
   GITLAB_LISTING_TIMEOUT_MS,
   GITLAB_REQUEST_TIMEOUT_MS,
   GITLAB_ACCESS_LEVELS,
@@ -1984,13 +1983,14 @@ describe('setCommitStatus', () => {
     });
 
     await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).rejects.toThrow(
-      'GitLab set commit status failed: 400'
+      'GitLab set commit status failed: POST /api/v4/projects/123/statuses/abc123def456 returned 400'
     );
 
     expect(mockLogExceptInTest).toHaveBeenCalledWith(
       '[setCommitStatus] Failed to set commit status',
       {
         status: 400,
+        reason: 'request_failed',
         projectId: 123,
         sha: 'abc123de',
         state: 'running',

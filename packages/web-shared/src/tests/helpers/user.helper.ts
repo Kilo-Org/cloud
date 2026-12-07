@@ -54,6 +54,7 @@ export function defineTestUser(userData: Partial<User> = {}): User {
     external_id: null,
     personal_account_disabled: false,
     anthropic_user_profile_id: null,
+    byok_kilo_credits_fallback: false,
     user_numeric_id: 0,
     ...userData,
   } satisfies User;

@@ -597,6 +597,13 @@ export const kilocode_users = pgTable(
 
     personal_account_disabled: boolean().default(false).notNull(),
 
+    /**
+     * Whether a personal request the user's BYOK cannot serve (a missing, disabled, unreadable, or
+     * failing key or connection) may continue on Kilo credits. Organization requests follow the
+     * organization's `byok_kilo_credits_fallback` setting instead.
+     */
+    byok_kilo_credits_fallback: boolean().default(false).notNull(),
+
     /** Anthropic `uprof_…` user profile that attributes this user's personal Claude traffic. */
     anthropic_user_profile_id: text(),
 

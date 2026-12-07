@@ -2004,6 +2004,10 @@ const OrganizationSettingsSchema = z.object({
   // instead, and the ones that become available to the organization are recorded in the audit log.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
+  // Whether a request the organization's BYOK cannot serve (a missing, disabled, unreadable, or
+  // failing key or connection) may continue on Kilo credits. Absent means the default, which
+  // `resolveByokKiloCreditsFallback` in web-shared owns. Owners and admins change it.
+  byok_kilo_credits_fallback: z.boolean().optional(),
 });
 
 export type OrganizationSettings = z.infer<typeof OrganizationSettingsSchema>;

@@ -3172,6 +3172,13 @@
       "when": 1796769084220,
       "tag": "0452_drop_uts_org_authority_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 453,
+      "version": "7",
+      "when": 1796810612838,
+      "tag": "0453_byok_kilo_credits_fallback",
+      "breakpoints": true
     }
   ]
 }

@@ -349,9 +349,6 @@ async function resolveDirectByokModel(
       provider_id: providerId,
       reason: key ? 'disabled' : 'no-key',
     });
-    // Without a key the id names no BYOK route of the owner; a disabled key is one that cannot serve.
-    if (key)
-      fallback.note({ route: 'direct-byok-model', provider_id: providerId, reason: 'disabled' });
     return null;
   }
   if (servesModelInCatalogMode(key, directByok, directByokModel)) {
@@ -1090,9 +1087,11 @@ async function selectProvider(
         return fallback.refuse({ kind: 'chatgpt-connection-unreadable' });
       }
       case 'unservable': {
-        // A later key may still serve; only reaching Kilo's route applies the setting.
-        decision.step({ step: 'chatgpt', outcome: 'skipped', reason: openAiChatGptByok.reason });
-        fallback.note({ route: 'chatgpt', reason: openAiChatGptByok.reason });
+        // A later key may still serve; only reaching Kilo's route applies the setting. A connection
+        // the owner turned off does not count as configured.
+        const { reason } = openAiChatGptByok;
+        decision.step({ step: 'chatgpt', outcome: 'skipped', reason });
+        if (reason !== 'disabled') fallback.note({ route: 'chatgpt', reason });
         return null;
       }
       case 'provider': {
@@ -1209,15 +1208,14 @@ async function selectProvider(
 }
 
 /**
- * A key the owner configured for the model that cannot serve it: unlike a key outside catalog
- * mode or one whose gateway does not offer the model, it makes the request a BYOK request.
+ * An enabled key the owner configured for the model that cannot serve it, which makes the request
+ * a BYOK request. A disabled key, a key outside catalog mode, and one whose gateway does not offer
+ * the model do not.
  */
 function isUnservableKeyReason(
   reason: ByokCandidateSkipReason
 ): reason is Extract<ByokUnservableReason, { route: 'byok-key' }>['reason'] {
-  return (
-    reason === 'disabled' || reason === 'provider-settings' || reason === 'unsupported-api-kind'
-  );
+  return reason === 'provider-settings' || reason === 'unsupported-api-kind';
 }
 
 /**

@@ -1989,7 +1989,9 @@ describe('handleSystemOneRequest', () => {
         setAuth('org-123');
         jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
           kind: 'byok-kilo-credits-fallback-refused',
-          reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' }],
+          reasons: [
+            { route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' },
+          ],
         });
 
         const response = await handleSystemOneRequest(makeRequest());
@@ -1997,7 +1999,9 @@ describe('handleSystemOneRequest', () => {
         expect(response.status).toBe(400);
         const body = await response.json();
         expect(body).toMatchObject({ error_type: 'byok_error' });
-        expect(body.message).toContain('The BYOK key for openrouter is disabled.');
+        expect(body.message).toContain(
+          'The BYOK key for openrouter could not authenticate with its provider.'
+        );
         expect(body.message).toContain('/organizations/org-123/byok');
         expect(mockedFetch).not.toHaveBeenCalled();
         expect(deferredUsageCallbacks()).toHaveLength(0);

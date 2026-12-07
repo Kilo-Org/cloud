@@ -164,7 +164,7 @@ function describeStepReason(
             ? {
                 title: `Kilo via ${gateway}`,
                 detail:
-                  'Used when there is no ChatGPT connection. A connection that cannot serve the request fails it instead, because falling back to Kilo credits is off. Paid with Kilo credits.',
+                  'Used when there is no ChatGPT connection, or it is turned off. A connection that is on but cannot serve the request fails it instead, because falling back to Kilo credits is off. Paid with Kilo credits.',
               }
             : { title: 'Kilo credits not used', detail: FALLBACK_OFF_DETAIL };
       }

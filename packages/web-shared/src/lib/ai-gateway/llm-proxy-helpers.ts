@@ -755,8 +755,6 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
     case 'direct-byok-model': {
       const key = `The BYOK key for ${reason.provider_id}`;
       switch (reason.reason) {
-        case 'disabled':
-          return { problem: `${key} is disabled.`, fix: 'Turn the key on.', retryable: false };
         case 'provider-settings':
           return {
             problem: `${key} cannot serve this model under the request's provider settings.`,
@@ -786,12 +784,6 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
     }
     case 'chatgpt': {
       switch (reason.reason) {
-        case 'disabled':
-          return {
-            problem: 'The ChatGPT connection is turned off or must be reconnected.',
-            fix: 'Turn the connection on or reconnect it.',
-            retryable: false,
-          };
         case 'not-connected':
           return {
             problem: 'The ChatGPT connection is not connected.',

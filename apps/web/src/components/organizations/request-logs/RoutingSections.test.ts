@@ -439,7 +439,11 @@ describe('RoutingSections Kilo credits fallback', () => {
     bounded_spending: false,
     kilo_ignored_providers: [],
   };
-  const disabledAnthropic = { route: 'byok-key', provider_id: 'anthropic', reason: 'disabled' };
+  const unreadableAnthropic = {
+    route: 'byok-key',
+    provider_id: 'anthropic',
+    reason: 'unreadable-credential',
+  };
 
   function fallbackRouting(overrides: Partial<RequestLogRoutingDetails>): RequestLogRoutingDetails {
     return { ...routing([]), byok_candidates: [], ...overrides };
@@ -457,7 +461,7 @@ describe('RoutingSections Kilo credits fallback', () => {
       fallbackRouting({
         byok_kilo_credits_fallback: true,
         steps: [
-          { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: [disabledAnthropic] },
+          { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: [unreadableAnthropic] },
           kiloStep,
         ],
         result: kiloResult,
@@ -467,7 +471,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     const text = document.body.textContent ?? '';
     expect(text).toContain('Kilo credits fallback');
     expect(text).toContain(
-      "BYOK could not serve this request: The Anthropic key is disabled. The organization allows falling back to Kilo credits, so it continued on Kilo's route."
+      "BYOK could not serve this request: The Anthropic key could not be decrypted. The organization allows falling back to Kilo credits, so it continued on Kilo's route."
     );
     expect(text).toContain('Sent to Vercel AI Gateway');
     expect(text).toContain('Paid by: Kilo credits');
@@ -483,7 +487,7 @@ describe('RoutingSections Kilo credits fallback', () => {
             {
               step: 'kilo-credits-fallback',
               outcome: 'refused',
-              reasons: [{ route: 'chatgpt', reason: 'disabled' }],
+              reasons: [{ route: 'chatgpt', reason: 'not-connected' }],
             },
           ],
           result: { kind: 'byok-kilo-credits-fallback-refused' },
@@ -491,7 +495,7 @@ describe('RoutingSections Kilo credits fallback', () => {
       ).body.textContent ?? '';
 
     expect(text).toContain(
-      'The ChatGPT connection is turned off or must be reconnected. Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.'
+      'The ChatGPT connection is not connected. Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.'
     );
     expect(text).toContain(
       'Rejected: BYOK could not serve the request and falling back to Kilo credits is off'

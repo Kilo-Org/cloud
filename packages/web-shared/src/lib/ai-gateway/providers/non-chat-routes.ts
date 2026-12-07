@@ -153,10 +153,8 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
       for (const key of candidates) {
         // Only the OpenRouter key serves without Vercel; every other key needs Vercel's model.
         if (key.providerId !== 'openrouter' && !(await servesOnVercel())) continue;
-        if (!key.isEnabled) {
-          reasons.push({ route: 'byok-key', provider_id: key.providerId, reason: 'disabled' });
-          continue;
-        }
+        // A key the owner turned off does not count as configured.
+        if (!key.isEnabled) continue;
         if (key.providerId === 'openrouter' || key.providerId === 'vercel-ai-gateway') {
           let decryption: ByokDecryption;
           try {
@@ -237,9 +235,8 @@ export async function resolveTranscriptionRoute(input: {
   if (!isAnonymousContext(user) && (await isGatewayUserByokEligibleModel(requestedModel))) {
     const { keys, decrypt } = await loadKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
-    if (key && !key.isEnabled) {
-      reasons.push({ route: 'byok-key', provider_id: key.providerId, reason: 'disabled' });
-    } else if (key) {
+    // A key the owner turned off does not count as configured.
+    if (key?.isEnabled) {
       let decryption: ByokDecryption;
       try {
         decryption = await decrypt(key);

@@ -628,7 +628,7 @@ describe('parseRoutingDetails for the Kilo credits fallback', () => {
 
   test.each(['fell-back', 'refused'])('keeps the reasons of a %s step', outcome => {
     const reasons = [
-      { route: 'byok-key', provider_id: 'anthropic', reason: 'disabled' },
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' },
       { route: 'chatgpt', reason: 'refresh-failed' },
       { route: 'claude-billing', reason: 'unavailable' },
     ];

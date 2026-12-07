@@ -177,10 +177,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   let userByokEntry: BYOKResult | undefined;
   let firstKeyError: { error: unknown } | undefined;
   for (const key of fimKeys) {
-    if (!key.isEnabled) {
-      byokUnservable.push({ route: 'byok-key', provider_id: key.providerId, reason: 'disabled' });
-      continue;
-    }
+    // A key the owner turned off does not count as configured.
+    if (!key.isEnabled) continue;
     try {
       const decryption = await storedKeys.decrypt(key.providerId);
       if (decryption.kind === 'decrypted') {
@@ -202,8 +200,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     }
   }
   /**
-   * Without a key that serves, Kilo's own Mistral key serves the request. A disabled or unreadable
-   * key of the owner makes that a Kilo-credits fallback, which only the owner's setting allows.
+   * Without a key that serves, Kilo's own Mistral key serves the request. An enabled key that could
+   * not be used makes that a Kilo-credits fallback, which only the owner's setting allows.
    * Autocomplete has no upstream failover, so a failing key's upstream error is returned as is.
    */
   const byokRefusal = (account: { settings?: OrganizationSettings }) => {
@@ -214,7 +212,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
         : { kind: 'user', user }
     );
     if (fallback) return null;
-    if (firstKeyError && byokUnservable.every(reason => reason.reason !== 'disabled')) {
+    if (firstKeyError && byokUnservable.every(reason => reason.reason === 'unusable-credential')) {
       throw firstKeyError.error;
     }
     return byokUnservable.every(reason => reason.reason === 'unreadable-credential')

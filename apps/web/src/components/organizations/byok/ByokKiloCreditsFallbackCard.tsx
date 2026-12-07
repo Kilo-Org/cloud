@@ -22,12 +22,12 @@ const CREDITS_OWNER = { personal: 'your', organization: "the organization's" } a
 export function kiloCreditsFallbackDescription(enabled: boolean, isOrganization: boolean) {
   const scope = isOrganization ? 'organization' : 'personal';
   return enabled
-    ? `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (disabled, disconnected, rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to ${CREDITS_OWNER[scope]} Kilo credits.`
-    : `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (disabled, disconnected, rate limited, out of quota, or failing) fail with an error instead. ${isOrganization ? "The organization's" : 'Your'} Kilo credits are never used for them.`;
+    ? `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (disconnected, rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to ${CREDITS_OWNER[scope]} Kilo credits.`
+    : `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (disconnected, rate limited, out of quota, or failing) fail with an error instead. ${isOrganization ? "The organization's" : 'Your'} Kilo credits are never used for them.`;
 }
 
 export const KILO_CREDITS_FALLBACK_SCOPE_NOTE =
-  'Requests for models with no BYOK route always use Kilo credits, whatever this setting says.';
+  'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits.';
 
 export type ByokKiloCreditsFallbackCardViewProps = {
   /** `undefined` while the setting loads. */

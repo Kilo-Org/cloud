@@ -12458,13 +12458,17 @@ describe('BYOK failover', () => {
     });
 
     describe('when routing refuses a BYOK route that cannot serve', () => {
-      const disabledKey = { route: 'byok-key', provider_id: 'openai', reason: 'disabled' } as const;
+      const providerSettingsKey = {
+        route: 'byok-key',
+        provider_id: 'openai',
+        reason: 'provider-settings',
+      } as const;
 
       it('answers 400 naming the key and the personal setting, without any upstream call', async () => {
         setOwner({ userSetting: false });
         mockedGetProvider.mockResolvedValue({
           kind: 'byok-kilo-credits-fallback-refused',
-          reasons: [disabledKey],
+          reasons: [providerSettingsKey],
         });
 
         const response = await handleLlmProxyRequest(makeRequest(makeBody()));
@@ -12472,7 +12476,9 @@ describe('BYOK failover', () => {
 
         expect(response.status).toBe(400);
         expect(body.error_type).toBe('byok_error');
-        expect(body.message).toContain('The BYOK key for openai is disabled.');
+        expect(body.message).toContain(
+          'The BYOK key for openai cannot serve this model under the request'
+        );
         expect(body.message).toContain(
           'Falling back to Kilo credits is off; you can turn it on at'
         );
@@ -12485,7 +12491,7 @@ describe('BYOK failover', () => {
         setOwner({ organizationId: 'org-1', settings: {} });
         mockedGetProvider.mockResolvedValue({
           kind: 'byok-kilo-credits-fallback-refused',
-          reasons: [disabledKey],
+          reasons: [providerSettingsKey],
         });
 
         const response = await handleLlmProxyRequest(makeRequest(makeBody()));

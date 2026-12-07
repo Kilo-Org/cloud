@@ -1616,44 +1616,108 @@ describe('shared-services routing', () => {
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [
-      'the shared connection is disabled and the caller own refresh fails',
-      'refresh-failed',
-      { kind: 'failed' },
-    ],
-    [
-      'the shared connector is gone and the caller own refresh fails',
-      'refresh-failed',
-      { kind: 'failed' },
-    ],
-    [
-      'the shared connection is disabled and the caller own vanished',
-      'disabled',
-      { kind: 'no_connection' },
-    ],
-  ] as const)(
-    'reports a transient refresh failure first, else the first reason, when %s',
-    async (name, reason, ownRefresh) => {
-      const connectorGone = name.includes('connector');
-      jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(connectorGone);
+  describe('ranking the reasons of the shared and the caller own connection', () => {
+    type State = 'disabled' | 'not-connected' | 'connector-gone' | 'refresh-failed' | 'vanished';
+
+    /** Makes the owner's connection fail in the given way, in the stored read or the refresh. */
+    function arrange(shared: State, own: State) {
+      const erroredPayload = storedConnection({
+        connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
+      });
+      const read = (state: State, scope: 'shared' | 'own') => {
+        if (state === 'disabled') return { kind: 'disabled' } as const;
+        if (state === 'not-connected') return erroredPayload;
+        return storedConnection({ createdBy: scope === 'shared' ? 'gone-connector' : USER_ID });
+      };
       jest
         .mocked(readOpenAiChatGptStoredConnection)
         .mockImplementation(async owner =>
+          owner.scope === 'shared_services' ? read(shared, 'shared') : read(own, 'own')
+        );
+      jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(shared === 'connector-gone');
+      jest.mocked(resolveOpenAiChatGptAccessToken).mockImplementation(async owner => {
+        const state = owner.scope === 'shared_services' ? shared : own;
+        if (state === 'refresh-failed') return { kind: 'failed' };
+        if (state === 'vanished') return { kind: 'no_connection' };
+        return { kind: 'access_token', accessToken: DELEGATED_TOKEN, credentialKeyId: 'key-id' };
+      });
+    }
+
+    it.each([
+      ['disabled', 'refresh-failed', 'refresh-failed'],
+      ['connector-gone', 'refresh-failed', 'refresh-failed'],
+      ['not-connected', 'refresh-failed', 'refresh-failed'],
+      ['refresh-failed', 'not-connected', 'refresh-failed'],
+      ['refresh-failed', 'disabled', 'refresh-failed'],
+      ['refresh-failed', 'vanished', 'refresh-failed'],
+      ['disabled', 'not-connected', 'not-connected'],
+      ['disabled', 'vanished', 'not-connected'],
+      ['not-connected', 'disabled', 'not-connected'],
+      ['connector-gone', 'disabled', 'connector-gone'],
+      ['disabled', 'disabled', 'disabled'],
+    ] as const)(
+      'reports %s of the shared connection against %s of the caller own as %s',
+      async (shared, own, expected) => {
+        arrange(shared, own);
+
+        await expect(
+          checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+        ).resolves.toEqual({ kind: 'unservable', reason: expected });
+      }
+    );
+
+    it.each([
+      ['connector-gone', 'not-connected', 'connector-gone'],
+      ['not-connected', 'vanished', 'not-connected'],
+      ['connector-gone', 'vanished', 'connector-gone'],
+    ] as const)(
+      'keeps the first of equally ranked reasons: %s then %s is %s',
+      async (shared, own, expected) => {
+        arrange(shared, own);
+
+        await expect(
+          checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+        ).resolves.toEqual({ kind: 'unservable', reason: expected });
+      }
+    );
+
+    it('tries the caller own connection after every kind of shared failure', async () => {
+      for (const shared of [
+        'disabled',
+        'not-connected',
+        'connector-gone',
+        'refresh-failed',
+      ] as const) {
+        jest.mocked(resolveOpenAiChatGptAccessToken).mockClear();
+        jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(shared === 'connector-gone');
+        jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async owner =>
           owner.scope === 'shared_services'
-            ? connectorGone
-              ? storedConnection({ createdBy: 'gone-connector' })
-              : { kind: 'disabled' }
+            ? shared === 'disabled'
+              ? { kind: 'disabled' }
+              : shared === 'not-connected'
+                ? storedConnection({
+                    connection: { ...connectedConnection(), status: 'error' },
+                  })
+                : storedConnection({ createdBy: 'gone-connector' })
             : storedConnection({ createdBy: USER_ID })
         );
-      jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue(ownRefresh);
+        jest
+          .mocked(resolveOpenAiChatGptAccessToken)
+          .mockImplementation(async owner =>
+            owner.scope === 'shared_services'
+              ? { kind: 'failed' }
+              : { kind: 'access_token', accessToken: DELEGATED_TOKEN, credentialKeyId: 'key-id' }
+          );
 
-      await expect(
-        checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
-      ).resolves.toEqual({ kind: 'unservable', reason });
-      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
-    }
-  );
+        const result = await checkOpenAiChatGptByok(
+          routingInput({ organizationId: ORG_ID, botId: 'reviewer' })
+        );
+
+        expect(result?.kind).toBe('provider');
+        expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+      }
+    });
+  });
 
   it('reports an own connection that is not connected after a disabled shared connection', async () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async owner =>

@@ -235,39 +235,69 @@ beforeEach(() => {
 });
 
 describe('a catalog key that cannot serve', () => {
-  test('a disabled key is refused when falling back is off', async () => {
+  test.each([false, true])(
+    'a disabled key alone is an ordinary Kilo request, whatever the setting (falling back %s)',
+    async fallback => {
+      const routed = await run({
+        fallback,
+        keys: [{ providerId: 'moonshotai', isEnabled: false }],
+      });
+
+      await expectKiloOnly(routed);
+      expect(fallbackSteps(routed)).toEqual([]);
+      expect(routed.decision.byok_kilo_credits_fallback).toBe(fallback);
+      expect(routed.decision.result).toMatchObject({
+        kind: 'provider',
+        route: 'kilo',
+        payer: 'kilo',
+      });
+      expect(routed.decision.byok_candidates).toEqual([
+        expect.objectContaining({
+          provider_id: 'moonshotai',
+          outcome: 'skipped',
+          reason: 'disabled',
+        }),
+      ]);
+    }
+  );
+
+  test('a disabled key next to an unreadable one is refused for the unreadable one only', async () => {
     const routed = await run({
       fallback: false,
-      keys: [{ providerId: 'moonshotai', isEnabled: false }],
+      keys: [
+        { providerId: 'moonshotai', priority: 0, isEnabled: false },
+        { providerId: 'anthropic', priority: 1, unreadable: true },
+      ],
     });
 
-    const reasons = [{ route: 'byok-key', provider_id: 'moonshotai', reason: 'disabled' }];
-    expect(routed.result).toEqual(refused(...reasons));
-    expect(routed.decision.result).toEqual({ kind: 'byok-kilo-credits-fallback-refused' });
+    const reasons = [
+      { route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' },
+    ];
+    expect(routed.result).toEqual({ kind: 'byok-key-unreadable' });
     expect(fallbackSteps(routed)).toEqual([
       { step: 'kilo-credits-fallback', outcome: 'refused', reasons },
     ]);
-    expect(routed.decision.steps.at(-1)).toMatchObject({ step: 'kilo-credits-fallback' });
-    expect(routed.decision.byok_kilo_credits_fallback).toBe(false);
+    expect(routed.decision.result).toEqual({ kind: 'byok-key-unreadable' });
   });
 
-  test('a disabled key takes Kilo’s route when falling back is on, recorded before the Kilo step', async () => {
+  test('a disabled key next to an unreadable one takes Kilo’s route, recorded before the Kilo step, when falling back is on', async () => {
     const routed = await run({
       fallback: true,
-      keys: [{ providerId: 'moonshotai', isEnabled: false }],
+      keys: [
+        { providerId: 'moonshotai', priority: 0, isEnabled: false },
+        { providerId: 'anthropic', priority: 1, unreadable: true },
+      ],
     });
 
     await expectKiloOnly(routed);
-    const reasons = [{ route: 'byok-key', provider_id: 'moonshotai', reason: 'disabled' }];
     expect(routed.decision.steps.slice(-2)).toEqual([
-      { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [{ route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' }],
+      },
       expect.objectContaining({ step: 'kilo', outcome: 'selected' }),
     ]);
-    expect(routed.decision.result).toMatchObject({
-      kind: 'provider',
-      route: 'kilo',
-      payer: 'kilo',
-    });
     expect(routed.decision.byok_kilo_credits_fallback).toBe(true);
   });
 
@@ -445,7 +475,7 @@ describe('a catalog key that cannot serve', () => {
   });
 });
 
-describe('a disabled key that could never serve the model', () => {
+describe('a disabled key', () => {
   const candidateOf = ({ decision }: Routed) =>
     decision.byok_candidates.map(({ provider_id, outcome, reason }) => ({
       provider_id,
@@ -492,27 +522,21 @@ describe('a disabled key that could never serve the model', () => {
       }
     );
 
-    test('still counts as configured, and disabled, once it is in catalog mode', async () => {
-      const keys = [{ providerId: 'synthetic' as const, catalogMode: true, isEnabled: false }];
+    test.each([false, true])(
+      'in catalog mode is an ordinary Kilo request too, recorded as disabled (falling back %s)',
+      async fallback => {
+        const routed = await run({
+          fallback,
+          keys: [{ providerId: 'synthetic', catalogMode: true, isEnabled: false }],
+        });
 
-      const off = await run({ fallback: false, keys });
-      expect(off.result).toEqual(
-        refused({ route: 'byok-key', provider_id: 'synthetic', reason: 'disabled' })
-      );
-      expect(candidateOf(off)).toEqual([
-        { provider_id: 'synthetic', outcome: 'skipped', reason: 'disabled' },
-      ]);
-
-      const on = await run({ fallback: true, keys });
-      await expectKiloOnly(on);
-      expect(fallbackSteps(on)).toEqual([
-        {
-          step: 'kilo-credits-fallback',
-          outcome: 'fell-back',
-          reasons: [{ route: 'byok-key', provider_id: 'synthetic', reason: 'disabled' }],
-        },
-      ]);
-    });
+        await expectKiloOnly(routed);
+        expect(fallbackSteps(routed)).toEqual([]);
+        expect(candidateOf(routed)).toEqual([
+          { provider_id: 'synthetic', outcome: 'skipped', reason: 'disabled' },
+        ]);
+      }
+    );
   });
 
   describe.each(['openrouter', 'vercel-ai-gateway'] as const)('a %s key', providerId => {
@@ -531,41 +555,80 @@ describe('a disabled key that could never serve the model', () => {
       }
     );
 
-    test('is disabled, and refused or a fallback, when its gateway offers the model', async () => {
+    test.each([false, true])(
+      'is an ordinary Kilo request too, recorded as disabled, when its gateway offers the model (falling back %s)',
+      async fallback => {
+        jest
+          .mocked(getModelGatewayUserByokProviders)
+          .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
+
+        const routed = await run({ fallback, keys: [{ providerId, isEnabled: false }] });
+
+        await expectKiloOnly(routed);
+        expect(fallbackSteps(routed)).toEqual([]);
+        expect(candidateOf(routed)).toEqual([
+          { provider_id: providerId, outcome: 'skipped', reason: 'disabled' },
+        ]);
+      }
+    );
+  });
+
+  test.each([false, true])(
+    'a disabled Vercel AI Gateway key is disabled, not provider-settings, when settings exclude Vercel (falling back %s)',
+    async fallback => {
       jest
         .mocked(getModelGatewayUserByokProviders)
         .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
-      const keys = [{ providerId, isEnabled: false }];
-      const reasons = [{ route: 'byok-key', provider_id: providerId, reason: 'disabled' }];
+      jest.mocked(canRouteToVercel).mockResolvedValue(false);
 
-      const off = await run({ fallback: false, keys });
-      expect(off.result).toEqual(refused(...reasons));
-      expect(candidateOf(off)).toEqual([
-        { provider_id: providerId, outcome: 'skipped', reason: 'disabled' },
+      const routed = await run({
+        fallback,
+        keys: [{ providerId: 'vercel-ai-gateway', isEnabled: false }],
+      });
+
+      await expectKiloOnly(routed);
+      expect(fallbackSteps(routed)).toEqual([]);
+      expect(candidateOf(routed)).toEqual([
+        { provider_id: 'vercel-ai-gateway', outcome: 'skipped', reason: 'disabled' },
       ]);
+    }
+  );
 
-      const on = await run({ fallback: true, keys });
-      await expectKiloOnly(on);
-      expect(fallbackSteps(on)).toEqual([
-        { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
-      ]);
-    });
-  });
-
-  test('a disabled Vercel AI Gateway key is disabled, not provider-settings, when settings exclude Vercel', async () => {
+  test('a disabled key does not hide another key whose provider settings keep it from serving', async () => {
     jest
       .mocked(getModelGatewayUserByokProviders)
       .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
     jest.mocked(canRouteToVercel).mockResolvedValue(false);
+    const keys: KeyFixture[] = [
+      { providerId: 'openrouter', isEnabled: false, priority: 0 },
+      { providerId: 'vercel-ai-gateway', priority: 1 },
+    ];
 
-    const routed = await run({
-      fallback: false,
-      keys: [{ providerId: 'vercel-ai-gateway', isEnabled: false }],
-    });
-
-    expect(routed.result).toEqual(
-      refused({ route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'disabled' })
+    const off = await run({ fallback: false, keys });
+    expect(off.result).toEqual(
+      refused({ route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' })
     );
+    expect(fallbackSteps(off)).toEqual([
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'refused',
+        reasons: [
+          { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' },
+        ],
+      },
+    ]);
+
+    const on = await run({ fallback: true, keys });
+    await expectKiloOnly(on);
+    expect(fallbackSteps(on)).toEqual([
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [
+          { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' },
+        ],
+      },
+    ]);
   });
 
   test.each([false, true])(
@@ -601,42 +664,25 @@ describe('a provider model id with a key that cannot serve', () => {
     });
   });
 
-  test('is refused when the key is disabled and falling back is off', async () => {
-    const routed = await run({
-      fallback: false,
-      requestedModel: DIRECT_MODEL,
-      keys: [{ providerId: 'synthetic', isEnabled: false }],
-    });
+  test.each([false, true])(
+    'is an ordinary Kilo request when the key is disabled (falling back %s)',
+    async fallback => {
+      const routed = await run({
+        fallback,
+        requestedModel: DIRECT_MODEL,
+        keys: [{ providerId: 'synthetic', isEnabled: false }],
+      });
 
-    const reasons = [{ route: 'direct-byok-model', provider_id: 'synthetic', reason: 'disabled' }];
-    expect(routed.result).toEqual(refused(...reasons));
-    expect(routed.decision.steps).toContainEqual({
-      step: 'direct-byok-model',
-      outcome: 'skipped',
-      provider_id: 'synthetic',
-      reason: 'disabled',
-    });
-    expect(fallbackSteps(routed)).toEqual([
-      { step: 'kilo-credits-fallback', outcome: 'refused', reasons },
-    ]);
-  });
-
-  test('takes Kilo’s route when the key is disabled and falling back is on', async () => {
-    const routed = await run({
-      fallback: true,
-      requestedModel: DIRECT_MODEL,
-      keys: [{ providerId: 'synthetic', isEnabled: false }],
-    });
-
-    await expectKiloOnly(routed);
-    expect(fallbackSteps(routed)).toEqual([
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'fell-back',
-        reasons: [{ route: 'direct-byok-model', provider_id: 'synthetic', reason: 'disabled' }],
-      },
-    ]);
-  });
+      await expectKiloOnly(routed);
+      expect(routed.decision.steps).toContainEqual({
+        step: 'direct-byok-model',
+        outcome: 'skipped',
+        provider_id: 'synthetic',
+        reason: 'disabled',
+      });
+      expect(fallbackSteps(routed)).toEqual([]);
+    }
+  );
 
   test('fails as unreadable when the key is unreadable and falling back is off', async () => {
     const routed = await run({
@@ -718,7 +764,7 @@ describe('the ChatGPT connection', () => {
     skipBalanceCheck: true,
   } as const;
 
-  test.each(['disabled', 'not-connected', 'refresh-failed', 'connector-gone'] as const)(
+  test.each(['not-connected', 'refresh-failed', 'connector-gone'] as const)(
     'an unservable (%s) connection is refused when falling back is off',
     async reason => {
       jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'unservable', reason });
@@ -737,7 +783,7 @@ describe('the ChatGPT connection', () => {
     }
   );
 
-  test.each(['disabled', 'not-connected', 'refresh-failed', 'connector-gone'] as const)(
+  test.each(['not-connected', 'refresh-failed', 'connector-gone'] as const)(
     'an unservable (%s) connection takes Kilo’s route when falling back is on',
     async reason => {
       jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'unservable', reason });
@@ -755,6 +801,62 @@ describe('the ChatGPT connection', () => {
       expect(routed.decision.steps.at(-1)).toMatchObject({ step: 'kilo', outcome: 'selected' });
     }
   );
+
+  test.each([false, true])(
+    'a connection the owner turned off is an ordinary Kilo request (falling back %s)',
+    async fallback => {
+      jest
+        .mocked(checkOpenAiChatGptByok)
+        .mockResolvedValue({ kind: 'unservable', reason: 'disabled' });
+
+      const routed = await run({ fallback, api: 'responses' });
+
+      await expectKiloOnly(routed);
+      expect(routed.decision.steps).toContainEqual({
+        step: 'chatgpt',
+        outcome: 'skipped',
+        reason: 'disabled',
+      });
+      expect(fallbackSteps(routed)).toEqual([]);
+      expect(routed.decision.result).toMatchObject({ route: 'kilo', payer: 'kilo' });
+    }
+  );
+
+  test('a connection the owner turned off does not hide a key whose provider settings keep it from serving', async () => {
+    jest
+      .mocked(checkOpenAiChatGptByok)
+      .mockResolvedValue({ kind: 'unservable', reason: 'disabled' });
+    jest
+      .mocked(getModelGatewayUserByokProviders)
+      .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
+    jest.mocked(canRouteToVercel).mockResolvedValue(false);
+    const keys: KeyFixture[] = [{ providerId: 'vercel-ai-gateway' }];
+    const reasons = [
+      { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' },
+    ];
+
+    const off = await run({ fallback: false, api: 'responses', keys });
+    expect(off.result).toEqual(refused(...reasons));
+    expect(fallbackSteps(off)).toEqual([
+      { step: 'kilo-credits-fallback', outcome: 'refused', reasons },
+    ]);
+
+    const on = await run({ fallback: true, api: 'responses', keys });
+    await expectKiloOnly(on);
+    expect(fallbackSteps(on)).toEqual([
+      { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
+    ]);
+  });
+
+  test('a failing connection is refused alone next to a key the owner turned off', async () => {
+    jest
+      .mocked(checkOpenAiChatGptByok)
+      .mockResolvedValue({ kind: 'unservable', reason: 'refresh-failed' });
+    const keys: KeyFixture[] = [{ providerId: 'moonshotai', isEnabled: false }];
+
+    const off = await run({ fallback: false, api: 'responses', keys });
+    expect(off.result).toEqual(refused({ route: 'chatgpt', reason: 'refresh-failed' }));
+  });
 
   test('a connection that must be reconnected fails readably when falling back is off', async () => {
     jest
@@ -1153,7 +1255,6 @@ describe('the decision record', () => {
         outcome: 'fell-back',
         reasons: [
           { route: 'chatgpt', reason: 'refresh-failed' },
-          { route: 'byok-key', provider_id: 'moonshotai', reason: 'disabled' },
           { route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' },
         ],
       },
@@ -1229,16 +1330,49 @@ describe('previewByokRouting and the Kilo-credits fallback setting', () => {
     }
   );
 
-  test('shows Kilo’s route as skipped and refused when a disabled key is configured and falling back is off', async () => {
-    const { kilo } = await preview([{ providerId: 'moonshotai', isEnabled: false }], false);
+  test.each([false, true])(
+    'shows Kilo’s route as the ordinary one when the only key is disabled (falling back %s)',
+    async fallback => {
+      const { kilo } = await preview([{ providerId: 'moonshotai', isEnabled: false }], fallback);
 
-    expect(kilo).toMatchObject({ outcome: 'skipped', byokFallback: 'refused' });
-  });
+      expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'none' });
+    }
+  );
 
-  test('shows Kilo’s route as used and allowed when a disabled key is configured and falling back is on', async () => {
-    const { kilo } = await preview([{ providerId: 'moonshotai', isEnabled: false }], true);
+  describe('a key whose provider settings keep it from serving', () => {
+    beforeEach(() => {
+      jest
+        .mocked(getModelGatewayUserByokProviders)
+        .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
+      jest.mocked(canRouteToVercel).mockResolvedValue(false);
+    });
 
-    expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'allowed' });
+    test('is configured: Kilo’s route is skipped and refused when falling back is off', async () => {
+      const { steps, kilo } = await preview([{ providerId: 'vercel-ai-gateway' }], false);
+
+      expect(steps.find(step => step.route === 'gateway-byok')).toMatchObject({
+        reason: 'provider-settings',
+      });
+      expect(kilo).toMatchObject({ outcome: 'skipped', byokFallback: 'refused' });
+    });
+
+    test('is configured: Kilo’s route is used and allowed when falling back is on', async () => {
+      const { kilo } = await preview([{ providerId: 'vercel-ai-gateway' }], true);
+
+      expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'allowed' });
+    });
+
+    test.each([false, true])(
+      'still counts next to a disabled key (falling back %s)',
+      async fallback => {
+        const { kilo } = await preview(
+          [{ providerId: 'openrouter', isEnabled: false }, { providerId: 'vercel-ai-gateway' }],
+          fallback
+        );
+
+        expect(kilo).toMatchObject({ byokFallback: fallback ? 'allowed' : 'refused' });
+      }
+    );
   });
 
   test('shows Kilo’s route after a serving key as skipped when off and unreached when on', async () => {
@@ -1305,57 +1439,68 @@ describe('previewByokRouting and the Kilo-credits fallback setting', () => {
     });
   });
 
-  describe.each([false, true])(
-    'a disabled key that could never serve the model (falling back %s)',
-    fallback => {
-      test('outside catalog mode is not configured, and the preview says why', async () => {
-        jest
-          .mocked(findDirectByokCatalogModels)
-          .mockResolvedValue([catalogModel('synthetic', ['chat_completions'])]);
+  describe.each([false, true])('a disabled key (falling back %s)', fallback => {
+    test('outside catalog mode is not configured, and the preview says why', async () => {
+      jest
+        .mocked(findDirectByokCatalogModels)
+        .mockResolvedValue([catalogModel('synthetic', ['chat_completions'])]);
 
-        const { steps, kilo } = await preview(
-          [{ providerId: 'synthetic', catalogMode: false, isEnabled: false }],
-          fallback
-        );
+      const { steps, kilo } = await preview(
+        [{ providerId: 'synthetic', catalogMode: false, isEnabled: false }],
+        fallback
+      );
 
-        expect(steps.find(step => step.route === 'direct-byok')).toMatchObject({
-          reason: 'not-catalog-mode',
+      expect(steps.find(step => step.route === 'direct-byok')).toMatchObject({
+        reason: 'not-catalog-mode',
+        outcome: 'skipped',
+      });
+      expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'none' });
+    });
+
+    test.each(['openrouter', 'vercel-ai-gateway'] as const)(
+      'for a %s key whose gateway does not offer the model is not configured',
+      async providerId => {
+        jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue([]);
+
+        const { steps, kilo } = await preview([{ providerId, isEnabled: false }], fallback);
+
+        expect(steps.find(step => step.route === 'gateway-byok')).toMatchObject({
+          reason: 'model-unavailable',
           outcome: 'skipped',
         });
         expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'none' });
-      });
+      }
+    );
 
-      test.each(['openrouter', 'vercel-ai-gateway'] as const)(
-        'for a %s key whose gateway does not offer the model is not configured',
-        async providerId => {
-          jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue([]);
-
-          const { steps, kilo } = await preview([{ providerId, isEnabled: false }], fallback);
-
-          expect(steps.find(step => step.route === 'gateway-byok')).toMatchObject({
-            reason: 'model-unavailable',
-            outcome: 'skipped',
-          });
-          expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'none' });
-        }
+    test('for an offered gateway is not configured either', async () => {
+      const { steps, kilo } = await preview(
+        [{ providerId: 'openrouter', isEnabled: false }],
+        fallback
       );
 
-      test('for an offered gateway is configured and disabled', async () => {
-        const { steps, kilo } = await preview(
-          [{ providerId: 'openrouter', isEnabled: false }],
-          fallback
-        );
-
-        expect(steps.find(step => step.route === 'gateway-byok')).toMatchObject({
-          reason: 'disabled',
-        });
-        expect(kilo).toMatchObject({
-          outcome: fallback ? 'used' : 'skipped',
-          byokFallback: fallback ? 'allowed' : 'refused',
-        });
+      expect(steps.find(step => step.route === 'gateway-byok')).toMatchObject({
+        reason: 'disabled',
+        outcome: 'skipped',
       });
-    }
-  );
+      expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'none' });
+    });
+
+    test('in catalog mode is not configured either', async () => {
+      jest
+        .mocked(findDirectByokCatalogModels)
+        .mockResolvedValue([catalogModel('synthetic', ['chat_completions'])]);
+
+      const { steps, kilo } = await preview(
+        [{ providerId: 'synthetic', catalogMode: true, isEnabled: false }],
+        fallback
+      );
+
+      expect(steps.find(step => step.route === 'direct-byok')).toMatchObject({
+        reason: 'disabled',
+      });
+      expect(kilo).toMatchObject({ outcome: 'used', byokFallback: 'none' });
+    });
+  });
 
   test('marks a key that is not in catalog mode as not configured', async () => {
     jest

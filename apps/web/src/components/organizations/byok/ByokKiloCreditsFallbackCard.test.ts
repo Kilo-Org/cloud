@@ -39,7 +39,7 @@ describe('ByokKiloCreditsFallbackCardView', () => {
     const { text, switchControl } = render({ enabled: true });
     expect(text).toContain(KILO_CREDITS_FALLBACK_TITLE);
     expect(text).toContain(
-      "Requests that your BYOK keys, ChatGPT connection or Claude link cannot serve (disabled, disconnected, rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to your Kilo credits."
+      "Requests that your BYOK keys, ChatGPT connection or Claude link cannot serve (disconnected, rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to your Kilo credits."
     );
     expect(switchControl?.getAttribute('aria-checked')).toBe('true');
     expect(switchControl?.hasAttribute('disabled')).toBe(false);
@@ -62,9 +62,9 @@ describe('ByokKiloCreditsFallbackCardView', () => {
     expect(off.text).toContain("The organization's Kilo credits are never used for them.");
   });
 
-  it('notes that models with no BYOK route always use Kilo credits', () => {
+  it('notes that models with no BYOK route, or only turned-off ones, always use Kilo credits', () => {
     expect(render().text).toContain(
-      'Requests for models with no BYOK route always use Kilo credits'
+      'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits.'
     );
   });
 

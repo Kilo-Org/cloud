@@ -300,10 +300,8 @@ describe('getProvider local fake deterministic routing', () => {
       provider: OPENROUTER,
       userByok: null,
     });
-    expect(await getTranscriptionProvider(input)).toEqual({
-      kind: 'byok-kilo-credits-fallback-refused',
-      reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' }],
-    });
+    // A key the owner turned off does not count as BYOK, so the setting does not matter.
+    expect(await getTranscriptionProvider(input)).toEqual({ provider: OPENROUTER, userByok: null });
 
     const decrypt = storeKeys(openRouterKey);
     const result = readable(await getTranscriptionProvider({ ...input, organizationId: ORG_ID }));
@@ -1146,7 +1144,7 @@ describe('getProvider direct BYOK routing', () => {
       expect(route.userByok).toBeNull();
     });
 
-    test('refuses a disabled key unless falling back is allowed', async () => {
+    test('takes Kilo’s route for a disabled key whatever the fallback setting', async () => {
       useSyntheticModel();
       const decrypt = storeKeys({
         decryptedAPIKey: 'synthetic-key',
@@ -1154,10 +1152,14 @@ describe('getProvider direct BYOK routing', () => {
         isEnabled: false,
       });
 
-      expect(await getProvider(getProviderInput(providerInput(SYNTHETIC_MODEL)))).toEqual({
-        kind: 'byok-kilo-credits-fallback-refused',
-        reasons: [{ route: 'direct-byok-model', provider_id: 'synthetic', reason: 'disabled' }],
-      });
+      for (const byokKiloCreditsFallback of [false, true]) {
+        const result = await getProvider(
+          getProviderInput({ ...providerInput(SYNTHETIC_MODEL), byokKiloCreditsFallback })
+        );
+
+        expect(result.kind).toBe('provider');
+        expect((await firstRoute(result)).userByok).toBeNull();
+      }
       expect(decrypt).not.toHaveBeenCalled();
     });
 

@@ -260,14 +260,12 @@ function routedSteps(decision: ProviderRoutingDecision | undefined): RoutedSteps
   };
 }
 
-/** The keys the owner configured for the model that cannot serve it, in plan order. */
+/** The enabled keys the owner configured for the model that cannot serve it, in plan order. */
 function unservableReasonsOfPreview(
   steps: ByokRoutePreviewStep[]
 ): Extract<ProviderRoutingDecision['steps'][number], { step: 'kilo-credits-fallback' }>['reasons'] {
   return steps.filter(isPreviewKeyStep).flatMap(step =>
-    step.reason === 'disabled' ||
-    step.reason === 'provider-settings' ||
-    step.reason === 'unsupported-api-kind'
+    step.reason === 'provider-settings' || step.reason === 'unsupported-api-kind'
       ? [
           {
             route: 'byok-key' as const,

@@ -276,12 +276,18 @@ function describeProviderModelId(step: RequestLogRoutingStep): string {
   return "The requested model is not a BYOK provider's own model ID.";
 }
 
-const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
+/** `disabled` is a skip reason only: a turned-off connection is never a fallback reason. */
+const CHATGPT_SKIP_ONLY_REASON_LABELS: Record<string, string> = {
   disabled: 'The ChatGPT connection is turned off or must be reconnected',
+};
+
+const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
   'not-connected': 'The ChatGPT connection is not connected',
   'refresh-failed': 'The ChatGPT connection could not be refreshed',
   'connector-gone': 'The account that connected the ChatGPT connection is gone',
 };
+
+const CHATGPT_SKIP_LABELS = { ...CHATGPT_SKIP_ONLY_REASON_LABELS, ...CHATGPT_SKIP_REASON_LABELS };
 
 function describeChatGpt(step: RequestLogRoutingStep): string {
   switch (step.outcome) {
@@ -294,8 +300,8 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
-      return step.reason && Object.hasOwn(CHATGPT_SKIP_REASON_LABELS, step.reason)
-        ? `${CHATGPT_SKIP_REASON_LABELS[step.reason]}.`
+      return step.reason && Object.hasOwn(CHATGPT_SKIP_LABELS, step.reason)
+        ? `${CHATGPT_SKIP_LABELS[step.reason]}.`
         : 'No ChatGPT connection is available.';
   }
 }
@@ -353,8 +359,6 @@ function describeUnservableReason(reason: RequestLogKiloCreditsFallbackReason): 
     case 'direct-byok-model': {
       const key = reason.provider_id ? keyLabel([reason.provider_id]) : 'BYOK key';
       switch (reason.reason) {
-        case 'disabled':
-          return `The ${key} is disabled`;
         case 'provider-settings':
           return `The ${key} is excluded by provider settings`;
         case 'unsupported-api-kind':

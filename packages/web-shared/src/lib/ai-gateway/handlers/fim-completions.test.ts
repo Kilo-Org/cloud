@@ -652,29 +652,40 @@ describe('POST /api/fim/completions', () => {
     describe.each(owners)('for $label', ({ auth, hint }) => {
       describe('with falling back off', () => {
         it.each([
-          ['a disabled mistral key', [{ providerId: 'mistral', isEnabled: false }], 'mistral'],
+          ['a disabled mistral key', [{ providerId: 'mistral', isEnabled: false }]],
+          ['a disabled codestral key', [{ providerId: 'codestral', isEnabled: false }]],
           [
-            'a disabled codestral key',
-            [{ providerId: 'codestral', isEnabled: false }],
-            'codestral',
+            'every key disabled',
+            [
+              { providerId: 'codestral', isEnabled: false },
+              { providerId: 'mistral', isEnabled: false },
+            ],
           ],
-        ] as const)('refuses with %s', async (_label, keys, firstProviderId) => {
-          auth(false);
-          storeKeys(...keys);
+        ] as const)(
+          'serves on Kilo’s key with %s, as an ordinary request',
+          async (_label, keys) => {
+            auth(false);
+            storeKeys(...keys);
+            mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
-          const response = await fim();
+            const response = await fim();
 
-          expect(response.status).toBe(400);
-          const body = await response.json();
-          expect(body).toMatchObject({ error_type: ProxyErrorType.byok_error });
-          expect(body.message).toContain(`The BYOK key for ${firstProviderId} is disabled.`);
-          expect(body.message).toContain(hint);
+            expect(response.status).toBe(200);
+            usedKiloMistralKey();
+            await flushAfter();
+            expect(mockedLogMicrodollarUsage.mock.calls[0][1].user_byok).toBe(false);
+          }
+        );
+
+        it('applies the balance check to a request with only disabled keys', async () => {
+          auth(false, 0);
+          storeKeys({ providerId: 'mistral', isEnabled: false });
+
+          expect((await fim()).status).toBe(402);
           expect(mockedFetch).not.toHaveBeenCalled();
-          await flushAfter();
-          expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
         });
 
-        it('names an unreadable key before a disabled one, as temporarily unavailable', async () => {
+        it('answers an unreadable key as unreadable even next to a disabled one', async () => {
           auth(false);
           storeKeys(
             { providerId: 'codestral', isEnabled: false },
@@ -685,16 +696,26 @@ describe('POST /api/fim/completions', () => {
 
           expect(response.status).toBe(503);
           const body = await response.json();
-          expect(body.message).toContain('The BYOK key for mistral could not be decrypted.');
+          expect(body.message).toContain('Your BYOK API key could not be accessed');
+          expect(body.message).not.toContain('codestral');
           expect(body.message).toContain(hint);
           expect(mockedFetch).not.toHaveBeenCalled();
         });
 
-        it('refuses before the balance check', async () => {
-          auth(false, 0);
-          storeKeys({ providerId: 'mistral', isEnabled: false });
+        it('names the transient key when an unreadable key and an unusable one fail together', async () => {
+          auth(false);
+          storeKeys(
+            { providerId: 'codestral', throws: true },
+            { providerId: 'mistral', unreadable: true }
+          );
 
-          expect((await fim()).status).toBe(400);
+          const response = await fim();
+
+          expect(response.status).toBe(503);
+          const body = await response.json();
+          expect(body.message).toContain('The BYOK key for mistral could not be decrypted.');
+          expect(body.message).toContain(hint);
+          expect(mockedFetch).not.toHaveBeenCalled();
         });
 
         it('answers an unreadable key as temporarily unavailable, naming the setting', async () => {
@@ -809,7 +830,7 @@ describe('POST /api/fim/completions', () => {
         authFailedResponse: null,
         organizationId: KILO_ORGANIZATION_ID,
       });
-      storeKeys({ providerId: 'mistral', isEnabled: false });
+      storeKeys({ providerId: 'mistral', unreadable: true });
       mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
       expect((await fim()).status).toBe(200);
@@ -828,17 +849,17 @@ describe('POST /api/fim/completions', () => {
         authFailedResponse: null,
         organizationId: KILO_ORGANIZATION_ID,
       });
-      storeKeys({ providerId: 'mistral', isEnabled: false });
+      storeKeys({ providerId: 'mistral', unreadable: true });
 
-      expect((await fim()).status).toBe(400);
+      expect((await fim()).status).toBe(503);
       expect(mockedFetch).not.toHaveBeenCalled();
     });
 
-    it('refuses an organization request when the setting was never changed', async () => {
+    it('refuses an organization request with an unreadable key when the setting was never changed', async () => {
       setOrganizationAuth({ settings: {} });
-      storeKeys({ providerId: 'mistral', isEnabled: false });
+      storeKeys({ providerId: 'mistral', unreadable: true });
 
-      expect((await fim()).status).toBe(400);
+      expect((await fim()).status).toBe(503);
       expect(mockedFetch).not.toHaveBeenCalled();
     });
   });

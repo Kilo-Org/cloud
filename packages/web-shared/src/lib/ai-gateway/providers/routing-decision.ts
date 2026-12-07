@@ -80,7 +80,6 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
      * upstream failed before the request was sent.
      */
     reason: z.enum([
-      'disabled',
       'provider-settings',
       'unsupported-api-kind',
       'unreadable-credential',
@@ -91,18 +90,16 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
   z.object({
     route: z.literal('direct-byok-model'),
     provider_id: z.string(),
-    reason: z.enum(['disabled', 'unreadable-credential']),
+    reason: z.literal('unreadable-credential'),
   }),
   z.object({
     route: z.literal('chatgpt'),
     /**
-     * `disabled`: turned off, or disabled after OpenAI rejected its tokens. `not-connected`: the
-     * stored connection is not in the connected state. `refresh-failed`: a transient token
-     * refresh failure. `connector-gone`: the account that connected the organization's shared
-     * connection is gone.
+     * `not-connected`: the stored connection is not in the connected state. `refresh-failed`: a
+     * transient token refresh failure. `connector-gone`: the account that connected the
+     * organization's shared connection is gone.
      */
     reason: z.enum([
-      'disabled',
       'not-connected',
       'reconnect',
       'unreadable-credential',

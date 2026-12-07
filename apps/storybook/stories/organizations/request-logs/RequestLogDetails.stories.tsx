@@ -417,13 +417,11 @@ const kiloCreditsFallbackDetails: RequestLogDetails = {
         { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
         { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
         { step: 'chatgpt', outcome: 'skipped', reason: 'refresh-failed' },
+        { step: 'byok-key', outcome: 'skipped', reason: 'no-candidates' },
         {
           step: 'kilo-credits-fallback',
           outcome: 'fell-back',
-          reasons: [
-            { route: 'chatgpt', reason: 'refresh-failed' },
-            { route: 'byok-key', provider_id: 'openai', reason: 'disabled' },
-          ],
+          reasons: [{ route: 'chatgpt', reason: 'refresh-failed' }],
         },
         {
           step: 'kilo',
@@ -433,17 +431,7 @@ const kiloCreditsFallbackDetails: RequestLogDetails = {
           kilo_ignored_providers: [],
         },
       ],
-      byok_candidates: [
-        {
-          route: 'vercel-byok',
-          provider_id: 'openai',
-          priority: 1,
-          default_rank: 0,
-          route_order: 0,
-          outcome: 'skipped',
-          reason: 'disabled',
-        },
-      ],
+      byok_candidates: [],
       result: {
         kind: 'provider',
         route: 'kilo',
@@ -481,11 +469,12 @@ const kiloCreditsFallbackRefusedDetails: RequestLogDetails = {
       steps: [
         { step: 'custom-llm', outcome: 'skipped', reason: 'no-match' },
         { step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' },
-        { step: 'chatgpt', outcome: 'skipped', reason: 'disabled' },
+        { step: 'chatgpt', outcome: 'skipped', reason: 'not-connected' },
+        { step: 'byok-key', outcome: 'skipped', reason: 'no-candidates' },
         {
           step: 'kilo-credits-fallback',
           outcome: 'refused',
-          reasons: [{ route: 'chatgpt', reason: 'disabled' }],
+          reasons: [{ route: 'chatgpt', reason: 'not-connected' }],
         },
       ],
       byok_candidates: [],

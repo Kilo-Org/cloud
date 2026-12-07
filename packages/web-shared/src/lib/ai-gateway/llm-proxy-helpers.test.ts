@@ -215,11 +215,6 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
 
   it.each<[string, ByokUnservableReason, string]>([
     [
-      'a disabled key',
-      { route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' },
-      'The BYOK key for openrouter is disabled. Turn the key on.',
-    ],
-    [
       'a key the provider settings exclude',
       { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' },
       "The BYOK key for vercel-ai-gateway cannot serve this model under the request's provider settings.",
@@ -233,16 +228,6 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
       'a key that cannot authenticate',
       { route: 'byok-key', provider_id: 'anthropic', reason: 'unusable-credential' },
       'The BYOK key for anthropic could not authenticate with its provider.',
-    ],
-    [
-      'a disabled provider model key',
-      { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'disabled' },
-      'The BYOK key for synthetic is disabled.',
-    ],
-    [
-      'a disabled ChatGPT connection',
-      { route: 'chatgpt', reason: 'disabled' },
-      'The ChatGPT connection is turned off or must be reconnected.',
     ],
     [
       'a ChatGPT connection that is not connected',
@@ -309,7 +294,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
   it('names a transient reason first, so the failure is retryable', async () => {
     const response = byokKiloCreditsFallbackRefusedResponse(
       [
-        { route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' },
+        { route: 'byok-key', provider_id: 'openrouter', reason: 'provider-settings' },
         { route: 'byok-key', provider_id: 'moonshotai', reason: 'unreadable-credential' },
       ],
       undefined
@@ -324,15 +309,17 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
   it('names the first reason when none is transient', async () => {
     const response = byokKiloCreditsFallbackRefusedResponse(
       [
-        { route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' },
-        { route: 'chatgpt', reason: 'disabled' },
+        { route: 'byok-key', provider_id: 'openrouter', reason: 'provider-settings' },
+        { route: 'chatgpt', reason: 'not-connected' },
       ],
       undefined
     );
 
     expect(response.status).toBe(400);
     const result = await body(response);
-    expect(result.message).toContain('The BYOK key for openrouter is disabled.');
+    expect(result.message).toContain(
+      "The BYOK key for openrouter cannot serve this model under the request's provider settings."
+    );
     expect(result.message).not.toContain('ChatGPT');
   });
 

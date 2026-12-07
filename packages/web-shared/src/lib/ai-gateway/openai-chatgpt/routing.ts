@@ -161,8 +161,9 @@ export type OpenAiChatGptRoutingResult =
   | {
       /**
        * An owner has a connection for an eligible request, but it cannot serve it and no later
-       * candidate served it. `reason` is the first such owner's. Whether the request then takes
-       * Kilo's route is the owner's Kilo-credits fallback setting, which `getProvider` applies.
+       * candidate served it; see `reportedReason`. Whether the request then takes Kilo's route
+       * is the owner's Kilo-credits fallback setting, which `getProvider` applies, except that a
+       * connection the owner turned off never blocks it.
        */
       kind: 'unservable';
       reason: OpenAiChatGptUnservableReason;
@@ -181,6 +182,26 @@ export type OpenAiChatGptUnservableReason =
   | 'not-connected'
   | 'refresh-failed'
   | 'connector-gone';
+
+/**
+ * Which candidate's reason the result reports: a transient failure first, since a retry may then
+ * succeed, and a connection the owner turned off last, since it does not count as configured.
+ */
+const UNSERVABLE_REASON_RANK: Record<OpenAiChatGptUnservableReason, number> = {
+  'refresh-failed': 3,
+  'not-connected': 2,
+  'connector-gone': 2,
+  disabled: 1,
+};
+
+function reportedReason(
+  current: OpenAiChatGptUnservableReason | undefined,
+  next: OpenAiChatGptUnservableReason
+): OpenAiChatGptUnservableReason {
+  return current && UNSERVABLE_REASON_RANK[current] >= UNSERVABLE_REASON_RANK[next]
+    ? current
+    : next;
+}
 
 function isOpenAiChatGptModel(requestedModel: string): boolean {
   const model = requestedModel.trim().toLowerCase();
@@ -679,7 +700,7 @@ export async function checkOpenAiChatGptByok(
     // A connection that cannot serve lets a later candidate (the caller's own connection after the
     // organization's shared one) take the request: that is one BYOK route failing over to another.
     if (eligibility.kind === 'unservable') {
-      unservable ??= eligibility.reason;
+      unservable = reportedReason(unservable, eligibility.reason);
       continue;
     }
     // The connection would take the request, so a later candidate must not take it instead.
@@ -695,12 +716,11 @@ export async function checkOpenAiChatGptByok(
     // The row read as connected a moment ago, so `no_connection` means it changed or its payload
     // is unparseable. Both, and a transient `failed` refresh, let a later candidate be tried.
     if (outcome.kind === 'no_connection') {
-      unservable ??= 'not-connected';
+      unservable = reportedReason(unservable, 'not-connected');
       continue;
     }
     if (outcome.kind === 'failed') {
-      // A transient failure is the reason to report: a retry may succeed, unlike the others.
-      unservable = 'refresh-failed';
+      unservable = reportedReason(unservable, 'refresh-failed');
       continue;
     }
 

@@ -530,7 +530,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
   describe('the Kilo-credits fallback setting', () => {
     const refusal: NonChatKiloCreditsFallbackRefused = {
       kind: 'byok-kilo-credits-fallback-refused',
-      reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' }],
+      reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' }],
     };
 
     function providerOptions() {
@@ -610,7 +610,9 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(response.status).toBe(400);
       const body = await response.json();
       expect(body).toMatchObject({ error_type: ProxyErrorType.byok_error });
-      expect(body.message).toContain('The BYOK key for openrouter is disabled.');
+      expect(body.message).toContain(
+        'The BYOK key for openrouter could not authenticate with its provider.'
+      );
       expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
       expect(body.message).toContain('/organizations/org-123/byok');
       expect(mockedFetch).not.toHaveBeenCalled();

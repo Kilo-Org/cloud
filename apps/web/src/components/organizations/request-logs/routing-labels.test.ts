@@ -274,11 +274,11 @@ describe('describeStep for a skipped provider model ID key', () => {
 
 describe('describeStep for the Kilo credits fallback', () => {
   const reasons = [
-    { route: 'byok-key', provider_id: 'openai', reason: 'disabled' },
-    { route: 'chatgpt', reason: 'disabled' },
+    { route: 'byok-key', provider_id: 'openai', reason: 'unreadable-credential' },
+    { route: 'chatgpt', reason: 'refresh-failed' },
   ];
   const cause =
-    'BYOK could not serve this request: The OpenAI API key is disabled; The ChatGPT connection is turned off or must be reconnected.';
+    'BYOK could not serve this request: The OpenAI API key could not be decrypted; The ChatGPT connection could not be refreshed.';
 
   test('says the request continued on Kilo credits when falling back is on', () => {
     expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'fell-back', reasons })).toEqual({
@@ -314,8 +314,8 @@ describe('describeStep for the Kilo credits fallback', () => {
       "The Anthropic key's credentials could not be used",
     ],
     [
-      { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'disabled' },
-      'The Synthetic key is disabled',
+      { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'unreadable-credential' },
+      'The Synthetic key could not be decrypted',
     ],
     [{ route: 'chatgpt', reason: 'not-connected' }, 'The ChatGPT connection is not connected'],
     [{ route: 'chatgpt', reason: 'reconnect' }, 'The ChatGPT connection must be reconnected'],

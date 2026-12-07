@@ -3160,6 +3160,20 @@ describe('organizationCloudAgentNextRouter Worker error codes', () => {
     expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['prepareSession', 'initiateFromPreparedSession'] as const)(
+    'passes the client retryable credential answer through %s',
+    async procedure => {
+      const error = new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent is temporarily unavailable. Try again.',
+      });
+
+      const thrown = await callWithWorkerError(procedure, error).catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+    }
+  );
+
   describe.each(procedures)('%s', procedure => {
     it.each([
       ['BAD_REQUEST', 400, 'Session sandbox cleanup is scheduled'],

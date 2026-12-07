@@ -197,46 +197,50 @@ describe('server Sentry beforeSend', () => {
     expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
   });
 
-  test.each(['cloudAgentNext.sendMessage', 'organizations.cloudAgentNext.sendMessage'])(
-    'drops a retryable credential failure on %s and keeps every other report',
-    procedure => {
-      const credential = new ServiceSenderCredentialError({
-        kind: 'unavailable',
-        reason: 'unavailable',
-      });
-      const wrapped = new Error('Service credential unavailable: unavailable', {
-        cause: new Error('tRPC client error', { cause: credential }),
-      });
+  test.each([
+    'cloudAgentNext.sendMessage',
+    'organizations.cloudAgentNext.sendMessage',
+    'cloudAgentNext.prepareSession',
+    'organizations.cloudAgentNext.prepareSession',
+    'cloudAgentNext.initiateFromPreparedSession',
+    'organizations.cloudAgentNext.initiateFromPreparedSession',
+  ])('drops a retryable credential failure on %s and keeps every other report', procedure => {
+    const credential = new ServiceSenderCredentialError({
+      kind: 'unavailable',
+      reason: 'unavailable',
+    });
+    const wrapped = new Error('Service credential unavailable: unavailable', {
+      cause: new Error('tRPC client error', { cause: credential }),
+    });
 
-      expect(
-        beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+    expect(
+      beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+        originalException: wrapped,
+      })
+    ).toBeNull();
+
+    // A procedure outside the dispatch paths wraps the same failure in a
+    // different flow's report and stays visible.
+    expect(
+      beforeSend(
+        errorEvent({ contexts: { trpc: { procedure_path: 'cloudAgentNext.cleanupSession' } } }),
+        {
           originalException: wrapped,
-        })
-      ).toBeNull();
+        }
+      )
+    ).not.toBeNull();
 
-      // Another procedure that wraps the same failure is a different flow's
-      // report and stays visible.
-      expect(
-        beforeSend(
-          errorEvent({ contexts: { trpc: { procedure_path: 'cloudAgentNext.prepareSession' } } }),
-          {
-            originalException: wrapped,
-          }
-        )
-      ).not.toBeNull();
-
-      // A refused sender configuration cannot be fixed by a retry, so it stays
-      // a defect even on the send path.
-      const refused = new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
-      expect(
-        beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
-          originalException: new Error('Service credential refused: invalid_auth', {
-            cause: refused,
-          }),
-        })
-      ).not.toBeNull();
-    }
-  );
+    // A refused sender configuration cannot be fixed by a retry, so it stays
+    // a defect even on a dispatch path.
+    const refused = new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
+    expect(
+      beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+        originalException: new Error('Service credential refused: invalid_auth', {
+          cause: refused,
+        }),
+      })
+    ).not.toBeNull();
+  });
 
   test('drops only the typed read-budget expiry and keeps every other 5xx', () => {
     const expiry = new ControlPlaneReadBudgetExceededError(

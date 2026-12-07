@@ -71,6 +71,17 @@ function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
 
 const productionSender: ServiceSenderAuth = { kind: 'sts', environment: 'production' };
 
+/**
+ * The local mints whose dispatch path classifies a failed read as a retryable credential
+ * failure: the procedures whose sender failure the Cloud Agent client answers as retryable.
+ * Every other caller keeps the scope-specific base error it had before the switch.
+ */
+const CLASSIFIED_LOCAL_MINT_PROCEDURES: ReadonlySet<string> = new Set([
+  'sendMessageV2',
+  'prepareSession',
+  'initiateFromKilocodeSessionV2',
+]);
+
 async function legacyHeaders() {
   return { 'x-internal-api-key': await readInternalApiSecret() };
 }
@@ -88,9 +99,9 @@ async function mint(
       await import('@kilocode/web-shared/lib/sts-service-tokens');
     const token = await withinBudget(
       stsCallerToken('development', request).catch((error: unknown) => {
-        // Only the send path classifies this as a retryable credential failure; every other
+        // Only a dispatch path maps this as a retryable credential failure; every other
         // caller keeps the scope-specific base error it had before the switch.
-        if (procedure === 'sendMessageV2') {
+        if (procedure !== undefined && CLASSIFIED_LOCAL_MINT_PROCEDURES.has(procedure)) {
           throw serviceSenderCredentialError(stsTokenFailure(error));
         }
         throw new Error(`No STS service token for ${request.scope}; try again`);

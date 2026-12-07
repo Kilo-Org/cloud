@@ -61,6 +61,7 @@ import { VERCEL_RUNTIME_UPGRADE_REASON } from '../sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from '../byoc/vercel-runtime-base.js';
 import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
+import { logger } from '../logger.js';
 
 const {
   admitOperationMock,
@@ -708,6 +709,40 @@ describe('explicit sandbox session creation', () => {
       orchestrator: { disable: true },
       compaction: { model: 'blocked/model', variant: 'high' },
     });
+  });
+
+  it('logs the dropped model and the validation procedure', async () => {
+    const doStub = makeDoStub();
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY, kilocodeOrganizationId: orgId },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub), orgId);
+    vi.mocked(assertKiloModelAvailable).mockImplementation(async ({ submittedModel }) => {
+      if (submittedModel === 'blocked/model') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'model unavailable' });
+      }
+    });
+    const loggedFields: Parameters<typeof logger.withFields>[0][] = [];
+    const writeFields = logger.withFields.bind(logger);
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      loggedFields.push(fields);
+      return writeFields(fields);
+    });
+
+    try {
+      await registerNewSession(request, ctx);
+    } finally {
+      withFields.mockRestore();
+    }
+
+    expect(loggedFields).toContainEqual(
+      expect.objectContaining({
+        slug: 'plan',
+        model: 'blocked/model',
+        procedure: 'builtin_agent_model_validation',
+      })
+    );
   });
 
   it('seeds split registration from the session ID when there is no worktree', async () => {

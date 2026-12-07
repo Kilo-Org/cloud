@@ -1073,6 +1073,10 @@ async function filterUnavailableBuiltinAgentModels(
         filtered[slug] = override;
         return;
       }
+      const modelId = dispatchedKilocodeModelId(model) ?? model;
+      const procedure = ctx.botWorkGrant
+        ? 'builtin_agent_model_bot_grant'
+        : 'builtin_agent_model_validation';
       let validation = availability.get(model);
       if (!validation) {
         const grant = ctx.botWorkGrant;
@@ -1083,7 +1087,7 @@ async function filterUnavailableBuiltinAgentModels(
               binding: grant.binding,
               sessionId,
               phase: 'prepare',
-              modelId: dispatchedKilocodeModelId(model) ?? model,
+              modelId,
               ...('scope' in grant.binding
                 ? { repository: automationRepositoryIdentity(input.repository) }
                 : {}),
@@ -1100,7 +1104,7 @@ async function filterUnavailableBuiltinAgentModels(
                 : ctx.authToken,
               originalOrganizationId: organizationId,
               createdOnPlatform: input.options?.createdOnPlatform,
-              procedure: 'builtin_agent_model_validation',
+              procedure,
             });
         validation = check.then(
           () => true,
@@ -1110,6 +1114,8 @@ async function filterUnavailableBuiltinAgentModels(
                 userId: ctx.userId,
                 orgId: organizationId,
                 slug,
+                model: modelId,
+                procedure,
                 errorClass: error instanceof Error ? error.name : typeof error,
                 ...(error instanceof TRPCError ? { errorCode: error.code } : {}),
               })

@@ -45,6 +45,47 @@ describe('sendsPromptCacheKeyOver', () => {
 });
 
 describe('buildPrivateProviderDefinition', () => {
+  const VERTEX_PROVIDER = {
+    ...toPrivateProviderForm(null),
+    name: 'Vertex',
+    base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+    request_format: 'vertex-anthropic' as const,
+    api_kinds: ['messages' as const],
+    client_provider: 'anthropic' as const,
+    reasoning_format: 'reasoning-content' as const,
+    send_prompt_cache_key: true,
+  };
+
+  test('keeps Chat Completions defaults a standard model inherits under a Vertex format', () => {
+    const definition = buildPrivateProviderDefinition({
+      ...VERTEX_PROVIDER,
+      models: [
+        toPrivateModelRow({
+          ...MODEL,
+          internal_id: 'my-model',
+          request_format: 'standard',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        }),
+      ],
+    });
+    expect(definition.success && definition.data).toMatchObject({
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: true,
+    });
+  });
+
+  test('drops Chat Completions defaults no model of a Vertex format can use', () => {
+    const definition = buildPrivateProviderDefinition({
+      ...VERTEX_PROVIDER,
+      models: [toPrivateModelRow({ ...MODEL, internal_id: 'my-model' })],
+    });
+    expect(definition.success && definition.data).toMatchObject({
+      reasoning_format: 'reasoning-details',
+    });
+    expect(definition.success && definition.data.send_prompt_cache_key).toBeUndefined();
+  });
+
   test('builds a definition and leaves unset overrides out', () => {
     const form = {
       ...toPrivateProviderForm(null),
@@ -60,7 +101,8 @@ describe('buildPrivateProviderDefinition', () => {
         base_url: 'https://api.example.com/v1',
         api_kinds: ['chat_completions'],
         client_provider: 'openrouter',
-        reasoning_format: 'reasoning-details',
+        // A new provider does not send OpenRouter's `reasoning` object, which most upstreams reject.
+        reasoning_format: 'reasoning-content',
         models: [MODEL],
       },
     });

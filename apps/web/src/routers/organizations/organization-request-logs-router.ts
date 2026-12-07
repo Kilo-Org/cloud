@@ -2,6 +2,7 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   api_kind,
   auto_model,
+  byok_api_keys,
   editor_name,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
@@ -23,7 +24,11 @@ import {
   usage_model,
   usage_session,
 } from '@kilocode/db/schema';
-import type { EnkryptDetectorId, EnkryptGuardrailDecision } from '@kilocode/db/schema-types';
+import {
+  isByokPrivateProviderId,
+  type EnkryptDetectorId,
+  type EnkryptGuardrailDecision,
+} from '@kilocode/db/schema-types';
 import {
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
@@ -52,7 +57,7 @@ import {
   organizationBillingProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, gt, lte, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
 import {
@@ -77,6 +82,28 @@ import { timedUsageQuery } from '@/lib/usage-query';
 import { getUserAgentName } from '@/lib/user-agent';
 
 const LOG_SOURCE = 'request-logs';
+
+/** The names of the organization's private providers that served the given rows, by provider id. */
+async function loadPrivateProviderNames(
+  organizationId: string,
+  inferenceProviders: ReadonlyArray<string | null>
+): Promise<Map<string, string>> {
+  const providerIds = [...new Set(inferenceProviders.filter(isByokPrivateProviderId))];
+  if (providerIds.length === 0) return new Map();
+  const keys = await readDb
+    .select({
+      provider_id: byok_api_keys.provider_id,
+      name: sql<string | null>`${byok_api_keys.settings}->'private_provider'->>'name'`,
+    })
+    .from(byok_api_keys)
+    .where(
+      and(
+        eq(byok_api_keys.organization_id, organizationId),
+        inArray(byok_api_keys.provider_id, providerIds)
+      )
+    );
+  return new Map(keys.flatMap(({ provider_id, name }) => (name ? [[provider_id, name]] : [])));
+}
 
 const freshPickModel = alias(routing_model, 'fresh_pick_model');
 const freshPickVariant = alias(routing_variant, 'fresh_pick_variant');
@@ -362,12 +389,16 @@ export const organizationRequestLogsRouter = createTRPCRouter({
             .limit(REQUEST_LOGS_LIMIT)
       );
 
+      const privateProviderNames = await loadPrivateProviderNames(
+        input.organizationId,
+        rows.map(row => row.inference_provider)
+      );
       return rows.map(row => ({
         id: row.id,
         created_at: toIsoTimestamp(row.created_at),
         user: { id: row.kilo_user_id, name: row.user_name, email: row.user_email },
         model: row.requested_model ?? row.model,
-        provider: formatRequestLogProvider(row.inference_provider),
+        provider: formatRequestLogProvider(row.inference_provider, privateProviderNames),
         user_agent_name: getUserAgentName(row.user_agent),
         cost_microdollars: row.cost,
         input_tokens: row.input_tokens,
@@ -452,7 +483,10 @@ export const organizationRequestLogsRouter = createTRPCRouter({
           ? {
               model: request.model,
               requested_model: request.requested_model,
-              provider: formatRequestLogProvider(request.inference_provider),
+              provider: formatRequestLogProvider(
+                request.inference_provider,
+                await loadPrivateProviderNames(input.organizationId, [request.inference_provider])
+              ),
               cost_microdollars: request.cost,
             }
           : null,

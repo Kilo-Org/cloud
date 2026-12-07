@@ -3567,6 +3567,7 @@ export const ByokPrivateProviderReasoningFormatSchema = z.enum([
   ReasoningDetailsTransform.ReasoningContent,
   ReasoningDetailsTransform.Reasoning,
   ReasoningDetailsTransform.GeminiThought,
+  ReasoningDetailsTransform.MistralThinking,
 ]);
 
 export type ByokPrivateProviderReasoningFormat = z.infer<
@@ -3707,12 +3708,17 @@ export const ByokPrivateProviderRemoveFromBodySchema = z
   )
   .max(BYOK_PRIVATE_PROVIDER_REMOVE_FROM_BODY_MAX_PATHS);
 
+export const BYOK_PRIVATE_MODEL_ID_MAX_LENGTH = 200;
+export const BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH = 500;
+export const BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH = 200;
+export const BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH = 100;
+
 /** Lowercase like every gateway model id, without the `:` variant and `~` alias markers. */
 export const ByokPrivateModelIdSchema = z
   .string()
   .trim()
   .min(1)
-  .max(200)
+  .max(BYOK_PRIVATE_MODEL_ID_MAX_LENGTH)
   .regex(/^[a-z0-9._/-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / _ -');
 
 // Refinements still run after Zod records a URL error, so an unparsable value passes here and is
@@ -3810,13 +3816,72 @@ const ByokPrivateModelOverridesSchema = z.object({
   reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 });
 
+type ByokPrivateModelOverrides = z.infer<typeof ByokPrivateModelOverridesSchema>;
+
+/** The settings of a private provider, which every model follows unless it overrides them. */
+type ByokPrivateProviderModelDefaults = ByokPrivateModelOverrides &
+  Required<
+    Pick<
+      ByokPrivateModelOverrides,
+      'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'
+    >
+  >;
+
+/**
+ * The settings requests for a private model use: the model's own where it sets them, otherwise the
+ * private provider's. A Vertex AI request format fixes the URL, the body and the response handling,
+ * so it has no reasoning format, prompt cache key or full request URL setting.
+ */
+export type ByokPrivateModelSettings = {
+  base_url: string;
+  api_kinds: CustomLlmApiKind[];
+  /** The API clients use, from the client provider. */
+  client_api_kind: CustomLlmApiKind;
+} & Pick<
+  ByokPrivateModelOverrides,
+  'extra_headers' | 'extra_body' | 'remove_from_body' | 'reasoning_effort_map'
+> &
+  (
+    | {
+        request_format: 'standard';
+        reasoning_format: ByokPrivateProviderReasoningFormat;
+        send_prompt_cache_key: boolean;
+        disable_url_suffix: boolean;
+      }
+    | { request_format: Exclude<ByokPrivateProviderRequestFormat, 'standard'> }
+  );
+
+export function resolveByokPrivateModelSettings(
+  definition: ByokPrivateProviderModelDefaults,
+  model: ByokPrivateModelOverrides
+): ByokPrivateModelSettings {
+  const common = {
+    base_url: model.base_url ?? definition.base_url,
+    api_kinds: model.api_kinds ?? definition.api_kinds,
+    client_api_kind: getCustomLlmClientApiKind(model.client_provider ?? definition.client_provider),
+    extra_headers: model.extra_headers ?? definition.extra_headers,
+    extra_body: model.extra_body ?? definition.extra_body,
+    remove_from_body: model.remove_from_body ?? definition.remove_from_body,
+    reasoning_effort_map: model.reasoning_effort_map ?? definition.reasoning_effort_map,
+  };
+  const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
+  if (requestFormat !== 'standard') return { ...common, request_format: requestFormat };
+  return {
+    ...common,
+    request_format: requestFormat,
+    reasoning_format: model.reasoning_format ?? definition.reasoning_format,
+    send_prompt_cache_key: model.send_prompt_cache_key ?? definition.send_prompt_cache_key ?? false,
+    disable_url_suffix: model.disable_url_suffix ?? definition.disable_url_suffix ?? false,
+  };
+}
+
 export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
   .extend({
     /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
     id: ByokPrivateModelIdSchema,
     /** The id the upstream knows the model by. */
-    internal_id: z.string().trim().min(1).max(500),
-    name: z.string().trim().min(1).max(200).optional(),
+    internal_id: z.string().trim().min(1).max(BYOK_PRIVATE_MODEL_INTERNAL_ID_MAX_LENGTH),
+    name: z.string().trim().min(1).max(BYOK_PRIVATE_MODEL_NAME_MAX_LENGTH).optional(),
     context_length: z.number().int().positive(),
     max_completion_tokens: z.number().int().positive(),
     /**
@@ -3847,7 +3912,7 @@ export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
 export const ByokPrivateProviderDefinitionSchema = z
   .object({
-    name: z.string().trim().min(1).max(100),
+    name: z.string().trim().min(1).max(BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
     base_url: ByokPrivateProviderBaseUrlSchema,
     request_format: ByokPrivateModelOverridesSchema.shape.request_format,
     /** Gateway APIs the upstream serves. */
@@ -3864,6 +3929,9 @@ export const ByokPrivateProviderDefinitionSchema = z
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {
+    const settings = definition.models.map(model =>
+      resolveByokPrivateModelSettings(definition, model)
+    );
     const seen = new Set<string>();
     for (const [index, model] of definition.models.entries()) {
       if (seen.has(model.id)) {
@@ -3874,10 +3942,11 @@ export const ByokPrivateProviderDefinitionSchema = z
         });
       }
       seen.add(model.id);
-      const apiKinds = model.api_kinds ?? definition.api_kinds;
-      const clientApiKind = getCustomLlmClientApiKind(
-        model.client_provider ?? definition.client_provider
-      );
+      const {
+        api_kinds: apiKinds,
+        client_api_kind: clientApiKind,
+        request_format: requestFormat,
+      } = settings[index];
       if (!apiKinds.includes(clientApiKind)) {
         ctx.addIssue({
           code: 'custom',
@@ -3885,7 +3954,6 @@ export const ByokPrivateProviderDefinitionSchema = z
           message: `The supported APIs must include ${clientApiKind}, the API clients use`,
         });
       }
-      const requestFormat = model.request_format ?? definition.request_format ?? 'standard';
       if (requestFormat === 'standard') continue;
       const formatApiKind = BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[requestFormat];
       if (apiKinds.length !== 1 || apiKinds[0] !== formatApiKind) {
@@ -3917,22 +3985,27 @@ export const ByokPrivateProviderDefinitionSchema = z
         });
       }
     }
-  })
-  .superRefine((definition, ctx) => {
-    const requestFormat = definition.request_format ?? 'standard';
-    if (requestFormat !== 'standard' && definition.disable_url_suffix !== undefined) {
+    if (
+      definition.request_format !== undefined &&
+      definition.request_format !== 'standard' &&
+      definition.disable_url_suffix !== undefined
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['disable_url_suffix'],
-        message: `The ${requestFormat} request format does not use this setting`,
+        message: `The ${definition.request_format} request format does not use this setting`,
       });
     }
     let extraBodyBytes = definition.extra_body ? jsonByteLength(definition.extra_body) : 0;
     for (const [index, model] of definition.models.entries()) {
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      const modelSettings = settings[index];
       // The base URL is the request URL of one API only.
-      const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
-      if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
+      if (
+        modelSettings.request_format === 'standard' &&
+        modelSettings.disable_url_suffix &&
+        modelSettings.api_kinds.length !== 1
+      ) {
         ctx.addIssue({
           code: 'custom',
           path:

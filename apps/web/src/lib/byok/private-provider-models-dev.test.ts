@@ -306,7 +306,8 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       base_url: 'https://api.openai.com/v1',
       api_kinds: ['responses', 'chat_completions'],
       client_provider: 'openai',
-      reasoning_format: 'reasoning-details',
+      // OpenAI rejects OpenRouter's `reasoning` object on Chat Completions.
+      reasoning_format: 'reasoning-content',
     });
     expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
       { id: 'gpt-6', internal_id: 'gpt-6' },
@@ -368,8 +369,79 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       base_url: 'https://api.mistral.ai/v1',
       api_kinds: ['chat_completions'],
       client_provider: 'openrouter',
+      reasoning_format: 'reasoning-content',
     });
   });
+
+  test("gives Mistral's reasoning models its thinking format, which its other models reject", async () => {
+    const catalog = {
+      mistral: {
+        name: 'Mistral',
+        npm: '@ai-sdk/mistral',
+        models: {
+          'mistral-small-latest': { id: 'mistral-small-latest', reasoning: true },
+          'codestral-latest': { id: 'codestral-latest' },
+        },
+      },
+    };
+    const proposal = await proposeByokPrivateProviderFromModelsDev(
+      catalog,
+      'mistral',
+      noCatalogIds
+    );
+    if (!proposal) throw new Error('no proposal');
+    const { definition } = proposal;
+
+    expect(definition.reasoning_format).toBe('reasoning-content');
+    expect(modelById(definition.models, 'mistral-small-latest').reasoning_format).toBe(
+      'mistral-thinking'
+    );
+    expect(modelById(definition.models, 'codestral-latest')).not.toHaveProperty('reasoning_format');
+    toValidDefinition(proposal);
+  });
+
+  test.each([
+    ['azure', 'AZURE_RESOURCE_NAME'],
+    ['azure-cognitive-services', 'AZURE_COGNITIVE_SERVICES_RESOURCE_NAME'],
+  ])(
+    'proposes the default Azure base URL for %s, under the resource name its models use',
+    async (providerId, resourceName) => {
+      const catalog = {
+        [providerId]: {
+          name: 'Azure',
+          npm: '@ai-sdk/azure',
+          env: [resourceName, 'AZURE_API_KEY'],
+          models: {
+            'gpt-6': { id: 'gpt-6', reasoning: true },
+            'claude-sonnet-5': {
+              id: 'claude-sonnet-5',
+              provider: {
+                npm: '@ai-sdk/anthropic',
+                api: `https://\${${resourceName}}.services.ai.azure.com/anthropic/v1`,
+              },
+            },
+          },
+        },
+      };
+      const proposal = await proposeByokPrivateProviderFromModelsDev(
+        catalog,
+        providerId,
+        noCatalogIds
+      );
+      if (!proposal) throw new Error('no proposal');
+
+      expect(proposal.definition).toMatchObject({
+        base_url: `https://\${${resourceName}}.openai.azure.com/openai/v1`,
+        api_kinds: ['responses', 'chat_completions'],
+        client_provider: 'openai',
+        reasoning_format: 'reasoning-content',
+      });
+      expect(proposal.placeholders).toEqual([{ name: resourceName }]);
+      expect(toValidDefinition(proposal, { [resourceName]: 'acme' }).base_url).toBe(
+        'https://acme.openai.azure.com/openai/v1'
+      );
+    }
+  );
 
   test('gives Vercel models of another SDK their own settings and ignores native gateway API roots', async () => {
     const { definition } = await propose('vercel');
@@ -378,6 +450,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       base_url: 'https://ai-gateway.vercel.sh/v1',
       api_kinds: ['chat_completions', 'responses'],
       client_provider: 'openrouter',
+      reasoning_format: 'reasoning-details',
     });
     expect(definition.models).toEqual([
       expect.objectContaining({
@@ -425,14 +498,16 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       base_url: 'https://bedrock-runtime.${AWS_REGION}.amazonaws.com/anthropic/v1',
       api_kinds: ['messages'],
       client_provider: 'anthropic',
-      reasoning_format: 'reasoning-details',
     });
     expect(modelById(definition.models, 'openai.gpt-6')).toMatchObject({
       base_url: 'https://bedrock-mantle.${AWS_REGION}.api.aws/openai/v1',
       api_kinds: ['responses'],
       client_provider: 'openai',
-      reasoning_format: 'reasoning-details',
     });
+    // Without Chat Completions, the reasoning format does nothing.
+    for (const id of ['global.anthropic.claude-sonnet-5', 'openai.gpt-6']) {
+      expect(modelById(definition.models, id)).not.toHaveProperty('reasoning_format');
+    }
     const glm = modelById(definition.models, 'zai.glm-5');
     expect(glm).not.toHaveProperty('base_url');
     expect(glm).not.toHaveProperty('api_kinds');

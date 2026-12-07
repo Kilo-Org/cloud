@@ -69,6 +69,75 @@ describe('applyGeminiReasoningRequestTransform thinking config', () => {
     if (!tagged) expect(body).not.toHaveProperty('google.thought_tag_marker');
   });
 
+  it("carries the effort of OpenRouter's reasoning object, which Kilo clients send", () => {
+    const body = request({ reasoning: { effort: 'low' } });
+
+    applyGeminiReasoningRequestTransform(body);
+
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).toMatchObject({
+      google: { thinking_config: { thinking_level: 'low', include_thoughts: true } },
+    });
+  });
+
+  it('leaves thinking alone when the reasoning object turns reasoning off', () => {
+    const body = request({ reasoning: { enabled: false } });
+
+    applyGeminiReasoningRequestTransform(body);
+
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).not.toHaveProperty('google');
+  });
+
+  describe('Gemini 2.x', () => {
+    it.each([
+      ['low', 1024],
+      ['medium', 8192],
+      ['high', 24576],
+    ])('sets a thinking budget for the %s effort instead of a level', (effort, budget) => {
+      const body = request({ model: 'google/gemini-2.5-flash', reasoning: { effort } });
+
+      applyGeminiReasoningRequestTransform(body);
+
+      expect(body).toMatchObject({
+        google: { thinking_config: { thinking_budget: budget, include_thoughts: true } },
+      });
+      expect(body).not.toHaveProperty('google.thinking_config.thinking_level');
+    });
+
+    it('asks a model that thinks by default for thoughts without an effort', () => {
+      const body = request({ model: 'google/gemini-2.5-flash' });
+
+      applyGeminiReasoningRequestTransform(body);
+
+      expect(body).toMatchObject({ google: { thinking_config: { include_thoughts: true } } });
+      expect(body).not.toHaveProperty('google.thinking_config.thinking_budget');
+    });
+
+    // Vertex AI rejects include_thoughts with "include_thoughts is only enabled when thinking is
+    // enabled" for models that do not think by default.
+    it.each(['google/gemini-2.5-flash-lite', 'gemini-2.0-flash'])(
+      'leaves %s, which does not think by default, alone without an effort',
+      model => {
+        const body = request({ model });
+
+        applyGeminiReasoningRequestTransform(body);
+
+        expect(body).not.toHaveProperty('google');
+      }
+    );
+
+    it('turns thinking on for a Flash-Lite model given an effort', () => {
+      const body = request({ model: 'google/gemini-2.5-flash-lite', reasoning_effort: 'low' });
+
+      applyGeminiReasoningRequestTransform(body);
+
+      expect(body).toMatchObject({
+        google: { thinking_config: { thinking_budget: 1024, include_thoughts: true } },
+      });
+    });
+  });
+
   it('keeps other google fields beside thinking_config', () => {
     const body = request({ reasoning_effort: 'high', google: { other: 'kept' } });
 

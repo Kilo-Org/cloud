@@ -690,6 +690,42 @@ describe('durable worktree deletion journal', () => {
     }
   });
 
+  it('registers session.deleted before the post-commit cache refresh settles', async () => {
+    const f = database();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const refresh = Promise.withResolvers<undefined>();
+    let cacheCalls = 0;
+    mocks.cache.mockReturnValue({
+      deleteSession: async () => {
+        cacheCalls += 1;
+        if (cacheCalls === 2) await refresh.promise;
+      },
+    });
+    try {
+      await beginWorktreeDeletion(env, params);
+      await recordWorktreeCleanup(env, params);
+
+      const completing = completeWorktreeDeletion(env, params, f.executionContext);
+      for (let turn = 0; turn < 200 && cacheCalls < 2; turn += 1) {
+        await Promise.resolve();
+      }
+
+      // The refresh is held, yet delivery is already registered.
+      expect(cacheCalls).toBe(2);
+      expect(f.notifications).toHaveLength(1);
+      expect(f.pendingNotifications).toHaveLength(1);
+
+      refresh.resolve(undefined);
+      await expect(completing).resolves.toEqual({
+        success: true,
+        deletedSessionIds: [kiloId(0)],
+      });
+      await Promise.all(f.pendingNotifications);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([null, organizationId])(
     'publishes only committed root and descendant deletions in scope %s, once per deleted row',
     async scope => {

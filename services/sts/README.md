@@ -1685,7 +1685,8 @@ which the isolate counts the rest as one overflow row per reason.
 
 `POST /v1/ci/github-app-token`: a GitHub Actions job posts its GitHub OIDC token (audience: this
 STS) and gets a GitHub App installation token for the repositories and permissions its policy
-grants. STS reads the App private key from
+grants. A Vercel production deployment presents its exchanged Vercel identity instead and receives
+the same kind of token under a read-only grant. STS reads the App private key from
 `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity, signs the RS256 App
 JWT itself (GitHub allows at most 10 minutes), resolves the App's installation on its org once per
 object, and calls `POST /app/installations/<id>/access_tokens` with the grant's exact
@@ -1712,6 +1713,11 @@ Rules the loader enforces:
   `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
   may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
   most one entry and never unions repositories or permissions across entries.
+- A `vercel-oidc` policy holds the grant in `environmentGrants.production` alone, with every
+  permission at `read`: any pull request builds a preview deployment, so no preview or staging
+  target may hold an installation token, and its caller names no run (`maxPerRun` is refused and
+  every mint counts against `maxPerHour`). The web policy grants it for the admin PR counts and
+  contributor champions sync (`apps/web/src/lib/github/sts-admin-stats-token.ts`).
 - `repositories` and `permissions` are explicit lists; no wildcard is expressible. Permission
   names are GitHub's own (`GITHUB_APP_PERMISSION_NAMES` in `@kilocode/sts-contracts`), each `read`
   or `write`; `metadata` is read-only. `write` on `secrets`, `dependabot_secrets`,
@@ -1719,8 +1725,8 @@ Rules the loader enforces:
   `organization_custom_org_roles`, `organization_custom_roles`, `organization_self_hosted_runners`,
   `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
   credential that outlives the token.
-- `maxPerHour` is at most 12, `maxPerRun` at most 64. Without `maxPerRun`, the workload's mints in
-  the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
+- `maxPerHour` is at most 12 for a GitHub job and 60 for a read-only Vercel grant, `maxPerRun` at
+  most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
   and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for
   Cloudflare deploy tokens.
 

@@ -3,10 +3,11 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "name": "kilo-code-review-worker",
   "main": "src/index.ts",
-  "compatibility_date": "2025-01-20",
-  // The review routes verify STS tokens with jose (@kilocode/verify); before 2026-03-03 this flag
-  // keeps a caught verification failure from surfacing as an unhandled rejection (panva/jose#892).
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The review routes verify STS tokens with jose (@kilocode/verify). Rejection processing at the
+  // microtask checkpoint, which keeps a caught verification failure from surfacing as an unhandled
+  // rejection (panva/jose#892), is the default from 2026-03-03; workerd refuses the old flag there.
+  "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
   "observability": {
     "enabled": true,
@@ -52,7 +53,6 @@
       {
         "name": "CODE_REVIEW_ORCHESTRATOR",
         "class_name": "CodeReviewOrchestrator",
-        "script_name": "kilo-code-review-worker",
       },
     ],
   },

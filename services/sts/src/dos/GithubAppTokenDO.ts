@@ -193,10 +193,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     } else {
-      const asksWrite = Object.entries({ ...grant.permissions, ...input.permissions }).some(
-        ([, level]) => level === 'write'
+      // Each list on its own: a narrower request must not hide a write the grant carries.
+      const holdsWrite = [grant.permissions, input.permissions].some(permissions =>
+        Object.values(permissions).some(level => level !== 'read')
       );
-      if (grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING || asksWrite) {
+      if (grant.maxPerHour > GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING || holdsWrite) {
         return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }

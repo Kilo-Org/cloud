@@ -1434,10 +1434,13 @@ environmentGrants:
     });
   });
 
-  it('refuses a write permission, even to a direct call', async () => {
+  it('refuses a write the grant carries, even when the request narrows it to read', async () => {
     fake();
     expect(
-      await mintVercel({ grant: { ...grant(), permissions: { pull_requests: 'write' } } })
+      await mintVercel({
+        grant: { ...grant(), permissions: { members: 'read', pull_requests: 'write' } },
+        permissions: { members: 'read', pull_requests: 'read' },
+      })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 

@@ -900,6 +900,20 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(recorder.alarms).toEqual([Date.parse(LATER)]);
     });
   });
+
+  it('indexes the expiry columns the alarm schedules from', () => {
+    const indexNames = (table: string) =>
+      (db.prepare(`PRAGMA index_list(${table})`).all() as Array<{ name: string }>).map(
+        row => row.name
+      );
+
+    expect(indexNames('oauth_refresh_token_history')).toContain(
+      'idx_oauth_refresh_token_history_expires_at'
+    );
+    expect(indexNames('mcp_protected_requests')).toContain(
+      'idx_mcp_protected_requests_expires_at'
+    );
+  });
 });
 
 describe('production token routing (real provider + DO SQLite)', () => {

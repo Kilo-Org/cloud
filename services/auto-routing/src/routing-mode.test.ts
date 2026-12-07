@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTO_ROUTING_MODE, type AutoRoutingMode } from '@kilocode/auto-routing-contracts';
 import {
   AutoRoutingModeConfigDO,
+  clearAutoRoutingModeCacheForTest,
   getAutoRoutingMode,
+  readConfiguredAutoRoutingMode,
   resolveAutoRoutingMode,
   getConfiguredAutoRoutingMode,
   setAutoRoutingMode,
@@ -175,7 +177,14 @@ describe('platform routing mode precedence', () => {
 });
 
 describe('platform routing mode cache', () => {
-  function cacheEnv(modes: Record<string, AutoRoutingMode | null>) {
+  beforeEach(() => clearAutoRoutingModeCacheForTest());
+  afterEach(() => vi.restoreAllMocks());
+
+  const owner = { ownerType: 'user' as const, ownerId: 'user-1' };
+  const ownerKey = 'user:user-1';
+  const kvKey = 'routing-mode:user:user-1';
+
+  function cacheEnv(modes: Record<string, AutoRoutingMode | null>, withKv = true) {
     const kv = new Map<string, string>();
     const getMode = vi.fn(async (key: string) => modes[key] ?? null);
     const setMode = vi.fn(async (key: string, mode: AutoRoutingMode | null) => {
@@ -185,6 +194,9 @@ describe('platform routing mode cache', () => {
     const put = vi.fn(async (key: string, value: string) => {
       kv.set(key, value);
     });
+    const remove = vi.fn(async (key: string) => {
+      kv.delete(key);
+    });
     const env = {
       AUTO_ROUTING_MODE_CONFIG: {
         idFromName: (name: string) => name,
@@ -193,72 +205,101 @@ describe('platform routing mode cache', () => {
           setMode: (mode: AutoRoutingMode | null) => setMode(key, mode),
         }),
       },
-      AUTO_ROUTING_CONFIG: { get, put, delete: vi.fn(async () => {}) },
+      ...(withKv ? { AUTO_ROUTING_CONFIG: { get, put, delete: remove } } : {}),
     } as unknown as AutoRoutingModeEnv;
-    return { env, kv, getMode, setMode, put };
+    return { env, kv, getMode, setMode, put, remove };
   }
 
-  it('writes the object first, then serves later reads from KV without waking it', async () => {
+  it('settings reads the object and never writes the cache', async () => {
+    const { env, getMode, put, kv } = cacheEnv({ [ownerKey]: 'best_accuracy' });
+
+    await expect(readConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+    await expect(readConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+
+    expect(getMode).toHaveBeenCalledTimes(2);
+    expect(put).not.toHaveBeenCalled();
+    expect(kv.size).toBe(0);
+  });
+
+  it('a save writes the object first, then publishes the cache', async () => {
     const { env, kv, getMode, setMode, put } = cacheEnv({});
 
-    await setAutoRoutingMode(env, { ownerType: 'user', ownerId: 'user-1' }, 'best_accuracy');
-    expect(setMode).toHaveBeenCalledWith('user:user-1', 'best_accuracy');
+    await setAutoRoutingMode(env, owner, 'best_accuracy');
+    expect(setMode).toHaveBeenCalledWith(ownerKey, 'best_accuracy');
     expect(setMode.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
       put.mock.invocationCallOrder[0] ?? 0
     );
-    expect(kv.get('routing-mode:user:user-1')).toBe('best_accuracy');
+    expect(kv.get(kvKey)).toBe('best_accuracy');
 
     getMode.mockClear();
     getMode.mockImplementation(async () => {
       throw new Error('the cached read must not wake the object');
     });
-    await expect(
-      getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: 'user-1' })
-    ).resolves.toBe('best_accuracy');
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
     expect(getMode).not.toHaveBeenCalled();
   });
 
-  it('caches an unset override so repeat reads do not wake the object', async () => {
-    const { env, kv, getMode } = cacheEnv({});
+  it('a save publishes an unset sentinel when the mode is cleared', async () => {
+    const { env, kv, getMode } = cacheEnv({ [ownerKey]: 'best_accuracy' });
 
-    await expect(
-      getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: 'user-1' })
-    ).resolves.toBeNull();
-    expect(getMode).toHaveBeenCalledTimes(1);
-    expect(kv.get('routing-mode:user:user-1')).toBe('__unset__');
-
-    await expect(
-      getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: 'user-1' })
-    ).resolves.toBeNull();
-    expect(getMode).toHaveBeenCalledTimes(1);
-  });
-
-  it('writes a cleared mode as an unset cache entry', async () => {
-    const { env, kv, getMode } = cacheEnv({ 'org:org-1': 'best_accuracy' });
-
-    await setAutoRoutingMode(env, { ownerType: 'org', ownerId: 'org-1' }, null);
-    expect(kv.get('routing-mode:org:org-1')).toBe('__unset__');
+    await setAutoRoutingMode(env, owner, null);
+    expect(kv.get(kvKey)).toBe('__unset__');
 
     getMode.mockImplementation(async () => {
       throw new Error('the cached read must not wake the object');
     });
-    await expect(
-      getConfiguredAutoRoutingMode(env, { ownerType: 'org', ownerId: 'org-1' })
-    ).resolves.toBeNull();
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBeNull();
   });
 
-  it('treats a corrupt cache value as a miss and repairs it from the object', async () => {
-    const { env, kv, getMode } = cacheEnv({ 'user:user-1': 'cost_per_accuracy' });
-    kv.set('routing-mode:user:user-1', 'fastest');
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      await expect(
-        getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: 'user-1' })
-      ).resolves.toBe('cost_per_accuracy');
-      expect(getMode).toHaveBeenCalledTimes(1);
-      expect(kv.get('routing-mode:user:user-1')).toBe('cost_per_accuracy');
-    } finally {
-      warn.mockRestore();
-    }
+  it('a failed publish removes the key so an old value cannot survive the save', async () => {
+    const { env, kv, put, remove } = cacheEnv({});
+    kv.set(kvKey, 'cost_per_accuracy');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    put.mockRejectedValueOnce(new Error('KV put failed'));
+
+    await setAutoRoutingMode(env, owner, 'best_accuracy');
+
+    expect(remove).toHaveBeenCalledWith(kvKey);
+    expect(kv.has(kvKey)).toBe(false);
+  });
+
+  it('fails the save when the cache can neither be published nor cleared', async () => {
+    const { env, put, remove } = cacheEnv({});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    put.mockRejectedValueOnce(new Error('KV put failed'));
+    remove.mockRejectedValueOnce(new Error('KV delete failed'));
+
+    await expect(setAutoRoutingMode(env, owner, 'best_accuracy')).rejects.toThrow('KV put failed');
+  });
+
+  it('caches an object miss in the isolate without writing KV', async () => {
+    const { env, getMode, put } = cacheEnv({});
+
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBeNull();
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBeNull();
+
+    expect(getMode).toHaveBeenCalledTimes(1);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('a save clears the isolate miss cache so the next hot read sees it', async () => {
+    const { env, getMode } = cacheEnv({}, false);
+
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBeNull();
+    await setAutoRoutingMode(env, owner, 'best_accuracy');
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('best_accuracy');
+
+    expect(getMode).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a corrupt cache value as a miss and reads the object', async () => {
+    const { env, kv, getMode, put } = cacheEnv({ [ownerKey]: 'cost_per_accuracy' });
+    kv.set(kvKey, 'fastest');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(getConfiguredAutoRoutingMode(env, owner)).resolves.toBe('cost_per_accuracy');
+
+    expect(getMode).toHaveBeenCalledTimes(1);
+    expect(put).not.toHaveBeenCalled();
   });
 });

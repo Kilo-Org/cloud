@@ -220,6 +220,14 @@ export class KiloMcpOAuthStore
     this.db = drizzle(ctx.storage);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
+      // The alarm's earliest-expiry read and its purge both order/filter on these columns. They
+      // are created here, idempotently, so objects that already ran the migrator are indexed too.
+      this.db.run(
+        sql`CREATE INDEX IF NOT EXISTS idx_oauth_refresh_token_history_expires_at ON oauth_refresh_token_history (expires_at)`
+      );
+      this.db.run(
+        sql`CREATE INDEX IF NOT EXISTS idx_mcp_protected_requests_expires_at ON mcp_protected_requests (expires_at)`
+      );
       if ((await ctx.storage.getAlarm()) === null) {
         const next = this.earliestExpiryMs();
         if (next !== null) await ctx.storage.setAlarm(next);

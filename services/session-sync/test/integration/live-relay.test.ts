@@ -1907,14 +1907,22 @@ it('cuts an over-long peer close reason on a character boundary', async () => {
 
 it('finishes relay cleanup when the transport close throws', async () => {
   const fixture = await setup();
-  await fixture.connect('runner');
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
   await runInDurableObject(fixture.stub, async (instance, state) => {
     const server = relaySocket(state, attachment => attachment.ticket.role === 'runner');
+    const realClose = server.close.bind(server);
     server.close = () => {
       throw new Error('Synthetic already-closed transport');
     };
-    await expect(instance.webSocketClose(server, 1000, 'gone', false)).resolves.toBeUndefined();
+    try {
+      await expect(instance.webSocketClose(server, 1000, 'gone', false)).resolves.toBeUndefined();
+    } finally {
+      server.close = realClose;
+      realClose(1000, 'Test finished');
+    }
   });
+  await closed;
 });
 
 it('skips the migrator when the relay schema already holds the newest entry', async () => {

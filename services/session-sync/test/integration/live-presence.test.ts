@@ -1719,15 +1719,22 @@ it('cuts an over-long peer close reason on a character boundary', async () => {
 it('finishes presence cleanup when the transport close throws', async () => {
   const principal = personal(`usr-${crypto.randomUUID()}`);
   const stub = getPresenceStub(testEnv, principal.userID);
-  await connect(principal, 'runner');
+  const runner = await connect(principal, 'runner');
   await runInDurableObject(stub, async (instance, state) => {
     const ws = state.getWebSockets()[0];
     if (!ws) throw new Error('Missing presence socket');
+    const realClose = ws.close.bind(ws);
     ws.close = () => {
       throw new Error('Synthetic already-closed transport');
     };
-    await expect(instance.webSocketClose(ws, 1000, 'gone')).resolves.toBeUndefined();
+    try {
+      await expect(instance.webSocketClose(ws, 1000, 'gone')).resolves.toBeUndefined();
+    } finally {
+      ws.close = realClose;
+      realClose(1000, 'Test finished');
+    }
   });
+  await runner.closed;
 });
 
 it('skips the migrator when the presence schema already holds the newest entry', async () => {

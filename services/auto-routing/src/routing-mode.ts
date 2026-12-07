@@ -63,6 +63,32 @@ function warnCacheFailure(event: string, key: string, error: unknown): void {
   console.warn(JSON.stringify({ event, key, ...formatError(error) }));
 }
 
+// KV is written ONLY by a save, never by a read, so a read-through fill can never republish a
+// stale mode after a newer save and cold reads never spend KV's 1-write/sec/key budget.
+// A KV miss is instead cached briefly in the isolate, per env, so a hot /decide wakes the owner
+// object at most once per window instead of on every request.
+const MODE_MISS_CACHE_TTL_MS = 30_000;
+type ModeMiss = { mode: AutoRoutingMode | null; expiresAt: number };
+// Keyed by the binding object, which is stable for the isolate's lifetime.
+const modeMissCache = new Map<
+  AutoRoutingModeEnv['AUTO_ROUTING_MODE_CONFIG'],
+  Map<string, ModeMiss>
+>();
+
+/** Isolate caches are module state; tests that reuse one env reset them between cases. */
+export function clearAutoRoutingModeCacheForTest(): void {
+  modeMissCache.clear();
+}
+
+function missCache(env: AutoRoutingModeEnv): Map<string, ModeMiss> {
+  const namespace = env.AUTO_ROUTING_MODE_CONFIG;
+  const existing = modeMissCache.get(namespace);
+  if (existing !== undefined) return existing;
+  const created = new Map<string, ModeMiss>();
+  modeMissCache.set(namespace, created);
+  return created;
+}
+
 type CachedMode = { hit: true; mode: AutoRoutingMode | null } | { hit: false };
 
 async function readCachedMode(env: AutoRoutingModeEnv, key: string): Promise<CachedMode> {
@@ -83,27 +109,51 @@ async function readCachedMode(env: AutoRoutingModeEnv, key: string): Promise<Cac
   return { hit: false };
 }
 
-async function writeCachedMode(
+/** Publishes a saved mode. A failed put removes the key; if that also fails, the save fails. */
+async function publishModeCache(
   env: AutoRoutingModeEnv,
   key: string,
   mode: AutoRoutingMode | null
 ): Promise<void> {
   const kv = env.AUTO_ROUTING_CONFIG;
   if (kv === undefined) return;
-  await kv
-    .put(key, mode ?? MODE_CACHE_UNSET, { expirationTtl: MODE_CACHE_TTL_SECONDS })
-    .catch((error: unknown) => warnCacheFailure('auto_routing_mode_cache_put_failed', key, error));
+  try {
+    await kv.put(key, mode ?? MODE_CACHE_UNSET, { expirationTtl: MODE_CACHE_TTL_SECONDS });
+  } catch (error: unknown) {
+    warnCacheFailure('auto_routing_mode_cache_put_failed', key, error);
+    try {
+      await kv.delete(key);
+    } catch {
+      // The old cached value would outlive this save, so the save must not report success.
+      throw error;
+    }
+  }
 }
 
+/**
+ * Authoritative read for settings screens: the owner object is the only source, so a settings
+ * GET never shows a cached value and never writes the cache.
+ */
 export async function readConfiguredAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { ownerType: OwnerType; ownerId: string }
 ): Promise<AutoRoutingMode | null> {
-  const key = cacheKey(owner.ownerType, owner.ownerId);
-  const cached = await readCachedMode(env, key);
+  return modeStub(env, owner.ownerType, owner.ownerId).getMode();
+}
+
+/** Hot-path read for /decide: KV first, then a brief per-isolate cache of the object's answer. */
+async function readHotAutoRoutingMode(
+  env: AutoRoutingModeEnv,
+  owner: { ownerType: OwnerType; ownerId: string }
+): Promise<AutoRoutingMode | null> {
+  const cached = await readCachedMode(env, cacheKey(owner.ownerType, owner.ownerId));
   if (cached.hit) return cached.mode;
+  const key = modeKey(owner.ownerType, owner.ownerId);
+  const cache = missCache(env);
+  const miss = cache.get(key);
+  if (miss !== undefined && miss.expiresAt > Date.now()) return miss.mode;
   const mode = await modeStub(env, owner.ownerType, owner.ownerId).getMode();
-  await writeCachedMode(env, key, mode);
+  cache.set(key, { mode, expiresAt: Date.now() + MODE_MISS_CACHE_TTL_MS });
   return mode;
 }
 
@@ -111,7 +161,7 @@ export async function getConfiguredAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { ownerType: OwnerType; ownerId: string }
 ): Promise<AutoRoutingMode | null> {
-  return readConfiguredAutoRoutingMode(env, owner).catch((error: unknown) => {
+  return readHotAutoRoutingMode(env, owner).catch((error: unknown) => {
     console.warn(
       JSON.stringify({
         event: 'auto_routing_config_read_failed',
@@ -152,7 +202,8 @@ export async function setAutoRoutingMode(
   owner: { ownerType: OwnerType; ownerId: string },
   mode: AutoRoutingMode | null
 ): Promise<void> {
-  // The object is authoritative: write it first, then let the cache catch up.
+  // The object is authoritative: write it first, then publish the cache.
   await modeStub(env, owner.ownerType, owner.ownerId).setMode(mode);
-  await writeCachedMode(env, cacheKey(owner.ownerType, owner.ownerId), mode);
+  missCache(env).delete(modeKey(owner.ownerType, owner.ownerId));
+  await publishModeCache(env, cacheKey(owner.ownerType, owner.ownerId), mode);
 }

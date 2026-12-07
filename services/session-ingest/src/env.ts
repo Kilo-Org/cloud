@@ -4,7 +4,24 @@ import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { TenantConnectionDO } from './dos/TenantConnectionDO';
 
-export type Env = Omit<
+/**
+ * The production profile's bindings, required: `Cloudflare.Env` is the intersection of every
+ * profile, so a binding a staging-only deployment omits is optional there.
+ */
+type ProductionBindings = Required<
+  Pick<
+    Cloudflare.Env,
+    | 'USER_EXISTS_CACHE'
+    | 'SESSION_INGEST_R2'
+    | 'HYPERDRIVE'
+    | 'INGEST_QUEUE'
+    | 'CONNECTION_TICKET_DO'
+    | 'TENANT_CONNECTION_DO'
+  >
+>;
+
+export type Env = ProductionBindings &
+  Omit<
   Cloudflare.Env,
   | 'O11Y'
   | 'NOTIFICATIONS'
@@ -12,6 +29,13 @@ export type Env = Omit<
   | 'DIRECT_INGEST_MAX_BYTES'
   | 'SESSION_SHARE_TOKEN_MIN_IAT'
   | 'STS'
+  | 'UTS_FEED'
+  | 'WORKER_ENV'
+  | 'STS_ENVIRONMENT'
+  | 'SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT'
+  | 'SESSION_INGEST_CALLER_ACCEPT'
+  | 'SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT'
+  | 'SESSION_INGEST_LIVE_ROSTER'
 > & {
   TENANT_CONNECTION_DO: DurableObjectNamespace<TenantConnectionDO>;
   STS?: BundleBinding;

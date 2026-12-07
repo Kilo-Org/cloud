@@ -25,6 +25,7 @@ import {
   clearOpenAiChatGptConnection,
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  readOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
   setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
@@ -240,6 +241,33 @@ describe('openai-chatgpt connection store', () => {
 
     expect(stored?.isEnabled).toBe(false);
     expect(stored?.connection.status).toBe('connected');
+  });
+
+  describe('readOpenAiChatGptStoredConnection', () => {
+    it('reads an enabled row with its connection', async () => {
+      await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+
+      await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toEqual({
+        connection: buildConnection(),
+        isEnabled: true,
+        createdBy: TEST_USER_ID,
+      });
+    });
+
+    it('reports a disabled row without asking the KMS service to decrypt it', async () => {
+      await saveOpenAiChatGptConnection(USER_OWNER, buildConnection(), TEST_USER_ID);
+      rows = rows.map(row => ({ ...row, is_enabled: false }));
+      kms.requests.length = 0;
+
+      await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toEqual({
+        kind: 'disabled',
+      });
+      expect(kms.requests).toEqual([]);
+    });
+
+    it('reads a missing row as null', async () => {
+      await expect(readOpenAiChatGptStoredConnection(USER_OWNER)).resolves.toBeNull();
+    });
   });
 
   it('replaces the existing row on save instead of inserting a second', async () => {

@@ -337,17 +337,27 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
   createdBy: string;
 };
 
+/** The owner's row exists but is turned off. It is never decrypted. */
+export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
+
 /**
- * The owner's enabled connection for routing, read from the replica like
- * `getOpenAiChatGptStoredConnection`. A disabled row reads as null without being decrypted. A
- * payload the KMS service did not open is returned as `unreadable` instead of thrown: routing
+ * The owner's connection for routing, read from the replica like
+ * `getOpenAiChatGptStoredConnection`. A missing row reads as null. A disabled row reads as
+ * `disabled` without being decrypted, so routing can tell a turned-off connection from none.
+ * A payload the KMS service did not open is returned as `unreadable` instead of thrown: routing
  * must then fail the request rather than serve it on another billing path.
  */
 export async function readOpenAiChatGptStoredConnection(
   owner: OpenAiChatGptOwner
-): Promise<OpenAiChatGptStoredConnection | OpenAiChatGptStoredConnectionUnreadable | null> {
+): Promise<
+  | OpenAiChatGptStoredConnection
+  | OpenAiChatGptStoredConnectionUnreadable
+  | OpenAiChatGptStoredConnectionDisabled
+  | null
+> {
   const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-  if (!row?.is_enabled) return null;
+  if (!row) return null;
+  if (!row.is_enabled) return { kind: 'disabled' };
   const read = await readOpenAiChatGptConnection(row);
   if (read.kind === 'unreadable') {
     return { kind: 'unreadable', causeName: causeNameOf(read.cause), createdBy: row.created_by };

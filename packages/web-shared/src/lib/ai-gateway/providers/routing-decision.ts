@@ -148,7 +148,8 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
-    reason: z.literal('unavailable'),
+    /** `disabled`: the connection exists but is turned off. */
+    reason: z.enum(['unavailable', 'disabled']),
   }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */
   z.object({

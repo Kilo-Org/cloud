@@ -20,6 +20,7 @@ import {
   readOpenAiChatGptStoredConnection,
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
+  type OpenAiChatGptStoredConnectionDisabled,
   type OpenAiChatGptStoredConnectionUnreadable,
 } from './store';
 import { isOpenAiModelServed } from './served-models';
@@ -155,6 +156,14 @@ export type OpenAiChatGptRoutingResult =
        * another billing path would spend Kilo credits instead of the ChatGPT plan.
        */
       kind: 'unreadable';
+    }
+  | {
+      /**
+       * An owner's connection for an eligible request is turned off and no later candidate
+       * served it. The request takes the ordinary route; the result only lets the routing
+       * decision say why the connection was not used.
+       */
+      kind: 'disabled';
     };
 
 function isOpenAiChatGptModel(requestedModel: string): boolean {
@@ -246,24 +255,31 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
 
 /**
  * The owner's stored connection when it may serve traffic, `unreadable` when the KMS service did
- * not open it, or null. The shared-services connector rule applies here so routing and the
- * models-list tag cannot disagree; only a caller that reports the condition passes
- * `onSharedConnectorGone`.
+ * not open it, `disabled` when the row is turned off, or null. The shared-services connector rule
+ * applies here so routing and the models-list tag cannot disagree; only a caller that reports the
+ * condition passes `onSharedConnectorGone`.
  */
 async function readServableStoredConnection(
   owner: OpenAiChatGptOwner,
   onSharedConnectorGone?: (organizationId: string, connectorId: string) => void
-): Promise<OpenAiChatGptStoredConnection | OpenAiChatGptStoredConnectionUnreadable | null> {
+): Promise<
+  | OpenAiChatGptStoredConnection
+  | OpenAiChatGptStoredConnectionUnreadable
+  | OpenAiChatGptStoredConnectionDisabled
+  | null
+> {
   const stored = await readOpenAiChatGptStoredConnection(owner);
   if (!stored) return null;
-  if ('kind' in stored) {
+  // A disabled row has no payload, so neither the status nor the shared connector applies.
+  if ('kind' in stored && stored.kind === 'disabled') return stored;
+  if ('kind' in stored && stored.kind === 'unreadable') {
     // The payload's status is unknown, so the enabled row counts as a connection that serves.
     console.error(
       '[openai-chatgpt] stored connection unreadable: %s (%s)',
       stored.causeName,
       openAiChatGptOwnerKey(owner)
     );
-  } else if (!isUsableStoredConnection(stored)) {
+  } else if (!('kind' in stored) && !isUsableStoredConnection(stored)) {
     return null;
   }
 
@@ -277,13 +293,17 @@ async function readServableStoredConnection(
 
 /**
  * The upstream model one specific owner's connection would serve the request
- * with, `unreadable` when the KMS service did not open that connection, or null
- * when that connection is not eligible.
+ * with, `unreadable` when the KMS service did not open that connection,
+ * `disabled` when the connection is turned off, or null when that connection is
+ * not eligible. `disabled` is only reported for a request the connection would
+ * otherwise have been eligible for.
  */
 async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
   owner: OpenAiChatGptOwner
-): Promise<{ kind: 'eligible'; upstreamModel: string } | { kind: 'unreadable' } | null> {
+): Promise<
+  { kind: 'eligible'; upstreamModel: string } | { kind: 'unreadable' } | { kind: 'disabled' } | null
+> {
   const upstreamModel = await getOpenAiChatGptCandidateModel(
     input.request.kind,
     input.requestedModel
@@ -296,7 +316,9 @@ async function eligibleUpstreamModelForOwner(
 
   const stored = await readServableStoredConnection(owner, logSharedConnectorGone);
   if (!stored) return null;
-  if ('kind' in stored) return { kind: 'unreadable' };
+  if ('kind' in stored) {
+    return stored.kind === 'disabled' ? { kind: 'disabled' } : { kind: 'unreadable' };
+  }
 
   return { kind: 'eligible', upstreamModel };
 }
@@ -320,6 +342,7 @@ export async function getOpenAiChatGptByokModelIds(
   // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
   // reads these ids as servable and must not pick a model only that connection serves.
   const stored = await readServableStoredConnection(owner);
+  // A disabled connection tags nothing, like a missing one.
   if (!stored || 'kind' in stored) return null;
 
   const tagged = await Promise.all(
@@ -602,7 +625,9 @@ export function buildOpenAiChatGptProvider(
  * and the deployment can serve the route at all: the request must fail readably
  * instead of silently running on another billing path. An `unreadable` result is
  * returned for the same reason when the KMS service cannot open the connection
- * or seal its refreshed tokens, such as during an outage. Without the partner key
+ * or seal its refreshed tokens, such as during an outage. A `disabled` result is returned
+ * when an owner's connection is turned off for an eligible request and no later candidate
+ * served it; the request takes the ordinary route. Without the partner key
  * the deployment is not configured for token sharing, so every request takes
  * the ordinary gateway route instead and no stored credential is consulted.
  * Callers keep the standard abuse and organization policy checks
@@ -619,10 +644,16 @@ export async function checkOpenAiChatGptByok(
   if (apiKey === null) return null;
 
   const candidates = openAiChatGptOwnerCandidates(input);
+  let anyDisabled = false;
 
   for (const owner of candidates) {
     const eligibility = await eligibleUpstreamModelForOwner(input, owner);
     if (!eligibility) continue;
+    // A turned-off connection does not serve, so a later candidate may still take the request.
+    if (eligibility.kind === 'disabled') {
+      anyDisabled = true;
+      continue;
+    }
     // The connection would take the request, so a later candidate must not take it instead.
     if (eligibility.kind === 'unreadable') return { kind: 'unreadable' };
     const { upstreamModel } = eligibility;
@@ -657,5 +688,5 @@ export async function checkOpenAiChatGptByok(
     };
   }
 
-  return null;
+  return anyDisabled ? { kind: 'disabled' } : null;
 }

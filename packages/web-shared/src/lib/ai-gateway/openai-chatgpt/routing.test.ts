@@ -219,9 +219,7 @@ describe('getOpenAiChatGptByokModelIds', () => {
       getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
     ).resolves.toBeNull();
 
-    jest
-      .mocked(readOpenAiChatGptStoredConnection)
-      .mockResolvedValue(storedConnection({ isEnabled: false }));
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({ kind: 'disabled' });
     await expect(
       getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
     ).resolves.toBeNull();
@@ -973,23 +971,42 @@ describe('checkOpenAiChatGptByok', () => {
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
   });
 
-  it('is not eligible when the connection is disabled after a failed refresh', async () => {
+  it('is not eligible when the payload is in the error state', async () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(
       storedConnection({
         connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
-        isEnabled: false,
       })
     );
 
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
   });
 
-  it('is not eligible when the row is disabled while the payload still says connected', async () => {
-    jest
-      .mocked(readOpenAiChatGptStoredConnection)
-      .mockResolvedValue(storedConnection({ isEnabled: false }));
+  describe('when the connection is turned off', () => {
+    beforeEach(() => {
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({ kind: 'disabled' });
+    });
 
-    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
+    it('reports the disabled connection without refreshing it', async () => {
+      await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({ kind: 'disabled' });
+      expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('reports nothing for a request the connection could not have served', async () => {
+      await expect(
+        checkOpenAiChatGptByok(
+          routingInput({ request: chatCompletionsRequest('openai/gpt-5-nano') })
+        )
+      ).resolves.toBeNull();
+      await expect(
+        checkOpenAiChatGptByok(
+          routingInput({
+            request: responsesRequest('anthropic/claude-sonnet-4'),
+            requestedModel: 'anthropic/claude-sonnet-4',
+          })
+        )
+      ).resolves.toBeNull();
+      await expect(checkOpenAiChatGptByok(routingInput({ userId: null }))).resolves.toBeNull();
+    });
   });
 
   describe('when the KMS service cannot open the stored payload', () => {
@@ -1488,9 +1505,7 @@ describe('shared-services routing', () => {
     jest
       .mocked(readOpenAiChatGptStoredConnection)
       .mockImplementation(async owner =>
-        owner.scope === 'shared_services'
-          ? storedConnection({ isEnabled: false })
-          : storedConnection()
+        owner.scope === 'shared_services' ? { kind: 'disabled' } : storedConnection()
       );
 
     const result = await checkOpenAiChatGptByok(
@@ -1499,6 +1514,21 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+  });
+
+  it.each([
+    ['both connections are disabled', { kind: 'disabled' }, { kind: 'disabled' }],
+    ['the shared connection is disabled and the caller has none', { kind: 'disabled' }, null],
+    ['the shared connection is missing and the caller own is disabled', null, { kind: 'disabled' }],
+  ] as const)('reports a disabled connection when %s', async (_name, shared, own) => {
+    jest
+      .mocked(readOpenAiChatGptStoredConnection)
+      .mockImplementation(async owner => (owner.scope === 'shared_services' ? shared : own));
+
+    await expect(
+      checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+    ).resolves.toEqual({ kind: 'disabled' });
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
 
   it('fails readably when the shared connection credential is terminally dead', async () => {

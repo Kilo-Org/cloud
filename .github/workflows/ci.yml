@@ -46,6 +46,8 @@ jobs:
       session_sync: ${{ steps.filter_session_sync.outputs.session_sync || steps.filter_session_sync_retry.outputs.session_sync }}
       # The UTS identity-store Postgres suite, also its own pair.
       uts: ${{ steps.filter_uts.outputs.uts || steps.filter_uts_retry.outputs.uts }}
+      # The STS database-lease Postgres suites, also its own pair.
+      sts_db_lease: ${{ steps.filter_sts_db_lease.outputs.sts_db_lease || steps.filter_sts_db_lease_retry.outputs.sts_db_lease }}
       # Every input the ci-wiring job reads, also its own pair.
       wiring: ${{ steps.filter_wiring.outputs.wiring || steps.filter_wiring_retry.outputs.wiring }}
       # The two input sets of the test-scripts job, each its own pair. The
@@ -385,6 +387,44 @@ jobs:
             uts:
               - 'services/uts/**'
               - 'packages/sts-contracts/**'
+              - '.github/workflows/ci.yml'
+              - 'pnpm-lock.yaml'
+      - name: Detect STS database-lease changes
+        id: filter_sts_db_lease
+        continue-on-error: true
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            sts_db_lease:
+              - 'services/sts/**'
+              - 'packages/sts-contracts/**'
+              - 'scripts/prod-operator/**'
+              - 'scripts/check-production-db-startup.ts'
+              - 'apps/web/src/scripts/**'
+              - 'apps/web/src/lib/auth/revoke-all-device-sessions.ts'
+              - 'packages/db/src/database-url.ts'
+              - 'packages/web-shared/src/lib/drizzle.ts'
+              - '.github/actions/sts-db-lease/**'
+              - '.github/workflows/prod-operator-script.yml'
+              - '.github/workflows/ci.yml'
+              - 'pnpm-lock.yaml'
+      - name: Detect STS database-lease changes (retry)
+        id: filter_sts_db_lease_retry
+        if: steps.filter_sts_db_lease.outcome == 'failure'
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            sts_db_lease:
+              - 'services/sts/**'
+              - 'packages/sts-contracts/**'
+              - 'scripts/prod-operator/**'
+              - 'scripts/check-production-db-startup.ts'
+              - 'apps/web/src/scripts/**'
+              - 'apps/web/src/lib/auth/revoke-all-device-sessions.ts'
+              - 'packages/db/src/database-url.ts'
+              - 'packages/web-shared/src/lib/drizzle.ts'
+              - '.github/actions/sts-db-lease/**'
+              - '.github/workflows/prod-operator-script.yml'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
       # The ci-wiring job reads more than one workflow: two of its suites scan
@@ -755,6 +795,8 @@ jobs:
           scripts/inherit-secret-bindings.test.mjs
           scripts/r2-temp-credentials.test.mjs
           scripts/sts-bundle-action.test.mjs
+          scripts/sts-db-lease-action.test.mjs
+          scripts/prod-operator-runner.test.mjs
           scripts/sts-github-app-token.test.mjs
           scripts/vercel-oidc-token-action.test.mjs
           scripts/ci/mcp-catalog-token.test.mjs
@@ -1396,6 +1438,7 @@ jobs:
       - session-sync-postgres
       - webhook-execution-callbacks
       - uts-postgres
+      - sts-db-lease-postgres
       - build
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
@@ -1984,6 +2027,79 @@ jobs:
           ALTER ROLE uts_import PASSWORD 'uts-fixture-import';
           SQL
           pnpm --filter cloudflare-uts test:issuance-receipts
+
+  sts-db-lease-postgres:
+    needs: changes
+    if: needs.changes.outputs.sts_db_lease == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+
+    services:
+      pg15:
+        image: postgres@sha256:822f8795764a670160640888508b2a68ea5c4b045012c2de17e1d0447bdbdc99 # postgres:15.14
+        env:
+          POSTGRES_USER: supabase_admin
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+        ports:
+          - 127.0.0.1:55415:5432
+      pg17:
+        image: postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 # postgres:17.12
+        env:
+          POSTGRES_USER: supabase_admin
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+        ports:
+          - 127.0.0.1:55417:5432
+
+    env:
+      DB_MIGRATION_LEASE_PG15_URL: postgresql://supabase_admin:postgres@127.0.0.1:55415/postgres
+      DB_MIGRATION_LEASE_PG17_URL: postgresql://supabase_admin:postgres@127.0.0.1:55417/postgres
+
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: $/.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Install dependencies
+        run: >-
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter 'cloudflare-sts...'
+          --filter '@kilocode/sts-contracts...'
+          --filter 'web...'
+          --filter 'kilocode-monorepo'
+
+      - name: Run STS database-lease PostgreSQL tests
+        # The operator-entrypoints suite spawns real `pnpm` per entrypoint, so the two files run
+        # serially against the shared PostgreSQL services.
+        run: >-
+          pnpm --filter cloudflare-sts exec vitest run
+          --config vitest.node.config.ts
+          --no-file-parallelism
+          test/repo/db-migration-lease-pg17.test.ts
+          test/repo/prod-operator-entrypoints.test.ts
 
   webhook-execution-callbacks:
     needs: changes

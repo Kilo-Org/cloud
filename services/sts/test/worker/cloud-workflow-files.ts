@@ -28,6 +28,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'mobile-native-build.yml',
   'notify-main-failure.yml',
   'notify-production-deploy-failure.yml',
+  'prod-operator-script.yml',
   'promote-vercel-deployment.yml',
   'redeploy-web.yml',
   'sbom.yml',

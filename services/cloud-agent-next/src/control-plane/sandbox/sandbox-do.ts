@@ -3508,17 +3508,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         state = await this.readAllocation();
       }
       if (state.kind === 'creating' && this.createInFlight) {
-        // N2: the in-flight attempt owns the create deadline. Keep a backstop;
-        // it will dispatch its own result and re-arm.
-        await this.ctx.storage.setAlarm(
-          Math.min(
-            Date.now() + this.sandboxTimers().providerCreateMs,
-            (await earliestRouteDeadlineAt(this.db)) ?? Infinity,
-            this.earliestHelloDeadlineAt() ?? Infinity,
-            this.earliestPendingWorkspaceStopAt() ?? Infinity,
-            admissionDeadline ?? Infinity
-          )
-        );
+        // N2: the in-flight attempt owns the create deadline and dispatches its
+        // own result, so the tick waits. The alarm keeps the attempt's backstop.
+        await this.armAlarm(state);
         return;
       }
       if (
@@ -9326,6 +9318,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
+   * The allocation-owned alarm instant. A create attempt in flight owns the
+   * create deadline: its own result consumes that deadline. While that attempt
+   * still runs (its snapshot retry stop can extend it for minutes), an expired
+   * deadline must not re-arm the alarm, or every re-arm fires immediately. The
+   * attempt's own bound is the backstop instead.
+   */
+  private allocationAlarmAt(state: AllocationState): number | null {
+    const at = nextAllocationAlarmAt(state, this.sandboxTimers());
+    if (at === null || at > Date.now()) return at;
+    return this.createInFlight && state.kind === 'creating'
+      ? Date.now() + this.sandboxTimers().providerCreateMs
+      : at;
+  }
+
+  /**
    * The earliest instant the allocation owns, or null when it owns none. One
    * owner computes it, so every writer arms from the same candidates.
    */
@@ -9333,7 +9340,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // The one alarm is the earliest of the allocation timers and the route
     // preparation deadlines, so a hung wrapper's route cannot outlive its
     // preparation attempt.
-    const allocationAt = nextAllocationAlarmAt(state, this.sandboxTimers());
+    const allocationAt = this.allocationAlarmAt(state);
     const deadline = await providerDeadline(this.provider, state);
     const routeAt = await earliestRouteDeadlineAt(this.db);
     const renewalAt = nextCredentialRenewalAt(

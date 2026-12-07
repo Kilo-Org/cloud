@@ -50,10 +50,13 @@ import {
   rawClientIp,
 } from '@kilocode/web-shared/lib/bouncer/inference';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
-import {
-  fetchUpstream,
-  UPSTREAM_DURATION_BUDGET_MS,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+
+/**
+ * FIM keeps the 800s route `maxDuration` it had before the other gateway routes moved to 1800s,
+ * because its removal is pending, so its upstream budget stays at 600s.
+ */
+export const FIM_UPSTREAM_DURATION_BUDGET_MS = 10 * 60 * 1000;
 
 // Mistral exposes FIM on two separate, key-incompatible endpoints:
 //   - https://api.mistral.ai          (La Plateforme, paid tier keys)
@@ -281,7 +284,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     signal: request.signal,
     vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
     requestErrorMessage: 'FIM provider request failed',
-    durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+    durationBudgetMs: FIM_UPSTREAM_DURATION_BUDGET_MS,
   });
   const ttfbMs = Math.max(0, Math.round(performance.now() - requestStartedAt));
   usageContext.status_code = upstream.response.status;

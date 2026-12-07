@@ -17,7 +17,10 @@ import * as autoRoutingDeniedModels from './internal/auto-routing/denied-models/
 import { handleAutoRoutingDeniedModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/auto-routing-denied-models';
 import { handleEmbeddingModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/embedding-models';
 import { handleEmbeddingsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/embeddings';
-import { handleFimCompletionsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/fim-completions';
+import {
+  FIM_UPSTREAM_DURATION_BUDGET_MS,
+  handleFimCompletionsRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/fim-completions';
 import { handleModelEndpointsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-endpoints';
 import { handleModelValidationRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { handleModelsByProviderRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/models-by-provider';
@@ -74,7 +77,7 @@ describe('ai-gateway route facades', () => {
     ['[...path]', llmProxy.maxDuration, 1800],
     ['audio/transcriptions', audioTranscriptions.maxDuration, 1800],
     ['embeddings', embeddings.maxDuration, 1800],
-    ['fim/completions', fimCompletions.maxDuration, 1800],
+    ['fim/completions', fimCompletions.maxDuration, 800],
     ['systemone', systemOne.maxDuration, 1800],
   ])('%s keeps its route duration limit', (_route, maxDuration, expected) => {
     expect(maxDuration).toBe(expected);
@@ -84,7 +87,7 @@ describe('ai-gateway route facades', () => {
     ['[...path]', llmProxy.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['audio/transcriptions', audioTranscriptions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['embeddings', embeddings.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
-    ['fim/completions', fimCompletions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
+    ['fim/completions', fimCompletions.maxDuration, FIM_UPSTREAM_DURATION_BUDGET_MS],
     ['systemone', systemOne.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
   ])(
     '%s leaves the post-response headroom after its upstream budget',

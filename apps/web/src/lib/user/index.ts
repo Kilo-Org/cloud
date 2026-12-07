@@ -720,8 +720,7 @@ export async function settleWorkosMethod(
       ...removed
         .filter(
           row =>
-            row.provider !== args.provider ||
-            row.provider_account_id !== args.provider_account_id
+            row.provider !== args.provider || row.provider_account_id !== args.provider_account_id
         )
         .map(row => providerRemovalEvent(row, actor))
     );

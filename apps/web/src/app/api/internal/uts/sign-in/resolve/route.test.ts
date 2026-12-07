@@ -105,7 +105,9 @@ beforeEach(() => {
   }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
   mockSsoAuthority
     .mockReset()
-    .mockImplementation((domain, executor) => policy.resolveSsoAuthorityForDomain(domain, executor));
+    .mockImplementation((domain, executor) =>
+      policy.resolveSsoAuthorityForDomain(domain, executor)
+    );
   mockEmailReserved.mockReset().mockResolvedValue(false);
   jest.mocked(lookupSso).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
@@ -432,10 +434,7 @@ const methodsOf = (id: string) =>
     .orderBy(user_auth_provider.provider);
 
 /** Asserts a refused attempt left the account, its methods, its proof and its membership alone. */
-async function expectUntouched(
-  input: { appOrganizationId: string; subject: string },
-  id: string
-) {
+async function expectUntouched(input: { appOrganizationId: string; subject: string }, id: string) {
   expect(await methodsOf(id)).toEqual([{ provider: 'workos', subject: input.subject }]);
   expect(await workosProofOf(id)).toBeNull();
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();

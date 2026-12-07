@@ -300,15 +300,10 @@ describe('device sign-in markup', () => {
     expect(refused).toContain('kilo-mcp:catalog.read');
     // A request that allows a personal account still offers Approve.
     expect(
-      await deviceApprovalPage(
-        'ABCD-EFGH',
-        'typed',
-        'Example',
-        request,
-        RP_ID,
-        APPROVAL_SESSION,
-        { ...thirdParty, picker: { ...thirdParty.picker, allowPersonal: true } }
-      ).text()
+      await deviceApprovalPage('ABCD-EFGH', 'typed', 'Example', request, RP_ID, APPROVAL_SESSION, {
+        ...thirdParty,
+        picker: { ...thirdParty.picker, allowPersonal: true },
+      }).text()
     ).toContain('id="device-approve"');
   });
 });

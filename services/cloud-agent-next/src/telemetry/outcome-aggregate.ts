@@ -347,29 +347,52 @@ function classifyInterruption(failureCode: string): {
   return classifyCloudAgentFailure({ source: 'run', stage: 'interruption', code: code.data });
 }
 
+/**
+ * The metric key of one emitted interruption row: every dimension the log line
+ * carries besides the count. Two stored rows can share it even when they differ
+ * in the stored responsibility, stage or reason the SQL groups by, and those
+ * fields are not emitted because the code owns the attribution.
+ */
+function interruptionKey(row: AgentInterruptionRow): string {
+  return JSON.stringify([
+    row.generation,
+    row.role,
+    row.productOrigin,
+    row.runtimeHarness,
+    row.status,
+    row.responsibility,
+    row.code,
+    row.reason,
+  ]);
+}
+
 export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterruptionRow[] {
-  return runCounts
-    .filter(row => row.status === 'interrupted' && row.runCount > 0)
-    .map(row => {
-      const classified = classifyInterruption(row.failureCode);
-      return {
-        generation: row.generation,
-        role: row.role,
-        productOrigin: row.origin,
-        runtimeHarness: row.runtimeHarness,
-        status: 'interrupted' as const,
-        responsibility: classified.responsibility,
-        code: row.failureCode,
-        reason: classified.reason,
-        count: row.runCount,
-      };
-    })
-    .sort((left, right) => {
-      const byCell = compareBreakdownCell(left, right);
-      if (byCell !== 0) return byCell;
-      if (left.code !== right.code) return left.code < right.code ? -1 : 1;
-      return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
-    });
+  const rows = new Map<string, AgentInterruptionRow>();
+  for (const runCount of runCounts) {
+    if (runCount.status !== 'interrupted' || runCount.runCount <= 0) continue;
+    const classified = classifyInterruption(runCount.failureCode);
+    const row: AgentInterruptionRow = {
+      generation: runCount.generation,
+      role: runCount.role,
+      productOrigin: runCount.origin,
+      runtimeHarness: runCount.runtimeHarness,
+      status: 'interrupted',
+      responsibility: classified.responsibility,
+      code: runCount.failureCode,
+      reason: classified.reason,
+      count: runCount.runCount,
+    };
+    const key = interruptionKey(row);
+    const existing = rows.get(key);
+    if (existing === undefined) rows.set(key, row);
+    else existing.count += row.count;
+  }
+  return [...rows.values()].sort((left, right) => {
+    const byCell = compareBreakdownCell(left, right);
+    if (byCell !== 0) return byCell;
+    if (left.code !== right.code) return left.code < right.code ? -1 : 1;
+    return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
+  });
 }
 
 export function assembleSetupFailureRows(

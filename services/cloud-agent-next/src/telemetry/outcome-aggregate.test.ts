@@ -475,6 +475,43 @@ describe('interruption breakdown assembly', () => {
     expect(headline?.completed).toBe(5);
   });
 
+  it('sums stored rows that project to the same emitted interruption dimensions', () => {
+    const cell = { generation: 'control', role: 'initial', origin: 'other' } as const;
+    const runCounts: RunCountRow[] = [
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 2,
+        failureStage: 'interruption',
+        failureCode: 'user_interrupt',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 3,
+        responsibility: 'user',
+        failureStage: 'unknown',
+        failureCode: 'user_interrupt',
+        failureReason: 'user_interrupt',
+      }),
+    ];
+
+    const rows = assembleInterruptionRows(runCounts);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      responsibility: 'user',
+      code: 'user_interrupt',
+      reason: 'user_interrupt',
+      count: 5,
+    });
+
+    const headline = assembleExecutionHeadlines(runCounts).find(
+      row => row.generation === 'control' && row.role === 'initial' && row.productOrigin === 'other'
+    );
+    expect(headline?.interrupted).toBe(5);
+    expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(5);
+  });
+
   it('reports an unrecognized stored code as unknown instead of guessing an owner', () => {
     const [row] = assembleInterruptionRows([
       runRow({

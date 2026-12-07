@@ -279,7 +279,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
       const result = await body(response);
       expect(result.error_type).toBe(ProxyErrorType.byok_error);
       expect(result.message).toContain(text);
-      expect(result.message).toContain('The request was not sent, and Kilo credits were not used.');
+      expect(result.message).toContain('The request was not sent to a model provider.');
       expect(result.message.endsWith(kiloCreditsFallbackHint('org-1'))).toBe(true);
       expect(result.error).toBe(result.message);
     }
@@ -306,7 +306,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     expect(result.message.endsWith(kiloCreditsFallbackHint(undefined))).toBe(true);
   });
 
-  it('names the first reason, which decides whether the failure is retryable', async () => {
+  it('names a transient reason first, so the failure is retryable', async () => {
     const response = byokKiloCreditsFallbackRefusedResponse(
       [
         { route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' },
@@ -315,10 +315,25 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
       undefined
     );
 
+    expect(response.status).toBe(503);
+    const result = await body(response);
+    expect(result.message).toContain('The BYOK key for moonshotai could not be decrypted.');
+    expect(result.message).not.toContain('openrouter');
+  });
+
+  it('names the first reason when none is transient', async () => {
+    const response = byokKiloCreditsFallbackRefusedResponse(
+      [
+        { route: 'byok-key', provider_id: 'openrouter', reason: 'disabled' },
+        { route: 'chatgpt', reason: 'disabled' },
+      ],
+      undefined
+    );
+
     expect(response.status).toBe(400);
     const result = await body(response);
     expect(result.message).toContain('The BYOK key for openrouter is disabled.');
-    expect(result.message).not.toContain('moonshotai');
+    expect(result.message).not.toContain('ChatGPT');
   });
 
   it('answers without a reason as a non-retryable 400', async () => {

@@ -658,14 +658,6 @@ describe('POST /api/fim/completions', () => {
             [{ providerId: 'codestral', isEnabled: false }],
             'codestral',
           ],
-          [
-            'a disabled key and an unreadable one',
-            [
-              { providerId: 'codestral', isEnabled: false },
-              { providerId: 'mistral', unreadable: true },
-            ],
-            'codestral',
-          ],
         ] as const)('refuses with %s', async (_label, keys, firstProviderId) => {
           auth(false);
           storeKeys(...keys);
@@ -680,6 +672,22 @@ describe('POST /api/fim/completions', () => {
           expect(mockedFetch).not.toHaveBeenCalled();
           await flushAfter();
           expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+        });
+
+        it('names an unreadable key before a disabled one, as temporarily unavailable', async () => {
+          auth(false);
+          storeKeys(
+            { providerId: 'codestral', isEnabled: false },
+            { providerId: 'mistral', unreadable: true }
+          );
+
+          const response = await fim();
+
+          expect(response.status).toBe(503);
+          const body = await response.json();
+          expect(body.message).toContain('The BYOK key for mistral could not be decrypted.');
+          expect(body.message).toContain(hint);
+          expect(mockedFetch).not.toHaveBeenCalled();
         });
 
         it('refuses before the balance check', async () => {

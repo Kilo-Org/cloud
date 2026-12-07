@@ -840,21 +840,25 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
 
 /**
  * Returned when a BYOK route the owner configured could not serve the request and the owner's
- * setting does not allow falling back to Kilo credits. Names the first route and why, and both
- * ways out. Nothing was sent upstream and nothing was billed.
+ * setting does not allow falling back to Kilo credits. Names a route and why, preferring a
+ * transient cause, and both ways out. Nothing was sent upstream.
  */
 export function byokKiloCreditsFallbackRefusedResponse(
   reasons: readonly ByokUnservableReason[],
   organizationId: string | undefined
 ) {
-  const [first] = reasons;
-  const { problem, fix, retryable } = first
-    ? describeByokUnservableReason(first)
-    : { problem: 'Your BYOK configuration cannot serve this request.', fix: '', retryable: false };
+  // A transient cause is named first: retrying may then succeed without any change.
+  const described = reasons.map(describeByokUnservableReason);
+  const { problem, fix, retryable } = described.find(reason => reason.retryable) ??
+    described[0] ?? {
+      problem: 'Your BYOK configuration cannot serve this request.',
+      fix: '',
+      retryable: false,
+    };
   const error = [
     problem,
     fix,
-    'The request was not sent, and Kilo credits were not used.',
+    'The request was not sent to a model provider.',
     kiloCreditsFallbackHint(organizationId),
   ]
     .filter(Boolean)

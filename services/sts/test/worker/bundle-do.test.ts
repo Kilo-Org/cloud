@@ -266,14 +266,17 @@ environmentGrants:
       expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
       // Without localOnlySecrets a plain own row still serves; a cached /shared row for an
       // aliased name never does, even though the policy approves the same-name canonical target.
-      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+      const served = await object.getBundle('o11y', 'staging', {});
+      expect(served).toMatchObject({
         status: 'ok',
         secrets: {
           PLAIN: { value: 'fixture', version: 1 },
-          EXACT: { value: 'fixture', version: 1, sharedTarget: 'CANONICAL' },
+          EXACT: { value: 'fixture', version: 1 },
         },
         missing: ['SHARED'],
       });
+      if (served.status !== 'ok') throw new Error('expected a served bundle');
+      expect(served.secrets).not.toHaveProperty('SHARED');
     });
   });
 

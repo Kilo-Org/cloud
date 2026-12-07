@@ -1648,7 +1648,11 @@ describe.each([
 
   it('names an IP allow-list installation-token denial for capability issuance only', async () => {
     const error = new GitHubTokenGenerationError(403, undefined, undefined, 'ip_allow_list');
-    serviceMocks.getTokenForRepo.mockRejectedValueOnce(error);
+    const tokenMock =
+      method === 'getTokenForRepo'
+        ? serviceMocks.getTokenForRepo
+        : serviceMocks.getRepositoryOnlyToken;
+    tokenMock.mockRejectedValueOnce(error);
 
     const result = createService()[method](params);
     if (method === 'issueGitHubSessionCapability') {
@@ -1659,14 +1663,18 @@ describe.each([
     } else {
       await expect(result).rejects.toBe(error);
     }
-    expect(serviceMocks.getTokenForRepo).toHaveBeenCalledOnce();
+    expect(tokenMock).toHaveBeenCalledOnce();
     expect(serviceMocks.getToken).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });
 
   it('keeps a classified non-IP 403 on the generic capability rejection', async () => {
     const error = new GitHubTokenGenerationError(403, undefined, undefined, 'forbidden');
-    serviceMocks.getTokenForRepo.mockRejectedValueOnce(error);
+    const tokenMock =
+      method === 'getTokenForRepo'
+        ? serviceMocks.getTokenForRepo
+        : serviceMocks.getRepositoryOnlyToken;
+    tokenMock.mockRejectedValueOnce(error);
 
     const result = createService()[method](params);
     if (method === 'issueGitHubSessionCapability') {

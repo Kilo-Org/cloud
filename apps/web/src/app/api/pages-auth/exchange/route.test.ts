@@ -951,6 +951,31 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
     expect(verifyServiceToken).not.toHaveBeenCalled();
   });
 
+  test('legacy-and-sts falls through to STS when the legacy secret cannot be served', async () => {
+    // Mint the code first: its signing key is read through the same reader.
+    const code = await scopedCode();
+    jest
+      .mocked(readServerSecret)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('missing'), { name: 'SecretUnavailableError' })
+      );
+    acceptSts();
+
+    const response = await exchange(
+      {
+        code,
+        audience: PAGES_DEV,
+        state: STATE,
+        origin: 'https://pages-dev.kiloapps.io',
+        verifier: VERIFIER,
+      },
+      DEV_SECRET
+    );
+
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).toHaveBeenCalled();
+  });
+
   test('fails closed with 503 when the STS deployment is not configured', async () => {
     jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
 

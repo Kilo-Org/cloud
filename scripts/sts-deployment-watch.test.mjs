@@ -180,7 +180,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
   }
   assert.match(
     DEPLOY_OWNER,
-    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a `deploy-workers\.yml` dispatch/
+    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a production `deploy-workers\.yml` dispatch/
   );
   assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
@@ -395,7 +395,7 @@ test('a deployment no STS deploy job covers, or not made by wrangler deploy, is 
   );
 });
 
-test('a manual Worker deploy of STS covers either environment', () => {
+test('a manual Worker deploy of STS covers production only', () => {
   const spans = deployJobSpans(
     [
       run('.github/workflows/deploy-workers.yml', [
@@ -405,8 +405,16 @@ test('a manual Worker deploy of STS covers either environment', () => {
     NOW
   );
   assert.deepEqual(
-    unexpectedDeployments([deployment('staging', '2026-11-27T11:51:00Z')], spans, SINCE),
+    unexpectedDeployments([deployment('production', '2026-11-27T11:51:00Z')], spans, SINCE),
     []
+  );
+  assert.deepEqual(
+    unexpectedDeployments(
+      [deployment('staging', '2026-11-27T11:51:00Z', 'staging-in-manual-span')],
+      spans,
+      SINCE
+    ).map(item => item.deployment.id),
+    ['staging-in-manual-span']
   );
 });
 

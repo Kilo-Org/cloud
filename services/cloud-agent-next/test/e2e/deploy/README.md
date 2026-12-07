@@ -16,11 +16,11 @@ modified, so the production/default deploy is unaffected.
 
 The rendered e2e Worker binds no production resource and has no public address
 (see [What the render changes](#what-the-render-changes-and-why)). Until the
-Access configuration below exists, the `deploy` and `preflight` jobs stop at
-their first step, which checks it. A passing run additionally needs:
+Access configuration below exists, the deploy script stops at
+its first step, which checks it. A passing run additionally needs:
 
-- the closed ingress in [Closed CI path](#closed-ci-path): the Access
-  application, its service token and the `cloud-agent-e2e` GitHub environment;
+- the closed ingress in [Closed e2e path](#closed-e2e-path): the Access
+  application and its service token;
 - verified staging replacements for what a session start requires: a Cloud
   Agent staging database role behind a staging Hyperdrive, Session Ingest and
   container usage meter staging RPC targets, a staging runtime-release bucket,
@@ -29,7 +29,7 @@ their first step, which checks it. A passing run additionally needs:
   fence rejects production ones;
 - a Kilo backend that signs control tokens and stream tickets with
   `NEXTAUTH_SECRET_DEV`, a personal API token issued by it, that backend given
-  as the `cloud-agent-e2e` environment variable `CLOUD_AGENT_E2E_BACKEND_URL`, and the
+  as `CLOUD_AGENT_E2E_BACKEND_URL` in the driver's environment, and the
   renderer's `KILOCODE_BACKEND_BASE_URL`, now `https://api.kilo.ai`, changed to
   match.
 
@@ -43,9 +43,10 @@ to the Worker. The production backend at `https://api.kilo.ai` signs those with
 the production key, so the Worker refuses them.
 
 The e2e stack is deployed and exercised from an operator machine with the
-scripts in this directory. The deploy refuses a commit that is not on
-`origin/main`, each Worker deploy refuses any script but its own, and the
-Access check runs once per Worker after the deploy and before the tests.
+`render`, `dry-run` and `deploy` subcommands of `deploy-e2e-worker.sh` and
+`deploy-fake-llm.sh`, followed by the Access check and the readback. Neither
+script checks the checkout's ref; deploy only a commit already merged to
+`main`.
 
 ## Closed e2e path
 
@@ -91,10 +92,10 @@ The scripts read these environment variables and secrets directly:
   `CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY`: Cloudflare and runtime publication.
 - `E2E_USER_TOKEN`, `FAKE_LLM_ADMIN_TOKEN`, `E2E_INTERNAL_API_SECRET`: driver
   inputs for the deployed stack.
-- `CLOUD_AGENT_E2E_WORKER_HOSTNAME`, `CLOUD_AGENT_E2E_ACCESS_AUD`,
-  `CLOUD_AGENT_E2E_ACCESS_TEAM_DOMAIN`, `CLOUD_AGENT_E2E_BACKEND_URL`,
-  `CLOUD_AGENT_E2E_FAKE_LLM_HOSTNAME` and `CLOUD_AGENT_E2E_FAKE_LLM_ACCESS_AUD`:
-  the deployed hostnames, Access audiences and backend.
+- `E2E_WORKER_HOSTNAME`, `E2E_ACCESS_AUD`, `E2E_ACCESS_TEAM_DOMAIN`,
+  `E2E_FAKE_LLM_HOSTNAME`, `E2E_FAKE_LLM_ACCESS_AUD`: the deployed hostnames and
+  Access applications.
+- `CLOUD_AGENT_E2E_BACKEND_URL`: the driver's non-production backend.
 
 Prerequisites, in order:
 
@@ -112,15 +113,14 @@ Prerequisites, in order:
    `E2E_ACCESS_CLIENT_SECRET` in the operator shell; they stay out of the
    repository.
 6. Export the deployment variables in the operator shell before any step reads
-   them. Step 11's readback and the driver read them:
-7. The deployed Worker's variables are the same values:
-   `CLOUD_AGENT_E2E_WORKER_HOSTNAME=cloud-agent-e2e.kiloapps.io`,
-   `CLOUD_AGENT_E2E_ACCESS_AUD=<AUD from step 4>`,
-   `CLOUD_AGENT_E2E_ACCESS_TEAM_DOMAIN=engineering-e11.cloudflareaccess.com` and
+   them: `E2E_WORKER_HOSTNAME=cloud-agent-e2e.kiloapps.io`,
+   `E2E_ACCESS_AUD=<AUD from step 4>` and
+   `E2E_ACCESS_TEAM_DOMAIN=engineering-e11.cloudflareaccess.com`.
+7. Export the remaining script inputs: `E2E_FAKE_LLM_HOSTNAME=fake-llm.kiloapps.ai`,
+   `E2E_FAKE_LLM_ACCESS_AUD=<the fake LLM application's AUD>`,
+   `E2E_INTERNAL_API_SECRET` (or `E2E_AUTH_FILE`), and the driver's
    `CLOUD_AGENT_E2E_BACKEND_URL=<non-production backend that signs with
-   NEXTAUTH_SECRET_DEV>` (and, after step 9, `CLOUD_AGENT_E2E_FAKE_LLM_HOSTNAME`
-   and `CLOUD_AGENT_E2E_FAKE_LLM_ACCESS_AUD`). The Access secret is exported
-   separately in step 5.
+   NEXTAUTH_SECRET_DEV>`. The Access secret is exported separately in step 5.
 8. Confirm `CLOUDFLARE_API_TOKEN` holds account **Workers Scripts Write** (or
    Workers Editor/Admin), the permission the
    [Attach Worker Domain API](https://developers.cloudflare.com/api/resources/workers/subresources/domains/methods/update/)
@@ -155,9 +155,9 @@ Prerequisites, in order:
    }
    ```
 
-   Then set `CLOUD_AGENT_E2E_FAKE_LLM_HOSTNAME=fake-llm.kiloapps.ai` and
-   `CLOUD_AGENT_E2E_FAKE_LLM_ACCESS_AUD=<the new application's AUD>` in the
-   `cloud-agent-e2e` environment. The fake LLM verifies each request's
+   Then export `E2E_FAKE_LLM_HOSTNAME=fake-llm.kiloapps.ai` and
+   `E2E_FAKE_LLM_ACCESS_AUD=<the new application's AUD>` in the operator shell.
+   The fake LLM verifies each request's
    `Cf-Access-Jwt-Assertion` against that audience and the team domain with the
    same gate as the e2e Worker. A second application rather than a second
    destination of `cloud-agent-e2e-test`: the Access docs require each public
@@ -169,8 +169,8 @@ Prerequisites, in order:
    Keep exactly this one Service Auth policy on `fake-llm-e2e-test`: the fake
    LLM's gate binds only the application audience, so any further policy on the
    application would admit its identities too.
-10. Deploy from `main`: run `deploy/deploy-e2e-worker.sh` and
-    `deploy/deploy-fake-llm.sh`. The deploy refuses a Worker holding any secret
+10. Deploy from a checkout of `main`: run `deploy/deploy-e2e-worker.sh deploy`
+    and `deploy/deploy-fake-llm.sh deploy`. The deploy refuses a Worker holding any secret
     outside `INTERNAL_API_SECRET`, `E2E_ACCESS_CLIENT_ID` and
     `E2E_ACCESS_CLIENT_SECRET` (deleting another is a production change that
     needs approval first); missing Access secrets only print a notice, because
@@ -210,17 +210,18 @@ custom domains and bindings. Zone routes and queue consumers are covered by the
 fence on the rendered config (no route other than the one custom domain, no
 production queue), not by the readback.
 
-Without `CLOUD_AGENT_E2E_FAKE_LLM_HOSTNAME`, `CLOUD_AGENT_E2E_WORKER_HOSTNAME`,
-the AUD or the team domain, the deploy refuses before uploading anything.
+Without `E2E_FAKE_LLM_HOSTNAME`, `E2E_WORKER_HOSTNAME`, the AUD or the team
+domain, the deploy script refuses before uploading anything.
 
 Rotating the service token:
 
 1. Rotate the token's secret in Zero Trust (or create a replacement token and
    add it to both applications' policies), keeping a grace period for the
    previous secret.
-2. Update `/ci/ci-cloud-agent-e2e` in Infisical production; the next `tests`
-   run reads the new values from STS.
-3. Repeat step 12 with the new values; no deploy is needed.
+2. Export the new `E2E_ACCESS_CLIENT_ID` and `E2E_ACCESS_CLIENT_SECRET` in the
+   operator shell; no repository or workflow stores them.
+3. Repeat step 12 with the new values to upload the Worker secrets; no deploy
+   is needed.
 4. End the grace period (or remove the old token from the policies).
 
 Until that first closed deploy, the live `cloud-agent-e2e-test` version stays
@@ -229,7 +230,7 @@ been turned off, so its production bindings, schedules and queue consumer
 remain. `fake-llm` stays reachable at `fake-llm.kiloapps.ai` and on
 `workers.dev` until step 9 and its first deploy from this change.
 
-What a full run can do today. The `tests` job runs every scenario once the
+What a full run can do today. The driver runs every scenario once the
 deploy succeeds, but a passing run is not possible yet: the closed e2e Worker
 binds no Hyperdrive, Session Ingest, usage meter, Git Token Service or runtime
 bucket (none has a staging replacement in the repository), and the run needs a
@@ -255,8 +256,8 @@ The Worker keeps refusing requests without a valid Access assertion meanwhile.
   `pnpm exec tsx scripts/prepare-runtime-deploy.ts production <source-sha>` and the approved runtime
   publication read credentials. The E2E renderer inherits its descriptor and immutable runtime-free
   image, but never the production runtime bucket. It refuses an absent or non-downloaded
-  configuration. The `Cloud Agent E2E` workflow runs this preparation for its own `main`
-  SHA, so it only deploys a SHA whose exact-SHA runtime publication has completed.
+  configuration. An operator runs this preparation for the `main`
+  SHA it checked out, so it only deploys a SHA whose exact-SHA runtime publication has completed.
 - A fake-llm admin token, exported as `FAKE_LLM_ADMIN_TOKEN` or provided by
   `E2E_AUTH_FILE`, and a user token issued by a backend that signs with
   `NEXTAUTH_SECRET_DEV`, supplied by `E2E_USER_TOKEN` or `E2E_AUTH_FILE` (see
@@ -270,9 +271,9 @@ The Worker keeps refusing requests without a valid Access assertion meanwhile.
 
 ## Deploy order
 
-Only the reviewed `Cloud Agent E2E` workflow writes to Cloudflare for the test
-Workers; no step below uses a personal login for a write. Locally, the scripts'
-`render` and `dry-run` commands are the whole use. The commands run from
+Only an operator writes to Cloudflare for the test
+Workers; no step below uses a personal login for a write. The scripts'
+`render` and `dry-run` commands are the whole local use. The commands run from
 `services/cloud-agent-next` (or use the full path from the repo root).
 
 1. Make an admin token available for the fake's `/test/*` side channel and for the
@@ -298,11 +299,11 @@ Workers; no step below uses a personal login for a write. Locally, the scripts'
    ```
 
    The script has no default address: it refuses before rendering or uploading
-   anything without `E2E_FAKE_LLM_HOSTNAME`. In the workflow, `deploy` renders
+   anything without `E2E_FAKE_LLM_HOSTNAME`. The `deploy` subcommand renders
    `test/e2e/.wrangler/wrangler.fake-llm.jsonc` with that one custom domain,
    fences it, runs `wrangler deploy`, uploads `FAKE_LLM_ADMIN_TOKEN` as a Worker
-   secret and requires Access to refuse an anonymous request. `probe`, run by
-   the `tests` job with the Access service token, checks `/health`, that the
+   secret and requires Access to refuse an anonymous request. `probe`, run with
+   the Access service token, checks `/health`, that the
    JWT-gated model catalogue and `/test/requests` return 401 without a bearer,
    and that `/test/requests` answers with the admin bearer. A 401 from the
    Worker itself carries `X-Cloud-Agent-E2E-Refusal`, so it never passes for an
@@ -314,15 +315,15 @@ Workers; no step below uses a personal login for a write. Locally, the scripts'
    E2E_FAKE_LLM_HOSTNAME=fake-llm.kiloapps.ai test/e2e/deploy/deploy-e2e-worker.sh dry-run
    ```
 
-   The workflow's `deploy` job runs `deploy-e2e-worker.sh deploy` with
+   The operator runs `deploy-e2e-worker.sh deploy` with
    `E2E_WORKER_HOSTNAME`, `E2E_FAKE_LLM_HOSTNAME`, `E2E_ACCESS_AUD` and
-   `E2E_ACCESS_TEAM_DOMAIN` from the `cloud-agent-e2e` environment.
+   `E2E_ACCESS_TEAM_DOMAIN` in the shell.
    `render`, `dry-run` and `deploy` run the fence (`e2e-worker-fence.mjs`) on
    the rendered file, with the configured hostnames as the exact hosts, before
    anything else uses it. `deploy` first refuses a Worker holding any secret
    other than `INTERNAL_API_SECRET`, `E2E_ACCESS_CLIENT_ID` and
    `E2E_ACCESS_CLIENT_SECRET` (a missing Access secret only prints a notice;
-   the operator uploads them after the deploy, see [Closed CI path](#closed-ci-path)),
+   the operator uploads them after the deploy, see [Closed e2e path](#closed-e2e-path)),
    then deploys the version together with `INTERNAL_API_SECRET` when supplied
    (`wrangler deploy --secrets-file`, additive), and finally requires Access to
    refuse an anonymous request to the hostname.
@@ -411,13 +412,13 @@ script never falls back to another token and never prints the token value.
 | `E2E_AUTH_FILE` | no | Optional mode-600 JSON file for a deployed run: `{ token, userId?, email?, fakeLlmAdminToken?, e2eInternalApiSecret? }`. Supplies the user token when `E2E_USER_TOKEN` is unset or empty, and the identity (`userId` derived from the token when omitted; `email` optional). `deploy-fake-llm.sh` reads its `fakeLlmAdminToken` field when `FAKE_LLM_ADMIN_TOKEN` is unset or empty; `deploy-e2e-worker.sh` and the deployed driver read its `e2eInternalApiSecret` field when `E2E_INTERNAL_API_SECRET` is unset or empty. |
 | `E2E_USER_TOKEN` | no | An ordinary personal Kilo API token issued by the backend at `E2E_BACKEND_URL`. The driver sends it only to that backend: it exchanges it for short-lived control tokens and uses it for backend requests, including stream tickets. The Worker never receives it; it verifies the backend-issued control tokens and stream tickets with `NEXTAUTH_SECRET_DEV`, so a token for `https://api.kilo.ai` cannot drive a passing run. Takes precedence over the auth file's `token` field and needs no separate `userId`/`email`. Not read by `deploy-fake-llm.sh`. |
 | `E2E_INTERNAL_API_SECRET` | required for the deployed driver; optional for deploy | Value deployed as the `cloud-agent-e2e-test` Worker's `INTERNAL_API_SECRET` secret when a source supplies it, and always presented by the driver as both the surface key and the internal tRPC key. Needed for the first deploy or a rotation; a redeploy without it keeps the deployed value. When unset or empty, both `deploy-e2e-worker.sh` and the deployed driver resolve it from the `E2E_AUTH_FILE`'s `e2eInternalApiSecret` field. The shared `requireE2eInternalSecret` rules require at least 16 characters, no whitespace, and not the development default; the dotenv alphabet `[A-Za-z0-9._~-]` is a local-renderer concern only, so a base64 value is accepted here. Must differ from production's `INTERNAL_API_SECRET` (an operator requirement the scripts cannot prove). |
-| `FAKE_LLM_URL` | yes, for the driver | `https://<E2E_FAKE_LLM_HOSTNAME>`; the workflow builds it. |
+| `FAKE_LLM_URL` | yes, for the driver | `https://<E2E_FAKE_LLM_HOSTNAME>`; the driver builds it from `E2E_FAKE_LLM_HOSTNAME`. |
 | `FAKE_LLM_ADMIN_TOKEN` | yes | Bearer for the fake's `/test/*` routes. Uploaded as the Worker secret by `deploy-fake-llm.sh` and exported for the driver. When unset or empty, the script resolves it from `E2E_AUTH_FILE`. Never the development default. |
-| `WORKER_URL` | yes, for the driver | `https://<E2E_WORKER_HOSTNAME>`; the workflow builds it from `CLOUD_AGENT_E2E_WORKER_HOSTNAME`. The Worker has no `workers.dev` or preview address. |
+| `WORKER_URL` | yes, for the driver | `https://<E2E_WORKER_HOSTNAME>`; the driver builds it from `E2E_WORKER_HOSTNAME`. The Worker has no `workers.dev` or preview address. |
 | `E2E_WORKER_HOSTNAME` | no | Deploy: the one custom domain of the Worker. Unset renders a Worker with no address. |
 | `E2E_ACCESS_AUD`, `E2E_ACCESS_TEAM_DOMAIN` | with a hostname | Deploy: the Access application audience tag and `<team>.cloudflareaccess.com`, rendered as Worker vars. The Worker refuses every request whose `Cf-Access-Jwt-Assertion` does not verify against them, and everything when either is missing. |
-| `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` | driver, with a hostname | The Access service token. In CI only the `tests` job reads it from STS (`ci-cloud-agent-e2e`); the driver sends it on every request to `WORKER_URL` and `FAKE_LLM_URL` and registers it on callback targets to the Worker's own origin. Set both or neither. The Worker holds the same values as operator-uploaded Worker secrets; the deploy script never reads or uploads them. |
-| `E2E_FAKE_LLM_HOSTNAME` | yes | The fake LLM's Access-protected hostname; the workflow sets it from `CLOUD_AGENT_E2E_FAKE_LLM_HOSTNAME`. No default. |
+| `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` | driver, with a hostname | The Access service token. The operator exports it from the Access application and the driver sends it on every request to `WORKER_URL` and `FAKE_LLM_URL` and registers it on callback targets to the Worker's own origin. Set both or neither. The Worker holds the same values as operator-uploaded Worker secrets; the deploy script never reads or uploads them. |
+| `E2E_FAKE_LLM_HOSTNAME` | yes | The fake LLM's Access-protected hostname; the operator exports it. No default. |
 
 ## Authentication model
 

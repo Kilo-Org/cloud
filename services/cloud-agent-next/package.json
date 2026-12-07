@@ -56,6 +56,7 @@
     "@kilocode/db": "workspace:*",
     "@kilocode/encryption": "workspace:*",
     "@kilocode/notifications": "workspace:*",
+    "@kilocode/organization-entitlement": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",

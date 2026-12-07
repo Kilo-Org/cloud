@@ -338,6 +338,7 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
+import { logOrganizationUnavailableCause } from '../../telemetry/organization-visibility.js';
 import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
 import {
   createReportOutbox,
@@ -6230,6 +6231,35 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.persistBatchCallback(changed, facts);
     await this.repairOutboxes();
     await this.armAlarm();
+    await this.recordOrganizationUnavailableCause(changed, facts);
+  }
+
+  /**
+   * Attributes a settled `organization_unavailable` failure to the Cloud-side
+   * state that keeps the organization out of the account profile. Diagnostic
+   * only: the turn has already settled, and the check runs last so a slow read
+   * never delays the alarm or the callbacks.
+   */
+  private async recordOrganizationUnavailableCause(
+    changed: readonly SessionMessage[],
+    facts: ControlPlaneReportFacts | undefined
+  ): Promise<void> {
+    if (facts?.assistantReason !== 'organization_unavailable') return;
+    if (!changed.some(message => message.state === 'failed')) return;
+    try {
+      const metadata = await this.getMetadata();
+      const userId = metadata?.identity.userId;
+      const organizationId = metadata?.identity.orgId;
+      if (userId === undefined || organizationId === undefined) return;
+      await logOrganizationUnavailableCause({
+        env: this.env,
+        userId,
+        organizationId,
+        sessionId: this.sessionId,
+      });
+    } catch {
+      // Diagnostic only: a failed attribution never fails a settled turn.
+    }
   }
 
   /**

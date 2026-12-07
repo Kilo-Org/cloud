@@ -408,7 +408,7 @@ async function main() {
     let pushSinkMode = process.env.PUSH_SINK_MODE;
     if (!pushSinkMode && existsSync(devVarsFile)) {
       const parsed = parseEnv(readFileSync(devVarsFile, 'utf8'));
-      pushSinkMode = parsed.PUSH_SINK_MODE?.trim();
+      pushSinkMode = parsed.PUSH_SINK_MODE;
     }
     const existing = readFileSync(varsPath, 'utf8');
     const without = existing.replace(/^PUSH_SINK_MODE=.*\n?/gm, '');
